@@ -1,5 +1,5 @@
 use crate::tables::{Cell, SafeTable};
-use crate::terminal_text::{Literal, Name, Shown, lit, shown};
+use crate::terminal_text::{Literal, Name, Shown, lit, padded, shown, width};
 use selfie::package::{
     event::{
         EnvironmentStatus, EnvironmentStatusData, OperationResult, PackageEvent, PackageInfoData,
@@ -10,6 +10,7 @@ use selfie::package::{
 use crate::{
     config::CliConfig,
     display_manager::{DisplayManager, shorten_path},
+    entry_rows::COLUMN_CAP,
     event_processor::{EventProcessor, Exit},
     formatters::format_key,
     git_style, status_style,
@@ -205,10 +206,23 @@ pub(crate) fn create_environment_table(
     // names alone, one to a line either way. A status can end in a note under
     // its line, which must not land between two entries, so no two entries
     // share a line.
+    //
+    // The two cells sit in one column, so every checked name in either is
+    // padded to the widest, and the statuses form one column. The width is
+    // capped as the entry rows cap theirs, so one very long name does not push
+    // every status toward the edge; a wider name gets one space instead.
+    let name_width = environment
+        .dependency_statuses
+        .iter()
+        .chain(&environment.recommend_statuses)
+        .map(|(name, _)| width(name))
+        .max()
+        .unwrap_or(0)
+        .min(COLUMN_CAP);
     let listed = |checked: &[(Name, EnvironmentStatus)], names: Vec<Name>| -> Option<Cell> {
         if !checked.is_empty() {
             Some(Cell::list(checked.iter().map(|(name, status)| {
-                format_dependency_with_status(name, status, use_colors)
+                format_dependency_with_status(name, status, name_width, use_colors)
             })))
         } else if !names.is_empty() {
             Some(Cell::list(names))
@@ -241,17 +255,25 @@ pub(crate) fn format_status(status: &EnvironmentStatus, use_colors: bool) -> Sho
     }
 }
 
+// Returns `name` and its colon, padded so that the status after them starts
+// `name_width` + 2 columns in, followed by the status.
 fn format_dependency_with_status(
     name: &Name,
     status: &EnvironmentStatus,
+    name_width: usize,
     use_colors: bool,
 ) -> Shown {
-    shown!("{}: {}", name, format_status(status, use_colors))
+    shown!(
+        "{} {}",
+        padded(&shown!("{}:", name), name_width + 1),
+        format_status(status, use_colors)
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::display_manager::column;
     use selfie::package::event::DependencyStatus;
     use selfie::package::event::EnvironmentStatus;
     use test_common::TEST_ENV;
@@ -330,6 +352,112 @@ mod tests {
         assert_eq!(lines[at].find("x: "), lines[at + 1].find("y: "), "{table}");
     }
 
+    // Every checked status in the Dependencies and Recommends cells starts at
+    // one column, the widest name's colon followed by one space. The widest
+    // name is in Recommends, so padding each cell on its own misaligns them.
+    // It holds a zero-width space, 17 columns as its escape shows and 9 if it
+    // were measured raw. The accented name has the most bytes (27) and the
+    // most characters (18), so measuring either pads the widest name, and
+    // each CJK character takes two columns.
+    #[test]
+    fn checked_statuses_line_up_across_dependencies_and_recommends() {
+        let config = CliConfig::wrap_for_test(test_common::test_config());
+        let checked = |name: &str, status: EnvironmentStatus| DependencyStatus {
+            name: name.to_string(),
+            status,
+        };
+        let accented = "e\u{301}".repeat(9);
+        let env_status = EnvironmentStatusData {
+            environment_name: TEST_ENV.to_string(),
+            is_current: true,
+            install_command: None,
+            check_command: None,
+            dependencies: Vec::new(),
+            dependency_statuses: vec![
+                checked("eza", EnvironmentStatus::Installed),
+                checked(
+                    "日本語ツール",
+                    EnvironmentStatus::NotInstalled { exit_code: Some(1) },
+                ),
+                checked(&accented, EnvironmentStatus::Installed),
+            ],
+            recommends: Vec::new(),
+            recommend_statuses: vec![
+                checked("zero\u{200B}width", EnvironmentStatus::Installed),
+                checked(
+                    "abcdefghij",
+                    EnvironmentStatus::Unknown(
+                        selfie::package::event::UnknownStatus::NoCheckCommand,
+                    ),
+                ),
+            ],
+            status: EnvironmentStatus::Installed,
+        };
+
+        let table = create_environment_table(&env_status, &config).to_string();
+        let lines: Vec<&str> = table.lines().collect();
+        let line = |name: &str| {
+            *lines
+                .iter()
+                .find(|line| line.contains(name))
+                .unwrap_or_else(|| panic!("{name:?} not in\n{table}"))
+        };
+
+        let widest = line(r"zero\u{200b}width");
+        assert!(widest.contains(r"zero\u{200b}width: ✓"), "{table}");
+        let status_column = column(widest, "✓");
+        for (name, status) in [
+            ("eza", "✓"),
+            ("日本語ツール", "✗"),
+            (accented.as_str(), "✓"),
+            ("abcdefghij", "Unknown"),
+        ] {
+            assert_eq!(column(line(name), status), status_column, "{table}");
+        }
+    }
+
+    // A name wider than the entry rows' column cap does not push every other
+    // status past it: a short name is padded to the cap, and the wide name
+    // gets one space after its colon.
+    #[test]
+    fn a_very_wide_name_pads_the_others_only_to_the_cap() {
+        let config = CliConfig::wrap_for_test(test_common::test_config());
+        let wide = "w".repeat(COLUMN_CAP + 10);
+        let env_status = EnvironmentStatusData {
+            environment_name: TEST_ENV.to_string(),
+            is_current: true,
+            install_command: None,
+            check_command: None,
+            dependencies: Vec::new(),
+            dependency_statuses: vec![DependencyStatus {
+                name: "eza".to_string(),
+                status: EnvironmentStatus::Installed,
+            }],
+            recommends: Vec::new(),
+            recommend_statuses: vec![DependencyStatus {
+                name: wide.clone(),
+                status: EnvironmentStatus::Installed,
+            }],
+            status: EnvironmentStatus::Installed,
+        };
+
+        let table = create_environment_table(&env_status, &config).to_string();
+        let line = |name: &str| {
+            table
+                .lines()
+                .find(|line| line.contains(name))
+                .unwrap_or_else(|| panic!("{name:?} not in\n{table}"))
+        };
+
+        let short = line("eza:");
+        assert_eq!(
+            column(short, "✓") - column(short, "eza"),
+            COLUMN_CAP + 2,
+            "{table}"
+        );
+        assert!(line(&wide).contains(&format!("{wide}: ✓")), "{table}");
+    }
+
     // An install command that reads as another gets an `Escaped` row right
     // under it, whose lines start where the command's do and keep its line
     // breaks; a check command that reads as written gets none. A tab is kept
@@ -365,9 +493,6 @@ mod tests {
         assert_eq!(escaped, install + 2, "{table}");
         assert!(lines[escaped].contains(r"echo a\u{200b}b"), "{table}");
         assert!(lines[escaped + 1].contains(r"\tdone"), "{table}");
-        let column = |line: &str, needle: &str| {
-            console::measure_text_width(&line[..line.find(needle).expect("present")])
-        };
         assert_eq!(
             column(lines[escaped], "echo"),
             column(lines[install], "echo")
@@ -404,7 +529,7 @@ mod tests {
             name: "git".to_string(),
             status: EnvironmentStatus::Installed,
         };
-        let result = format_dependency_with_status(&Name::new(&dep.name), &dep.status, false);
+        let result = format_dependency_with_status(&Name::new(&dep.name), &dep.status, 0, false);
         assert!(result.starts_with("git: "));
         assert!(result.contains("Installed"));
     }
@@ -415,7 +540,7 @@ mod tests {
             name: "curl".to_string(),
             status: EnvironmentStatus::NotInstalled { exit_code: Some(1) },
         };
-        let result = format_dependency_with_status(&Name::new(&dep.name), &dep.status, false);
+        let result = format_dependency_with_status(&Name::new(&dep.name), &dep.status, 0, false);
         assert!(result.starts_with("curl: "));
         assert!(result.contains("Not installed"));
     }
@@ -442,7 +567,7 @@ mod tests {
             )),
         };
         let result =
-            format_dependency_with_status(&Name::new(&missing.name), &missing.status, false);
+            format_dependency_with_status(&Name::new(&missing.name), &missing.status, 0, false);
         assert!(result.starts_with("missing: "), "{result}");
         assert!(
             result.contains("Unknown: Package `missing` not found in path /packages"),
@@ -467,7 +592,8 @@ mod tests {
                 .expect("a lookup returns this error"),
             )),
         };
-        let result = format_dependency_with_status(&Name::new(&broken.name), &broken.status, false);
+        let result =
+            format_dependency_with_status(&Name::new(&broken.name), &broken.status, 0, false);
         assert!(result.starts_with("broken: Unknown: "), "{result}");
         assert!(result.contains("/packages/broken.yml"), "{result}");
     }

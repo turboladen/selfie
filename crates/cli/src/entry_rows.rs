@@ -10,8 +10,9 @@ use crate::terminal_text::{
     DisplayPath, ESCAPED, Literal, Paint, Shown, lit, padded, shown, spaces,
 };
 
-/// The widest a source or target column grows, in terminal columns. A longer
-/// value overflows its column on its own row.
+/// The widest a padded name column grows, in terminal columns: an entry row's
+/// source and target, and the dependency names in an environment table. A
+/// longer value overflows its column on its own row.
 pub(crate) const COLUMN_CAP: usize = 40;
 
 /// What happened to an entry, which its row names first.
