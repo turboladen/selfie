@@ -502,6 +502,41 @@ mod tests {
         assert!(!table.contains('\t'), "{table:?}");
     }
 
+    // A block-scalar command's final line break shows no empty row: the
+    // Escaped row follows the install command's last line, and Check follows
+    // the note's. The blank line inside the command stays, in both.
+    #[test]
+    fn a_block_scalar_command_shows_no_empty_row() {
+        let config = CliConfig::wrap_for_test(test_common::test_config());
+        let env_status = EnvironmentStatusData {
+            environment_name: TEST_ENV.to_string(),
+            is_current: false,
+            install_command: Some("echo a\u{200B}b\n\necho c\n".to_string()),
+            check_command: Some("true\n".to_string()),
+            dependencies: vec!["git".to_string()],
+            dependency_statuses: Vec::new(),
+            recommends: Vec::new(),
+            recommend_statuses: Vec::new(),
+            status: EnvironmentStatus::NotInstalled { exit_code: Some(1) },
+        };
+
+        let table = create_environment_table(&env_status, &config).to_string();
+        let lines: Vec<&str> = table.lines().collect();
+        let at = |needle: &str| {
+            lines
+                .iter()
+                .position(|line| line.contains(needle))
+                .unwrap_or_else(|| panic!("{needle:?} not in\n{table}"))
+        };
+
+        let install = at("Install");
+        assert!(lines[install + 2].contains("echo c"), "{table}");
+        assert_eq!(at("Escaped"), install + 3, "{table}");
+        assert!(lines[install + 5].contains("echo c"), "{table}");
+        assert_eq!(at("Check"), install + 6, "{table}");
+        assert_eq!(at("Dependencies"), install + 7, "{table}");
+    }
+
     #[test]
     fn test_format_status_functions() {
         let use_colors = false;

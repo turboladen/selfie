@@ -41,9 +41,21 @@ pub(crate) fn location(at: Option<SourceLocation>) -> Option<Name> {
     at.map(|at| Name::new(&at.to_string()))
 }
 
-// Shows a command a spec runs as its author wrote it.
+// Shows a command a spec runs as its author wrote it, less the line breaks a
+// YAML block scalar leaves at its end, which would show as empty lines under
+// it. The blank lines inside it stay, since a heredoc may need them.
 fn command(text: Option<&str>) -> Option<Command> {
-    text.map(Command::written)
+    text.map(|text| Command::written(without_final_line_breaks(text)))
+}
+
+// The breaks are removed from the raw text, since the escape shows a `\r` as
+// text and a `\r\n` then no longer reads as a line break. Only a `\r` right
+// before a `\n` goes with it: a `\r` that ends no line is part of what runs.
+fn without_final_line_breaks(mut text: &str) -> &str {
+    while let Some(rest) = text.strip_suffix('\n') {
+        text = rest.strip_suffix('\r').unwrap_or(rest);
+    }
+    text
 }
 
 /// An operation, as a run's header and its error summary name it.
@@ -390,7 +402,7 @@ impl From<&PackageInfoData> for Info {
 pub(crate) struct Environment {
     pub(crate) name: Name,
     /// The install and check commands, each keeping a block-scalar
-    /// command's line breaks.
+    /// command's line breaks but those at its end.
     pub(crate) install_command: Option<Command>,
     pub(crate) check_command: Option<Command>,
     pub(crate) dependencies: Vec<Name>,
@@ -488,6 +500,35 @@ mod tests {
         }
 
         assert_eq!(shown_escaped, Vec::<String>::new());
+    }
+
+    // A command loses every line break at its end, which a YAML block scalar
+    // leaves there, `\n` or `\r\n`, one or several as `|+` keeps them. The
+    // blank lines inside it stay, since a heredoc may need them, and so does a
+    // carriage return that ends no line.
+    #[test]
+    fn a_command_loses_its_final_line_breaks() {
+        let shown = |install: &str| {
+            let data = EnvironmentStatusData {
+                install_command: Some(install.to_string()),
+                ..environment(&[])
+            };
+            Environment::from(&data)
+                .install_command
+                .expect("an install command")
+                .to_string()
+        };
+
+        assert_eq!(shown("true"), "true");
+        assert_eq!(shown("true\n"), "true");
+        assert_eq!(shown("true\r\n"), "true");
+        assert_eq!(shown("true\n\n"), "true");
+        assert_eq!(shown("true\r\n\r\n"), "true");
+        assert_eq!(shown("echo a\n\necho b\n\n"), "echo a\n\necho b");
+        // A carriage return no line feed follows is part of what runs, so it
+        // stays, shown as its escape.
+        assert_eq!(shown("true\r"), r"true\r");
+        assert_eq!(shown("true\r\r\n"), r"true\r");
     }
 
     fn environment(dependencies: &[&str]) -> EnvironmentStatusData {
