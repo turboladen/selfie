@@ -280,7 +280,26 @@ pub fn styled(text: &str) -> bool {
 /// Panics if the binary cannot be run.
 #[must_use]
 pub fn run_sandboxed(temp_dir: &TempDir, args: &[&str]) -> RunOutput {
-    let output = sandboxed_std_command(temp_dir).args(args).output().unwrap();
+    run_sandboxed_with_env(temp_dir, args, &[])
+}
+
+/// Run `selfie` as [`run_sandboxed`] does, with `env` added to its
+/// environment.
+///
+/// # Panics
+///
+/// Panics if the binary cannot be run.
+#[must_use]
+pub fn run_sandboxed_with_env(
+    temp_dir: &TempDir,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> RunOutput {
+    let output = sandboxed_std_command(temp_dir)
+        .args(args)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
     RunOutput {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

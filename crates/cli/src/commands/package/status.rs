@@ -6,7 +6,6 @@ use selfie::package::{
 
 use crate::{
     commands::spec::info::create_environment_table,
-    config::CliConfig,
     display_manager::DisplayManager,
     event_processor::{EventProcessor, Exit},
 };
@@ -14,7 +13,6 @@ use crate::{
 pub(crate) async fn handle_status(
     service: &impl PackageService,
     package_name: &str,
-    config: &CliConfig,
     display: &DisplayManager,
 ) -> Exit {
     tracing::debug!("Getting runtime status for: {package_name}");
@@ -27,7 +25,7 @@ pub(crate) async fn handle_status(
             PackageEvent::EnvironmentStatusChecked {
                 environment_status, ..
             } => {
-                let table = create_environment_table(environment_status, config);
+                let table = create_environment_table(environment_status);
                 display.println(shown!("\n{}", table));
                 true
             }

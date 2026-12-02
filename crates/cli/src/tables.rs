@@ -33,9 +33,9 @@ const HANG: &str = "  ";
 pub(crate) struct Cell(Shown);
 
 impl Cell {
-    /// Builds a cell from `text`, styled by `paint` when `use_colors`.
-    pub(crate) fn painted(text: impl Into<Shown>, use_colors: bool, paint: Paint) -> Self {
-        Self(hung(text.into().paint(use_colors, paint)))
+    /// Builds a cell from `text`, styled by `paint`.
+    pub(crate) fn painted(text: impl Into<Shown>, paint: Paint) -> Self {
+        Self(hung(text.into().painted(paint)))
     }
 
     /// Builds a cell listing `entries` one to a line, each starting at the
@@ -145,13 +145,8 @@ impl SafeTable {
     /// command reads as another, a row under it holding its escaped note, so
     /// the note's lines line up with the command's. Each key is styled as
     /// [`format_key`](crate::formatters::format_key) styles it.
-    pub(crate) fn add_command_row(
-        &mut self,
-        key: Literal,
-        command: Command,
-        use_colors: bool,
-    ) -> &mut Self {
-        let key_cell = |key| Cell::from(crate::formatters::format_key(key, use_colors));
+    pub(crate) fn add_command_row(&mut self, key: Literal, command: Command) -> &mut Self {
+        let key_cell = |key| Cell::from(crate::formatters::format_key(key));
         let note = command.note();
         self.add_row([key_cell(key), command.into()]);
         if let Some(note) = note {
@@ -190,7 +185,14 @@ impl fmt::Display for SafeTable {
     // whose lines all fit is the first layout, unchanged.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let first = self.built(|text, _| text.to_string()).to_string();
-        let Some(widths) = column_widths(&first) else {
+        // comfy-table's Dynamic arrangement measures a line it may split by the
+        // width of every character in it, a styling sequence's included, which
+        // lays out a styled table unlike the same table unstyled. So the widths
+        // are read from the table laid out without its styling.
+        let plain = self
+            .built(|text, _| console::strip_ansi_codes(text).into_owned())
+            .to_string();
+        let Some(widths) = column_widths(&plain) else {
             return f.write_str(&first);
         };
         // A cell in a column the border does not show is left as it is.
@@ -399,7 +401,7 @@ mod tests {
         table.set_header([Cell::from(Prose::new("h1\nh2")), Name::new("k").into()]);
         table.add_row([
             Cell::from(Prose::new("a1\na2")),
-            crate::status_style::styled_text(Prose::new("b1\nb2"), true, |s| s.red()).into(),
+            crate::status_style::styled_text(Prose::new("b1\nb2"), |s| s.red()).into(),
         ]);
         table.add_row([
             Cell::from(shown!("{}\n{}", lit!("c1"), lit!("c2"))),
@@ -528,7 +530,7 @@ mod tests {
         let mut table = SafeTable::new().with_width(30);
         table.add_row([
             Cell::from(lit!("k")),
-            crate::status_style::styled_text(Prose::new(text), true, |s| s.red()).into(),
+            crate::status_style::styled_text(Prose::new(text), |s| s.red()).into(),
         ]);
 
         let rendered = table.to_string();
@@ -561,11 +563,11 @@ mod tests {
             let mut table = SafeTable::new().with_width(30);
             table.add_row([
                 Cell::from(lit!("k")),
-                crate::status_style::styled_text(Prose::new(text), true, paint).into(),
+                crate::status_style::styled_text(Prose::new(text), paint).into(),
             ]);
             table.add_row([
                 Cell::from(lit!("k")),
-                crate::status_style::styled_text(Prose::new("fits\nthis too"), true, paint).into(),
+                crate::status_style::styled_text(Prose::new("fits\nthis too"), paint).into(),
             ]);
 
             let rendered = table.to_string();
@@ -592,7 +594,7 @@ mod tests {
             let mut table = SafeTable::new().with_width(30);
             table.add_row([
                 Cell::from(lit!("k")),
-                crate::status_style::styled_text(Prose::new(&text), true, |s| s.red()).into(),
+                crate::status_style::styled_text(Prose::new(&text), |s| s.red()).into(),
             ]);
 
             let rendered = table.to_string();
@@ -700,5 +702,49 @@ mod tests {
         let (_, at3) = find(&rendered, "at3");
         let (_, abc) = find(&rendered, "abc\u{20}");
         assert_eq!(at3 - abc, 8, "{rendered}");
+    }
+
+    // A styled table lays out exactly as its unstyled twin, at every width:
+    // the styling's own characters take up no columns. The value cells hold
+    // long entries, as an environment table's dependencies do, so a narrow
+    // table has to share its width out between the columns.
+    #[test]
+    fn a_styled_table_lays_out_as_its_plain_twin() {
+        let entries = [
+            "eza:\n✓ Installed",
+            "fastfetch-tool:\n✗ Not installed",
+            "a-much-longer-missing-name: Unknown: Package `a-much-longer-missing-name` not found",
+        ];
+        let table = |styled: bool| {
+            let cell = |text: &str| -> Shown {
+                let text = Shown::from(Prose::new(text));
+                if styled {
+                    text.painted(|s| s.green().bold())
+                } else {
+                    text
+                }
+            };
+            let mut table = SafeTable::new();
+            table.add_row([Cell::from(lit!("Status")), Cell::from(cell("✓ Installed"))]);
+            table.add_row([
+                Cell::from(lit!("Dependencies")),
+                Cell::list(entries.map(cell)),
+            ]);
+            table
+        };
+        let mut narrowed = 0;
+        for width in 30..=80 {
+            let styled = table(true).with_width(width).to_string();
+            let plain = table(false).with_width(width).to_string();
+
+            assert_eq!(
+                console::strip_ansi_codes(&styled),
+                plain,
+                "at {width} columns"
+            );
+            narrowed += usize::from(plain.lines().count() > 8);
+        }
+        // Control: some widths wrap the entries.
+        assert!(narrowed > 0);
     }
 }

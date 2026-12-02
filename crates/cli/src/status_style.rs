@@ -5,33 +5,29 @@
 
 use crate::terminal_text::{Literal, Paint, Shown, lit, shown};
 
-/// Format a status indicator with a marker prefix and optional color styling
-fn format_status_indicator(
-    marker: Literal,
-    label: Literal,
-    use_colors: bool,
-    paint: Paint,
-) -> Shown {
-    shown!("{} {}", marker, Shown::from(label).paint(use_colors, paint))
+/// Returns a status indicator: `marker`, then `label` styled by `paint`. The
+/// printer removes the styling on a stream without colors.
+fn format_status_indicator(marker: Literal, label: Literal, paint: Paint) -> Shown {
+    shown!("{} {}", marker, Shown::from(label).painted(paint))
 }
 
 /// Format an "installed" status indicator
-pub(crate) fn format_installed(use_colors: bool) -> Shown {
-    format_status_indicator(lit!("✓"), lit!("Installed"), use_colors, |s| s.green())
+pub(crate) fn format_installed() -> Shown {
+    format_status_indicator(lit!("✓"), lit!("Installed"), |s| s.green())
 }
 
 /// Format a "valid" status indicator (for validation results)
-pub(crate) fn format_valid(use_colors: bool) -> Shown {
-    format_status_indicator(lit!("✓"), lit!("Valid"), use_colors, |s| s.green())
+pub(crate) fn format_valid() -> Shown {
+    format_status_indicator(lit!("✓"), lit!("Valid"), |s| s.green())
 }
 
 /// Format a "not installed" status indicator for a check that exited
 /// `exit_code`.
-pub(crate) fn format_not_installed(exit_code: Option<i32>, use_colors: bool) -> Shown {
+pub(crate) fn format_not_installed(exit_code: Option<i32>) -> Shown {
     shown!(
         "{} {}",
         lit!("✗"),
-        styled_text(not_installed_label(exit_code), use_colors, |s| s.cyan())
+        styled_text(not_installed_label(exit_code), |s| s.cyan())
     )
 }
 
@@ -49,65 +45,56 @@ fn not_installed_label(exit_code: Option<i32>) -> Shown {
 }
 
 /// Format a status check error indicator
-pub(crate) fn format_status_error(use_colors: bool) -> Shown {
-    format_status_indicator(lit!("✗"), lit!("Error"), use_colors, |s| s.red())
+pub(crate) fn format_status_error() -> Shown {
+    format_status_indicator(lit!("✗"), lit!("Error"), |s| s.red())
 }
 
 /// Format a "clean" audit status indicator
-pub(crate) fn format_audit_clean(use_colors: bool) -> Shown {
-    format_status_indicator(lit!("✓"), lit!("Clean"), use_colors, |s| s.green())
+pub(crate) fn format_audit_clean() -> Shown {
+    format_status_indicator(lit!("✓"), lit!("Clean"), |s| s.green())
 }
 
 /// Format a "conflicts detected" audit status indicator
-pub(crate) fn format_audit_conflicts(use_colors: bool) -> Shown {
-    format_status_indicator(lit!("⚠"), lit!("Conflicts Detected"), use_colors, |s| {
-        s.yellow()
-    })
+pub(crate) fn format_audit_conflicts() -> Shown {
+    format_status_indicator(lit!("⚠"), lit!("Conflicts Detected"), |s| s.yellow())
 }
 
 /// Format a "no audit command" status indicator
-pub(crate) fn format_no_audit(use_colors: bool) -> Shown {
-    format_status_indicator(lit!("⚠"), lit!("No audit command"), use_colors, |s| {
-        s.yellow()
-    })
+pub(crate) fn format_no_audit() -> Shown {
+    format_status_indicator(lit!("⚠"), lit!("No audit command"), |s| s.yellow())
 }
 
-/// The status cell of a `package list` row: a few words, styled when
-/// `use_colors` is set, with no marker. The row's marker cell is separate.
-pub(crate) fn format_list_status(
-    status: &selfie::package::event::EnvironmentStatus,
-    use_colors: bool,
-) -> Shown {
+/// The status cell of a `package list` row: a few words, styled, with no
+/// marker. The row's marker cell is separate.
+pub(crate) fn format_list_status(status: &selfie::package::event::EnvironmentStatus) -> Shown {
     use selfie::package::event::{CheckFailure, EnvironmentStatus, UnknownStatus};
     match status {
-        EnvironmentStatus::Installed => styled_text(lit!("Installed"), use_colors, |s| s.green()),
+        EnvironmentStatus::Installed => styled_text(lit!("Installed"), |s| s.green()),
         EnvironmentStatus::NotInstalled { exit_code } => {
-            styled_text(not_installed_label(*exit_code), use_colors, |s| s.cyan())
+            styled_text(not_installed_label(*exit_code), |s| s.cyan())
         }
         EnvironmentStatus::Unknown(UnknownStatus::NoCheckCommand) => {
-            styled_text(lit!("No check"), use_colors, |s| s.yellow())
+            styled_text(lit!("No check"), |s| s.yellow())
         }
         EnvironmentStatus::Unknown(UnknownStatus::NotInEnvironment) => {
-            styled_text(lit!("N/A"), use_colors, |s| s.dim())
+            styled_text(lit!("N/A"), |s| s.dim())
         }
         EnvironmentStatus::Unknown(UnknownStatus::CheckFailed(CheckFailure::Canceled {
             ..
-        })) => styled_text(lit!("Canceled"), use_colors, |s| s.yellow()),
+        })) => styled_text(lit!("Canceled"), |s| s.yellow()),
         EnvironmentStatus::Unknown(UnknownStatus::CheckFailed(CheckFailure::TimedOut(
             timed_out,
-        ))) => styled_text(crate::received::composed(timed_out), use_colors, |s| {
-            s.red()
-        }),
+        ))) => styled_text(crate::received::composed(timed_out), |s| s.red()),
         EnvironmentStatus::Unknown(reason) => {
             let msg = shown!("Error: {}", crate::received::unknown_status(reason));
-            styled_text(msg, use_colors, |s| s.red())
+            styled_text(msg, |s| s.red())
         }
     }
 }
 
-/// `text` styled by `paint` when `use_colors`.
-pub(crate) fn styled_text(text: impl Into<Shown>, use_colors: bool, paint: Paint) -> Shown {
-    text.into().paint(use_colors, paint)
+/// `text` styled by `paint`.
+pub(crate) fn styled_text(text: impl Into<Shown>, paint: Paint) -> Shown {
+    text.into().painted(paint)
 }
 
 #[cfg(test)]
@@ -130,7 +117,7 @@ mod tests {
             )),
         ));
 
-        let cell = format_list_status(&status, false);
+        let cell = format_list_status(&status);
 
         assert!(cell.contains("bytes elided"), "{}", &cell[..80]);
         assert!(cell.matches('Z').count() < 3_000, "{}", &cell[..80]);
@@ -159,12 +146,12 @@ mod tests {
         for (exit_code, expected) in cases {
             let status = EnvironmentStatus::NotInstalled { exit_code };
             assert_eq!(
-                format_list_status(&status, false).to_string(),
+                console::strip_ansi_codes(&format_list_status(&status)),
                 expected,
                 "{exit_code:?}"
             );
             assert_eq!(
-                crate::commands::spec::info::format_status(&status, false).to_string(),
+                console::strip_ansi_codes(&crate::commands::spec::info::format_status(&status)),
                 format!("✗ {expected}"),
                 "{exit_code:?}"
             );
@@ -172,74 +159,75 @@ mod tests {
     }
 
     #[test]
-    fn test_format_installed_with_colors() {
-        let result = format_installed(true);
+    fn test_format_installed() {
+        let result = format_installed();
         assert!(result.contains("Installed"));
         assert!(result.contains("✓"));
     }
 
     #[test]
-    fn test_format_installed_without_colors() {
-        let result = format_installed(false);
-        assert!(result.contains("Installed"));
-        assert!(!result.contains("\x1b["));
-    }
-
-    #[test]
     fn test_format_not_installed() {
-        let result = format_not_installed(None, false);
+        let result = format_not_installed(None);
         assert!(result.contains("Not installed"));
         assert!(result.contains("✗"));
     }
 
     #[test]
     fn test_format_status_error() {
-        let result = format_status_error(false);
+        let result = format_status_error();
         assert!(result.contains("Error"));
     }
 
     #[test]
     fn test_format_valid() {
-        let result = format_valid(false);
+        let result = format_valid();
         assert!(result.contains("Valid"));
         assert!(result.contains("✓"));
     }
 
     #[test]
     fn test_format_audit_clean() {
-        let result = format_audit_clean(false);
+        let result = format_audit_clean();
         assert!(result.contains("Clean"));
         assert!(result.contains("✓"));
     }
 
     #[test]
     fn test_format_audit_conflicts() {
-        let result = format_audit_conflicts(false);
+        let result = format_audit_conflicts();
         assert!(result.contains("Conflicts Detected"));
         assert!(result.contains("⚠"));
     }
 
     #[test]
     fn test_format_no_audit() {
-        let result = format_no_audit(false);
+        let result = format_no_audit();
         assert!(result.contains("No audit command"));
         assert!(result.contains("⚠"));
     }
 
+    // Every status carries its styling; the printer removes it for a stream
+    // without colors.
     #[test]
-    fn test_all_formats_no_ansi_without_colors() {
-        // Verify no ANSI escape codes when colors disabled
-        let formats = vec![
-            format_installed(false),
-            format_valid(false),
-            format_not_installed(None, false),
-            format_no_audit(false),
-            format_status_error(false),
-            format_audit_clean(false),
-            format_audit_conflicts(false),
+    fn each_status_is_painted() {
+        use selfie::package::event::{EnvironmentStatus, UnknownStatus};
+
+        let statuses = [
+            format_installed(),
+            format_valid(),
+            format_not_installed(None),
+            format_not_installed(Some(127)),
+            format_status_error(),
+            format_audit_clean(),
+            format_audit_conflicts(),
+            format_no_audit(),
+            format_list_status(&EnvironmentStatus::Installed),
+            format_list_status(&EnvironmentStatus::NotInstalled { exit_code: None }),
+            format_list_status(&EnvironmentStatus::Unknown(UnknownStatus::NoCheckCommand)),
+            format_list_status(&EnvironmentStatus::Unknown(UnknownStatus::NotInEnvironment)),
         ];
-        for f in formats {
-            assert!(!f.contains("\x1b["), "Found ANSI codes in: {f}");
+        for status in &statuses {
+            assert!(status.contains("\x1b["), "{status}");
         }
     }
 }

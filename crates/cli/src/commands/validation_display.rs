@@ -23,7 +23,6 @@ pub(crate) struct ValidationGroup {
 /// stdout when the issues are the answer, stderr when they explain a failure.
 pub(crate) fn display_validation_groups(
     groups: Vec<ValidationGroup>,
-    use_colors: bool,
     display: &DisplayManager,
     channel: Channel,
 ) {
@@ -70,11 +69,11 @@ pub(crate) fn display_validation_groups(
         // a failure, so it must not be marked with a red cross.
         let blocking = group.rows.iter().any(|r| r.level != ValidationLevel::Info);
         let marker = if blocking {
-            Shown::from(lit!("✗")).paint(use_colors, |s| s.red())
+            Shown::from(lit!("✗")).painted(|s| s.red())
         } else {
-            Shown::from(lit!("ℹ")).paint(use_colors, |s| s.blue())
+            Shown::from(lit!("ℹ")).painted(|s| s.blue())
         };
-        let label = group.label.paint(use_colors, |s| s.bold());
+        let label = group.label.painted(|s| s.bold());
         display.line_to(channel, shown!("  {} {}", marker, label));
 
         let mut table = SafeTable::new();
@@ -100,7 +99,6 @@ pub(crate) fn display_validation_groups(
         for row in group.rows {
             let level = Cell::painted(
                 level_label(&row.level),
-                use_colors,
                 match row.level {
                     ValidationLevel::Error => |s| s.red().bold(),
                     ValidationLevel::Warning => |s| s.yellow().bold(),
@@ -109,8 +107,8 @@ pub(crate) fn display_validation_groups(
             );
             let mut cells = vec![
                 level,
-                Cell::painted(row.category, use_colors, |s| s.magenta()),
-                Cell::painted(row.field, use_colors, |s| s.cyan()),
+                Cell::painted(row.category, |s| s.magenta()),
+                Cell::painted(row.field, |s| s.cyan()),
                 row.message.into(),
                 row.location
                     .map_or_else(|| Cell::from(lit!("-")), Cell::from),
@@ -209,7 +207,7 @@ mod tests {
             (Channel::Stderr, Channel::Stderr),
         ] {
             let display = DisplayManager::new(false);
-            display_validation_groups(groups(), false, &display, channel);
+            display_validation_groups(groups(), &display, channel);
 
             let printed = display.printed();
             assert!(printed.len() > 2, "{printed:?}");
@@ -226,7 +224,7 @@ mod tests {
             crate::received::location(selfie::yaml::SourceLocation::new(2, 1));
         let display = DisplayManager::new(false);
 
-        display_validation_groups(located, false, &display, Channel::Stdout);
+        display_validation_groups(located, &display, Channel::Stdout);
 
         let printed: String = display
             .printed()

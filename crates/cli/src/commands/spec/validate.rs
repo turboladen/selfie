@@ -15,7 +15,6 @@ use crate::display_manager::Channel;
 use crate::{
     commands::presentation::{RowResult, paint_row_text, row_marker},
     commands::validation_display::{ValidationGroup, display_validation_groups, level_counts},
-    config::CliConfig,
     display_manager::DisplayManager,
     event_processor::{EventProcessor, Exit, refused_packages_lines},
     status_style,
@@ -25,7 +24,6 @@ use crate::{
 pub(crate) async fn handle_validate(
     service: &impl SpecService,
     package_name: &str,
-    config: &CliConfig,
     display: &DisplayManager,
 ) -> Exit {
     tracing::debug!("Running validate command for package: {}", package_name);
@@ -36,16 +34,13 @@ pub(crate) async fn handle_validate(
 
     let processor = EventProcessor::new(display.clone());
     let result = processor
-        .process_events(event_stream, |event| {
-            handle_validate_event(event, config, display)
-        })
+        .process_events(event_stream, |event| handle_validate_event(event, display))
         .await;
     result.exit
 }
 
 pub(crate) async fn handle_validate_all(
     service: &impl SpecService,
-    config: &CliConfig,
     display: &DisplayManager,
 ) -> Exit {
     tracing::debug!("Running validate --all command");
@@ -58,12 +53,12 @@ pub(crate) async fn handle_validate_all(
     let mut held = Held::default();
     let result = processor
         .process_events(event_stream, |event| {
-            handle_validate_all_event(event, &mut held, config.use_colors(), display)
+            handle_validate_all_event(event, &mut held, display)
         })
         .await;
     // A stream that ended without a result, as one does when the task running it
     // panics, still shows what the run found before it stopped.
-    held.flush(&[], config.use_colors(), display);
+    held.flush(&[], display);
     result.exit
 }
 
@@ -78,19 +73,9 @@ struct Held {
 impl Held {
     /// Print and drop everything held: the warnings for whatever `unvalidated`
     /// does not list, then the results.
-    fn flush(
-        &mut self,
-        unvalidated: &[CollectionRefusal],
-        use_colors: bool,
-        display: &DisplayManager,
-    ) {
+    fn flush(&mut self, unvalidated: &[CollectionRefusal], display: &DisplayManager) {
         print_unlisted_warnings(&std::mem::take(&mut self.warnings), unvalidated, display);
-        display_results(
-            &std::mem::take(&mut self.results),
-            unvalidated,
-            use_colors,
-            display,
-        );
+        display_results(&std::mem::take(&mut self.results), unvalidated, display);
     }
 }
 
@@ -102,7 +87,6 @@ impl Held {
 fn handle_validate_all_event(
     event: &PackageEvent,
     held: &mut Held,
-    use_colors: bool,
     display: &DisplayManager,
 ) -> bool {
     match event {
@@ -131,14 +115,14 @@ fn handle_validate_all_event(
                 }) => unvalidated.as_slice(),
                 _ => &[],
             };
-            held.flush(unvalidated, use_colors, display);
+            held.flush(unvalidated, display);
             // The summary is the shared handler's, and comes last.
             false
         }
         // A canceled run sends no result, so nothing it found is listed there, and
         // every warning prints above whatever was validated before the cancel.
         PackageEvent::Canceled { .. } => {
-            held.flush(&[], use_colors, display);
+            held.flush(&[], display);
             false
         }
         _ => false,
@@ -289,7 +273,6 @@ impl Unvalidated {
 fn display_results(
     results: &[ValidationResultData],
     unvalidated: &[CollectionRefusal],
-    use_colors: bool,
     display: &DisplayManager,
 ) {
     let mut results: Vec<&ValidationResultData> = results.iter().collect();
@@ -303,9 +286,9 @@ fn display_results(
     table.set_header([lit!(""), lit!("Spec"), lit!("Status"), lit!("Issues")]);
     let mut add = |result: RowResult, spec: Shown, status: SpecStatus, issues: Option<Shown>| {
         table.add_row([
-            Cell::from(row_marker(&result, use_colors)),
+            Cell::from(row_marker(&result)),
             spec.into(),
-            paint_row_text(received::sentence(status), &result, use_colors).into(),
+            paint_row_text(received::sentence(status), &result).into(),
             issues.unwrap_or_else(|| NO_VALUE.into()).into(),
         ]);
     };
@@ -346,51 +329,42 @@ fn display_results(
             suggestion: None,
         }],
     }));
-    display_validation_groups(groups, use_colors, display, Channel::Stdout);
+    display_validation_groups(groups, display, Channel::Stdout);
 }
 
-fn handle_validate_event(
-    event: &PackageEvent,
-    config: &CliConfig,
-    display: &DisplayManager,
-) -> bool {
+fn handle_validate_event(event: &PackageEvent, display: &DisplayManager) -> bool {
     match event {
         PackageEvent::ValidationResultCompleted {
             validation_result, ..
         } => {
-            display_validation_result(validation_result, config, display);
+            display_validation_result(validation_result, display);
             true // Handled
         }
         _ => false, // Use default handling for other events
     }
 }
 
-fn display_validation_result(
-    validation_result: &ValidationResultData,
-    config: &CliConfig,
-    display: &DisplayManager,
-) {
+fn display_validation_result(validation_result: &ValidationResultData, display: &DisplayManager) {
     match validation_result.outcome {
         Outcome::Clean => {
             // Show success card for valid packages
-            display_validation_success_card(validation_result, config, display);
+            display_validation_success_card(validation_result, display);
 
             // A valid package can still carry informational notices — the
             // apply-time command count is one, and it exists precisely to be
             // seen. Gating the table on the outcome would hide it from every
             // package that has nothing else wrong, which is most of them.
-            display_validation_issues_table(validation_result, config, display);
+            display_validation_issues_table(validation_result, display);
         }
         Outcome::Found | Outcome::Failed => {
             // Show table for packages with issues
-            display_validation_issues_table(validation_result, config, display);
+            display_validation_issues_table(validation_result, display);
         }
     }
 }
 
 fn display_validation_success_card(
     validation_result: &ValidationResultData,
-    config: &CliConfig,
     display: &DisplayManager,
 ) {
     let validation = received::Validation::from(validation_result);
@@ -398,16 +372,12 @@ fn display_validation_success_card(
         .result_card(lit!("Validation Results"))
         .field(lit!("Package"), validation.package)
         .field(lit!("Environment"), validation.environment)
-        .field(
-            lit!("Status"),
-            status_style::format_valid(config.use_colors()),
-        )
+        .field(lit!("Status"), status_style::format_valid())
         .print();
 }
 
 fn display_validation_issues_table(
     validation_result: &ValidationResultData,
-    config: &CliConfig,
     display: &DisplayManager,
 ) {
     if validation_result.issues.is_empty() {
@@ -419,7 +389,7 @@ fn display_validation_issues_table(
         rows: issue_rows(validation_result),
     }];
 
-    display_validation_groups(groups, config.use_colors(), display, Channel::Stdout);
+    display_validation_groups(groups, display, Channel::Stdout);
 }
 
 /// One table row per issue `validation_result` found.
@@ -486,7 +456,7 @@ mod tests {
         ];
         let display = DisplayManager::new(false);
 
-        display_results(&[], &unvalidated, false, &display);
+        display_results(&[], &unvalidated, &display);
 
         let out = printed(&display);
         assert_eq!(row(&out, "/listed")[2], "unlistable", "{out}");
@@ -547,14 +517,9 @@ mod tests {
         service.expect_validate_all().return_once(move || {
             Box::pin(async move { Box::pin(futures::stream::iter(events)) as EventStream })
         });
-        let config = CliConfig::wrap_for_test(
-            selfie::config::SelfieConfigBuilder::default()
-                .environment("test")
-                .build(),
-        );
         let display = DisplayManager::new(false);
 
-        let exit = handle_validate_all(&service, &config, &display).await;
+        let exit = handle_validate_all(&service, &display).await;
         (exit, printed(&display))
     }
 
@@ -642,19 +607,16 @@ mod tests {
         assert!(!handle_validate_all_event(
             &event(deploy_state.into()),
             &mut held,
-            false,
             &display
         ));
         assert!(handle_validate_all_event(
             &event(directory.into()),
             &mut held,
-            false,
             &display
         ));
         assert!(handle_validate_all_event(
             &event(test_common::message("another warning").into()),
             &mut held,
-            false,
             &display
         ));
         assert_eq!(held.warnings.len(), 2);

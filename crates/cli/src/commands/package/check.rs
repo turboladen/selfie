@@ -38,7 +38,7 @@ pub(crate) async fn handle_check(
             }
             PackageEvent::CheckResultCompleted { check_result, .. } => {
                 if verbose {
-                    display_check_result_card(check_result, config, display);
+                    display_check_result_card(check_result, display);
                 } else {
                     display_check_output_only(check_result, display);
                 }
@@ -78,7 +78,6 @@ fn display_environment_error(
             package_name,
             config.environment(),
             available_environments,
-            config,
             display,
             presentation::PackageCommand::Check,
         );
@@ -101,7 +100,6 @@ fn display_environment_error(
         presentation::display_generic_environment_suggestion(
             package_name,
             config.environment(),
-            config,
             display,
             presentation::PackageCommand::Check,
         );
@@ -126,18 +124,13 @@ fn display_check_output_only(check_result: &CheckResultData, display: &DisplayMa
     }
 }
 
-fn display_check_result_card(
-    check_result: &CheckResultData,
-    config: &CliConfig,
-    display: &DisplayManager,
-) {
-    let use_colors = config.use_colors();
+fn display_check_result_card(check_result: &CheckResultData, display: &DisplayManager) {
     let check = Check::from(check_result);
 
     // The status and what the check printed, as fields after the common ones.
     let status: Vec<(Literal, Shown)> = match check.answer {
         CheckAnswer::Installed { output } => {
-            let mut fields = vec![(lit!("Status"), status_style::format_installed(use_colors))];
+            let mut fields = vec![(lit!("Status"), status_style::format_installed())];
             if let Some(output) = output {
                 fields.push((lit!("Output"), output.into()));
             }
@@ -146,7 +139,7 @@ fn display_check_result_card(
         CheckAnswer::NotInstalled { output, exit_code } => {
             let mut fields = vec![(
                 lit!("Status"),
-                status_style::format_not_installed(exit_code, use_colors),
+                status_style::format_not_installed(exit_code),
             )];
             // A shell diagnosis already names its code in the status.
             if let Some(output) = output {
@@ -181,9 +174,6 @@ mod tests {
     // its key, whether the check passed or failed.
     #[test]
     fn a_check_output_continues_under_its_first_line() {
-        let config = CliConfig::wrap_for_test(test_common::test_config_with_dir(
-            std::path::Path::new("/packages"),
-        ));
         let results = [
             (
                 CheckResult::Success {
@@ -210,7 +200,7 @@ mod tests {
             };
             let display = DisplayManager::new(false);
 
-            display_check_result_card(&check, &config, &display);
+            display_check_result_card(&check, &display);
 
             let line = display
                 .written()
@@ -226,9 +216,6 @@ mod tests {
     // the card: Status follows the command's last line.
     #[test]
     fn a_block_scalar_check_command_shows_no_empty_line() {
-        let config = CliConfig::wrap_for_test(test_common::test_config_with_dir(
-            std::path::Path::new("/packages"),
-        ));
         let check = CheckResultData {
             package_name: "pkg".to_string(),
             environment: "test".to_string(),
@@ -240,7 +227,7 @@ mod tests {
         };
         let display = DisplayManager::new(false);
 
-        display_check_result_card(&check, &config, &display);
+        display_check_result_card(&check, &display);
 
         let written = display.written().join("\n");
         let lines: Vec<&str> = written.lines().collect();
@@ -255,9 +242,6 @@ mod tests {
     // it, so the card shows it escaped.
     #[test]
     fn a_check_command_keeps_a_final_carriage_return() {
-        let config = CliConfig::wrap_for_test(test_common::test_config_with_dir(
-            std::path::Path::new("/packages"),
-        ));
         let check = CheckResultData {
             package_name: "pkg".to_string(),
             environment: "test".to_string(),
@@ -270,7 +254,7 @@ mod tests {
         };
         let display = DisplayManager::new(false);
 
-        display_check_result_card(&check, &config, &display);
+        display_check_result_card(&check, &display);
 
         let written = display.written().join("\n");
         assert!(written.contains(r"Command: true\r"), "{written}");
@@ -281,9 +265,6 @@ mod tests {
     // Details.
     #[test]
     fn a_failed_check_with_blank_stderr_falls_back() {
-        let config = CliConfig::wrap_for_test(test_common::test_config_with_dir(
-            std::path::Path::new("/packages"),
-        ));
         let details = |stdout: &str| {
             let check = CheckResultData {
                 package_name: "pkg".to_string(),
@@ -296,7 +277,7 @@ mod tests {
                 },
             };
             let display = DisplayManager::new(false);
-            display_check_result_card(&check, &config, &display);
+            display_check_result_card(&check, &display);
             display
                 .written()
                 .into_iter()
@@ -312,9 +293,6 @@ mod tests {
     // status, and adds no Details repeating it.
     #[test]
     fn a_silent_check_with_a_shell_diagnosis_names_its_code_once() {
-        let config = CliConfig::wrap_for_test(test_common::test_config_with_dir(
-            std::path::Path::new("/packages"),
-        ));
         let check = CheckResultData {
             package_name: "pkg".to_string(),
             environment: "test".to_string(),
@@ -327,7 +305,7 @@ mod tests {
         };
         let display = DisplayManager::new(false);
 
-        display_check_result_card(&check, &config, &display);
+        display_check_result_card(&check, &display);
 
         let written = display.written().join("\n");
         assert_eq!(written.matches("127").count(), 1, "{written}");

@@ -6,10 +6,11 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, ColorChoice, CommandFactory, FromArgMatches, Parser, Subcommand};
 use clap_complete::engine::ArgValueCompleter;
 
 use crate::completers::complete_package_names;
+use crate::display_manager::{Channel, colors_on};
 
 /// Selfie - A personal package manager
 #[derive(Parser, Debug)]
@@ -87,6 +88,53 @@ pub struct ClapCli {
     /// The main command to execute
     #[clap(subcommand)]
     pub(crate) command: ClapCommands,
+}
+
+impl ClapCli {
+    /// Parses the process's command line, exiting with clap's help, version or
+    /// usage error when it asks for one.
+    ///
+    /// That output is colored as selfie's own is on the stream it goes to, and
+    /// `--no-color` anywhere before a `--` turns it off. The configuration file
+    /// cannot, since it is read after this returns.
+    pub(crate) fn parse_args() -> Self {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+        let flag = Self::command()
+            .get_arguments()
+            .find(|arg| arg.get_id() == "no_color")
+            .and_then(|arg| arg.get_long())
+            .map(|long| format!("--{long}"))
+            .expect("the CLI defines a long --no-color flag");
+        let no_color = asks_for_no_color(&args, &flag);
+        Self::command()
+            .try_get_matches_from(&args)
+            .and_then(|matches| Self::from_arg_matches(&matches))
+            .unwrap_or_else(|error| {
+                // clap's own Auto follows anstream, whose reading of NO_COLOR
+                // and CLICOLOR_FORCE differs from console's, so the choice is
+                // the display's, for the stream clap writes to.
+                let channel = if error.use_stderr() {
+                    Channel::Stderr
+                } else {
+                    Channel::Stdout
+                };
+                let choice = if colors_on(!no_color, channel) {
+                    ColorChoice::Always
+                } else {
+                    ColorChoice::Never
+                };
+                error.format(&mut Self::command().color(choice)).exit()
+            })
+    }
+}
+
+// clap writes help and usage errors before selfie reads its flags, so `flag`
+// is looked for in the raw arguments. An argument after `--` is an operand.
+fn asks_for_no_color(args: &[std::ffi::OsString], flag: &str) -> bool {
+    args.iter()
+        .skip(1)
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == flag)
 }
 
 /// Top-level commands available in the selfie CLI
@@ -561,4 +609,25 @@ pub(crate) struct ApplyArgs {
     /// about, and skipped when no terminal is attached.
     #[arg(long, short)]
     pub(crate) yes: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // `--no-color` turns clap's colors off wherever it sits among the
+    // arguments, and not as an operand after `--` or as the program's name.
+    #[test]
+    fn no_color_in_the_arguments_turns_clap_colors_off() {
+        let asks = |args: &[&str]| {
+            let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            asks_for_no_color(&args, "--no-color")
+        };
+
+        assert!(!asks(&["selfie", "package", "--help"]));
+        assert!(asks(&["selfie", "--no-color", "package", "--help"]));
+        assert!(asks(&["selfie", "package", "bogus", "--no-color"]));
+        assert!(!asks(&["selfie", "package", "--", "--no-color"]));
+        assert!(!asks(&["--no-color", "package"]));
+    }
 }

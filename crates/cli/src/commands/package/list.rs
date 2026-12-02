@@ -53,13 +53,12 @@ impl ListCommand<'_> {
         let config = self.config;
         let display = &self.display;
         let show_all = self.show_all;
-        let use_colors = config.use_colors();
 
         let mut state = ListState::default();
 
         let result = processor
             .process_events(event_stream, |event| {
-                handle_list_event(event, config, display, use_colors, show_all, &mut state)
+                handle_list_event(event, config, display, show_all, &mut state)
             })
             .await;
         result.exit
@@ -71,12 +70,11 @@ impl ListCommand<'_> {
 fn format_list_item(
     package_item: &event::PackageListItem,
     config: &CliConfig,
-    use_colors: bool,
     show_all: bool,
 ) -> ListRow {
     use event::{CheckFailure, EnvironmentStatus, UnknownStatus};
 
-    let status = status_style::format_list_status(&package_item.status, use_colors);
+    let status = status_style::format_list_status(&package_item.status);
 
     let result = match &package_item.status {
         EnvironmentStatus::Installed => RowResult::Success,
@@ -93,11 +91,7 @@ fn format_list_item(
     };
 
     let environments = show_all.then(|| {
-        presentation::format_environment_names(
-            &package_item.environments,
-            config.environment(),
-            config,
-        )
+        presentation::format_environment_names(&package_item.environments, config.environment())
     });
 
     ListRow {
@@ -112,7 +106,6 @@ fn handle_list_event(
     event: &event::PackageEvent,
     config: &CliConfig,
     display: &DisplayManager,
-    use_colors: bool,
     show_all: bool,
     state: &mut ListState,
 ) -> bool {
@@ -132,7 +125,7 @@ fn handle_list_event(
             // Buffered until the list loads, which orders them.
             state
                 .buffered_rows
-                .push(format_list_item(package_item, config, use_colors, show_all));
+                .push(format_list_item(package_item, config, show_all));
             true
         }
 
@@ -162,11 +155,10 @@ fn handle_list_event(
             }
             table.set_header(header);
             let package_dir = std::path::Path::new(&package_list.package_directory);
-            let failed =
-                |text: Shown| Cell::from(status_style::styled_text(text, use_colors, |s| s.red()));
+            let failed = |text: Shown| Cell::from(status_style::styled_text(text, |s| s.red()));
             let mut add = |result: &RowResult, name: &str, status: Cell, envs: Option<Shown>| {
                 let mut row = vec![
-                    row_marker(result, use_colors).into(),
+                    row_marker(result).into(),
                     crate::terminal_text::Name::new(name).into(),
                     status,
                 ];
@@ -274,21 +266,15 @@ fn display_environment_stats(
     let mut table = SafeTable::new();
     table.set_header([lit!("Environment"), lit!("Package Count")]);
 
-    let use_colors = config.use_colors();
     for (env_name, count) in env_counts {
         let env_cell = if env_name == config.environment() {
-            Cell::painted(
-                crate::terminal_text::Name::new(&env_name),
-                use_colors,
-                |s| s.green().bold(),
-            )
+            Cell::painted(crate::terminal_text::Name::new(&env_name), |s| {
+                s.green().bold()
+            })
         } else {
             Name::new(&env_name).into()
         };
-        table.add_row([
-            env_cell,
-            Cell::painted(shown!("{}", count), use_colors, |s| s.cyan()),
-        ]);
+        table.add_row([env_cell, Cell::painted(shown!("{}", count), |s| s.cyan())]);
     }
 
     display.println(shown!("{}", table));
@@ -298,8 +284,8 @@ fn display_environment_stats(
     display.print_suggestion(shown!(
         "{} to see packages for a different environment, or {} to see all packages regardless \
          of environment",
-        Shown::from(lit!("--environment <env>")).paint(use_colors, |s| s.yellow()),
-        Shown::from(lit!("--all")).paint(use_colors, |s| s.yellow())
+        Shown::from(lit!("--environment <env>")).painted(|s| s.yellow()),
+        Shown::from(lit!("--all")).painted(|s| s.yellow())
     ));
 }
 
@@ -312,9 +298,8 @@ mod tests {
     // Helper to call handle_list_event with test defaults (non-TTY, no spinners)
     fn test_handle_event(event: &event::PackageEvent, config: &CliConfig, show_all: bool) -> bool {
         let display = DisplayManager::new(false);
-        let use_colors = config.use_colors();
         let mut state = ListState::default();
-        handle_list_event(event, config, &display, use_colors, show_all, &mut state)
+        handle_list_event(event, config, &display, show_all, &mut state)
     }
 
     // Helper to call handle_list_event with a state the test inspects
@@ -324,8 +309,7 @@ mod tests {
         state: &mut ListState,
     ) -> bool {
         let display = DisplayManager::new(false);
-        let use_colors = config.use_colors();
-        handle_list_event(event, config, &display, use_colors, false, state)
+        handle_list_event(event, config, &display, false, state)
     }
 
     #[test]
@@ -341,10 +325,9 @@ mod tests {
 
     #[test]
     fn test_format_environments() {
-        let config = CliConfig::wrap_for_test(test_common::test_config());
         let environments = vec![TEST_ENV.to_string(), ALT_TEST_ENV.to_string()];
 
-        let result = presentation::format_environment_names(&environments, TEST_ENV, &config);
+        let result = presentation::format_environment_names(&environments, TEST_ENV);
 
         // Just test that it doesn't panic and returns something
         assert!(!result.is_empty());
@@ -352,75 +335,53 @@ mod tests {
 
     #[test]
     fn test_format_check_status_installed() {
-        let result = status_style::format_list_status(&event::EnvironmentStatus::Installed, false);
-        assert_eq!(result, "Installed");
+        let result = status_style::format_list_status(&event::EnvironmentStatus::Installed);
+        assert_eq!(console::strip_ansi_codes(&result), "Installed");
     }
 
     #[test]
     fn test_format_check_status_not_installed() {
-        let result = status_style::format_list_status(
-            &event::EnvironmentStatus::NotInstalled { exit_code: Some(1) },
-            false,
-        );
-        assert_eq!(result, "Not installed");
+        let result = status_style::format_list_status(&event::EnvironmentStatus::NotInstalled {
+            exit_code: Some(1),
+        });
+        assert_eq!(console::strip_ansi_codes(&result), "Not installed");
     }
 
     #[test]
     fn test_format_check_status_no_check() {
-        let result = status_style::format_list_status(
-            &event::EnvironmentStatus::Unknown(event::UnknownStatus::NoCheckCommand),
-            false,
-        );
-        assert_eq!(result, "No check");
+        let result = status_style::format_list_status(&event::EnvironmentStatus::Unknown(
+            event::UnknownStatus::NoCheckCommand,
+        ));
+        assert_eq!(console::strip_ansi_codes(&result), "No check");
     }
 
     // A canceled check reads as canceled, not as a red error.
     #[test]
     fn a_canceled_check_reads_as_canceled() {
-        let result = status_style::format_list_status(
-            &event::EnvironmentStatus::Unknown(event::UnknownStatus::CheckFailed(
-                event::CheckFailure::Canceled {
-                    message: test_common::message("Command canceled: check-x"),
-                },
-            )),
-            false,
-        );
-        assert_eq!(result, "Canceled");
+        let result = status_style::format_list_status(&event::EnvironmentStatus::Unknown(
+            event::UnknownStatus::CheckFailed(event::CheckFailure::Canceled {
+                message: test_common::message("Command canceled: check-x"),
+            }),
+        ));
+        assert_eq!(console::strip_ansi_codes(&result), "Canceled");
     }
 
     #[test]
     fn test_format_check_status_error() {
-        let result = status_style::format_list_status(
-            &event::EnvironmentStatus::Unknown(event::UnknownStatus::CheckFailed(
-                event::CheckFailure::ResultUnreadable {
-                    message: test_common::message("test error"),
-                },
-            )),
-            false,
-        );
-        assert_eq!(result, "Error: test error");
+        let result = status_style::format_list_status(&event::EnvironmentStatus::Unknown(
+            event::UnknownStatus::CheckFailed(event::CheckFailure::ResultUnreadable {
+                message: test_common::message("test error"),
+            }),
+        ));
+        assert_eq!(console::strip_ansi_codes(&result), "Error: test error");
     }
 
     #[test]
     fn test_format_check_status_na() {
-        let result = status_style::format_list_status(
-            &event::EnvironmentStatus::Unknown(event::UnknownStatus::NotInEnvironment),
-            false,
-        );
-        assert_eq!(result, "N/A");
-    }
-
-    #[test]
-    fn test_format_check_status_with_colors() {
-        // Just verify these don't panic and return non-empty strings
-        let result = status_style::format_list_status(&event::EnvironmentStatus::Installed, true);
-        assert!(result.contains("Installed"));
-
-        let result = status_style::format_list_status(
-            &event::EnvironmentStatus::Unknown(event::UnknownStatus::NotInEnvironment),
-            true,
-        );
-        assert!(result.contains("N/A"));
+        let result = status_style::format_list_status(&event::EnvironmentStatus::Unknown(
+            event::UnknownStatus::NotInEnvironment,
+        ));
+        assert_eq!(console::strip_ansi_codes(&result), "N/A");
     }
 
     #[test]
@@ -717,7 +678,7 @@ mod tests {
             environments: vec![TEST_ENV.to_string()],
             status: event::EnvironmentStatus::Installed,
         };
-        let row = format_list_item(&success_item, &config, false, false);
+        let row = format_list_item(&success_item, &config, false);
         let (result, content) = (&row.result, format!("{} {}", row.name, row.status));
         assert!(matches!(result, RowResult::Success));
         assert!(content.contains("ripgrep"));
@@ -731,7 +692,7 @@ mod tests {
             environments: vec![TEST_ENV.to_string()],
             status: event::EnvironmentStatus::NotInstalled { exit_code: Some(1) },
         };
-        let row = format_list_item(&failure_item, &config, false, false);
+        let row = format_list_item(&failure_item, &config, false);
         let (result, content) = (&row.result, format!("{} {}", row.name, row.status));
         assert!(matches!(result, RowResult::Failure));
         assert!(content.contains("missing-pkg"));
@@ -745,7 +706,7 @@ mod tests {
             environments: vec![TEST_ENV.to_string()],
             status: event::EnvironmentStatus::Unknown(event::UnknownStatus::NoCheckCommand),
         };
-        let row = format_list_item(&warning_item, &config, false, false);
+        let row = format_list_item(&warning_item, &config, false);
         let (result, content) = (&row.result, format!("{} {}", row.name, row.status));
         assert!(matches!(result, RowResult::Warning));
         assert!(content.contains("no-check"));
@@ -759,7 +720,7 @@ mod tests {
             environments: vec![ALT_TEST_ENV.to_string()],
             status: event::EnvironmentStatus::Unknown(event::UnknownStatus::NotInEnvironment),
         };
-        let row = format_list_item(&na_item, &config, false, false);
+        let row = format_list_item(&na_item, &config, false);
         let result = &row.result;
         assert!(matches!(result, RowResult::Warning));
     }
@@ -780,10 +741,10 @@ mod tests {
             )),
         };
 
-        let row = format_list_item(&item, &config, false, false);
+        let row = format_list_item(&item, &config, false);
 
         assert!(matches!(row.result, RowResult::Warning));
-        assert_eq!(row.status, "Canceled");
+        assert_eq!(console::strip_ansi_codes(&row.status), "Canceled");
     }
 
     #[test]

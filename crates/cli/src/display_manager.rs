@@ -940,6 +940,12 @@ fn decided(use_colors: bool, console: StreamColors) -> StreamColors {
     }
 }
 
+/// Whether a run with `use_colors` set colors `channel`, by the decision every
+/// display makes. Use it for output selfie does not print through a display.
+pub(crate) fn colors_on(use_colors: bool, channel: Channel) -> bool {
+    decided(use_colors, console_colors()).of(channel)
+}
+
 // What console decides for each stream. Read, never set: console's answer is
 // process-wide, and each display decides for itself. A test never probes, so
 // a suite run from a terminal reads the same colors as one run from CI.
@@ -2122,7 +2128,7 @@ impl<'a> ResultCard<'a> {
         for (key, value, pad) in self.fields {
             // The guard removes the key's styling where stdout has none.
             self.display.println_after(
-                shown!("{}{}: {}", INDENT, format_key(key, true), spaces(pad)),
+                shown!("{}{}: {}", INDENT, format_key(key), spaces(pad)),
                 value,
             );
         }
@@ -2582,7 +2588,7 @@ mod tests {
         display.print_suggestion(Prose::new(&format!("{first}\u{1b}[2J\n{second}")));
         display.print_suggestion(shown!(
             "{}\n{}",
-            Shown::from(lit!("¶one")).paint(true, |s| s.bold()),
+            Shown::from(lit!("¶one")).painted(|s| s.bold()),
             lit!("¶two")
         ));
 
@@ -2653,7 +2659,7 @@ mod tests {
     #[test]
     fn a_painted_message_shows_no_escapes() {
         let display = DisplayManager::new(true);
-        display.print_info(Shown::from(lit!("blue")).paint(true, |s| s.blue()));
+        display.print_info(Shown::from(lit!("blue")).painted(|s| s.blue()));
 
         assert_eq!(display.printed(), [(Channel::Stdout, "blue".to_string())]);
     }
@@ -2758,7 +2764,7 @@ mod tests {
     #[test]
     fn a_run_without_colors_prints_no_styling() {
         let display = DisplayManager::new(false);
-        display.println(Shown::from(lit!("x")).paint(true, |s| s.red()));
+        display.println(Shown::from(lit!("x")).painted(|s| s.red()));
 
         assert_eq!(display.printed(), [(Channel::Stdout, "x".to_string())]);
     }
@@ -2815,7 +2821,7 @@ mod tests {
         let text = || Shown::from(Prose::new("a\nb"));
 
         assert_eq!(led(&Shown::from(lit!("x\n  ")), text()), "x\n  a\n  b");
-        let painted = shown!("{} ", Shown::from(lit!("✓")).paint(true, |s| s.green()));
+        let painted = shown!("{} ", Shown::from(lit!("✓")).painted(|s| s.green()));
         assert!(
             painted.len() > 2,
             "control: the lead has more bytes than columns"

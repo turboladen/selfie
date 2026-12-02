@@ -16,32 +16,28 @@ use selfie::package::git::GitFileStatus;
 /// - StagedAndModified → `SM`
 /// - Untracked → `?`
 /// - NotInRepo → `--`
-pub(crate) fn format_git_status_short(status: &GitFileStatus, use_colors: bool) -> Shown {
+pub(crate) fn format_git_status_short(status: &GitFileStatus) -> Shown {
     match status {
-        GitFileStatus::Clean => styled_text(lit!("✓"), use_colors, |s| s.dim().green()),
-        GitFileStatus::Modified => styled_text(lit!("M"), use_colors, |s| s.yellow()),
-        GitFileStatus::Staged => styled_text(lit!("S"), use_colors, |s| s.green()),
-        GitFileStatus::StagedAndModified => styled_text(lit!("SM"), use_colors, |s| s.yellow()),
-        GitFileStatus::Untracked => styled_text(lit!("?"), use_colors, |s| s.red()),
-        GitFileStatus::NotInRepo => styled_text(lit!("--"), use_colors, |s| s.dim()),
+        GitFileStatus::Clean => styled_text(lit!("✓"), |s| s.dim().green()),
+        GitFileStatus::Modified => styled_text(lit!("M"), |s| s.yellow()),
+        GitFileStatus::Staged => styled_text(lit!("S"), |s| s.green()),
+        GitFileStatus::StagedAndModified => styled_text(lit!("SM"), |s| s.yellow()),
+        GitFileStatus::Untracked => styled_text(lit!("?"), |s| s.red()),
+        GitFileStatus::NotInRepo => styled_text(lit!("--"), |s| s.dim()),
     }
 }
 
 /// Format git status as a descriptive label for info table rows.
 ///
 /// Returns full descriptions like "Modified (unstaged)", "Staged", etc.
-pub(crate) fn format_git_status_long(status: &GitFileStatus, use_colors: bool) -> Shown {
+pub(crate) fn format_git_status_long(status: &GitFileStatus) -> Shown {
     match status {
-        GitFileStatus::Clean => styled_text(lit!("Clean"), use_colors, |s| s.dim().green()),
-        GitFileStatus::Modified => {
-            styled_text(lit!("Modified (unstaged)"), use_colors, |s| s.yellow())
-        }
-        GitFileStatus::Staged => styled_text(lit!("Staged"), use_colors, |s| s.green()),
-        GitFileStatus::StagedAndModified => {
-            styled_text(lit!("Staged + Modified"), use_colors, |s| s.yellow())
-        }
-        GitFileStatus::Untracked => styled_text(lit!("Untracked"), use_colors, |s| s.red()),
-        GitFileStatus::NotInRepo => styled_text(lit!("Not in repo"), use_colors, |s| s.dim()),
+        GitFileStatus::Clean => styled_text(lit!("Clean"), |s| s.dim().green()),
+        GitFileStatus::Modified => styled_text(lit!("Modified (unstaged)"), |s| s.yellow()),
+        GitFileStatus::Staged => styled_text(lit!("Staged"), |s| s.green()),
+        GitFileStatus::StagedAndModified => styled_text(lit!("Staged + Modified"), |s| s.yellow()),
+        GitFileStatus::Untracked => styled_text(lit!("Untracked"), |s| s.red()),
+        GitFileStatus::NotInRepo => styled_text(lit!("Not in repo"), |s| s.dim()),
     }
 }
 
@@ -49,84 +45,35 @@ pub(crate) fn format_git_status_long(status: &GitFileStatus, use_colors: bool) -
 mod tests {
     use super::*;
 
-    #[test]
-    fn short_format_all_variants() {
-        assert_eq!(format_git_status_short(&GitFileStatus::Clean, false), "✓");
-        assert_eq!(
-            format_git_status_short(&GitFileStatus::Modified, false),
-            "M"
-        );
-        assert_eq!(format_git_status_short(&GitFileStatus::Staged, false), "S");
-        assert_eq!(
-            format_git_status_short(&GitFileStatus::StagedAndModified, false),
-            "SM"
-        );
-        assert_eq!(
-            format_git_status_short(&GitFileStatus::Untracked, false),
-            "?"
-        );
-        assert_eq!(
-            format_git_status_short(&GitFileStatus::NotInRepo, false),
-            "--"
-        );
-    }
+    // The words each status prints once its styling is stripped.
+    const STATUSES: [(GitFileStatus, &str, &str); 6] = [
+        (GitFileStatus::Clean, "✓", "Clean"),
+        (GitFileStatus::Modified, "M", "Modified (unstaged)"),
+        (GitFileStatus::Staged, "S", "Staged"),
+        (GitFileStatus::StagedAndModified, "SM", "Staged + Modified"),
+        (GitFileStatus::Untracked, "?", "Untracked"),
+        (GitFileStatus::NotInRepo, "--", "Not in repo"),
+    ];
 
     #[test]
-    fn long_format_all_variants() {
-        assert_eq!(
-            format_git_status_long(&GitFileStatus::Clean, false),
-            "Clean"
-        );
-        assert_eq!(
-            format_git_status_long(&GitFileStatus::Modified, false),
-            "Modified (unstaged)"
-        );
-        assert_eq!(
-            format_git_status_long(&GitFileStatus::Staged, false),
-            "Staged"
-        );
-        assert_eq!(
-            format_git_status_long(&GitFileStatus::StagedAndModified, false),
-            "Staged + Modified"
-        );
-        assert_eq!(
-            format_git_status_long(&GitFileStatus::Untracked, false),
-            "Untracked"
-        );
-        assert_eq!(
-            format_git_status_long(&GitFileStatus::NotInRepo, false),
-            "Not in repo"
-        );
-    }
-
-    #[test]
-    fn no_ansi_codes_without_colors() {
-        let statuses = [
-            GitFileStatus::Clean,
-            GitFileStatus::Modified,
-            GitFileStatus::Staged,
-            GitFileStatus::StagedAndModified,
-            GitFileStatus::Untracked,
-            GitFileStatus::NotInRepo,
-        ];
-        for status in &statuses {
-            let short = format_git_status_short(status, false);
-            let long = format_git_status_long(status, false);
-            assert!(!short.contains("\x1b["), "Found ANSI in short: {short}");
-            assert!(!long.contains("\x1b["), "Found ANSI in long: {long}");
+    fn each_status_reads_as_its_words() {
+        for (status, short, long) in &STATUSES {
+            let shown_short = format_git_status_short(status);
+            let shown_long = format_git_status_long(status);
+            assert_eq!(console::strip_ansi_codes(&shown_short), *short);
+            assert_eq!(console::strip_ansi_codes(&shown_long), *long);
         }
     }
 
+    // Every status carries its styling; the printer removes it for a stream
+    // without colors.
     #[test]
-    fn colors_enabled_does_not_panic() {
-        // Note: console crate may not emit ANSI codes without a TTY,
-        // so we just verify it doesn't panic and returns non-empty text.
-        let short = format_git_status_short(&GitFileStatus::Modified, true);
-        assert!(!short.is_empty());
-        assert!(short.contains('M'));
-
-        let long = format_git_status_long(&GitFileStatus::Staged, true);
-        assert!(!long.is_empty());
-        assert!(long.contains("Staged"));
+    fn each_status_is_painted() {
+        for (status, _, _) in &STATUSES {
+            let short = format_git_status_short(status);
+            let long = format_git_status_long(status);
+            assert!(short.contains("\x1b["), "{status:?}: {short}");
+            assert!(long.contains("\x1b["), "{status:?}: {long}");
+        }
     }
 }

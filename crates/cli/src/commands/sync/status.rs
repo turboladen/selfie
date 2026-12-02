@@ -25,18 +25,17 @@ pub(crate) async fn handle_status(
     let event_stream = service.status().await;
 
     let display_for_handler = display.clone();
-    let use_colors = config.use_colors();
     let processor = EventProcessor::new(display.clone());
     let result = processor
         .process_events(event_stream, move |event| {
-            handle_status_event(event, &display_for_handler, use_colors)
+            handle_status_event(event, &display_for_handler)
         })
         .await;
 
     result.exit
 }
 
-fn handle_status_event(event: &PackageEvent, display: &DisplayManager, use_colors: bool) -> bool {
+fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
     match event {
         PackageEvent::SyncRepoStatus {
             repo_root,
@@ -175,7 +174,7 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager, use_color
                 );
                 // Show drifted file paths (shortened)
                 for target in drifted_targets {
-                    let short = Shown::from(shorten_path(target)).paint(use_colors, |s| s.yellow());
+                    let short = Shown::from(shorten_path(target)).painted(|s| s.yellow());
                     display.println(shown!("{}{}", INDENT, short));
                 }
                 display.print_suggestion(lit!(
@@ -279,7 +278,7 @@ mod tests {
             behind: 0,
         };
 
-        assert!(handle_status_event(&event, &display, false));
+        assert!(handle_status_event(&event, &display));
     }
 
     #[test]
@@ -297,7 +296,7 @@ mod tests {
             behind: 0,
         };
 
-        assert!(handle_status_event(&event, &display, false));
+        assert!(handle_status_event(&event, &display));
     }
 
     // Copilot flagged the shipped version of this: a green check beside a
@@ -370,7 +369,7 @@ mod tests {
             drift_outcome: Outcome::Clean,
         };
 
-        assert!(handle_status_event(&event, &display, false));
+        assert!(handle_status_event(&event, &display));
     }
 
     #[test]
@@ -388,7 +387,7 @@ mod tests {
             drift_outcome: Outcome::Clean,
         };
 
-        assert!(handle_status_event(&event, &display, false));
+        assert!(handle_status_event(&event, &display));
     }
 
     #[test]
@@ -411,7 +410,7 @@ mod tests {
         // What it renders is asserted against the binary's own output, since
         // `DisplayManager` cannot be captured: see
         // `sync_status_does_not_report_success_over_a_spec_it_could_not_load`.
-        assert!(handle_status_event(&event, &display, false));
+        assert!(handle_status_event(&event, &display));
     }
 
     // The header is the shared handler's, shown only under `--verbose`.
@@ -421,7 +420,7 @@ mod tests {
         let started = PackageEvent::Started {
             operation_info: make_operation_info(),
         };
-        assert!(!handle_status_event(&started, &display, false));
+        assert!(!handle_status_event(&started, &display));
     }
 
     #[test]
@@ -431,6 +430,6 @@ mod tests {
             operation_info: make_operation_info(),
             message: "test".to_string(),
         };
-        assert!(!handle_status_event(&event, &display, false));
+        assert!(!handle_status_event(&event, &display));
     }
 }

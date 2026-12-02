@@ -30,7 +30,7 @@ pub(crate) async fn handle_audit(
         .process_events(event_stream, |event| match event {
             PackageEvent::AuditResultCompleted { audit_result, .. } => {
                 if display.is_verbose() {
-                    display_audit_result_card(audit_result, config, display);
+                    display_audit_result_card(audit_result, display);
                 } else {
                     display_audit_output_only(audit_result, display);
                 }
@@ -54,7 +54,6 @@ pub(crate) async fn handle_audit(
 
 pub(crate) async fn handle_audit_all(
     service: &impl PackageService,
-    config: &CliConfig,
     display: &DisplayManager,
 ) -> Exit {
     tracing::debug!("Running audit command for all packages");
@@ -65,7 +64,7 @@ pub(crate) async fn handle_audit_all(
     let result = processor
         .process_events(event_stream, |event| match event {
             PackageEvent::AuditResultCompleted { audit_result, .. } => {
-                display_audit_summary_line(audit_result, config, display);
+                display_audit_summary_line(audit_result, display);
                 true
             }
             _ => false,
@@ -92,7 +91,6 @@ fn display_environment_error(
             package_name,
             config.environment(),
             available_environments,
-            config,
             display,
             presentation::PackageCommand::Audit,
         );
@@ -100,7 +98,6 @@ fn display_environment_error(
         presentation::display_generic_environment_suggestion(
             package_name,
             config.environment(),
-            config,
             display,
             presentation::PackageCommand::Audit,
         );
@@ -133,13 +130,8 @@ fn display_audit_output_only(audit_result: &AuditResultData, display: &DisplayMa
     }
 }
 
-fn display_audit_summary_line(
-    audit_result: &AuditResultData,
-    config: &CliConfig,
-    display: &DisplayManager,
-) {
-    let use_colors = config.use_colors();
-    let label = |text: Literal, paint: Paint| Shown::from(text).paint(use_colors, paint);
+fn display_audit_summary_line(audit_result: &AuditResultData, display: &DisplayManager) {
+    let label = |text: Literal, paint: Paint| Shown::from(text).painted(paint);
     let audit = Audit::from(audit_result);
 
     let status = match audit.finding {
@@ -165,18 +157,13 @@ fn display_audit_summary_line(
     display.println_after(shown!("  {}: ", audit.package), status);
 }
 
-fn display_audit_result_card(
-    audit_result: &AuditResultData,
-    config: &CliConfig,
-    display: &DisplayManager,
-) {
-    let use_colors = config.use_colors();
+fn display_audit_result_card(audit_result: &AuditResultData, display: &DisplayManager) {
     let audit = Audit::from(audit_result);
 
     // The status and what the audit found, as fields after the common ones.
     let status: Vec<(Literal, Shown)> = match audit.finding {
         AuditFinding::Clean { sources } => vec![
-            (lit!("Status"), status_style::format_audit_clean(use_colors)),
+            (lit!("Status"), status_style::format_audit_clean()),
             (lit!("Sources"), comma_joined(sources)),
         ],
         AuditFinding::Conflicts {
@@ -184,26 +171,19 @@ fn display_audit_result_card(
             expected,
             unexpected,
         } => vec![
-            (
-                lit!("Status"),
-                status_style::format_audit_conflicts(use_colors),
-            ),
+            (lit!("Status"), status_style::format_audit_conflicts()),
             (lit!("All sources"), comma_joined(sources)),
             (lit!("Expected"), comma_joined(expected)),
             (lit!("Unexpected"), comma_joined(unexpected)),
         ],
-        AuditFinding::NotInstalled => vec![(
-            lit!("Status"),
-            status_style::format_not_installed(None, use_colors),
-        )],
+        AuditFinding::NotInstalled => {
+            vec![(lit!("Status"), status_style::format_not_installed(None))]
+        }
         AuditFinding::NoAuditCommand => {
-            vec![(lit!("Status"), status_style::format_no_audit(use_colors))]
+            vec![(lit!("Status"), status_style::format_no_audit())]
         }
         AuditFinding::Error(error) => vec![
-            (
-                lit!("Status"),
-                status_style::format_status_error(use_colors),
-            ),
+            (lit!("Status"), status_style::format_status_error()),
             (lit!("Details"), error),
         ],
     };
@@ -234,9 +214,6 @@ mod tests {
             std::time::Duration::from_secs(1),
             selfie::commands::runner::TimeLimit::Total,
         ));
-        let config = CliConfig::wrap_for_test(test_common::test_config_with_dir(
-            std::path::Path::new("/packages"),
-        ));
         let results = [
             AuditResult::Clean {
                 sources: vec!["brew\u{200B}".to_string()],
@@ -263,8 +240,8 @@ mod tests {
             };
             let views: [&dyn Fn(&DisplayManager); 3] = [
                 &|display| display_audit_output_only(&audit, display),
-                &|display| display_audit_summary_line(&audit, &config, display),
-                &|display| display_audit_result_card(&audit, &config, display),
+                &|display| display_audit_summary_line(&audit, display),
+                &|display| display_audit_result_card(&audit, display),
             ];
             for view in views {
                 let display = DisplayManager::new(false);
@@ -302,13 +279,10 @@ mod tests {
             audit_command: Some("sleep 9".to_string()),
             result: AuditResult::CouldNotRun(failure),
         };
-        let config = CliConfig::wrap_for_test(test_common::test_config_with_dir(
-            std::path::Path::new("/packages"),
-        ));
         let display = DisplayManager::new(false);
         display_audit_output_only(&audit, &display);
-        display_audit_summary_line(&audit, &config, &display);
-        display_audit_result_card(&audit, &config, &display);
+        display_audit_summary_line(&audit, &display);
+        display_audit_result_card(&audit, &display);
 
         let printed = display.printed();
         let shown = printed
@@ -334,14 +308,11 @@ mod tests {
             audit_command: Some("sleep 9".to_string()),
             result,
         };
-        let config = CliConfig::wrap_for_test(test_common::test_config_with_dir(
-            std::path::Path::new("/packages"),
-        ));
         let printed = |audit: &AuditResultData| {
             let display = DisplayManager::new(false);
             display_audit_output_only(audit, &display);
-            display_audit_summary_line(audit, &config, &display);
-            display_audit_result_card(audit, &config, &display);
+            display_audit_summary_line(audit, &display);
+            display_audit_result_card(audit, &display);
             display.printed()
         };
 
@@ -365,9 +336,6 @@ mod tests {
     // under the Details value.
     #[test]
     fn an_audit_error_continues_under_its_text() {
-        let config = CliConfig::wrap_for_test(test_common::test_config_with_dir(
-            std::path::Path::new("/packages"),
-        ));
         let audit = AuditResultData {
             package_name: "pkg".to_string(),
             environment: "test".to_string(),
@@ -376,7 +344,7 @@ mod tests {
         };
 
         let display = DisplayManager::new(false);
-        display_audit_summary_line(&audit, &config, &display);
+        display_audit_summary_line(&audit, &display);
         let summary = display.written().join("\n");
         assert!(summary.starts_with("  pkg: error: e1"), "{summary:?}");
         assert_eq!(
@@ -386,7 +354,7 @@ mod tests {
         );
 
         let display = DisplayManager::new(false);
-        display_audit_result_card(&audit, &config, &display);
+        display_audit_result_card(&audit, &display);
         let details = display
             .written()
             .into_iter()
