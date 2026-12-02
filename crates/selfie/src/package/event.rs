@@ -4443,6 +4443,7 @@ pub struct DependencyStatus {
 /// Structured data for package list
 #[derive(Debug, Clone)]
 pub struct PackageListData {
+    /// Sorted by package name.
     pub valid_packages: Vec<PackageListItem>,
     pub invalid_packages: Vec<crate::package::port::PackageParseError>,
     /// Packages that parsed and that selfie will not read in the environments the

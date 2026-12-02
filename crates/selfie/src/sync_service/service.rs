@@ -777,6 +777,9 @@ fn name_collision_message(names: &[String]) -> crate::parts::Message {
 /// issue is by definition not a defect — a package with a provider-sourced
 /// dotfile always carries one, so counting it here would block `sync push` for
 /// every correct package that uses the feature.
+///
+/// The failures [`SyncError::ValidationFailed`] carries are one group per path,
+/// sorted by path.
 fn validate_changes_against(
     specs: &SpecListing,
     changes: &[(PathBuf, FileChangeKind)],
@@ -923,6 +926,22 @@ fn validate_changes_against(
     if failures.is_empty() {
         Ok(())
     } else {
+        // Collision entries are pushed ahead of the changed files, so this sort
+        // interleaves them by path. It is stable so that a collision's issue stays
+        // ahead of the issues of a changed file at the same path.
+        failures.sort_by(|a, b| Path::new(&a.path).cmp(Path::new(&b.path)));
+        // One group per path: a collision is reported at the first of its files,
+        // which can also be a changed spec with errors of its own.
+        let failures = failures.into_iter().fold(
+            Vec::<PackageValidationFailure>::new(),
+            |mut merged, failure| {
+                match merged.last_mut() {
+                    Some(last) if last.path == failure.path => last.issues.extend(failure.issues),
+                    _ => merged.push(failure),
+                }
+                merged
+            },
+        );
         Err(SyncError::ValidationFailed { failures })
     }
 }
@@ -966,7 +985,8 @@ fn apply_refusal_issue(
 /// Collect all changed files from a [`RepoStatus`] into a unified list.
 ///
 /// Merges modified, staged (deduplicated against modified), untracked, and
-/// deleted files into `(path, kind)` pairs suitable for grouping.
+/// deleted files into `(path, kind)` pairs suitable for grouping. The pairs are
+/// sorted by path.
 fn collect_changed_files(
     status: &crate::git::sync_provider::RepoStatus,
 ) -> Vec<(PathBuf, FileChangeKind)> {
@@ -988,6 +1008,10 @@ fn collect_changed_files(
         changes.push((path.clone(), FileChangeKind::Deleted));
     }
 
+    // Git's status order varies from run to run, and every consumer of the list
+    // (validation, the per-package commits, the batch commit) shows it, so the
+    // order is fixed here.
+    changes.sort_by(|a, b| a.0.cmp(&b.0));
     changes
 }
 
@@ -2061,6 +2085,26 @@ mod tests {
     }
 
     // ─── group_changes_by_package tests ──────────────────────────────────────
+
+    // Git reports changes in an order that differs between runs, so the list
+    // every consumer reads must not follow it.
+    #[test]
+    fn collected_changes_are_listed_by_path() {
+        let status = crate::git::sync_provider::RepoStatus {
+            modified: vec![PathBuf::from("z.yml"), PathBuf::from("a.yml")],
+            staged: vec![PathBuf::from("m.yml")],
+            untracked: vec![PathBuf::from("k.yml")],
+            deleted: vec![PathBuf::from("b.yml")],
+            ..Default::default()
+        };
+
+        let paths: Vec<_> = collect_changed_files(&status)
+            .into_iter()
+            .map(|(path, _)| path.to_str().unwrap().to_owned())
+            .collect();
+
+        assert_eq!(paths, ["a.yml", "b.yml", "k.yml", "m.yml", "z.yml"]);
+    }
 
     #[test]
     fn group_creates_per_package_commits() {
@@ -3503,6 +3547,91 @@ mod push_validation_tests {
         assert_eq!(
             issue.location.map(|at| at.to_string()).as_deref(),
             Some("line 5, column 15")
+        );
+    }
+
+    // The failure paths a rejected push lists, in the order it lists them.
+    fn failed_paths(dir: &std::path::Path, changes: &[(PathBuf, FileChangeKind)]) -> Vec<String> {
+        let result = gate(
+            dir,
+            dir,
+            std::path::Path::new("/nonexistent/dotfiles"),
+            changes,
+            "test",
+        );
+        let Err(SyncError::ValidationFailed { failures }) = result else {
+            panic!("the push must be refused, got: {result:?}");
+        };
+        failures.into_iter().map(|failure| failure.path).collect()
+    }
+
+    // Git reports changes in an order that differs between runs; the failures a
+    // push lists must not follow it.
+    #[test]
+    fn per_file_failures_are_listed_by_path() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let changes: Vec<_> = ["c", "a", "b"]
+            .iter()
+            .map(|name| {
+                let path = write_package(temp.path(), name, "environments: {oops\n");
+                (path, FileChangeKind::Modified)
+            })
+            .collect();
+
+        assert_eq!(
+            failed_paths(temp.path(), &changes),
+            ["a.yml", "b.yml", "c.yml"]
+        );
+    }
+
+    // A name collision takes its place in the list by its path, not ahead of the
+    // changed files.
+    #[test]
+    fn a_name_collision_is_listed_among_the_failures_by_path() {
+        let temp = tempfile::TempDir::new().unwrap();
+        std::fs::write(temp.path().join("m.yml"), "name: m\n").unwrap();
+        std::fs::write(temp.path().join("m.yaml"), "name: m\n").unwrap();
+        let broken_first = write_package(temp.path(), "a", "environments: {oops\n");
+        let broken_last = write_package(temp.path(), "z", "environments: {oops\n");
+        let changes = [
+            (broken_last, FileChangeKind::Modified),
+            (broken_first, FileChangeKind::Modified),
+        ];
+
+        let paths = failed_paths(temp.path(), &changes);
+
+        assert_eq!(paths, ["a.yml", "m.yaml", "z.yml"]);
+    }
+
+    // The collision is reported at the first of its files. When that file is also
+    // a changed spec with errors of its own, the path is one failure holding both.
+    #[test]
+    fn a_collision_and_a_changed_file_at_one_path_are_one_failure() {
+        let temp = tempfile::TempDir::new().unwrap();
+        std::fs::write(temp.path().join("m.yml"), "name: m\n").unwrap();
+        std::fs::write(temp.path().join("m.yaml"), "environments: {oops\n").unwrap();
+        let changes = [(PathBuf::from("m.yaml"), FileChangeKind::Modified)];
+
+        let result = gate(
+            temp.path(),
+            temp.path(),
+            std::path::Path::new("/nonexistent/dotfiles"),
+            &changes,
+            "test",
+        );
+        let Err(SyncError::ValidationFailed { failures }) = result else {
+            panic!("the push must be refused, got: {result:?}");
+        };
+
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].path, "m.yaml");
+        let categories: Vec<_> = failures[0].issues.iter().map(|i| i.category).collect();
+        assert_eq!(
+            categories,
+            [
+                crate::sync_service::PushIssueCategory::NameCollision,
+                crate::sync_service::PushIssueCategory::ParseError
+            ]
         );
     }
 }
