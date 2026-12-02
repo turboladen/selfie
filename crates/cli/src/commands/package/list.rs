@@ -23,7 +23,7 @@ struct ListRow {
 /// Mutable state accumulated while processing list events.
 #[derive(Default)]
 struct ListState {
-    /// Rows buffered for sorted output at the end.
+    /// Rows buffered, in completion order, until the list loads.
     buffered_rows: Vec<ListRow>,
     total_packages: usize,
     checked_count: usize,
@@ -120,7 +120,8 @@ fn handle_list_event(
         event::PackageEvent::PackageListReady { packages, .. } => {
             state.total_packages = packages.len();
             state.checked_count = 0;
-            // Results are buffered and printed sorted once every check is done.
+            // Results are buffered and printed in the library's order once every
+            // check is done.
             // The wait is the library's waiting step, shown by the shared
             // handler.
             true
@@ -128,7 +129,7 @@ fn handle_list_event(
 
         event::PackageEvent::PackageListItemCompleted { package_item, .. } => {
             state.checked_count += 1;
-            // Buffered for sorted output once the list loads.
+            // Buffered until the list loads, which orders them.
             state
                 .buffered_rows
                 .push(format_list_item(package_item, config, use_colors, show_all));
@@ -136,9 +137,24 @@ fn handle_list_event(
         }
 
         event::PackageEvent::PackageListLoaded { package_list, .. } => {
+            // Checks finish in any order, so rows are put in the order of the
+            // library's loaded list. The CLI holds no ordering rule of its own.
+            // A name the list lacks sorts last; the library lists every row it
+            // sends, so this is a fallback no production path reaches.
+            let position: std::collections::HashMap<&str, usize> = package_list
+                .valid_packages
+                .iter()
+                .enumerate()
+                .map(|(index, item)| (item.name.as_str(), index))
+                .collect();
+            state.buffered_rows.sort_by_key(|row| {
+                position
+                    .get(row.name.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX)
+            });
             // One table, the answer: each package's status, and its environments
             // under `--all`, in their own columns.
-            state.buffered_rows.sort_by(|a, b| a.name.cmp(&b.name));
             let mut table = SafeTable::new();
             let mut header = vec![lit!(""), lit!("Package"), lit!("Status")];
             if show_all {
@@ -632,32 +648,61 @@ mod tests {
         assert_eq!(state.checked_count, 2);
     }
 
-    #[test]
-    fn test_package_list_loaded_sorts_buffered_rows() {
-        // Verify that PackageListLoaded sorts the buffered lines by name.
-        let config = CliConfig::wrap_for_test(test_common::test_config());
-        let mut state = send_buffered_results();
-
-        // Confirm arrival order before PackageListLoaded
-        assert_eq!(state.buffered_rows[0].name, "zebra");
-        assert_eq!(state.buffered_rows[1].name, "alpha");
-
-        let loaded_event = event::PackageEvent::PackageListLoaded {
+    fn loaded_in_order(names: &[&str]) -> event::PackageEvent {
+        event::PackageEvent::PackageListLoaded {
             operation_info: test_common::create_test_operation_info("package_list", "", TEST_ENV),
             package_list: selfie::package::event::PackageListData {
-                valid_packages: vec![],
+                valid_packages: names
+                    .iter()
+                    .map(|name| PackageListItem {
+                        check_command: None,
+                        name: (*name).to_string(),
+                        environments: vec![TEST_ENV.to_string()],
+                        status: event::EnvironmentStatus::Installed,
+                    })
+                    .collect(),
                 invalid_packages: vec![],
                 refused: vec![],
                 current_environment: TEST_ENV.to_string(),
                 package_directory: "/test/path".to_string(),
                 environment_stats: std::collections::HashMap::new(),
             },
-        };
-        test_handle_event_with_state(&loaded_event, &config, &mut state);
+        }
+    }
 
-        // After PackageListLoaded, buffered lines must be sorted alphabetically
-        assert_eq!(state.buffered_rows[0].name, "alpha");
-        assert_eq!(state.buffered_rows[1].name, "zebra");
+    fn buffered_names(state: &ListState) -> Vec<&str> {
+        state
+            .buffered_rows
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect()
+    }
+
+    // The rows follow the library's list, which need not be alphabetical: the
+    // CLI has no rule of its own to sort by.
+    #[test]
+    fn the_list_loading_orders_rows_as_the_library_does() {
+        let config = CliConfig::wrap_for_test(test_common::test_config());
+        let mut state = send_buffered_results();
+        assert_eq!(buffered_names(&state), ["zebra", "alpha"]);
+
+        test_handle_event_with_state(&loaded_in_order(&["alpha", "zebra"]), &config, &mut state);
+        assert_eq!(buffered_names(&state), ["alpha", "zebra"]);
+
+        let mut state = send_buffered_results();
+        test_handle_event_with_state(&loaded_in_order(&["zebra", "alpha"]), &config, &mut state);
+        assert_eq!(buffered_names(&state), ["zebra", "alpha"]);
+    }
+
+    // A row the loaded list does not name is still printed, after the rest.
+    #[test]
+    fn a_row_the_loaded_list_lacks_sorts_last() {
+        let config = CliConfig::wrap_for_test(test_common::test_config());
+        let mut state = send_buffered_results();
+
+        test_handle_event_with_state(&loaded_in_order(&["alpha"]), &config, &mut state);
+
+        assert_eq!(buffered_names(&state), ["alpha", "zebra"]);
     }
 
     #[test]
