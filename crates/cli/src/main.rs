@@ -23,7 +23,7 @@ mod terminal_text;
 use crate::terminal_text::DisplayPath;
 use std::process;
 
-use clap::{CommandFactory, Parser};
+use clap::CommandFactory;
 use clap_complete::CompleteEnv;
 use display_manager::{DisplayManager, Verbosity};
 use selfie::{
@@ -153,7 +153,7 @@ async fn main() -> anyhow::Result<()> {
     // When COMPLETE=<shell> is set, generates completions and exits.
     CompleteEnv::with_factory(ClapCli::command).complete();
 
-    let args = ClapCli::parse();
+    let args = ClapCli::parse_args();
 
     let fs = RealFileSystem;
 

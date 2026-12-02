@@ -940,6 +940,12 @@ fn decided(use_colors: bool, console: StreamColors) -> StreamColors {
     }
 }
 
+/// Whether a run with `use_colors` set colors `channel`, by the decision every
+/// display makes. Use it for output selfie does not print through a display.
+pub(crate) fn colors_on(use_colors: bool, channel: Channel) -> bool {
+    decided(use_colors, console_colors()).of(channel)
+}
+
 // What console decides for each stream. Read, never set: console's answer is
 // process-wide, and each display decides for itself. A test never probes, so
 // a suite run from a terminal reads the same colors as one run from CI.

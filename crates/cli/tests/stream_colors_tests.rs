@@ -14,8 +14,8 @@ use std::{
 };
 
 use common::{
-    FAILED, RunOutput, SELFIE_ENV, sandboxed_std_command, setup_default_test_config, styled,
-    write_package,
+    FAILED, RunOutput, SELFIE_ENV, run_sandboxed_with_env, sandboxed_std_command,
+    setup_default_test_config, styled, write_package,
 };
 use nix::{
     fcntl::{FcntlArg, OFlag, fcntl},
@@ -248,4 +248,81 @@ fn the_verbose_log_is_never_colored() {
         terminal.stderr.contains('✗') && styled(&terminal.stderr),
         "{terminal:?}"
     );
+}
+
+// Whether `text` holds a select-graphic-rendition sequence, the kind that
+// colors text, as opposed to one that moves the cursor or clears a line.
+fn colored(text: &str) -> bool {
+    text.split("\u{1b}[").skip(1).any(|rest| {
+        rest.chars()
+            .find(|c| !(c.is_ascii_digit() || *c == ';'))
+            .is_some_and(|c| c == 'm')
+    })
+}
+
+// Help and usage errors take their colors from the same reading of the
+// environment as selfie's own output: `CLICOLOR_FORCE=0` forces nothing, and
+// `CLICOLOR_FORCE=1` wins over `NO_COLOR`.
+#[test]
+fn help_and_usage_errors_read_the_environment_as_selfie_does() {
+    let temp = sandbox();
+    let help = ["package", "--help"];
+    let usage = ["package", "bogus"];
+
+    for env in [
+        [("CLICOLOR_FORCE", "0")].as_slice(),
+        &[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")],
+    ] {
+        let own = run_sandboxed_with_env(&temp, REFUSAL, env);
+        let help = run_sandboxed_with_env(&temp, &help, env);
+        let usage = run_sandboxed_with_env(&temp, &usage, env);
+
+        assert!(own.stderr.contains('✗'), "{env:?}: {own:?}");
+        assert!(help.stdout.contains("Usage"), "{env:?}: {help:?}");
+        assert!(usage.stderr.contains("bogus"), "{env:?}: {usage:?}");
+        let selfie = colored(&own.stderr);
+        assert_eq!(colored(&help.stdout), selfie, "{env:?}: {help:?} {own:?}");
+        assert_eq!(colored(&usage.stderr), selfie, "{env:?}: {usage:?} {own:?}");
+    }
+    // Control: the two environments decide differently, so neither answer is
+    // the same for both by accident.
+    let forced = run_sandboxed_with_env(
+        &temp,
+        REFUSAL,
+        &[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")],
+    );
+    let unforced = run_sandboxed_with_env(&temp, REFUSAL, &[("CLICOLOR_FORCE", "0")]);
+    assert!(colored(&forced.stderr) && !colored(&unforced.stderr));
+}
+
+// clap prints `--help` on stdout and a usage error on stderr before selfie
+// reads its configuration, and `--no-color` turns its colors off on a terminal
+// as it does selfie's own.
+#[test]
+fn help_and_usage_errors_follow_no_color() {
+    let temp = sandbox();
+
+    let help = run(&temp, &["package", "--help"], Stream::Stdout, &[]);
+    let help_off = run(
+        &temp,
+        &["package", "--no-color", "--help"],
+        Stream::Stdout,
+        &[],
+    );
+    let usage = run(&temp, &["package", "bogus"], Stream::Stderr, &[]);
+    let usage_off = run(
+        &temp,
+        &["package", "bogus", "--no-color"],
+        Stream::Stderr,
+        &[],
+    );
+
+    assert!(help.stdout.contains("Usage"), "{help:?}");
+    assert!(colored(&help.stdout), "{help:?}");
+    assert!(help_off.stdout.contains("Usage"), "{help_off:?}");
+    assert!(!colored(&help_off.stdout), "{help_off:?}");
+    assert!(usage.stderr.contains("bogus"), "{usage:?}");
+    assert!(colored(&usage.stderr), "{usage:?}");
+    assert!(usage_off.stderr.contains("bogus"), "{usage_off:?}");
+    assert!(!colored(&usage_off.stderr), "{usage_off:?}");
 }

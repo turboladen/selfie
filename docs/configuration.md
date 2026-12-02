@@ -377,6 +377,12 @@ colored. `CLICOLOR_FORCE` set to anything but `0` colors both streams, terminal 
 over `NO_COLOR`. Otherwise `NO_COLOR` set to any value, or `CLICOLOR=0`, turns colors off.
 `--no-color`, or `use_colors: false`, turns them off whatever the environment says.
 
+`--help` and a mistyped command line follow the same rules, except `use_colors: false`: they are
+answered before selfie reads its configuration. A crash report, printed if selfie itself fails
+unexpectedly, follows only the environment, and reads it differently: there a non-empty `NO_COLOR`
+wins over `CLICOLOR_FORCE`, and `CLICOLOR_FORCE` set to anything non-empty, `0` included, forces
+colors.
+
 #### `command_timeout`
 
 Timeout for commands, in seconds. It means two things, depending on the command:
