@@ -222,6 +222,60 @@ mod tests {
         }
     }
 
+    // A block-scalar check command's final line break shows no empty line in
+    // the card: Status follows the command's last line.
+    #[test]
+    fn a_block_scalar_check_command_shows_no_empty_line() {
+        let config = CliConfig::wrap_for_test(test_common::test_config_with_dir(
+            std::path::Path::new("/packages"),
+        ));
+        let check = CheckResultData {
+            package_name: "pkg".to_string(),
+            environment: "test".to_string(),
+            check_command: Some("true\n".to_string()),
+            result: CheckResult::Success {
+                stdout: BoundedText::bound(b""),
+                stderr: BoundedText::bound(b""),
+            },
+        };
+        let display = DisplayManager::new(false);
+
+        display_check_result_card(&check, &config, &display);
+
+        let written = display.written().join("\n");
+        let lines: Vec<&str> = written.lines().collect();
+        let command = lines
+            .iter()
+            .position(|line| line.contains("Command: true"))
+            .unwrap_or_else(|| panic!("{written}"));
+        assert!(lines[command + 1].contains("Status"), "{written}");
+    }
+
+    // A check command ending in a carriage return that ends no line runs with
+    // it, so the card shows it escaped.
+    #[test]
+    fn a_check_command_keeps_a_final_carriage_return() {
+        let config = CliConfig::wrap_for_test(test_common::test_config_with_dir(
+            std::path::Path::new("/packages"),
+        ));
+        let check = CheckResultData {
+            package_name: "pkg".to_string(),
+            environment: "test".to_string(),
+            check_command: Some("true\r".to_string()),
+            result: CheckResult::Failed {
+                stdout: BoundedText::bound(b""),
+                stderr: BoundedText::bound(b""),
+                exit_code: Some(127),
+            },
+        };
+        let display = DisplayManager::new(false);
+
+        display_check_result_card(&check, &config, &display);
+
+        let written = display.written().join("\n");
+        assert!(written.contains(r"Command: true\r"), "{written}");
+    }
+
     // A failed check whose stderr is only blank space shows in its card what it
     // printed on stdout instead, and with neither, its exit code; never an empty
     // Details.

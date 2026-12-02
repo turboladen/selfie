@@ -19,6 +19,7 @@ use crate::source_paths::relative_text;
 pub(crate) use crate::terminal_text::DisplayPath;
 use crate::terminal_text::{
     Command, Content, ESCAPED, Literal, Name, Output, Paint, Prose, Shown, guard, lit, shown,
+    spaces, width,
 };
 use selfie_escape::LogEvent;
 
@@ -2131,14 +2132,8 @@ impl<'a> ResultCard<'a> {
 // The spaces that pad each of two labels to the wider one's width, so values
 // written after them start at one column.
 fn aligned_pads(first: Literal, second: Literal) -> [usize; 2] {
-    let width = |label: Literal| console::measure_text_width(label.as_str());
-    let widest = width(first).max(width(second));
-    [widest - width(first), widest - width(second)]
-}
-
-// `count` spaces, as text a lead can hold.
-fn spaces(count: usize) -> Shown {
-    Shown::from(Name::new(&" ".repeat(count)))
+    let widest = width(&first).max(width(&second));
+    [widest - width(&first), widest - width(&second)]
 }
 
 // The terminal column at which `needle` starts in `text`, counted from the

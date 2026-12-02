@@ -7,11 +7,12 @@ use selfie::package::event::SkipReason;
 
 use crate::source_paths::SourceText;
 use crate::terminal_text::{
-    DisplayPath, ESCAPED, Literal, Name, Paint, Shown, Trusted, lit, shown,
+    DisplayPath, ESCAPED, Literal, Paint, Shown, lit, padded, shown, spaces,
 };
 
-/// The widest a source or target column grows, in terminal columns. A longer
-/// value overflows its column on its own row.
+/// The widest a padded name column grows, in terminal columns: an entry row's
+/// source and target, and the dependency names in an environment table. A
+/// longer value overflows its column on its own row.
 pub(crate) const COLUMN_CAP: usize = 40;
 
 /// What happened to an entry, which its row names first.
@@ -172,20 +173,11 @@ pub(crate) fn under_row() -> Shown {
     spaces(LABEL_WIDTH + 2)
 }
 
-// `text` padded with spaces to `width` terminal columns.
-fn padded(text: &(impl Trusted + ?Sized), width: usize) -> Shown {
-    let fill = width.saturating_sub(measure_text_width(&text.to_string()));
-    shown!("{}{}", text, spaces(fill))
-}
-
-fn spaces(count: usize) -> Shown {
-    Shown::from(Name::new(&" ".repeat(count)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::display_manager::column;
+    use crate::terminal_text::Name;
 
     fn row(outcome: EntryOutcome, source: &str, target: &str, detail: Option<&str>) -> EntryRow {
         EntryRow {
