@@ -600,6 +600,23 @@ impl Command {
     }
 }
 
+/// Returns `count` spaces.
+pub(crate) fn spaces(count: usize) -> Shown {
+    Shown(" ".repeat(count))
+}
+
+/// Returns the terminal columns `text` takes as shown, styling excluded.
+pub(crate) fn width(text: &(impl Trusted + ?Sized)) -> usize {
+    console::measure_text_width(&text.to_string())
+}
+
+/// Returns `text` followed by the spaces that make it `columns` terminal
+/// columns wide, or `text` alone when it is already that wide or wider.
+pub(crate) fn padded(text: &(impl Trusted + ?Sized), columns: usize) -> Shown {
+    let fill = columns.saturating_sub(width(text));
+    shown!("{}{}", text, spaces(fill))
+}
+
 /// Labels the note under a command that reads as another.
 pub(crate) const ESCAPED: Literal = lit!("Escaped");
 
