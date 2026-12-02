@@ -326,3 +326,77 @@ fn help_and_usage_errors_follow_no_color() {
     assert!(usage_off.stderr.contains("bogus"), "{usage_off:?}");
     assert!(!colored(&usage_off.stderr), "{usage_off:?}");
 }
+
+// Each way of turning colors off leaves a terminal plain: `--no-color`,
+// `NO_COLOR`, `CLICOLOR=0`, and `use_colors: false` in the configuration file.
+// The checks are on stdout, the terminal here, and look for color sequences
+// only, since a spinner clearing its line is not color.
+#[test]
+fn every_off_switch_leaves_a_terminal_plain() {
+    let temp = sandbox();
+    let flagged: Vec<&str> = ["--no-color"].iter().chain(ANSWER).copied().collect();
+
+    let on = run(&temp, ANSWER, Stream::Stdout, &[]);
+    let off = [
+        ("--no-color", run(&temp, &flagged, Stream::Stdout, &[])),
+        (
+            "NO_COLOR",
+            run(&temp, ANSWER, Stream::Stdout, &[("NO_COLOR", "1")]),
+        ),
+        (
+            "CLICOLOR=0",
+            run(&temp, ANSWER, Stream::Stdout, &[("CLICOLOR", "0")]),
+        ),
+        ("use_colors: false", {
+            let config = temp.path().join(".config/selfie/config.yaml");
+            let mut text = std::fs::read_to_string(&config).unwrap();
+            text.push_str("cli:\n  use_colors: false\n");
+            std::fs::write(&config, text).unwrap();
+            run(&temp, ANSWER, Stream::Stdout, &[])
+        }),
+    ];
+
+    assert!(on.stdout.contains('✓') && colored(&on.stdout), "{on:?}");
+    for (switch, run) in off {
+        assert_eq!(run.code, Some(0), "{switch}: {run:?}");
+        assert!(run.stdout.contains('✓'), "{switch}: {run:?}");
+        assert!(!colored(&run.stdout), "{switch}: {run:?}");
+    }
+}
+
+// `config validate`, which reads its colors before any other command does, and
+// a configuration that cannot be read, which leaves only the flag to decide,
+// each print plain under `--no-color`; `config validate` under
+// `use_colors: false` as well.
+#[test]
+fn the_runs_before_the_configuration_loads_follow_no_color() {
+    let temp = sandbox();
+    let validate = run(&temp, &["config", "validate"], Stream::Stdout, &[]);
+    let validate_off = run(
+        &temp,
+        &["--no-color", "config", "validate"],
+        Stream::Stdout,
+        &[],
+    );
+    let config = temp.path().join(".config/selfie/config.yaml");
+    let good = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{good}cli:\n  use_colors: false\n")).unwrap();
+    let validate_configured = run(&temp, &["config", "validate"], Stream::Stdout, &[]);
+    std::fs::write(&config, "environment: [\n").unwrap();
+    let broken = run(&temp, &["spec", "list"], Stream::Stderr, &[]);
+    let broken_off = run(&temp, &["--no-color", "spec", "list"], Stream::Stderr, &[]);
+
+    assert!(colored(&validate.stdout), "{validate:?}");
+    for plain in [&validate_off, &validate_configured] {
+        assert_eq!(plain.code, Some(0), "{plain:?}");
+        assert_eq!(
+            plain.stdout.lines().next(),
+            Some("✓ Configuration is valid."),
+            "{plain:?}"
+        );
+        assert!(!colored(&plain.stdout), "{plain:?}");
+    }
+    assert!(colored(&broken.stderr), "{broken:?}");
+    assert!(broken_off.stderr.contains("Cannot parse"), "{broken_off:?}");
+    assert!(!colored(&broken_off.stderr), "{broken_off:?}");
+}
