@@ -190,7 +190,14 @@ impl fmt::Display for SafeTable {
     // whose lines all fit is the first layout, unchanged.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let first = self.built(|text, _| text.to_string()).to_string();
-        let Some(widths) = column_widths(&first) else {
+        // comfy-table's Dynamic arrangement measures a line it may split by the
+        // width of every character in it, a styling sequence's included, which
+        // lays out a styled table unlike the same table unstyled. So the widths
+        // are read from the table laid out without its styling.
+        let plain = self
+            .built(|text, _| console::strip_ansi_codes(text).into_owned())
+            .to_string();
+        let Some(widths) = column_widths(&plain) else {
             return f.write_str(&first);
         };
         // A cell in a column the border does not show is left as it is.
@@ -700,5 +707,49 @@ mod tests {
         let (_, at3) = find(&rendered, "at3");
         let (_, abc) = find(&rendered, "abc\u{20}");
         assert_eq!(at3 - abc, 8, "{rendered}");
+    }
+
+    // A styled table lays out exactly as its unstyled twin, at every width:
+    // the styling's own characters take up no columns. The value cells hold
+    // long entries, as an environment table's dependencies do, so a narrow
+    // table has to share its width out between the columns.
+    #[test]
+    fn a_styled_table_lays_out_as_its_plain_twin() {
+        let entries = [
+            "eza:\n✓ Installed",
+            "fastfetch-tool:\n✗ Not installed",
+            "a-much-longer-missing-name: Unknown: Package `a-much-longer-missing-name` not found",
+        ];
+        let table = |styled: bool| {
+            let cell = |text: &str| -> Shown {
+                let text = Shown::from(Prose::new(text));
+                if styled {
+                    text.painted(|s| s.green().bold())
+                } else {
+                    text
+                }
+            };
+            let mut table = SafeTable::new();
+            table.add_row([Cell::from(lit!("Status")), Cell::from(cell("✓ Installed"))]);
+            table.add_row([
+                Cell::from(lit!("Dependencies")),
+                Cell::list(entries.map(cell)),
+            ]);
+            table
+        };
+        let mut narrowed = 0;
+        for width in 30..=80 {
+            let styled = table(true).with_width(width).to_string();
+            let plain = table(false).with_width(width).to_string();
+
+            assert_eq!(
+                console::strip_ansi_codes(&styled),
+                plain,
+                "at {width} columns"
+            );
+            narrowed += usize::from(plain.lines().count() > 8);
+        }
+        // Control: some widths wrap the entries.
+        assert!(narrowed > 0);
     }
 }
