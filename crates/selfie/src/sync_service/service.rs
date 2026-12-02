@@ -777,6 +777,9 @@ fn name_collision_message(names: &[String]) -> crate::parts::Message {
 /// issue is by definition not a defect — a package with a provider-sourced
 /// dotfile always carries one, so counting it here would block `sync push` for
 /// every correct package that uses the feature.
+///
+/// The failures [`SyncError::ValidationFailed`] carries are one group per path,
+/// sorted by path.
 fn validate_changes_against(
     specs: &SpecListing,
     changes: &[(PathBuf, FileChangeKind)],
@@ -924,9 +927,21 @@ fn validate_changes_against(
         Ok(())
     } else {
         // Collision entries are pushed ahead of the changed files, so this sort
-        // interleaves them by path. It is stable because one can share a path with
-        // a changed file.
+        // interleaves them by path. It is stable so that a collision's issue stays
+        // ahead of the issues of a changed file at the same path.
         failures.sort_by(|a, b| Path::new(&a.path).cmp(Path::new(&b.path)));
+        // One group per path: a collision is reported at the first of its files,
+        // which can also be a changed spec with errors of its own.
+        let failures = failures.into_iter().fold(
+            Vec::<PackageValidationFailure>::new(),
+            |mut merged, failure| {
+                match merged.last_mut() {
+                    Some(last) if last.path == failure.path => last.issues.extend(failure.issues),
+                    _ => merged.push(failure),
+                }
+                merged
+            },
+        );
         Err(SyncError::ValidationFailed { failures })
     }
 }
@@ -3586,6 +3601,38 @@ mod push_validation_tests {
         let paths = failed_paths(temp.path(), &changes);
 
         assert_eq!(paths, ["a.yml", "m.yaml", "z.yml"]);
+    }
+
+    // The collision is reported at the first of its files. When that file is also
+    // a changed spec with errors of its own, the path is one failure holding both.
+    #[test]
+    fn a_collision_and_a_changed_file_at_one_path_are_one_failure() {
+        let temp = tempfile::TempDir::new().unwrap();
+        std::fs::write(temp.path().join("m.yml"), "name: m\n").unwrap();
+        std::fs::write(temp.path().join("m.yaml"), "environments: {oops\n").unwrap();
+        let changes = [(PathBuf::from("m.yaml"), FileChangeKind::Modified)];
+
+        let result = gate(
+            temp.path(),
+            temp.path(),
+            std::path::Path::new("/nonexistent/dotfiles"),
+            &changes,
+            "test",
+        );
+        let Err(SyncError::ValidationFailed { failures }) = result else {
+            panic!("the push must be refused, got: {result:?}");
+        };
+
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].path, "m.yaml");
+        let categories: Vec<_> = failures[0].issues.iter().map(|i| i.category).collect();
+        assert_eq!(
+            categories,
+            [
+                crate::sync_service::PushIssueCategory::NameCollision,
+                crate::sync_service::PushIssueCategory::ParseError
+            ]
+        );
     }
 }
 
