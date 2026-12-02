@@ -25,18 +25,17 @@ pub(crate) async fn handle_pull(
     let event_stream = service.pull().await;
 
     let display_for_handler = display.clone();
-    let use_colors = config.use_colors();
     let processor = EventProcessor::new(display.clone());
     let result = processor
         .process_events(event_stream, move |event| {
-            handle_pull_event(event, &display_for_handler, use_colors)
+            handle_pull_event(event, &display_for_handler)
         })
         .await;
 
     result.exit
 }
 
-fn handle_pull_event(event: &PackageEvent, display: &DisplayManager, use_colors: bool) -> bool {
+fn handle_pull_event(event: &PackageEvent, display: &DisplayManager) -> bool {
     match event {
         PackageEvent::Completed {
             result:
@@ -53,15 +52,15 @@ fn handle_pull_event(event: &PackageEvent, display: &DisplayManager, use_colors:
             display.print_success(shown!("Pulled {} {} from remote", commits_pulled, label));
 
             if !packages_updated.is_empty() {
-                let names = format_package_list(packages_updated, use_colors);
+                let names = format_package_list(packages_updated);
                 display.println(shown!("{}updated: {}", INDENT, names));
             }
             if !packages_added.is_empty() {
-                let names = format_package_list(packages_added, use_colors);
+                let names = format_package_list(packages_added);
                 display.println(shown!("{}added: {}", INDENT, names));
             }
             if !packages_removed.is_empty() {
-                let names = format_package_list(packages_removed, use_colors);
+                let names = format_package_list(packages_removed);
                 display.println(shown!("{}removed: {}", INDENT, names));
             }
             true
@@ -79,11 +78,11 @@ fn handle_pull_event(event: &PackageEvent, display: &DisplayManager, use_colors:
     }
 }
 
-fn format_package_list(names: &[String], use_colors: bool) -> Shown {
+fn format_package_list(names: &[String]) -> Shown {
     crate::formatters::comma_joined(
         names
             .iter()
-            .map(|name| Shown::from(Name::new(name)).paint(use_colors, |s| s.bold())),
+            .map(|name| Shown::from(Name::new(name)).painted(|s| s.bold())),
     )
 }
 
@@ -117,7 +116,7 @@ mod tests {
             }),
         };
 
-        assert!(handle_pull_event(&event, &display, false));
+        assert!(handle_pull_event(&event, &display));
     }
 
     #[test]
@@ -130,7 +129,7 @@ mod tests {
             }),
         };
 
-        assert!(handle_pull_event(&event, &display, false));
+        assert!(handle_pull_event(&event, &display));
     }
 
     // The header is the shared handler's, shown only under `--verbose`.
@@ -140,12 +139,13 @@ mod tests {
         let started = PackageEvent::Started {
             operation_info: make_operation_info(),
         };
-        assert!(!handle_pull_event(&started, &display, false));
+        assert!(!handle_pull_event(&started, &display));
     }
 
     #[test]
-    fn format_package_list_no_colors() {
+    fn format_package_list_joins_the_names() {
         let names = vec!["starship".to_string(), "fnm".to_string()];
-        assert_eq!(format_package_list(&names, false), "starship, fnm");
+        let list = format_package_list(&names);
+        assert_eq!(console::strip_ansi_codes(&list), "starship, fnm");
     }
 }

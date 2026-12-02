@@ -33,9 +33,9 @@ const HANG: &str = "  ";
 pub(crate) struct Cell(Shown);
 
 impl Cell {
-    /// Builds a cell from `text`, styled by `paint` when `use_colors`.
-    pub(crate) fn painted(text: impl Into<Shown>, use_colors: bool, paint: Paint) -> Self {
-        Self(hung(text.into().paint(use_colors, paint)))
+    /// Builds a cell from `text`, styled by `paint`.
+    pub(crate) fn painted(text: impl Into<Shown>, paint: Paint) -> Self {
+        Self(hung(text.into().painted(paint)))
     }
 
     /// Builds a cell listing `entries` one to a line, each starting at the
@@ -145,13 +145,8 @@ impl SafeTable {
     /// command reads as another, a row under it holding its escaped note, so
     /// the note's lines line up with the command's. Each key is styled as
     /// [`format_key`](crate::formatters::format_key) styles it.
-    pub(crate) fn add_command_row(
-        &mut self,
-        key: Literal,
-        command: Command,
-        use_colors: bool,
-    ) -> &mut Self {
-        let key_cell = |key| Cell::from(crate::formatters::format_key(key, use_colors));
+    pub(crate) fn add_command_row(&mut self, key: Literal, command: Command) -> &mut Self {
+        let key_cell = |key| Cell::from(crate::formatters::format_key(key));
         let note = command.note();
         self.add_row([key_cell(key), command.into()]);
         if let Some(note) = note {
@@ -406,7 +401,7 @@ mod tests {
         table.set_header([Cell::from(Prose::new("h1\nh2")), Name::new("k").into()]);
         table.add_row([
             Cell::from(Prose::new("a1\na2")),
-            crate::status_style::styled_text(Prose::new("b1\nb2"), true, |s| s.red()).into(),
+            crate::status_style::styled_text(Prose::new("b1\nb2"), |s| s.red()).into(),
         ]);
         table.add_row([
             Cell::from(shown!("{}\n{}", lit!("c1"), lit!("c2"))),
@@ -535,7 +530,7 @@ mod tests {
         let mut table = SafeTable::new().with_width(30);
         table.add_row([
             Cell::from(lit!("k")),
-            crate::status_style::styled_text(Prose::new(text), true, |s| s.red()).into(),
+            crate::status_style::styled_text(Prose::new(text), |s| s.red()).into(),
         ]);
 
         let rendered = table.to_string();
@@ -568,11 +563,11 @@ mod tests {
             let mut table = SafeTable::new().with_width(30);
             table.add_row([
                 Cell::from(lit!("k")),
-                crate::status_style::styled_text(Prose::new(text), true, paint).into(),
+                crate::status_style::styled_text(Prose::new(text), paint).into(),
             ]);
             table.add_row([
                 Cell::from(lit!("k")),
-                crate::status_style::styled_text(Prose::new("fits\nthis too"), true, paint).into(),
+                crate::status_style::styled_text(Prose::new("fits\nthis too"), paint).into(),
             ]);
 
             let rendered = table.to_string();
@@ -599,7 +594,7 @@ mod tests {
             let mut table = SafeTable::new().with_width(30);
             table.add_row([
                 Cell::from(lit!("k")),
-                crate::status_style::styled_text(Prose::new(&text), true, |s| s.red()).into(),
+                crate::status_style::styled_text(Prose::new(&text), |s| s.red()).into(),
             ]);
 
             let rendered = table.to_string();

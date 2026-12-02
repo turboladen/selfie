@@ -201,19 +201,6 @@ impl Shown {
         self.0.lines().map(|line| Self(line.to_string()))
     }
 
-    /// `self` styled by `paint` when `use_colors`.
-    ///
-    /// The styling is written whatever the stream; the printer removes it when
-    /// the stream it writes to has colors off.
-    #[must_use]
-    pub(crate) fn paint(self, use_colors: bool, paint: Paint) -> Self {
-        if use_colors {
-            self.painted(paint)
-        } else {
-            self
-        }
-    }
-
     /// `self` styled by `paint`, whatever the stream. The printer removes the
     /// styling when the stream it writes to has colors off.
     #[must_use]
@@ -1039,10 +1026,9 @@ mod tests {
     // Painting writes selfie's styling whatever console thinks of stdout; the
     // printer then keeps or removes it for the stream it writes to.
     #[test]
-    fn paint_writes_styling_only_when_colors_are_on() {
-        let painted = Shown::from(Name::new("x")).paint(true, |s| s.red());
+    fn painted_writes_styling_whatever_the_stream() {
+        let painted = Shown::from(Name::new("x")).painted(|s| s.red());
         assert_eq!(painted.as_str(), "\u{1b}[31mx\u{1b}[0m");
-        assert_eq!(Shown::from(Name::new("x")).paint(false, |s| s.red()), "x");
     }
 
     // Prose the library laid out is escaped and gains no indentation.

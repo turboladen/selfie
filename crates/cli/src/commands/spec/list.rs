@@ -8,7 +8,6 @@ use selfie::package::{
 
 use crate::{
     commands::presentation::format_environment_names,
-    config::CliConfig,
     display_manager::DisplayManager,
     event_processor::{EventProcessor, Exit},
     git_style,
@@ -16,7 +15,6 @@ use crate::{
 
 pub(crate) async fn handle_list(
     service: &impl SpecService,
-    config: &CliConfig,
     display: &DisplayManager,
     show_all: bool,
 ) -> Exit {
@@ -28,21 +26,15 @@ pub(crate) async fn handle_list(
 
     let processor = EventProcessor::new(display.clone());
     let result = processor
-        .process_events(event_stream, |event| {
-            handle_spec_list_event(event, config, display)
-        })
+        .process_events(event_stream, |event| handle_spec_list_event(event, display))
         .await;
     result.exit
 }
 
-pub(super) fn handle_spec_list_event(
-    event: &PackageEvent,
-    config: &CliConfig,
-    display: &DisplayManager,
-) -> bool {
+pub(super) fn handle_spec_list_event(event: &PackageEvent, display: &DisplayManager) -> bool {
     match event {
         PackageEvent::SpecListLoaded { spec_list, .. } => {
-            display_spec_list(spec_list, config, display);
+            display_spec_list(spec_list, display);
             true
         }
         PackageEvent::SpecListItemCompleted { .. } => {
@@ -52,9 +44,7 @@ pub(super) fn handle_spec_list_event(
     }
 }
 
-fn display_spec_list(data: &SpecListData, config: &CliConfig, display: &DisplayManager) {
-    let use_colors = config.use_colors();
-
+fn display_spec_list(data: &SpecListData, display: &DisplayManager) {
     if data.specs.is_empty() && data.invalid_packages.is_empty() && data.refused.is_empty() {
         display.print_info(lit!("No specs found."));
         return;
@@ -73,14 +63,13 @@ fn display_spec_list(data: &SpecListData, config: &CliConfig, display: &DisplayM
             let git_col = spec
                 .git_status
                 .as_ref()
-                .map(|s| git_style::format_git_status_short(s, use_colors))
+                .map(git_style::format_git_status_short)
                 .unwrap_or_default();
             let item = crate::received::SpecItem::from(spec);
             table.add_row([
-                Cell::painted(item.name, use_colors, |s| s.bold()),
+                Cell::painted(item.name, |s| s.bold()),
                 item.description.into(),
-                format_environment_names(&spec.environments, &data.current_environment, config)
-                    .into(),
+                format_environment_names(&spec.environments, &data.current_environment).into(),
                 git_col.into(),
             ]);
         }
@@ -95,7 +84,7 @@ fn display_spec_list(data: &SpecListData, config: &CliConfig, display: &DisplayM
             DisplayPath::of(invalid.package_path()),
             crate::received::composed(invalid)
         );
-        print_issue_line(display, text, use_colors);
+        print_issue_line(display, text);
     }
 
     for refused in &data.refused {
@@ -105,7 +94,7 @@ fn display_spec_list(data: &SpecListData, config: &CliConfig, display: &DisplayM
             DisplayPath::of(&refused.path),
             crate::received::composed(&refused.reason)
         );
-        print_issue_line(display, text, use_colors);
+        print_issue_line(display, text);
     }
 
     // Summary
@@ -121,16 +110,13 @@ fn display_spec_list(data: &SpecListData, config: &CliConfig, display: &DisplayM
     display.println(shown!("\n{}", summary));
 }
 
-// An invalid or refused spec's line under the table. One sentence, styled or
-// not, so the two cases cannot drift apart. The lines after its first start
-// under its text, past the mark.
-fn print_issue_line(display: &DisplayManager, text: Shown, use_colors: bool) {
+// Prints an invalid or refused spec's line under the table. Both cases share
+// this one sentence, so they cannot drift apart. The lines after its first
+// start under its text, past the mark.
+fn print_issue_line(display: &DisplayManager, text: Shown) {
     display.println_after(
-        shown!(
-            "  {} ",
-            Shown::from(lit!("⚠")).paint(use_colors, |s| s.yellow())
-        ),
-        text.paint(use_colors, |s| s.dim()),
+        shown!("  {} ", Shown::from(lit!("⚠")).painted(|s| s.yellow())),
+        text.painted(|s| s.dim()),
     );
 }
 
@@ -147,15 +133,13 @@ mod tests {
         print_issue_line(
             &display,
             shown!("Refused: {}", Shown::from(Prose::new("a\nb"))),
-            false,
         );
 
         assert_eq!(display.written(), ["  ⚠ Refused: a\n    b"]);
     }
-    use crate::config::CliConfig;
-    use selfie::{
-        config::SelfieConfigBuilder,
-        package::event::{OperationContext, OperationInfo, SpecListItem, metadata::OperationType},
+
+    use selfie::package::event::{
+        OperationContext, OperationInfo, SpecListItem, metadata::OperationType,
     };
     use std::time::Instant;
     use uuid::Uuid;
@@ -171,13 +155,8 @@ mod tests {
         }
     }
 
-    fn test_config() -> CliConfig {
-        CliConfig::wrap_for_test(SelfieConfigBuilder::default().environment("test").build())
-    }
-
     #[test]
     fn test_handle_spec_list_event_consumes_item() {
-        let config = test_config();
         let event = PackageEvent::SpecListItemCompleted {
             operation_info: test_op_info(),
             spec_item: SpecListItem {
@@ -188,12 +167,11 @@ mod tests {
             },
         };
         let display = DisplayManager::new(false);
-        assert!(handle_spec_list_event(&event, &config, &display));
+        assert!(handle_spec_list_event(&event, &display));
     }
 
     #[test]
     fn test_handle_spec_list_event_consumes_loaded() {
-        let config = test_config();
         let display = DisplayManager::new(false);
         let event = PackageEvent::SpecListLoaded {
             operation_info: test_op_info(),
@@ -207,17 +185,16 @@ mod tests {
                 show_all: false,
             },
         };
-        assert!(handle_spec_list_event(&event, &config, &display));
+        assert!(handle_spec_list_event(&event, &display));
     }
 
     #[test]
     fn test_handle_spec_list_event_defers_other() {
-        let config = test_config();
         let display = DisplayManager::new(false);
         let event = PackageEvent::Debug {
             operation_info: test_op_info(),
             message: "some debug".to_string(),
         };
-        assert!(!handle_spec_list_event(&event, &config, &display));
+        assert!(!handle_spec_list_event(&event, &display));
     }
 }

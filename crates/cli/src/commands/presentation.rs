@@ -3,7 +3,6 @@
 
 use crate::terminal_text::{Literal, Name, Paint, Shown, lit, shown};
 
-use crate::config::CliConfig;
 use crate::display_manager::{DisplayManager, INDENT};
 use crate::tables::SafeTable;
 
@@ -54,27 +53,20 @@ fn row_color(result: &RowResult) -> Paint {
     }
 }
 
-/// `text` in the color of a row that turned out as `result`, or plain when
-/// `use_colors` is off.
-pub(crate) fn paint_row_text(
-    text: impl Into<Shown>,
-    result: &RowResult,
-    use_colors: bool,
-) -> Shown {
-    crate::status_style::styled_text(text, use_colors, row_color(result))
+/// `text` in the color of a row that turned out as `result`.
+pub(crate) fn paint_row_text(text: impl Into<Shown>, result: &RowResult) -> Shown {
+    crate::status_style::styled_text(text, row_color(result))
 }
 
 /// The marker cell for a row.
-pub(crate) fn row_marker(result: &RowResult, use_colors: bool) -> Shown {
+pub(crate) fn row_marker(result: &RowResult) -> Shown {
     let marker = match result {
         RowResult::Success => lit!("✓"),
         RowResult::Warning => lit!("⚠"),
         RowResult::Failure => lit!("✗"),
     };
     let color = row_color(result);
-    Shown::from(marker)
-        .paint(use_colors, color)
-        .paint(use_colors, |s| s.bold())
+    Shown::from(marker).painted(color).painted(|s| s.bold())
 }
 
 /// Environment names in the order given, which is the order the spec file gives
@@ -82,13 +74,12 @@ pub(crate) fn row_marker(result: &RowResult, use_colors: bool) -> Shown {
 pub(crate) fn format_environment_names(
     environments: &[String],
     current_environment: &str,
-    config: &CliConfig,
 ) -> Shown {
     let names = environments.iter().map(|env_name| {
         if env_name == current_environment {
-            shown!("*{}", Name::new(env_name)).paint(config.use_colors(), |s| s.bold().green())
+            shown!("*{}", Name::new(env_name)).painted(|s| s.bold().green())
         } else {
-            Shown::from(Name::new(env_name)).paint(config.use_colors(), |s| s.dim().green())
+            Shown::from(Name::new(env_name)).painted(|s| s.dim().green())
         }
     });
     crate::formatters::comma_joined(names)
@@ -99,18 +90,11 @@ pub(crate) fn display_environment_summary(
     package_name: &str,
     current_environment: &str,
     available_environments: &[String],
-    config: &CliConfig,
     display: &DisplayManager,
     command: PackageCommand,
 ) {
     if available_environments.is_empty() {
-        display_generic_environment_suggestion(
-            package_name,
-            current_environment,
-            config,
-            display,
-            command,
-        );
+        display_generic_environment_suggestion(package_name, current_environment, display, command);
     } else {
         display.print_error(shown!(
             "Package '{}' doesn't support environment '{}'.",
@@ -138,7 +122,7 @@ pub(crate) fn display_environment_summary(
                 "selfie package {} --environment <env> <package>",
                 command.word()
             )
-            .paint(config.use_colors(), |s| s.yellow())
+            .painted(|s| s.yellow())
         ));
     }
 }
@@ -174,7 +158,6 @@ pub(crate) fn display_missing_command(
 pub(crate) fn display_generic_environment_suggestion(
     package_name: &str,
     current_environment: &str,
-    config: &CliConfig,
     display: &DisplayManager,
     command: PackageCommand,
 ) {
@@ -184,7 +167,6 @@ pub(crate) fn display_generic_environment_suggestion(
         Name::new(current_environment)
     ));
     display.print_note(shown!("{}Try one of these options:", INDENT));
-    let use_colors = config.use_colors();
     display.print_note(shown!(
         "{}• {} to {} with a different environment",
         INDENT,
@@ -192,20 +174,19 @@ pub(crate) fn display_generic_environment_suggestion(
             "selfie package {} --environment <env> <package>",
             command.word()
         )
-        .paint(use_colors, |s| s.yellow()),
+        .painted(|s| s.yellow()),
         command.word()
     ));
     display.print_note(shown!(
         "{}• {} to see which environments this package supports",
         INDENT,
-        Shown::from(lit!("selfie spec info <package>")).paint(use_colors, |s| s.yellow())
+        Shown::from(lit!("selfie spec info <package>")).painted(|s| s.yellow())
     ));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use test_common::test_config_with_dir;
 
     // Each word a report names is a `selfie package` subcommand, so the enum
     // cannot drift from the CLI. The match fails to compile when a variant is
@@ -257,14 +238,12 @@ mod tests {
     fn an_environment_summary_is_all_on_stderr() {
         use crate::display_manager::Channel;
 
-        let config = CliConfig::wrap_for_test(test_config_with_dir(std::path::Path::new("/p")));
         let display = DisplayManager::new(false);
 
         display_environment_summary(
             "bat",
             "test",
             &["macos".to_string(), "linux".to_string()],
-            &config,
             &display,
             PackageCommand::Check,
         );
@@ -288,16 +267,9 @@ mod tests {
     fn a_generic_environment_suggestion_is_all_on_stderr() {
         use crate::display_manager::Channel;
 
-        let config = CliConfig::wrap_for_test(test_config_with_dir(std::path::Path::new("/p")));
         let display = DisplayManager::new(false);
 
-        display_generic_environment_suggestion(
-            "bat",
-            "test",
-            &config,
-            &display,
-            PackageCommand::Check,
-        );
+        display_generic_environment_suggestion("bat", "test", &display, PackageCommand::Check);
 
         let printed = display.printed();
         assert!(printed.len() > 2, "{printed:?}");
@@ -311,14 +283,12 @@ mod tests {
     // everywhere else, not sorted.
     #[test]
     fn the_environment_summary_lists_environments_in_file_order() {
-        let config = CliConfig::wrap_for_test(test_config_with_dir("/test/packages"));
         let display = DisplayManager::new(false);
 
         display_environment_summary(
             "tool",
             "work",
             &["zeta".to_string(), "alpha".to_string()],
-            &config,
             &display,
             PackageCommand::Install,
         );
@@ -337,11 +307,9 @@ mod tests {
     #[test]
     fn test_format_environment_names() {
         // Test environment name formatting without filesystem operations
-        let package_dir = std::path::PathBuf::from("/test/packages");
-        let config = CliConfig::wrap_for_test(test_config_with_dir(&package_dir));
         let environments = vec!["test".to_string(), "production".to_string()];
 
-        let result = format_environment_names(&environments, "test", &config);
+        let result = format_environment_names(&environments, "test");
 
         // Just test that it doesn't panic and returns something
         assert!(!result.is_empty());
@@ -353,37 +321,31 @@ mod tests {
     // current environment is marked where it stands, not moved to the front.
     #[test]
     fn test_format_environment_names_ordering() {
-        let package_dir = std::path::PathBuf::from("/test/packages");
-        let config = CliConfig::wrap_for_test(test_config_with_dir(&package_dir));
-
         let environments = vec!["zeta".to_string(), "alpha".to_string(), "mid".to_string()];
 
-        let result = format_environment_names(&environments, "mid", &config);
+        let result = format_environment_names(&environments, "mid");
 
-        assert_eq!(result, "zeta, alpha, *mid");
+        assert_eq!(console::strip_ansi_codes(&result), "zeta, alpha, *mid");
     }
 
     #[test]
     fn test_format_environment_names_single_environment() {
-        let package_dir = std::path::PathBuf::from("/test/packages");
-        let config = CliConfig::wrap_for_test(test_config_with_dir(&package_dir));
-
         let environments = vec!["macos-work".to_string()];
-        let result = format_environment_names(&environments, "macos-work", &config);
+        let result = format_environment_names(&environments, "macos-work");
 
-        assert_eq!(result, "*macos-work");
+        assert_eq!(console::strip_ansi_codes(&result), "*macos-work");
     }
 
     #[test]
     fn test_format_environment_names_current_not_present() {
-        let package_dir = std::path::PathBuf::from("/test/packages");
-        let config = CliConfig::wrap_for_test(test_config_with_dir(&package_dir));
-
         let environments = vec!["arch-home".to_string(), "ubuntu-server".to_string()];
-        let result = format_environment_names(&environments, "macos-work", &config);
+        let result = format_environment_names(&environments, "macos-work");
 
         // Should not contain asterisk since current environment is not in the list
         assert!(!result.contains('*'));
-        assert_eq!(result, "arch-home, ubuntu-server");
+        assert_eq!(
+            console::strip_ansi_codes(&result),
+            "arch-home, ubuntu-server"
+        );
     }
 }

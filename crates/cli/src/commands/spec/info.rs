@@ -8,7 +8,6 @@ use selfie::package::{
 };
 
 use crate::{
-    config::CliConfig,
     display_manager::{DisplayManager, shorten_path},
     entry_rows::COLUMN_CAP,
     event_processor::{EventProcessor, Exit},
@@ -22,7 +21,6 @@ use crate::received;
 pub(crate) async fn handle_info(
     service: &impl SpecService,
     package_name: &str,
-    config: &CliConfig,
     display: &DisplayManager,
 ) -> Exit {
     tracing::debug!("Getting package definition for: {package_name}");
@@ -40,7 +38,7 @@ pub(crate) async fn handle_info(
             match event {
                 PackageEvent::PackageInfoLoaded { package_info, .. } => {
                     let info = received::Info::from(package_info);
-                    let table = create_package_info_table(package_info, &info, config);
+                    let table = create_package_info_table(package_info, &info);
                     display.println(shown!("{}", table));
                     print_dotfiles(package_info, &info, display);
                     if let Some(reason) = info.refusal_elsewhere {
@@ -54,7 +52,7 @@ pub(crate) async fn handle_info(
                 PackageEvent::EnvironmentStatusChecked {
                     environment_status, ..
                 } => {
-                    let table = create_environment_table(environment_status, config);
+                    let table = create_environment_table(environment_status);
                     display.println(shown!("\n{}", table));
                     true // Handled
                 }
@@ -70,14 +68,9 @@ pub(crate) async fn handle_info(
     result.exit
 }
 
-fn create_package_info_table(
-    package_info: &PackageInfoData,
-    info: &received::Info,
-    config: &CliConfig,
-) -> SafeTable {
+fn create_package_info_table(package_info: &PackageInfoData, info: &received::Info) -> SafeTable {
     let mut table = SafeTable::new();
-    let use_colors = config.use_colors();
-    let key = |name: Literal| Cell::from(format_key(name, use_colors));
+    let key = |name: Literal| Cell::from(format_key(name));
 
     table.add_row([key(lit!("Name")), info.name.clone().into()]);
     if let Some(description) = &info.description {
@@ -87,7 +80,7 @@ fn create_package_info_table(
     if let Some(homepage) = info.homepage.clone() {
         table.add_row([
             key(lit!("Homepage")),
-            Cell::painted(homepage, use_colors, |s| s.underlined().blue()),
+            Cell::painted(homepage, |s| s.underlined().blue()),
         ]);
     }
 
@@ -97,13 +90,12 @@ fn create_package_info_table(
         let text = shown!("selfie apply would refuse this spec here: {}", refusal);
         table.add_row([
             key(lit!("Refused")),
-            status_style::styled_text(text, use_colors, |s| s.red()).into(),
+            status_style::styled_text(text, |s| s.red()).into(),
         ]);
     } else {
         let env_names = presentation::format_environment_names(
             &package_info.environments,
             &package_info.current_environment,
-            config,
         );
         table.add_row([key(lit!("Environments")), env_names.into()]);
     }
@@ -111,7 +103,7 @@ fn create_package_info_table(
     if let Some(git_status) = &package_info.git_status {
         table.add_row([
             key(lit!("Git Status")),
-            git_style::format_git_status_long(git_status, use_colors).into(),
+            git_style::format_git_status_long(git_status).into(),
         ]);
     }
 
@@ -157,27 +149,23 @@ fn print_dotfiles(package_info: &PackageInfoData, info: &received::Info, display
     }
 }
 
-pub(crate) fn create_environment_table(
-    env_status: &EnvironmentStatusData,
-    config: &CliConfig,
-) -> SafeTable {
+pub(crate) fn create_environment_table(env_status: &EnvironmentStatusData) -> SafeTable {
     let mut env_table = SafeTable::new();
 
     // Create a header for the environment table
-    let use_colors = config.use_colors();
     let environment = received::Environment::from(env_status);
     let env_header = if env_status.is_current {
-        shown!("Environment: *{}", environment.name).paint(use_colors, |s| s.bold().green())
+        shown!("Environment: *{}", environment.name).painted(|s| s.bold().green())
     } else {
-        shown!("Environment: {}", environment.name).paint(use_colors, |s| s.bold())
+        shown!("Environment: {}", environment.name).painted(|s| s.bold())
     };
     env_table.set_header([Cell::from(env_header), lit!("").into()]);
 
-    let format_env_key = |key: Literal| Cell::from(format_key(key, use_colors));
+    let format_env_key = |key: Literal| Cell::from(format_key(key));
 
     // Add installation status if this is the current environment and we have status
     if env_status.is_current {
-        let status_text = format_status(&env_status.status, config.use_colors());
+        let status_text = format_status(&env_status.status);
         env_table.add_row([format_env_key(lit!("Status")), status_text.into()]);
     }
 
@@ -185,7 +173,7 @@ pub(crate) fn create_environment_table(
     // A blank install still gets its row, so the user sees why install refuses.
     match environment.install_command {
         Some(install) => {
-            env_table.add_command_row(lit!("Install"), install, use_colors);
+            env_table.add_command_row(lit!("Install"), install);
         }
         None => {
             env_table.add_row([
@@ -199,7 +187,7 @@ pub(crate) fn create_environment_table(
     }
 
     if let Some(check) = environment.check_command {
-        env_table.add_command_row(lit!("Check"), check, use_colors);
+        env_table.add_command_row(lit!("Check"), check);
     }
 
     // A checked list shows each name with its status, an unchecked one the
@@ -222,7 +210,7 @@ pub(crate) fn create_environment_table(
     let listed = |checked: &[(Name, EnvironmentStatus)], names: Vec<Name>| -> Option<Cell> {
         if !checked.is_empty() {
             Some(Cell::list(checked.iter().map(|(name, status)| {
-                format_dependency_with_status(name, status, name_width, use_colors)
+                format_dependency_with_status(name, status, name_width)
             })))
         } else if !names.is_empty() {
             Some(Cell::list(names))
@@ -240,16 +228,15 @@ pub(crate) fn create_environment_table(
     env_table
 }
 
-pub(crate) fn format_status(status: &EnvironmentStatus, use_colors: bool) -> Shown {
+pub(crate) fn format_status(status: &EnvironmentStatus) -> Shown {
     match status {
-        EnvironmentStatus::Installed => status_style::format_installed(use_colors),
+        EnvironmentStatus::Installed => status_style::format_installed(),
         EnvironmentStatus::NotInstalled { exit_code } => {
-            status_style::format_not_installed(*exit_code, use_colors)
+            status_style::format_not_installed(*exit_code)
         }
         EnvironmentStatus::Unknown(reason) => status_style::styled_text(
             // The reason ends its line, so a note after it lands under it.
             shown!("Unknown: {}", received::unknown_status(reason)),
-            use_colors,
             |s| s.yellow().italic(),
         ),
     }
@@ -261,12 +248,11 @@ fn format_dependency_with_status(
     name: &Name,
     status: &EnvironmentStatus,
     name_width: usize,
-    use_colors: bool,
 ) -> Shown {
     shown!(
         "{} {}",
         padded(&shown!("{}:", name), name_width + 1),
-        format_status(status, use_colors)
+        format_status(status)
     )
 }
 
@@ -283,7 +269,6 @@ mod tests {
     // escape.
     #[test]
     fn unchecked_dependencies_are_listed_as_names() {
-        let config = CliConfig::wrap_for_test(test_common::test_config());
         let env_status = EnvironmentStatusData {
             environment_name: TEST_ENV.to_string(),
             is_current: false,
@@ -296,7 +281,8 @@ mod tests {
             status: EnvironmentStatus::NotInstalled { exit_code: Some(1) },
         };
 
-        let table = create_environment_table(&env_status, &config).to_string();
+        let table = console::strip_ansi_codes(&create_environment_table(&env_status).to_string())
+            .into_owned();
 
         // One name to a line.
         let lines: Vec<&str> = table.lines().collect();
@@ -314,7 +300,6 @@ mod tests {
     // with its status, so a note after one status lands under its own entry.
     #[test]
     fn checked_dependencies_are_listed_one_to_a_line() {
-        let config = CliConfig::wrap_for_test(test_common::test_config());
         let mut env_status = EnvironmentStatusData {
             environment_name: TEST_ENV.to_string(),
             is_current: true,
@@ -339,7 +324,8 @@ mod tests {
             },
         ];
 
-        let table = create_environment_table(&env_status, &config).to_string();
+        let table = console::strip_ansi_codes(&create_environment_table(&env_status).to_string())
+            .into_owned();
 
         let lines: Vec<&str> = table.lines().collect();
         let at = lines
@@ -361,7 +347,6 @@ mod tests {
     // each CJK character takes two columns.
     #[test]
     fn checked_statuses_line_up_across_dependencies_and_recommends() {
-        let config = CliConfig::wrap_for_test(test_common::test_config());
         let checked = |name: &str, status: EnvironmentStatus| DependencyStatus {
             name: name.to_string(),
             status,
@@ -394,7 +379,8 @@ mod tests {
             status: EnvironmentStatus::Installed,
         };
 
-        let table = create_environment_table(&env_status, &config).to_string();
+        let table = console::strip_ansi_codes(&create_environment_table(&env_status).to_string())
+            .into_owned();
         let lines: Vec<&str> = table.lines().collect();
         let line = |name: &str| {
             *lines
@@ -421,7 +407,6 @@ mod tests {
     // gets one space after its colon.
     #[test]
     fn a_very_wide_name_pads_the_others_only_to_the_cap() {
-        let config = CliConfig::wrap_for_test(test_common::test_config());
         let wide = "w".repeat(COLUMN_CAP + 10);
         let env_status = EnvironmentStatusData {
             environment_name: TEST_ENV.to_string(),
@@ -441,7 +426,8 @@ mod tests {
             status: EnvironmentStatus::Installed,
         };
 
-        let table = create_environment_table(&env_status, &config).to_string();
+        let table = console::strip_ansi_codes(&create_environment_table(&env_status).to_string())
+            .into_owned();
         let line = |name: &str| {
             table
                 .lines()
@@ -464,7 +450,6 @@ mod tests {
     // in the command, which the table expands, and escaped in the note.
     #[test]
     fn a_command_that_reads_as_another_gets_an_escaped_row() {
-        let config = CliConfig::wrap_for_test(test_common::test_config());
         let env_status = EnvironmentStatusData {
             environment_name: TEST_ENV.to_string(),
             is_current: false,
@@ -477,7 +462,8 @@ mod tests {
             status: EnvironmentStatus::NotInstalled { exit_code: Some(1) },
         };
 
-        let table = create_environment_table(&env_status, &config).to_string();
+        let table = console::strip_ansi_codes(&create_environment_table(&env_status).to_string())
+            .into_owned();
         let lines: Vec<&str> = table.lines().collect();
         let at = |needle: &str| {
             lines
@@ -507,7 +493,6 @@ mod tests {
     // the note's. The blank line inside the command stays, in both.
     #[test]
     fn a_block_scalar_command_shows_no_empty_row() {
-        let config = CliConfig::wrap_for_test(test_common::test_config());
         let env_status = EnvironmentStatusData {
             environment_name: TEST_ENV.to_string(),
             is_current: false,
@@ -520,7 +505,8 @@ mod tests {
             status: EnvironmentStatus::NotInstalled { exit_code: Some(1) },
         };
 
-        let table = create_environment_table(&env_status, &config).to_string();
+        let table = console::strip_ansi_codes(&create_environment_table(&env_status).to_string())
+            .into_owned();
         let lines: Vec<&str> = table.lines().collect();
         let at = |needle: &str| {
             lines
@@ -539,22 +525,19 @@ mod tests {
 
     #[test]
     fn test_format_status_functions() {
-        let use_colors = false;
-
         let status = EnvironmentStatus::Installed;
-        let result = format_status(&status, use_colors);
+        let result = format_status(&status);
         assert!(result.contains("Installed"));
 
         let status = EnvironmentStatus::NotInstalled { exit_code: Some(1) };
-        let result = format_status(&status, use_colors);
+        let result = format_status(&status);
         assert!(result.contains("Not installed"));
     }
 
     #[test]
     fn test_format_environment_names() {
-        let config = CliConfig::wrap_for_test(test_common::test_config());
         let environments = vec![TEST_ENV.to_string(), "alt-test-env".to_string()];
-        let result = presentation::format_environment_names(&environments, TEST_ENV, &config);
+        let result = presentation::format_environment_names(&environments, TEST_ENV);
         assert!(!result.is_empty());
     }
 
@@ -564,7 +547,7 @@ mod tests {
             name: "git".to_string(),
             status: EnvironmentStatus::Installed,
         };
-        let result = format_dependency_with_status(&Name::new(&dep.name), &dep.status, 0, false);
+        let result = format_dependency_with_status(&Name::new(&dep.name), &dep.status, 0);
         assert!(result.starts_with("git: "));
         assert!(result.contains("Installed"));
     }
@@ -575,7 +558,7 @@ mod tests {
             name: "curl".to_string(),
             status: EnvironmentStatus::NotInstalled { exit_code: Some(1) },
         };
-        let result = format_dependency_with_status(&Name::new(&dep.name), &dep.status, 0, false);
+        let result = format_dependency_with_status(&Name::new(&dep.name), &dep.status, 0);
         assert!(result.starts_with("curl: "));
         assert!(result.contains("Not installed"));
     }
@@ -601,8 +584,8 @@ mod tests {
                 .expect("a lookup returns this error"),
             )),
         };
-        let result =
-            format_dependency_with_status(&Name::new(&missing.name), &missing.status, 0, false);
+        let result = format_dependency_with_status(&Name::new(&missing.name), &missing.status, 0);
+        let result = console::strip_ansi_codes(&result);
         assert!(result.starts_with("missing: "), "{result}");
         assert!(
             result.contains("Unknown: Package `missing` not found in path /packages"),
@@ -627,8 +610,8 @@ mod tests {
                 .expect("a lookup returns this error"),
             )),
         };
-        let result =
-            format_dependency_with_status(&Name::new(&broken.name), &broken.status, 0, false);
+        let result = format_dependency_with_status(&Name::new(&broken.name), &broken.status, 0);
+        let result = console::strip_ansi_codes(&result);
         assert!(result.starts_with("broken: Unknown: "), "{result}");
         assert!(result.contains("/packages/broken.yml"), "{result}");
     }

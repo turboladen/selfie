@@ -3,7 +3,6 @@ use selfie::package::event::{OperationResult, PackageEvent};
 use selfie::package::service::SpecService;
 
 use crate::{
-    config::CliConfig,
     display_manager::DisplayManager,
     event_processor::{EventProcessor, Exit},
 };
@@ -13,7 +12,6 @@ use super::list::handle_spec_list_event;
 pub(crate) async fn handle_search(
     service: &impl SpecService,
     pattern: &str,
-    config: &CliConfig,
     display: &DisplayManager,
 ) -> Exit {
     tracing::debug!("Running spec search command (pattern={pattern:?})");
@@ -25,7 +23,7 @@ pub(crate) async fn handle_search(
     let processor = EventProcessor::new(display.clone());
     let result = processor
         .process_events(event_stream, |event| {
-            if handle_spec_list_event(event, config, display) {
+            if handle_spec_list_event(event, display) {
                 return true;
             }
             // Suppress the default "Spec listing completed..." message
@@ -47,15 +45,12 @@ pub(crate) async fn handle_search(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::CliConfig;
+
     use futures::stream;
     use selfie::package::event::PackageEvent;
-    use selfie::{
-        config::SelfieConfigBuilder,
-        package::event::{
-            OperationContext, OperationInfo, OperationResult, OperationSuccess, SpecListData,
-            SpecListItem, StepCount, metadata::OperationType,
-        },
+    use selfie::package::event::{
+        OperationContext, OperationInfo, OperationResult, OperationSuccess, SpecListData,
+        SpecListItem, StepCount, metadata::OperationType,
     };
     use std::time::Instant;
     use uuid::Uuid;
@@ -71,13 +66,8 @@ mod tests {
         }
     }
 
-    fn test_config() -> CliConfig {
-        CliConfig::wrap_for_test(SelfieConfigBuilder::default().environment("test").build())
-    }
-
     #[tokio::test]
     async fn test_search_with_results_returns_exit_0() {
-        let config = test_config();
         let display = DisplayManager::new(false);
 
         let item = SpecListItem {
@@ -120,7 +110,7 @@ mod tests {
         let processor = EventProcessor::new(display.clone());
         let result = processor
             .process_events(event_stream, |event| {
-                handle_spec_list_event(event, &config, &display)
+                handle_spec_list_event(event, &display)
             })
             .await;
 
@@ -129,7 +119,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_search_no_results_returns_exit_0() {
-        let config = test_config();
         let display = DisplayManager::new(false);
 
         let events = vec![
@@ -161,7 +150,7 @@ mod tests {
         let processor = EventProcessor::new(display.clone());
         let result = processor
             .process_events(event_stream, |event| {
-                handle_spec_list_event(event, &config, &display)
+                handle_spec_list_event(event, &display)
             })
             .await;
 
@@ -170,7 +159,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_search_failure_returns_exit_1() {
-        let config = test_config();
         let display = DisplayManager::new(false);
 
         let events = vec![PackageEvent::Completed {
@@ -184,7 +172,7 @@ mod tests {
         let processor = EventProcessor::new(display.clone());
         let result = processor
             .process_events(event_stream, |event| {
-                handle_spec_list_event(event, &config, &display)
+                handle_spec_list_event(event, &display)
             })
             .await;
 
@@ -193,7 +181,6 @@ mod tests {
 
     #[test]
     fn test_search_event_handler_consumes_spec_list_events() {
-        let config = test_config();
         let display = DisplayManager::new(false);
 
         // SpecListItemCompleted should be consumed
@@ -206,7 +193,7 @@ mod tests {
                 git_status: None,
             },
         };
-        assert!(handle_spec_list_event(&item_event, &config, &display));
+        assert!(handle_spec_list_event(&item_event, &display));
 
         // SpecListLoaded should be consumed
         let loaded_event = PackageEvent::SpecListLoaded {
@@ -221,14 +208,14 @@ mod tests {
                 show_all: true,
             },
         };
-        assert!(handle_spec_list_event(&loaded_event, &config, &display));
+        assert!(handle_spec_list_event(&loaded_event, &display));
 
         // Debug events should not be consumed (deferred to default handler)
         let debug_event = PackageEvent::Debug {
             operation_info: test_op_info(),
             message: "some debug".to_string(),
         };
-        assert!(!handle_spec_list_event(&debug_event, &config, &display));
+        assert!(!handle_spec_list_event(&debug_event, &display));
     }
 
     // The pattern is what the user typed, so it is shown as a name, and an
@@ -244,7 +231,7 @@ mod tests {
         let display =
             DisplayManager::new(false).with_verbosity(crate::display_manager::Verbosity::Verbose);
 
-        let _ = handle_search(&service, "rip\u{200b}grep", &test_config(), &display).await;
+        let _ = handle_search(&service, "rip\u{200b}grep", &display).await;
 
         let printed = display.printed();
         assert!(

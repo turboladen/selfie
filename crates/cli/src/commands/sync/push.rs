@@ -35,7 +35,6 @@ pub(crate) async fn handle_push(
     cancellation_token: CancellationToken,
 ) -> Exit {
     let service = create_sync_service(config, cancellation_token);
-    let use_colors = config.use_colors();
 
     let options = PushOptions {
         batch: args.batch,
@@ -68,7 +67,7 @@ pub(crate) async fn handle_push(
                 })
                 .collect();
 
-            display_validation_groups(groups, use_colors, display, Channel::Stderr);
+            display_validation_groups(groups, display, Channel::Stderr);
             return Exit::Failed;
         }
         // Its own arm so the suggestion lands in the suggestion channel, as it
@@ -116,7 +115,7 @@ pub(crate) async fn handle_push(
     }
 
     // Phase 1.5: Preview and confirm commit messages
-    show_pending_commits(&pending_commits, display, use_colors);
+    show_pending_commits(&pending_commits, display);
 
     let confirmed_commits = match confirm_commits(pending_commits, args.yes, display) {
         Ok(commits) => commits,
@@ -134,11 +133,7 @@ pub(crate) async fn handle_push(
 }
 
 /// Display the list of pending commits as a preview before confirmation.
-fn show_pending_commits(
-    commits: &[selfie::sync_service::PendingCommit],
-    display: &DisplayManager,
-    use_colors: bool,
-) {
+fn show_pending_commits(commits: &[selfie::sync_service::PendingCommit], display: &DisplayManager) {
     let count = commits.len();
     let label = plural(count, lit!("commit"), lit!("commits"));
     display.println(lit!(""));
@@ -156,9 +151,7 @@ fn show_pending_commits(
         // does, so the two read alike and what Enter keeps is what was
         // previewed.
         let message =
-            crate::status_style::styled_text(commit_message(&commit.message), use_colors, |s| {
-                s.bold()
-            });
+            crate::status_style::styled_text(commit_message(&commit.message), |s| s.bold());
         display.println_after(
             shown!("  {}. ", num),
             shown!("{} ({} {})", message, file_count, file_label),
@@ -469,7 +462,7 @@ mod tests {
         )];
 
         // Should not panic; display output includes "1 file"
-        show_pending_commits(&commits, &display, false);
+        show_pending_commits(&commits, &display);
     }
 
     #[test]
@@ -482,7 +475,7 @@ mod tests {
         )];
 
         // Should not panic; display output includes "2 files"
-        show_pending_commits(&commits, &display, false);
+        show_pending_commits(&commits, &display);
     }
 
     #[test]
@@ -497,20 +490,7 @@ mod tests {
             make_pending_commit("fnm", "feat(fnm): add package spec", &["fnm.yml"]),
         ];
 
-        show_pending_commits(&commits, &display, false);
-    }
-
-    #[test]
-    fn show_pending_commits_with_colors() {
-        let display = DisplayManager::new(false);
-        let commits = vec![make_pending_commit(
-            "starship",
-            "feat(starship): add package spec",
-            &["starship.yml"],
-        )];
-
-        // Exercises the use_colors=true branch
-        show_pending_commits(&commits, &display, true);
+        show_pending_commits(&commits, &display);
     }
 
     // A commit message is previewed as the note under its prompt shows it: on
@@ -525,7 +505,7 @@ mod tests {
             &["starship.yml"],
         )];
 
-        show_pending_commits(&commits, &display, true);
+        show_pending_commits(&commits, &display);
 
         let line = display
             .written()

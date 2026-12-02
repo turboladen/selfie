@@ -24,9 +24,9 @@ pub(crate) fn plural(count: usize, one: Literal, many: Literal) -> Literal {
     if count == 1 { one } else { many }
 }
 
-/// `text`, a field's name, in key styling: bold and cyan when `use_colors`.
-pub(crate) fn format_key(text: Literal, use_colors: bool) -> Shown {
-    Shown::from(text).paint(use_colors, |s| s.bold().cyan())
+/// `text`, a field's name, in key styling: bold and cyan.
+pub(crate) fn format_key(text: Literal) -> Shown {
+    Shown::from(text).painted(|s| s.bold().cyan())
 }
 
 #[cfg(test)]

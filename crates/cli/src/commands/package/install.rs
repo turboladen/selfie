@@ -68,7 +68,6 @@ fn display_environment_error(
                 failing,
                 config.environment(),
                 available_environments,
-                config,
                 display,
                 presentation::PackageCommand::Install,
             );
@@ -94,7 +93,6 @@ fn display_environment_error(
             presentation::display_generic_environment_suggestion(
                 package_name,
                 config.environment(),
-                config,
                 display,
                 presentation::PackageCommand::Install,
             );

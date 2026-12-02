@@ -99,21 +99,19 @@ async fn dispatch_spec_command(
         }
         SpecSubcommands::Validate { package_name, all } => {
             if *all {
-                spec::validate::handle_validate_all(&service, config, &display).await
+                spec::validate::handle_validate_all(&service, &display).await
             } else {
                 // clap enforces: package_name is required unless --all
                 let name = package_name.as_ref().unwrap();
-                spec::validate::handle_validate(&service, name, config, &display).await
+                spec::validate::handle_validate(&service, name, &display).await
             }
         }
-        SpecSubcommands::List { all } => {
-            spec::list::handle_list(&service, config, &display, *all).await
-        }
+        SpecSubcommands::List { all } => spec::list::handle_list(&service, &display, *all).await,
         SpecSubcommands::Search { pattern } => {
-            spec::search::handle_search(&service, pattern, config, &display).await
+            spec::search::handle_search(&service, pattern, &display).await
         }
         SpecSubcommands::Info { package_name } => {
-            spec::info::handle_info(&service, package_name, config, &display).await
+            spec::info::handle_info(&service, package_name, &display).await
         }
         SpecSubcommands::Edit { package_name } => {
             spec::edit::handle_edit(&service, package_name, config, &display).await
@@ -151,7 +149,7 @@ async fn dispatch_package_command(
         }
         PackageSubcommands::Audit { package_name, all } => {
             if *all {
-                package::audit::handle_audit_all(&service, config, &display).await
+                package::audit::handle_audit_all(&service, &display).await
             } else {
                 // clap enforces: package_name is required unless --all
                 let name = package_name.as_ref().unwrap();
@@ -164,7 +162,7 @@ async fn dispatch_package_command(
                 .await
         }
         PackageSubcommands::Status { package_name } => {
-            package::status::handle_status(&service, package_name, config, &display).await
+            package::status::handle_status(&service, package_name, &display).await
         }
         PackageSubcommands::TrackDotfile { package_name, file } => {
             package::track_dotfile::handle_track_dotfile(

@@ -1330,7 +1330,7 @@ fn b(#[cfg(test)] t: [u8; { p().display(); 1 }], s: [u8; { p().display(); 1 }]) 
 #[test]
 fn the_hang_rule_sees_a_call_outside_the_layout() {
     let text = "fn a(s: Shown) -> Shown { s.hang(2) }\n\
-                fn b(s: Shown) -> Shown { s.paint(true, red)\n    .hang(4) }\n\
+                fn b(s: Shown) -> Shown { s.painted(red)\n    .hang(4) }\n\
                 fn c(s: Shown) -> Shown { s.change(2) }\n";
 
     assert_eq!(
