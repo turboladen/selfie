@@ -38,8 +38,8 @@ pub trait ConfigLoader: Send + Sync {
     /// # Errors
     ///
     /// [`ConfigLoadError::NotFound`] naming the directory that was searched, or
-    /// [`ConfigLoadError::FileSystemError`] when there is no such directory to
-    /// search.
+    /// [`ConfigLoadError::NoConfigDirectory`] when there is no such directory
+    /// to search.
     fn find_config_file_paths(&self) -> Result<Vec<std::path::PathBuf>, ConfigLoadError>;
 }
 
@@ -48,6 +48,10 @@ pub trait ConfigLoader: Send + Sync {
 pub enum ConfigLoadError {
     /// File system operation failed
     FileSystemError(FileSystemError),
+
+    /// The configuration directory could not be determined, so there is no
+    /// directory to search for the file.
+    NoConfigDirectory(FileSystemError),
 
     /// No configuration file found in any of the searched locations
     NotFound { searched: PathBuf },
@@ -89,6 +93,9 @@ impl Composed for ConfigLoadError {
         match self {
             // Its sentence is the filesystem error's own.
             Self::FileSystemError(error) => error.parts(),
+            Self::NoConfigDirectory(error) => Parts::new()
+                .text("Cannot find the configuration file: ")
+                .append(error.parts()),
             Self::NotFound { searched } => Parts::new()
                 .text("No configuration file found in locations: ")
                 .path(searched.as_path()),

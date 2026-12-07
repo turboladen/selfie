@@ -276,3 +276,25 @@ fn completion_does_not_hang_on_a_fifo_config() {
 
     assert!(candidates(&complete(sandboxed_command(&temp), PREFIX)).is_empty());
 }
+
+// A package directory a run would refuse as not absolute is not listed from the
+// current directory either: a `~` with no home to expand to, and a plain
+// relative path, each with packages at that path below the start directory.
+#[test]
+fn a_package_directory_that_is_not_absolute_offers_nothing() {
+    for setting in ["~/pkgs", "pkgs"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        write_config(
+            &root.join(".config/selfie"),
+            &format!("environment: test-env\npackage_directory: \"{setting}\"\n"),
+        );
+        let start = root.join("start");
+        write_packages(&start.join(setting), &["pkg-stray"]);
+
+        let mut cmd = sandboxed_command(&temp);
+        cmd.env("HOME", "relative-home").current_dir(&start);
+
+        assert!(candidates(&complete(cmd, PREFIX)).is_empty(), "{setting}");
+    }
+}

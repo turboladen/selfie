@@ -285,3 +285,37 @@ fn a_client_lists_the_tools_and_calls_them_over_stdio() {
     };
     assert!(status.success(), "{status}; stderr:\n{}", server.stop());
 }
+
+// A package directory that is not an absolute path would be read from the
+// directory the client started the server in, so the server refuses to start
+// and says which setting to fix. Stdin is closed, so a server that started
+// anyway reads EOF and exits rather than waiting.
+#[test]
+fn a_relative_package_directory_stops_the_server_starting() {
+    let (_temp, home) = sandbox();
+    let start = home.join("start");
+    std::fs::create_dir_all(start.join("pkgs")).unwrap();
+    std::fs::write(
+        home.join(".config/selfie/config.yaml"),
+        "environment: sandbox\npackage_directory: pkgs\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_selfie-mcp"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &home)
+        .env("SELFIE_CONFIG_DIR", home.join(".config/selfie"))
+        .env("SHELL", "/bin/sh")
+        .current_dir(&start)
+        .stdin(Stdio::null())
+        .output()
+        .expect("selfie-mcp runs");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("package_directory 'pkgs' is not an absolute path"),
+        "{stderr}"
+    );
+}

@@ -135,7 +135,9 @@ fn cause_shape(cause: &FileSystemError) -> usize {
         FileSystemError::IrregularTarget { .. } => 5,
         FileSystemError::BelowNonDirectory { .. } => 6,
         FileSystemError::DirectoryTarget { .. } => 7,
-        FileSystemError::CannotCreateIn { .. } => 8,
+        FileSystemError::NotAbsolute { .. } => 8,
+        // Last, since a directory's refusal is never this one.
+        FileSystemError::CannotCreateIn { .. } => 9,
     }
 }
 
@@ -151,7 +153,7 @@ fn shape_in(block: &str, start: usize, size: usize, k: usize) -> usize {
 }
 
 // Each block's size, and where it starts: right after the block before it.
-const CAUSE_SHAPES: usize = 9;
+const CAUSE_SHAPES: usize = 10;
 const SAVE_SHAPES: usize = 3 + CAUSE_SHAPES;
 const LOAD_SHAPES: usize = 12;
 const FILE_SHAPES: usize = 4;
@@ -201,6 +203,10 @@ pub fn every_cause(at: &dyn Fn(&str) -> PathBuf) -> Vec<FileSystemError> {
         FileSystemError::CannotCreateIn {
             path: at(""),
             cause: io(),
+        },
+        FileSystemError::NotAbsolute {
+            of: selfie::fs::EnvironmentDirectory::Home,
+            path: at("home"),
         },
     ]
 }

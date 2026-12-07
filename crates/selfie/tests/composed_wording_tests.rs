@@ -64,6 +64,7 @@ const STATE_VALUES: &[&str] = &[
     "The deploy state cannot be written: the state directory '/s/state' does not accept a new file (/s/deploy-state.yml: target resolves to a named pipe (fifo) and selfie will not write to it). Make it writable, or point state_directory elsewhere",
     "The deploy state cannot be written: the state directory '/s/state' does not accept a new file (IO error: /s/file: permission denied). Make it writable, or point state_directory elsewhere",
     "The deploy state cannot be written: the state directory '/s/state' does not accept a new file (IO error: /s/deploy-state.yml: permission denied). Make it writable, or point state_directory elsewhere",
+    "The deploy state cannot be written: the state directory '/s/state' does not accept a new file (Home directory '/s/home' is not an absolute path). Make it writable, or point state_directory elsewhere",
     "The deploy state cannot be written: Cannot serialize the deploy state: a value in it has a shape YAML cannot hold. Free the space or lift the lock that stops it, or point state_directory elsewhere",
     "The deploy state cannot be written: Cannot write deploy state '/s/deploy-state.yml': IO error: permission denied. Free the space or lift the lock that stops it, or point state_directory elsewhere",
     "The deploy state cannot be written: Cannot write deploy state '/s/deploy-state.yml': IO error: /s/deploy-state.yml: permission denied. Free the space or lift the lock that stops it, or point state_directory elsewhere",
@@ -74,6 +75,7 @@ const STATE_VALUES: &[&str] = &[
     "The deploy state cannot be written: Cannot write deploy state '/s/deploy-state.yml': IO error: /s/file: permission denied. Free the space or lift the lock that stops it, or point state_directory elsewhere",
     "The deploy state cannot be written: Cannot write deploy state '/s/deploy-state.yml': IO error: /s/deploy-state.yml: permission denied. Free the space or lift the lock that stops it, or point state_directory elsewhere",
     "The deploy state cannot be written: Cannot write deploy state '/s/deploy-state.yml': /s/: permission denied. Free the space or lift the lock that stops it, or point state_directory elsewhere",
+    "The deploy state cannot be written: Cannot write deploy state '/s/deploy-state.yml': Home directory '/s/home' is not an absolute path. Free the space or lift the lock that stops it, or point state_directory elsewhere",
     "The deploy state cannot be written: Another writer changed the deploy state after selfie read it, so selfie left it as it is: Deploy state '/s/deploy-state.yml' is empty. Delete it to start over, or restore it from a backup",
     "The deploy state cannot be written: Deploy state '/s/deploy-state.yml' kept changing while selfie wrote it, so it was left as another writer put it. Run the command again once the other selfie run finishes",
     "Cannot read the deploy state: '/s/deploy-state.yml' is a named pipe (fifo). Remove it, or point state_directory elsewhere",
@@ -104,6 +106,7 @@ const CAUSES: &[&str] = &[
     "IO error: /s/file: permission denied",
     "IO error: /s/deploy-state.yml: permission denied",
     "/s/: permission denied",
+    "Home directory '/s/home' is not an absolute path",
 ];
 
 const OTHERS: &[&str] = &[

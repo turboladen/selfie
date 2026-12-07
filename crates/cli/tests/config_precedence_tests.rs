@@ -624,3 +624,229 @@ fn config_validate_reports_the_file_not_the_flag() {
         .stdout(predicate::str::contains("config-packages"))
         .stdout(predicate::str::contains("flag-packages").not());
 }
+
+// A package directory that is not absolute once its `~` is expanded would be read
+// from the current directory, so the run is refused before any spec is read. The
+// start directory holds a spec at the path the setting names, and at the path a
+// relative HOME would expand `~/pkgs` to, so a run that read either would list
+// it. `~` cannot expand when HOME names a directory that does not exist or is
+// relative; an unset HOME falls back to the user database, so it is not a case.
+#[test]
+fn a_package_directory_that_is_not_absolute_is_refused_before_anything_is_read() {
+    // A `~` that cannot be expanded says why; the rest ask for an absolute path.
+    let not_absolute = "is not an absolute path";
+    let cases = [
+        (
+            "~/pkgs",
+            Some("missing"),
+            "cannot be expanded: IO error: {root}/no-such-home: No such file or directory",
+        ),
+        (
+            "~/pkgs",
+            Some("~"),
+            "cannot be expanded: Home directory '~' is not an absolute path",
+        ),
+        (
+            "~/pkgs",
+            Some("h"),
+            "cannot be expanded: Home directory 'h' is not an absolute path",
+        ),
+        ("~~/pkgs", None, not_absolute),
+        ("pkgs", None, not_absolute),
+    ];
+    for (setting, home, why) in cases {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join(".config/selfie")).unwrap();
+        fs::write(
+            root.join(".config/selfie/config.yaml"),
+            format!("environment: {SELFIE_ENV}\npackage_directory: \"{setting}\"\n"),
+        )
+        .unwrap();
+        let start = root.join("start");
+        for stray in [start.join(setting), start.join("h/pkgs")] {
+            fs::create_dir_all(&stray).unwrap();
+            fs::write(
+                stray.join("stray.yaml"),
+                format!("name: stray\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n"),
+            )
+            .unwrap();
+        }
+
+        let mut command = sandboxed_command(&temp);
+        match home {
+            Some("missing") => command.env("HOME", root.join("no-such-home")),
+            Some(relative) => command.env("HOME", relative),
+            None => &mut command,
+        };
+        let output = command
+            .current_dir(&start)
+            .args(["spec", "list"])
+            .output()
+            .unwrap();
+
+        let case = format!("{setting} with HOME {home:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(FAILED), "{case}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "The configuration file {} cannot be used: package_directory '{setting}' {}",
+                root.join(".config/selfie/config.yaml").display(),
+                why.replace("{root}", &root.display().to_string())
+            )),
+            "{case}: {stderr}"
+        );
+        assert!(!stdout.contains("stray"), "{case}: {stdout}");
+        assert!(!stderr.contains("stray"), "{case}: {stderr}");
+    }
+}
+
+// A flag is held to the same rule as the file, and the refusal names the flag
+// the value came from rather than the file, which may name a usable directory.
+#[test]
+fn a_flag_that_is_not_absolute_is_refused_naming_the_flag() {
+    for (flag, key) in [
+        ("--package-directory", "package_directory"),
+        ("--dotfiles-directory", "dotfiles_directory"),
+        ("--state-directory", "state_directory"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join(".config/selfie")).unwrap();
+        fs::create_dir_all(root.join("packages")).unwrap();
+        fs::write(
+            root.join(".config/selfie/config.yaml"),
+            format!(
+                "environment: {SELFIE_ENV}\npackage_directory: {}\n",
+                root.join("packages").display()
+            ),
+        )
+        .unwrap();
+
+        let output = sandboxed_command(&temp)
+            .env("HOME", "relative-home")
+            .current_dir(root)
+            .args([&format!("{flag}=~/flagged"), "spec", "list"])
+            .output()
+            .unwrap();
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(FAILED), "{flag}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "The {flag} flag cannot be used: {key} '~/flagged' cannot be expanded: Home \
+                 directory 'relative-home' is not an absolute path"
+            )),
+            "{flag}: {stderr}"
+        );
+    }
+}
+
+// A dotfiles directory the user set is held to the same rule, and stops every
+// command, as the package directory does, even one that reads no standalone
+// dotfiles. HOME names a directory that does not exist, so `~` cannot expand.
+#[test]
+fn a_set_dotfiles_directory_that_is_not_absolute_stops_every_command() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir_all(root.join(".config/selfie")).unwrap();
+    fs::create_dir_all(root.join("packages")).unwrap();
+    fs::write(
+        root.join(".config/selfie/config.yaml"),
+        format!(
+            "environment: {SELFIE_ENV}\npackage_directory: {}\ndotfiles_directory: \"~/dots\"\n",
+            root.join("packages").display()
+        ),
+    )
+    .unwrap();
+    let start = root.join("start");
+    fs::create_dir_all(start.join("~/dots")).unwrap();
+
+    for args in [&["spec", "list"][..], &["dotfiles", "list"][..]] {
+        let output = sandboxed_command(&temp)
+            .env("HOME", root.join("no-such-home"))
+            .current_dir(&start)
+            .args(args)
+            .output()
+            .unwrap();
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(FAILED), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "dotfiles_directory '~/dots' cannot be expanded: IO error: {}: No such file",
+                root.join("no-such-home").display()
+            )),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+// A configuration directory that is not absolute would be searched from the
+// current directory, so selfie refuses it before reading a configuration there:
+// one under a relative HOME, which a relative XDG_CONFIG_HOME does not replace,
+// and a relative SELFIE_CONFIG_DIR. HOME stays set throughout, so nothing falls
+// back to the user database and the real home directory.
+#[test]
+fn a_configuration_directory_that_is_not_absolute_is_refused() {
+    let cases = [
+        (
+            &[("HOME", "h"), ("XDG_CONFIG_HOME", "x")][..],
+            "h/.config/selfie",
+            "✗ Cannot find the configuration file: Home directory 'h' is not an absolute path",
+        ),
+        (
+            &[("SELFIE_CONFIG_DIR", "cfg")],
+            "cfg",
+            "✗ Cannot find the configuration file: SELFIE_CONFIG_DIR 'cfg' is not an \
+             absolute path",
+        ),
+    ];
+    for (env, stray_config, refusal) in cases {
+        let temp = tempfile::tempdir().unwrap();
+        let start = temp.path().join("start");
+        let stray_packages = start.join("stray-packages");
+        fs::create_dir_all(&stray_packages).unwrap();
+        fs::write(
+            stray_packages.join("stray.yaml"),
+            format!("name: stray\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n"),
+        )
+        .unwrap();
+        for directory in [start.join(stray_config), start.join("x/selfie")] {
+            fs::create_dir_all(&directory).unwrap();
+            fs::write(
+                directory.join("config.yaml"),
+                format!(
+                    "environment: {SELFIE_ENV}\npackage_directory: {}\n",
+                    stray_packages.display()
+                ),
+            )
+            .unwrap();
+        }
+
+        let mut command = sandboxed_command(&temp);
+        if env.iter().all(|(name, _)| *name != "SELFIE_CONFIG_DIR") {
+            command.env_remove("SELFIE_CONFIG_DIR");
+        }
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let output = command
+            .current_dir(&start)
+            .args(["spec", "list"])
+            .output()
+            .unwrap();
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(FAILED), "{env:?}: {stderr}");
+        // The refusal is the whole line, so it says what selfie was looking for.
+        assert!(
+            stderr.lines().any(|line| line == refusal),
+            "{env:?}: {stderr}"
+        );
+        assert!(!stdout.contains("stray"), "{env:?}: {stdout}");
+        assert!(!stderr.contains("stray"), "{env:?}: {stderr}");
+    }
+}

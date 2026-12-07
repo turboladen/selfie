@@ -429,7 +429,7 @@ fn spec_read_failure(path: &Path, failure: FileSystemError) -> PackageParseError
         }
         // Not reachable from either call site -- neither expands a `~` -- and
         // worded so that if one ever does, it does not claim a refusal.
-        FileSystemError::HomeDirNotFound => {
+        FileSystemError::HomeDirNotFound | FileSystemError::NotAbsolute { .. } => {
             PackageParseKind::Unreadable(UnreadableSpecFile::HomeDirectory)
         }
         // Not reachable either: only the question about creating a file asks it.

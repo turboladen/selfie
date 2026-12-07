@@ -18,6 +18,11 @@ Selfie looks for configuration files in this order:
 You can also override the configuration directory using the `SELFIE_CONFIG_DIR` environment
 variable.
 
+The configuration directory must be an absolute path, or selfie refuses to start rather than read a
+configuration from whatever directory it runs in. That covers a relative `SELFIE_CONFIG_DIR`, and
+`HOME` set to a relative path when `SELFIE_CONFIG_DIR` is not set. A relative `XDG_CONFIG_HOME` is
+ignored, as the XDG specification requires.
+
 ### How the file is read
 
 Each setting is read as its own type:
@@ -143,8 +148,8 @@ environment: macos
 
 ### `package_directory`
 
-Path to the directory containing your package definition files. Can be absolute or relative to your
-home directory.
+Path to the directory containing your package definition files: an absolute path, or one starting
+with `~/` for your home directory.
 
 ```yaml
 package_directory: ~/.config/selfie/packages
@@ -162,8 +167,12 @@ package_directory: ~/dev-packages
 
 A leading `~` or `~/` is expanded to your home directory, and extra slashes after it are ignored, so
 `~//dev-packages` is `~/dev-packages`. `~user` and environment variables are not expanded. Nothing
-else is resolved: a symlinked path is used and shown as written, and a relative path is relative to
-the directory selfie runs in, which `selfie config validate` reports as an error.
+else is resolved: a symlinked path is used and shown as written. A path that is not absolute once
+`~` is expanded is refused by every command, naming the setting, because it would otherwise be read
+from whatever directory selfie runs in. That covers a relative path, `~user/...`, and `~/...` when
+the home directory cannot be determined, including when `HOME` is set to a relative path. The
+refusal names the configuration file or the flag the value came from, and when `~` could not be
+expanded it says why. `selfie config validate` reports it as an error in the same words.
 
 ## Optional Settings
 
@@ -211,6 +220,10 @@ Every spec in it is read as a package spec, which must declare at least one envi
 written by `selfie dotfiles track`, which declares none, would be refused by `selfie apply` there,
 so `selfie dotfiles track` refuses to write one. Keep such specs in a directory of their own.
 
+A path you set is held to the same rule as `package_directory`: one that is not absolute once `~` is
+expanded stops every command, naming the setting, even a command that reads no standalone dotfiles.
+The default, beside `package_directory`, is always absolute.
+
 If you **set** this and no directory is at the path, selfie says what is there instead and carries
 on without your standalone dotfiles — they are simply absent from `apply`, `dotfiles drift`,
 `dotfiles list`, `sync status` and `spec validate --all`, in the CLI and the MCP server alike.
@@ -251,7 +264,8 @@ never read, so exporting `XDG_STATE_HOME` moves nothing. Set `state_directory` h
 state_directory: ~/.local/state/selfie
 ```
 
-A directory you name in the file must be an absolute path, as `package_directory` must;
+A directory you name in the file must be an absolute path, as `package_directory` must, though a
+state directory that is not one stops only the commands that read the deploy state;
 `--state-directory` takes a relative path from the current directory. It does not have to exist:
 selfie creates it on the first write that needs it, whether you name the path here or leave the
 setting out and take the default. `selfie config validate` reports the directory in effect either
@@ -528,7 +542,10 @@ absolute.** `~` is expanded in `--package-directory`, `--dotfiles-directory` and
 `--state-directory`, including in the `--package-directory=~/packages` form that no shell expands. A
 relative path is taken from the current directory when selfie starts, as any command's path argument
 is. `~user` is not expanded, so `--state-directory=~user/state` is refused as not absolute and
-creates nothing.
+creates nothing. The same goes for each of the three flags. `~/...` when the home directory cannot
+be determined stops every command, naming the flag and why `~` could not be expanded. A
+`state_directory` in the file that is not absolute stops only the commands that read the deploy
+state.
 
 An absolute state directory that does not exist is **not** refused: selfie creates the directory on
 the first write that needs it, by flag exactly as by config file. What it will not do is put its
@@ -609,6 +626,8 @@ them, and reported as those commands treat what they find:
   on without standalone dotfiles, and an **error** when it is a directory selfie cannot list or a
   path it could not check, such as a symlink loop, since they refuse to go on. A missing directory
   is also refused by `dotfiles track`, which validate still reports as a warning.
+- Either is an **error** when it is not an absolute path once `~` is expanded, including a `~` whose
+  home directory cannot be determined, since every command refuses it.
 
 `state_directory` gets the verdict a run reaches over the same path, in the run's own words:
 validate loads the deploy state as a run does. A missing directory is an informational note, not a

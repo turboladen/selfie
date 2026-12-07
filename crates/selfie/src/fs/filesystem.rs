@@ -811,14 +811,16 @@ pub trait FileSystem: Send + Sync {
     /// [`DirectoryState::from_listing`].
     fn directory_state(&self, path: &Path) -> DirectoryState;
 
-    /// Expand `~` and environment variables in a path, for user-provided paths
-    /// out of configuration files.
+    /// `path` with a leading `~` or `~/` expanded to the home directory, then
+    /// canonicalized. `~user` is not expanded.
     ///
     /// # Errors
     ///
-    /// [`FileSystemError`] if the home directory cannot be determined for `~`,
-    /// an environment variable cannot be expanded, or the result contains
-    /// invalid characters.
+    /// [`FileSystemError::HomeDirNotFound`] if `path` needs the home directory
+    /// and it cannot be determined, and [`FileSystemError::NotAbsolute`] naming
+    /// it if it is not an absolute path. An [`IoError`](FileSystemError::IoError)
+    /// naming the path if, expanded, it is not absolute or cannot be
+    /// canonicalized.
     fn expand_path(&self, path: &Path) -> Result<PathBuf, FileSystemError>;
 
     /// Every entry in a directory, files and subdirectories alike, as absolute
@@ -868,8 +870,9 @@ pub trait FileSystem: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`FileSystemError`] if the home directory cannot be determined or the
-    /// configuration directory cannot be accessed.
+    /// [`FileSystemError::HomeDirNotFound`] if the home directory is needed and
+    /// cannot be determined, and [`FileSystemError::NotAbsolute`] if the
+    /// directory would not be an absolute path.
     fn config_dir(&self) -> Result<PathBuf, FileSystemError>;
 }
 
@@ -1014,6 +1017,15 @@ impl IrregularKind {
     }
 }
 
+/// Where a directory taken from the environment came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvironmentDirectory {
+    /// The home directory, from `HOME` or the user database.
+    Home,
+    /// The `SELFIE_CONFIG_DIR` override for the configuration directory.
+    SelfieConfigDir,
+}
+
 /// Every way a file system operation here can fail.
 // No variant has a source: a CLI error with a chain longer than one prints the
 // chain, so a source here would print the cause twice.
@@ -1024,6 +1036,15 @@ pub enum FileSystemError {
 
     /// Home directory could not be determined (needed for path expansion)
     HomeDirNotFound,
+
+    /// A directory taken from the environment is not an absolute path, so
+    /// using it would resolve it against the current directory.
+    NotAbsolute {
+        /// Where the directory came from.
+        of: EnvironmentDirectory,
+        /// The directory, as the environment gives it.
+        path: PathBuf,
+    },
 
     /// A write was refused because the final path component is a symlink
     ///
@@ -1085,6 +1106,13 @@ impl Composed for FileSystemError {
         match self {
             Self::IoError(failure) => Parts::new().text("IO error: ").append(failure.parts()),
             Self::HomeDirNotFound => Parts::new().text("Home directory not found"),
+            Self::NotAbsolute { of, path } => Parts::new()
+                .text(match of {
+                    EnvironmentDirectory::Home => "Home directory '",
+                    EnvironmentDirectory::SelfieConfigDir => "SELFIE_CONFIG_DIR '",
+                })
+                .path(path)
+                .text("' is not an absolute path"),
             Self::SymlinkedTarget { path, points_to } => {
                 let to = points_to.as_deref().map_or_else(Parts::new, |destination| {
                     Parts::new().text(" to '").path(destination).text("'")

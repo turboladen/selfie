@@ -119,7 +119,10 @@ impl<F: FileSystem> ConfigLoader for YamlLoader<'_, F> {
         // directory to search, and naming one selfie never looked in sends the
         // user to the wrong place. `SELFIE_CONFIG_DIR` and `XDG_CONFIG_HOME`
         // both move it.
-        let config_dir = self.fs.config_dir()?;
+        let config_dir = self
+            .fs
+            .config_dir()
+            .map_err(ConfigLoadError::NoConfigDirectory)?;
 
         let first_yaml = config_dir.join("config.yaml");
         let second_yaml = config_dir.join("config.yml");
@@ -285,7 +288,7 @@ mod tests {
             // ~/.config/selfie", which names somewhere selfie never looked.
             assert!(matches!(
                 result.unwrap_err(),
-                ConfigLoadError::FileSystemError(FileSystemError::HomeDirNotFound)
+                ConfigLoadError::NoConfigDirectory(FileSystemError::HomeDirNotFound)
             ));
         }
     }
@@ -419,6 +422,9 @@ mod tests {
                 .resolve(&fs, &crate::config::Overrides::default())
                 .unwrap_err();
 
+            let crate::config::ConfigResolveError::Missing(error) = error else {
+                panic!("expected a missing setting, got {error}");
+            };
             assert_eq!(
                 error.missing(),
                 [crate::config::RequiredSetting::Environment]
@@ -612,7 +618,7 @@ mod tests {
 
             assert!(matches!(
                 result.unwrap_err(),
-                ConfigLoadError::FileSystemError(FileSystemError::HomeDirNotFound)
+                ConfigLoadError::NoConfigDirectory(FileSystemError::HomeDirNotFound)
             ));
         }
 

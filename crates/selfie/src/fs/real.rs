@@ -10,9 +10,9 @@ use std::{
 use etcetera::{AppStrategy, AppStrategyArgs, choose_app_strategy};
 
 use super::filesystem::{
-    AbsentReason, DirectoryState, ExecuteBits, FileIdentity, FileSystem, FileSystemError,
-    IfPresent, IoFailure, IrregularKind, OpenRefusal, OwnerExecute, Placed, Removal,
-    RepositoryRead, TargetRead, parent_dir,
+    AbsentReason, DirectoryState, EnvironmentDirectory, ExecuteBits, FileIdentity, FileSystem,
+    FileSystemError, IfPresent, IoFailure, IrregularKind, OpenRefusal, OwnerExecute, Placed,
+    Removal, RepositoryRead, TargetRead, parent_dir,
 };
 use super::target::TargetPath;
 
@@ -855,6 +855,19 @@ fn create_temp(name: &Path, mode: u32) -> io::Result<fs::File> {
         .open(name)
 }
 
+// The home directory `etcetera` and `std` resolve, refused unless absolute.
+fn absolute_home() -> Result<PathBuf, FileSystemError> {
+    let home = etcetera::home_dir().map_err(|_| FileSystemError::HomeDirNotFound)?;
+    if home.is_absolute() {
+        Ok(home)
+    } else {
+        Err(FileSystemError::NotAbsolute {
+            of: EnvironmentDirectory::Home,
+            path: home,
+        })
+    }
+}
+
 // `error` as `make_in` returned it, without any text tempfile added. Only one
 // error needs this: running out of names, which tempfile words itself with the
 // directory appended. Every other error comes from `create_temp` untouched.
@@ -1183,12 +1196,23 @@ impl FileSystem for RealFileSystem {
     }
 
     fn expand_path(&self, path: &Path) -> Result<PathBuf, FileSystemError> {
-        let binding = path.to_string_lossy();
-        let expanded = shellexpand::tilde(&binding);
-
-        PathBuf::from(expanded.as_ref())
+        // By component, so `~` and `~/...` match and `~user` does not.
+        let expanded = match path.strip_prefix("~") {
+            Ok(rest) if rest.as_os_str().is_empty() => absolute_home()?,
+            Ok(rest) => absolute_home()?.join(rest),
+            Err(_) => path.to_path_buf(),
+        };
+        // `canonicalize` resolves a relative path against the current directory,
+        // which nobody named.
+        if !expanded.is_absolute() {
+            return Err(FileSystemError::IoError(IoFailure::at(
+                path,
+                io::Error::new(io::ErrorKind::InvalidInput, "not an absolute path"),
+            )));
+        }
+        expanded
             .canonicalize()
-            .map_err(|e| FileSystemError::IoError(e.into()))
+            .map_err(|e| FileSystemError::IoError(IoFailure::at(&expanded, e)))
     }
 
     fn list_directory(&self, path: &Path) -> Result<Vec<PathBuf>, FileSystemError> {
@@ -1219,11 +1243,21 @@ impl FileSystem for RealFileSystem {
     }
 
     fn config_dir(&self) -> Result<PathBuf, FileSystemError> {
-        // Check for environment variable override first
-        if let Ok(dir) = std::env::var("SELFIE_CONFIG_DIR") {
-            return Ok(PathBuf::from(dir));
+        // A relative directory would be searched from the current directory.
+        if let Some(dir) = std::env::var_os("SELFIE_CONFIG_DIR") {
+            let path = PathBuf::from(dir);
+            return if path.is_absolute() {
+                Ok(path)
+            } else {
+                Err(FileSystemError::NotAbsolute {
+                    of: EnvironmentDirectory::SelfieConfigDir,
+                    path,
+                })
+            };
         }
-
+        // The strategy joins `.config` to the home directory, and ignores an
+        // `XDG_CONFIG_HOME` that is not absolute, so only the home is checked.
+        absolute_home()?;
         choose_app_strategy(AppStrategyArgs {
             top_level_domain: "net".to_string(),
             author: "turboladen".to_string(),
@@ -1391,7 +1425,25 @@ mod tests {
         // Test expanding a non-existent path
         let non_existent = dir.path().join("non_existent");
         let err = fs.expand_path(&non_existent).unwrap_err();
-        assert!(matches!(err, FileSystemError::IoError(_)));
+        match err {
+            FileSystemError::IoError(failure) => {
+                assert_eq!(failure.path(), Some(non_existent.as_path()));
+            }
+            other => panic!("expected an IO error, got {other:?}"),
+        }
+
+        // A path that is not absolute once expanded is refused rather than
+        // resolved against the current directory, whatever the home directory
+        // is: `~user` is not expanded.
+        for relative in ["relative", "~user/x"] {
+            match fs.expand_path(Path::new(relative)).unwrap_err() {
+                FileSystemError::IoError(failure) => {
+                    assert_eq!(failure.path(), Some(Path::new(relative)));
+                    assert_eq!(failure.error().kind(), io::ErrorKind::InvalidInput);
+                }
+                other => panic!("{relative}: expected an IO error, got {other:?}"),
+            }
+        }
     }
 
     #[test]

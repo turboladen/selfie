@@ -417,12 +417,38 @@ impl crate::parts::Composed for StatePathError {
                 "no state_directory is configured and the home directory cannot be determined. \
                  Set state_directory in the config, or fix HOME",
             ),
-            Self::NotAbsolute(path) => parts.text("state_directory '").path(path).text(
-                "' is not an absolute path. Use an absolute path; a leading `~` or `~/` is \
-                 expanded, but only when the home directory can be determined, and `~user` is not",
-            ),
+            Self::NotAbsolute(path) => not_absolute_parts("state_directory", path),
         }
     }
+}
+
+// The sentence for a directory setting that is not absolute, or, when its `~`
+// could not be expanded, for that and the reason.
+pub(crate) fn unusable_setting_parts<'a>(
+    key: &str,
+    path: &'a Path,
+    unexpanded: Option<&'a FileSystemError>,
+) -> crate::parts::Parts<'a> {
+    match unexpanded {
+        Some(error) => crate::parts::Parts::new()
+            .text(format!("{key} '"))
+            .path(path)
+            .text("' cannot be expanded: ")
+            .append(crate::parts::Composed::parts(error)),
+        None => not_absolute_parts(key, path),
+    }
+}
+
+// The sentence for a directory setting `key` whose value `path` is not
+// absolute, worded alike for every directory setting.
+pub(crate) fn not_absolute_parts<'a>(key: &str, path: &'a Path) -> crate::parts::Parts<'a> {
+    crate::parts::Parts::new()
+        .text(format!("{key} '"))
+        .path(path)
+        .text(
+            "' is not an absolute path. Use an absolute path; a leading `~` or `~/` is \
+             expanded, but only when the home directory can be determined, and `~user` is not",
+        )
 }
 
 /// The directory the deploy state lives in: `configured` as given, or the

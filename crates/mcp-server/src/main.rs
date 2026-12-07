@@ -105,9 +105,17 @@ async fn async_main() -> Result<()> {
     let config = loaded
         .config()
         .resolve(&fs, &Overrides::default())
-        .map_err(|missing| {
+        .map_err(|error| {
+            let problem = match error {
+                selfie::config::ConfigResolveError::Missing(missing) => {
+                    format!("does not set every required setting. {missing}")
+                }
+                selfie::config::ConfigResolveError::NotAbsolute(not_absolute) => {
+                    format!("cannot be used: {not_absolute}")
+                }
+            };
             anyhow::anyhow!(
-                "The configuration file {} does not set every required setting. {missing}",
+                "The configuration file {} {problem}",
                 loaded.path().display()
             )
         })?;

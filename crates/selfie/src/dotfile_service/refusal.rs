@@ -216,6 +216,7 @@ pub(super) fn guarded(error: &FileSystemError) -> Condition {
         FileSystemError::DirectoryTarget { .. } => Condition::Directory,
         FileSystemError::IoError(_)
         | FileSystemError::HomeDirNotFound
+        | FileSystemError::NotAbsolute { .. }
         | FileSystemError::CannotCreateIn { .. } => Condition::Undetermined,
     }
 }
@@ -302,6 +303,7 @@ pub(super) fn classify_write(
         )),
         FileSystemError::IoError(_)
         | FileSystemError::HomeDirNotFound
+        | FileSystemError::NotAbsolute { .. }
         | FileSystemError::CannotCreateIn { .. } => None,
     }
 }
