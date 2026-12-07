@@ -475,10 +475,11 @@ pub trait FileSystem: Send + Sync {
     /// over. Under [`IfPresent::ReplaceIfHolding`] such a node is not an error:
     /// it is kept, and the write answers [`Placed::Kept`].
     ///
-    /// Returns another [`FileSystemError`], naming the target path except as
-    /// [`IfPresent::ReplaceIfHolding`] describes, if the
-    /// parent directory cannot be created, the temporary file cannot be created
-    /// or written, the target cannot be read back under
+    /// Returns another [`FileSystemError`] if the parent directory cannot be
+    /// created, naming the directory; if the temporary file cannot be created,
+    /// naming the target and the directory; or, naming the target except as
+    /// [`IfPresent::ReplaceIfHolding`] describes, if the temporary file cannot be
+    /// written, the target cannot be read back under
     /// [`IfPresent::ReplaceIfHolding`], the rename into place fails, or flushing
     /// to disk fails. Flushing can fail after the write itself succeeded, and
     /// `ENOSPC` surfacing only at flush time is the usual case.
@@ -565,9 +566,10 @@ pub trait FileSystem: Send + Sync {
     /// fifo, socket or device node, except under [`IfPresent::ReplaceIfHolding`],
     /// which keeps such a node and answers [`Placed::Kept`].
     ///
-    /// Returns another [`FileSystemError`], naming the target except as
-    /// [`IfPresent::ReplaceIfHolding`] describes, if the parent
-    /// directory cannot be created, the temporary file cannot be created,
+    /// Returns another [`FileSystemError`] if the parent directory cannot be
+    /// created, naming the directory; if the temporary file cannot be created,
+    /// naming the target and the directory; or, naming the target except as
+    /// [`IfPresent::ReplaceIfHolding`] describes, if the temporary file cannot be
     /// written or flushed, the target cannot be read back under
     /// [`IfPresent::ReplaceIfHolding`], or the rename fails. Replacing a file
     /// needs write permission on its directory, not on the file: a read-only
@@ -895,21 +897,9 @@ impl FileIdentity {
 #[derive(Debug, Clone)]
 pub struct IoFailure {
     path: Option<PathBuf>,
+    // Where a write of `path` could not create its temporary file.
+    temporary_in: Option<PathBuf>,
     error: Arc<io::Error>,
-    // Private with the other two, so a failure cannot be rebuilt with its
-    // origin lost.
-    origin: IoOrigin,
-}
-
-// Who wrote the error's message, which decides how a sentence carries it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IoOrigin {
-    // The operating system, through std: a description and an error number,
-    // naming no path.
-    Os,
-    // The tempfile crate, which appends the temporary file's path to the
-    // operating system's message (`PathError`'s "{err} at path {path:?}").
-    Tempfile,
 }
 
 impl IoFailure {
@@ -920,6 +910,13 @@ impl IoFailure {
         self.path.as_deref()
     }
 
+    /// The directory a write of [`path`](Self::path) could not create its
+    /// temporary file in, when that is what failed.
+    #[must_use]
+    pub fn temporary_directory(&self) -> Option<&Path> {
+        self.temporary_in.as_deref()
+    }
+
     /// The error the operation returned.
     #[must_use]
     pub fn error(&self) -> &io::Error {
@@ -927,7 +924,6 @@ impl IoFailure {
     }
 
     // The error, for a caller that names a path for a failure that named none.
-    // A tempfile failure always names one, so no origin is lost.
     pub(crate) fn into_error(self) -> Arc<io::Error> {
         self.error
     }
@@ -936,19 +932,22 @@ impl IoFailure {
     pub fn at(path: &Path, error: impl Into<Arc<io::Error>>) -> Self {
         Self {
             path: Some(path.to_path_buf()),
+            temporary_in: None,
             error: error.into(),
-            origin: IoOrigin::Os,
         }
     }
 
-    /// Wraps `error`, which the tempfile crate returned while creating or
-    /// writing a temporary file for `path`, together with `path`. Its message
-    /// names the temporary file itself, so a sentence carries it as foreign
-    /// text.
-    pub(crate) fn from_tempfile(path: &Path, error: io::Error) -> Self {
+    /// Wraps `error` from creating the temporary file a write of `target` uses
+    /// in `directory`. The message names both.
+    pub fn creating_temporary(
+        target: &Path,
+        directory: &Path,
+        error: impl Into<Arc<io::Error>>,
+    ) -> Self {
         Self {
-            origin: IoOrigin::Tempfile,
-            ..Self::at(path, error)
+            path: Some(target.to_path_buf()),
+            temporary_in: Some(directory.to_path_buf()),
+            error: error.into(),
         }
     }
 }
@@ -957,30 +956,15 @@ crate::parts::display_from_parts!(IoFailure);
 
 impl Composed for IoFailure {
     fn parts(&self) -> Parts<'_> {
-        match self.origin {
-            IoOrigin::Os => io_parts(self.path.as_deref(), &self.error),
-            IoOrigin::Tempfile => match self.path.as_deref() {
-                Some(path) => Parts::new().path(path).text(": "),
-                None => Parts::new(),
-            }
-            .tempfile(TempfileText(&self.error)),
+        match (&self.path, &self.temporary_in) {
+            (Some(path), Some(directory)) => Parts::new()
+                .path(path)
+                .text(": cannot create a temporary file in ")
+                .path(directory)
+                .text(": ")
+                .cause(&*self.error),
+            _ => io_parts(self.path.as_deref(), &self.error),
         }
-    }
-}
-
-/// An error the tempfile crate built, whose message names its temporary file.
-///
-/// Only a tempfile failure's own sentence builds one, so a foreign part from
-/// outside git comes from tempfile and nowhere else.
-pub(crate) struct TempfileText<'a>(&'a io::Error);
-
-impl TempfileText<'_> {
-    /// The error's message, without the line breaks at its end.
-    pub(crate) fn text(&self) -> String {
-        self.0
-            .to_string()
-            .trim_end_matches(['\r', '\n'])
-            .to_string()
     }
 }
 
@@ -994,8 +978,8 @@ impl From<Arc<io::Error>> for IoFailure {
     fn from(error: Arc<io::Error>) -> Self {
         Self {
             path: None,
+            temporary_in: None,
             error,
-            origin: IoOrigin::Os,
         }
     }
 }
@@ -1203,8 +1187,8 @@ pub(crate) fn repository_read_refusal(refusal: &FileSystemError) -> Parts<'_> {
 /// parent, or `.` for a bare name.
 ///
 /// `Path::parent` gives `Some("")` for a bare name like `config.toml`, and
-/// `File::open("")` is `ENOENT`. `create_dir_all` and `tempfile_in` both cope
-/// with the empty path; the directory fsync does not.
+/// `File::open("")` is `ENOENT`. `create_dir_all` and the temporary file's
+/// creation both cope with the empty path; the directory fsync does not.
 pub(crate) fn parent_dir(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1421,11 +1405,10 @@ mod tests {
         assert_eq!(OwnerExecute::No.bits(), 0);
     }
 
-    // An error tempfile built names its temporary file in its own text, so a
-    // sentence carries that text as foreign, whatever character the path
-    // holds. An operating system's error, which names no path, stays text.
+    // An operating system's error names no path, so a sentence carries it as
+    // text, whatever it says, beside the path selfie names itself.
     #[test]
-    fn a_tempfile_errors_text_is_foreign() {
+    fn an_os_errors_text_is_text() {
         use crate::parts::Part;
 
         let path = Path::new("/h/r\u{A0}o/f");
@@ -1442,17 +1425,6 @@ mod tests {
                 })
                 .collect()
         };
-
-        let tempfile = IoFailure::from_tempfile(path, io::Error::other(text));
-        assert_eq!(
-            kinds(&tempfile),
-            [
-                "path".to_string(),
-                "text".to_string(),
-                format!("foreign {text}")
-            ]
-        );
-        assert_eq!(tempfile.to_string(), format!("/h/r\u{A0}o/f: {text}"));
 
         let os = IoFailure::at(path, io::Error::other(text));
         assert_eq!(kinds(&os), ["path", "text", "text"]);

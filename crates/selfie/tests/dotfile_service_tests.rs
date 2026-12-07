@@ -11453,14 +11453,65 @@ mod write_failure_warnings {
             .iter()
             .find(|w| w.starts_with("Failed to write: "))
             .unwrap_or_else(|| panic!("no write failure was reported: {warnings:?}"));
+        // The target is named once, and so is the directory that refused the
+        // temporary file.
         assert_eq!(
             failure.matches(target.to_str().unwrap()).count(),
             1,
             "the target is not named exactly once: {failure}"
         );
+        assert!(
+            failure.contains(&format!(
+                "cannot create a temporary file in {}: ",
+                locked.display()
+            )),
+            "the directory is not named: {failure}"
+        );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "OLD");
         assert_eq!((refused_count(&events), failed_count(&events)), (0, 1));
         assert_eq!(failures(&events), vec![EntryOperation::Write]);
+    }
+
+    // Two targets in one unwritable directory fail for the same reason, and
+    // each failure names its own target, so the two lines tell them apart.
+    #[tokio::test]
+    async fn two_targets_in_one_unwritable_directory_each_name_their_own() {
+        if nix::unistd::Uid::effective().is_root() {
+            eprintln!("SKIP two_targets_in_one_unwritable_directory_each_name_their_own: root");
+            return;
+        }
+        let dirs = TestDirs::new();
+        std::fs::create_dir_all(dirs.package_dir.join("myapp")).unwrap();
+        std::fs::write(dirs.package_dir.join("myapp/a"), "A").unwrap();
+        std::fs::write(dirs.package_dir.join("myapp/b"), "B").unwrap();
+        let locked = dirs.target_dir.join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        let (a, b) = (locked.join("a.conf"), locked.join("b.conf"));
+        create_package_with_dotfiles(
+            &dirs.package_dir,
+            "myapp",
+            &[
+                ("myapp/a", a.to_str().unwrap()),
+                ("myapp/b", b.to_str().unwrap()),
+            ],
+        );
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut lines: Vec<String> = warning_messages(&events)
+            .into_iter()
+            .filter(|w| w.starts_with("Failed to write: "))
+            .collect();
+        lines.sort();
+        let [first, second] = lines.as_slice() else {
+            panic!("two write failures: {lines:?}");
+        };
+        for (line, own, other) in [(first, &a, &b), (second, &b, &a)] {
+            assert!(line.contains(own.to_str().unwrap()), "{line}");
+            assert!(!line.contains(other.to_str().unwrap()), "{line}");
+        }
     }
 }
 
@@ -15536,15 +15587,18 @@ mod a_failed_spec_save_strands_nothing {
         // Without these the assertions above pass on a run that never copied
         // anything, or that failed somewhere before the spec save: an absent file
         // proves nothing on its own. The second is also the only integration-level
-        // check that the failure names the spec, which the message leaves to the
-        // error rather than stating itself.
+        // check that the failure names the spec and the directory that refused
+        // it, which the message leaves to the error rather than stating itself.
         assert!(
             failure.contains("was removed"),
             "the copy was never written, so its absence proves nothing: {failure}"
         );
         assert!(
-            failure.contains("gemrc.yml"),
-            "the failure does not name the spec that could not be saved: {failure}"
+            failure.contains(&format!(
+                "gemrc.yml: cannot create a temporary file in {}: ",
+                dirs.dotfiles_dir.display()
+            )),
+            "the failure does not name the spec and its directory: {failure}"
         );
     }
 }
@@ -23473,22 +23527,16 @@ mod entry_sentences {
             return;
         };
 
-        // The temporary file's name is random, so its six random characters are
-        // masked before comparing.
-        let masked = |sentence: &str| match sentence.split_once(".selfie-") {
-            Some((head, tail)) => format!("{head}.selfie-XXXXXX{}", &tail[6..]),
-            None => sentence.to_string(),
-        };
-        let sentences: Vec<(String, String)> =
-            failed_sentences(&applied(&dirs, FakeCommandRunner::new()).await)
-                .iter()
-                .map(|(message, error)| (masked(message), masked(error)))
-                .collect();
+        let sentences = failed_sentences(&applied(&dirs, FakeCommandRunner::new()).await);
 
+        // The target and the directory that refused the temporary file, and
+        // nothing else: the temporary file is not a path the user chose, so no
+        // sentence names it.
         let error = format!(
-            "IO error: {}: Permission denied (os error 13) at path \"{}\"",
+            "IO error: {}: cannot create a temporary file in {}: Permission denied (os error \
+             13)",
             shut.join("rc").display(),
-            shut.join(".selfie-XXXXXX").display()
+            shut.display()
         );
         assert_eq!(sentences, [(format!("Failed to write: {error}"), error)]);
     }
@@ -23605,10 +23653,9 @@ mod entry_sentences {
     }
 
     // Every path a failed entry names is a part of the failure's sentence and
-    // of its error: the resolved entry's target, and the directory a write
-    // could not write in. The write's error ends with tempfile's own text, which
-    // names the temporary file and so is a part too: foreign, since selfie did
-    // not write it.
+    // of its error: the resolved entry's target, and the target a write could
+    // not write with the directory that refused its temporary file. The write
+    // names nothing else, the temporary file included.
     #[cfg(unix)]
     #[tokio::test]
     async fn every_path_in_an_entry_failure_is_a_part() {
@@ -23618,6 +23665,7 @@ mod entry_sentences {
         std::fs::write(dirs.package_dir.join("rc"), "x\n").unwrap();
         let resolved = target(&dirs, "c\u{200B}reds");
         let written = shut.join("rc").display().to_string();
+        let refusing = shut.display().to_string();
         package(
             &dirs,
             "f",
@@ -23643,11 +23691,6 @@ mod entry_sentences {
             })
             .collect();
 
-        // The temporary file's name is random, so its text is matched by what
-        // tempfile always writes around it.
-        let tempfile = |value: &String| {
-            value.contains(" at path ") && value.contains("s\\u{200b}hut/.selfie-")
-        };
         let [
             (resolved_message, resolved_error),
             (written_message, written_error),
@@ -23664,9 +23707,12 @@ mod entry_sentences {
             )
         );
         for values in [written_message, written_error] {
-            assert_eq!(values.len(), 2, "{values:?}");
-            assert_eq!(values[0], written, "{values:?}");
-            assert!(tempfile(&values[1]), "{values:?}");
+            assert_eq!(values, &vec![written.clone(), refusing.clone()]);
+        }
+        // Nor in its text, where a value that is not a part would hide.
+        for failure in failed(&events) {
+            let error = failure.error.to_string();
+            assert!(!error.contains(".selfie-"), "{error}");
         }
     }
 }

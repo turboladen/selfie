@@ -205,9 +205,9 @@ impl Composed for Remedy {
 }
 
 // The write's own error decides wherever it names its cause and its path. The
-// rest, a permission refusal above all, names the directory selfie tried to
-// create or the copy, never the directory that refused, so the permissions are
-// asked which one that is. Asked only for the wording: the copy was not made and
+// rest, a permission refusal above all, can name a directory selfie tried to
+// create rather than the ancestor that refused it, so the permissions are asked
+// which one that is. Asked only for the wording: the copy was not made and
 // the target is not written, whatever this answers.
 fn remedy<F: FileSystem>(
     filesystem: &F,

@@ -698,9 +698,9 @@ fn a_failed_write_names_its_path_as_a_path() {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(
-        stderr
-            .lines()
-            .any(|line| line.contains("Failed to write") && line.contains(r"r\u{200b}o/rc")),
+        stderr.lines().any(|line| line.contains("Failed to write")
+            && line.contains(r"r\u{200b}o/rc: cannot create a temporary file in ")
+            && line.ends_with(r"r\u{200b}o: Permission denied (os error 13)")),
         "{stderr}"
     );
     assert!(!stderr.contains('\u{200B}'), "{stderr:?}");
@@ -1943,12 +1943,12 @@ fn gits_own_text_names_a_directory_escaped() {
     }
 }
 
-// A write tempfile fails names the temporary file in tempfile's own text, and
-// that path shows its blank escaped too, not only the target's. U+2800 is the
-// blank tempfile's own `{:?}` leaves as it is, so only the CLI escapes it.
+// A write that cannot create its temporary file names its target and the
+// directory that refused the file, with their blanks escaped. The temporary file is not a path the user chose, so the
+// line never names it, in selfie's words or in tempfile's.
 #[test]
 #[cfg(unix)]
-fn a_failed_temporary_files_path_shows_escaped() {
+fn a_failed_write_names_only_its_escaped_target_and_directory() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let temp = setup_default_test_config();
@@ -1984,9 +1984,16 @@ fn a_failed_temporary_files_path_shows_escaped() {
     let printed = printed(&temp, &["apply"]);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let line = line_with(&printed, " at path ");
-    assert!(line.contains(r#"r\u{2800}o/.selfie-"#), "{line}");
+    let line = line_with(&printed, "Permission denied");
+    assert!(line.contains(r"r\u{2800}o/f: "), "{line}");
+    assert!(
+        line.contains(r"cannot create a temporary file in ")
+            && line.contains(r"r\u{2800}o: Permission denied"),
+        "{line}"
+    );
     assert!(!line.contains('\u{2800}'), "{line:?}");
+    assert!(!line.contains(".selfie-"), "{line}");
+    assert!(!line.contains(" at path "), "{line}");
 }
 
 // A spec's command inside a failure shows on its line as written, so it still
