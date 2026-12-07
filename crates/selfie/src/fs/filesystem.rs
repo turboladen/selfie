@@ -1114,10 +1114,16 @@ impl Composed for FileSystemError {
             Self::CannotCreateIn { path, cause } => {
                 Parts::new().path(path).text(": ").cause(&**cause)
             }
-            // The message names the directory the write could not create.
-            Self::BelowNonDirectory { path, cause, .. } => Parts::new()
-                .text("IO error: ")
-                .append(io_parts(Some(parent_dir(path)), cause)),
+            // The message names the component that is not a directory, and the
+            // directory the write could not create when that was not found.
+            Self::BelowNonDirectory {
+                path,
+                parent,
+                cause,
+            } => Parts::new().text("IO error: ").append(io_parts(
+                Some(below_non_directory_blames(path, parent.as_deref())),
+                cause,
+            )),
             Self::DirectoryTarget { path, cause } => Parts::new()
                 .text("IO error: ")
                 .append(io_parts(Some(path), cause)),
@@ -1203,6 +1209,12 @@ pub(crate) fn parent_dir(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
+}
+
+/// The path a `BelowNonDirectory` failure at `path` blames: the non-directory
+/// the write found, or else `path`'s own directory.
+pub(crate) fn below_non_directory_blames<'a>(path: &'a Path, parent: Option<&'a Path>) -> &'a Path {
+    parent.unwrap_or_else(|| parent_dir(path))
 }
 
 // The directory a walk climbs to from `path`, or `None` at the root or at `.`,
@@ -1491,6 +1503,17 @@ mod tests {
             }
             .to_string(),
             "IO error: /state: denied"
+        );
+        // The component that is not a directory, when the write found it, rather
+        // than a directory below it that never existed.
+        assert_eq!(
+            FileSystemError::BelowNonDirectory {
+                path: PathBuf::from("/state/file/sub/deploy-state.yml"),
+                parent: Some(PathBuf::from("/state/file")),
+                cause: Arc::new(error()),
+            }
+            .to_string(),
+            "IO error: /state/file: denied"
         );
         assert_eq!(
             FileSystemError::DirectoryTarget {

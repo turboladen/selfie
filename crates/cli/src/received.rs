@@ -1057,7 +1057,7 @@ mod tests {
         };
         // Each entry holds a failed write and the path its error names.
         let mut failures = vec![
-            (write(&dir.join("file/sub/state.yml")), dir.join("file/sub")),
+            (write(&dir.join("file/sub/state.yml")), dir.join("file")),
             (write(&dir.join("occupied")), dir.join("occupied")),
         ];
         let locked = test_common::LockedDir::create(&dir.join("locked"), 0o500);

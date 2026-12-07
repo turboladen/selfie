@@ -141,8 +141,8 @@ fn write_by_rename_with(
     // An IO error from the steps below names the target through
     // `IoFailure::at`, since the rename, the fsync and the chmod carry no path.
     // A directory that cannot be created is named instead, and one blocked by a
-    // non-directory is `BelowNonDirectory`, whose message names it through
-    // `parent_dir`. tempfile's own create and write errors go through
+    // non-directory is `BelowNonDirectory`, whose message names that
+    // non-directory. tempfile's own create and write errors go through
     // `tempfile_err` instead (below).
     let target_err = |e: io::Error| FileSystemError::IoError(IoFailure::at(path, e));
 
@@ -3773,14 +3773,19 @@ mod typed_failure_tests {
                 .unwrap_err()
         };
 
-        let below = write(&file.join("sub").join("config"));
-        let FileSystemError::BelowNonDirectory { cause, .. } = &below else {
-            panic!("expected a non-directory above, got {below:?}");
-        };
-        assert_eq!(
-            below.to_string(),
-            format!("IO error: {}: {cause}", file.join("sub").display())
-        );
+        // The file is what has to move, so it is named at every depth below it,
+        // never a directory under it that does not exist.
+        for below in [
+            write(&file.join("sub").join("config")),
+            write(&file.join("sub").join("deeper").join("config")),
+        ] {
+            let FileSystemError::BelowNonDirectory { cause, .. } = &below else {
+                panic!("expected a non-directory above, got {below:?}");
+            };
+            let message = below.to_string();
+            assert_eq!(message, format!("IO error: {}: {cause}", file.display()));
+            assert!(!message.contains("sub"), "{message}");
+        }
         match write(&occupied) {
             FileSystemError::DirectoryTarget { path, .. } => assert_eq!(path, occupied),
             other => panic!("expected a directory at the target, got {other:?}"),
