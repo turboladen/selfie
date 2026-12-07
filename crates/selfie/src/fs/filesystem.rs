@@ -672,6 +672,10 @@ pub trait FileSystem: Send + Sync {
     /// is the question about a path that may not exist yet.
     fn access_refusal(&self, directory: &Path) -> Option<FileSystemError>;
 
+    /// Whether this process may look up names in the existing directory
+    /// `directory`. `false` as well when the question cannot be answered.
+    fn can_search(&self, directory: &Path) -> bool;
+
     /// The refusal that keeps a new file from being created in `directory`, or
     /// `None` when its permissions allow one. An absent `directory` is judged by
     /// whether it could be created: the nearest ancestor that exists must be a

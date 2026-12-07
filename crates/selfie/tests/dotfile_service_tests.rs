@@ -650,6 +650,10 @@ impl selfie::fs::FileSystem for CancelOnReadOf {
         self.0.access_refusal(directory)
     }
 
+    fn can_search(&self, directory: &std::path::Path) -> bool {
+        self.0.can_search(directory)
+    }
+
     // Cancels too when asked what is at the path, which is how the orphan check
     // looks at a target it does not read.
     fn directory_state(&self, path: &std::path::Path) -> selfie::fs::DirectoryState {
@@ -948,6 +952,10 @@ impl selfie::fs::FileSystem for RecordsTargetReads {
         self.inner.access_refusal(directory)
     }
 
+    fn can_search(&self, directory: &std::path::Path) -> bool {
+        self.inner.can_search(directory)
+    }
+
     fn directory_state(&self, path: &std::path::Path) -> selfie::fs::DirectoryState {
         if self.blind_to_directory_at.as_deref() == Some(path) {
             return selfie::fs::DirectoryState::Absent(selfie::fs::AbsentReason::Empty);
@@ -1131,6 +1139,10 @@ impl selfie::fs::FileSystem for HomeAt {
         self.0.access_refusal(directory)
     }
 
+    fn can_search(&self, directory: &std::path::Path) -> bool {
+        self.0.can_search(directory)
+    }
+
     // Delegated: this decorator's subject is the home directory, not directory state.
     fn directory_state(&self, path: &std::path::Path) -> selfie::fs::DirectoryState {
         self.0.directory_state(path)
@@ -1263,6 +1275,10 @@ impl selfie::fs::FileSystem for SymlinkAppearsAfterFirstLook {
 
     fn access_refusal(&self, directory: &std::path::Path) -> Option<selfie::fs::FileSystemError> {
         self.inner.access_refusal(directory)
+    }
+
+    fn can_search(&self, directory: &std::path::Path) -> bool {
+        self.inner.can_search(directory)
     }
 
     // Delegated: this decorator's subject is the symlink question's second answer, not
@@ -1404,6 +1420,10 @@ impl selfie::fs::FileSystem for FollowingStatPanicsAt {
 
     fn access_refusal(&self, directory: &std::path::Path) -> Option<selfie::fs::FileSystemError> {
         self.inner.access_refusal(directory)
+    }
+
+    fn can_search(&self, directory: &std::path::Path) -> bool {
+        self.inner.can_search(directory)
     }
 
     // `directory_state` follows a link it finds, so asking it of the link is a
@@ -1549,6 +1569,10 @@ impl selfie::fs::FileSystem for SecondLookIsAnUnknownRefusal {
         self.inner.access_refusal(directory)
     }
 
+    fn can_search(&self, directory: &std::path::Path) -> bool {
+        self.inner.can_search(directory)
+    }
+
     // Delegated: this decorator's subject is the second symlink answer, not what is at
     // a directory path.
     fn directory_state(&self, path: &std::path::Path) -> selfie::fs::DirectoryState {
@@ -1692,6 +1716,10 @@ impl selfie::fs::FileSystem for StateWritesFailAfter {
 
     fn access_refusal(&self, directory: &std::path::Path) -> Option<selfie::fs::FileSystemError> {
         self.inner.access_refusal(directory)
+    }
+
+    fn can_search(&self, directory: &std::path::Path) -> bool {
+        self.inner.can_search(directory)
     }
 
     // Delegated: this decorator's subject is a failing write, not directory state.
@@ -8827,6 +8855,10 @@ mod symlinked_targets {
                 directory: &std::path::Path,
             ) -> Option<selfie::fs::FileSystemError> {
                 self.0.access_refusal(directory)
+            }
+
+            fn can_search(&self, directory: &std::path::Path) -> bool {
+                self.0.can_search(directory)
             }
 
             // Delegated: this decorator blinds the symlink check only.

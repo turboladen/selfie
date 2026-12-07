@@ -686,6 +686,43 @@ mod tests {
         );
     }
 
+    // A state directory below one that may not be searched is reported as a run
+    // refuses it, naming the directory to fix.
+    #[test]
+    fn a_state_directory_below_an_unsearchable_one_names_that_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let packages = tmp.path().join("packages");
+        std::fs::create_dir(&packages).unwrap();
+        let locked = test_common::LockedDir::create(&tmp.path().join("locked"), 0o600);
+        let state = locked.path().join("state");
+        if !locked.refuses_search() {
+            eprintln!("SKIP: this user can search a 0o600 directory");
+            return;
+        }
+        let config = SelfieConfigBuilder::default()
+            .environment("linux")
+            .package_directory(&packages)
+            .state_directory(state)
+            .build();
+
+        let result = as_file(&config).validate(&crate::fs::RealFileSystem);
+
+        let issue = result
+            .issues()
+            .errors()
+            .into_iter()
+            .find(|i| i.field == "state_directory")
+            .expect("an error about the state directory");
+        let message = issue.message().to_string();
+        assert!(
+            message.contains(&format!(
+                "selfie cannot search '{}'",
+                locked.path().display()
+            )),
+            "{message}"
+        );
+    }
+
     #[test]
     fn file_path_as_package_directory_produces_error() {
         let tmp = tempfile::tempdir().unwrap();

@@ -324,6 +324,10 @@ impl FileSystem for PlantsBeforeWrite {
     fn access_refusal(&self, directory: &Path) -> Option<FileSystemError> {
         RealFileSystem.access_refusal(directory)
     }
+
+    fn can_search(&self, directory: &Path) -> bool {
+        RealFileSystem.can_search(directory)
+    }
     fn is_owner_only(&self, path: &TargetPath) -> Result<bool, FileSystemError> {
         RealFileSystem.is_owner_only(path)
     }

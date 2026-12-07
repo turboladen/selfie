@@ -68,16 +68,19 @@ impl StateValue {
                 AbsentReason::DanglingSymlink { points_to: None } => load(5),
                 AbsentReason::ParentNotADirectory { .. } => load(6),
             },
-            Self::Load(L::StateDirectoryUnreadable { .. }) => load(7),
+            Self::Load(L::StateDirectoryUnreadable { blocked: None, .. }) => load(7),
+            Self::Load(L::StateDirectoryUnreadable {
+                blocked: Some(_), ..
+            }) => load(8),
             Self::Load(L::StateDirectoryNotWritable {
                 directory,
                 blocked,
                 cause,
                 configured,
             }) => match (&**cause, directory == blocked, configured) {
-                (FileSystemError::CannotCreateIn { .. }, true, _) => load(8),
-                (FileSystemError::CannotCreateIn { .. }, false, true) => load(9),
-                (FileSystemError::CannotCreateIn { .. }, false, false) => load(10),
+                (FileSystemError::CannotCreateIn { .. }, true, _) => load(9),
+                (FileSystemError::CannotCreateIn { .. }, false, true) => load(10),
+                (FileSystemError::CannotCreateIn { .. }, false, false) => load(11),
                 // Every other refusal, each its own shape.
                 (refusal, _, _) => shape_in("refusal", REFUSAL, CAUSE_SHAPES, cause_shape(refusal)),
             },
@@ -150,7 +153,7 @@ fn shape_in(block: &str, start: usize, size: usize, k: usize) -> usize {
 // Each block's size, and where it starts: right after the block before it.
 const CAUSE_SHAPES: usize = 9;
 const SAVE_SHAPES: usize = 3 + CAUSE_SHAPES;
-const LOAD_SHAPES: usize = 11;
+const LOAD_SHAPES: usize = 12;
 const FILE_SHAPES: usize = 4;
 const WARNING_SHAPES: usize = 7;
 const FAILURE_SHAPES: usize = 5;
@@ -273,7 +276,13 @@ pub fn every_state_value(root: &str) -> Vec<StateValue> {
     values.extend([
         StateLoadFailure::StateDirectoryUnreadable {
             path: at("state"),
-            why: "could not be checked: permission denied".to_string(),
+            blocked: None,
+            cause: permission_denied(),
+        },
+        StateLoadFailure::StateDirectoryUnreadable {
+            path: at("state"),
+            blocked: Some(at("locked")),
+            cause: permission_denied(),
         },
         not_writable("state", true),
         not_writable("", true),

@@ -52,6 +52,7 @@ const STATE_VALUES: &[&str] = &[
     "Cannot use the deploy state: '/s/state' is a symlink to nothing. Remove it, or point state_directory elsewhere",
     "Cannot use the deploy state: '/s/state' is below /s/file, which is not a directory. Remove it, or point state_directory elsewhere",
     "Cannot use the deploy state: '/s/state' could not be checked: permission denied. Point state_directory at a directory selfie can read",
+    "Cannot use the deploy state: '/s/state' could not be checked, because selfie cannot search '/s/locked' (permission denied). Make '/s/locked' searchable, or point state_directory elsewhere",
     "The deploy state cannot be written: the state directory '/s/state' does not accept a new file (permission denied). Make it writable, or point state_directory elsewhere",
     "The deploy state cannot be written: the state directory '/s/state' is not there, and selfie cannot create it under '/s/' (permission denied). Correct state_directory if that path is a typo, or make '/s/' writable",
     "The deploy state cannot be written: the state directory '/s/state' is not there, and selfie cannot create it under '/s/' (permission denied). Make '/s/' writable",

@@ -225,16 +225,49 @@ fn creation_failure_at<F: FileSystem>(
     configured: bool,
 ) -> Option<StateLoadFailure> {
     let refusal = filesystem.file_creation_refusal(directory)?;
-    let blocked = match &refusal {
-        FileSystemError::CannotCreateIn { path, .. } => path.clone(),
-        _ => directory.to_path_buf(),
-    };
+    let blocked = refusal_blames(&refusal).unwrap_or(directory).to_path_buf();
     Some(StateLoadFailure::StateDirectoryNotWritable {
         directory: directory.to_path_buf(),
         blocked,
         cause: Box::new(refusal),
         configured,
     })
+}
+
+// The directory a creation refusal blames, when it names one.
+fn refusal_blames(refusal: &FileSystemError) -> Option<&Path> {
+    match refusal {
+        FileSystemError::CannotCreateIn { path, .. } => Some(path),
+        _ => None,
+    }
+}
+
+// The directory above `directory` that selfie cannot search, when a stat of
+// `directory` was refused for permission. The creation check already climbs to
+// it, so its answer is reused.
+fn unsearchable_ancestor<F: FileSystem>(
+    filesystem: &F,
+    directory: &Path,
+    cause: &std::io::Error,
+) -> Option<PathBuf> {
+    if cause.kind() != std::io::ErrorKind::PermissionDenied {
+        return None;
+    }
+    let refusal = filesystem.file_creation_refusal(directory)?;
+    let blocked = refusal_blames(&refusal)?;
+    // Only a directory strictly above `directory` explains the refused stat. The
+    // answer comes from a second look, which can see a different tree.
+    if blocked == directory || !directory.starts_with(blocked) {
+        return None;
+    }
+    // When it finds no directory, the creation check names the topmost path it
+    // could not check, which is not one to search. Its refusal also covers a
+    // directory that may be searched but not written, which is not the cause.
+    let unsearchable = matches!(
+        filesystem.directory_state(blocked),
+        DirectoryState::Directory
+    ) && !filesystem.can_search(blocked);
+    unsearchable.then(|| blocked.to_path_buf())
 }
 
 fn state_directory_of(path: &TargetPath) -> &Path {
@@ -258,7 +291,13 @@ pub enum StateLoadFailure {
     StateDirectoryOccupied { path: PathBuf, reason: AbsentReason },
     /// The state directory could not be read or could not be classified, so
     /// selfie cannot tell whether a state it must not overwrite is in there.
-    StateDirectoryUnreadable { path: PathBuf, why: String },
+    StateDirectoryUnreadable {
+        path: PathBuf,
+        /// The directory above `path` that may not be searched, when that is
+        /// what kept `path` from being checked.
+        blocked: Option<PathBuf>,
+        cause: Arc<std::io::Error>,
+    },
     /// The state directory does not accept a new file, or is not there and
     /// cannot be created, so the deploy state cannot be written.
     StateDirectoryNotWritable {
@@ -305,12 +344,27 @@ impl Composed for StateLoadFailure {
                 .text("' ")
                 .append(reason.parts())
                 .text(". Remove it, or point state_directory elsewhere"),
-            Self::StateDirectoryUnreadable { path, why } => parts
-                .text("Cannot use the deploy state: '")
-                .path(path)
-                .text(format!(
-                    "' {why}. Point state_directory at a directory selfie can read"
-                )),
+            Self::StateDirectoryUnreadable {
+                path,
+                blocked,
+                cause,
+            } => {
+                let parts = parts.text("Cannot use the deploy state: '").path(path);
+                match blocked {
+                    Some(blocked) => parts
+                        .text("' could not be checked, because selfie cannot search '")
+                        .path(blocked)
+                        .text("' (")
+                        .cause(&**cause)
+                        .text("). Make '")
+                        .path(blocked)
+                        .text("' searchable, or point state_directory elsewhere"),
+                    None => parts
+                        .text("' could not be checked: ")
+                        .cause(&**cause)
+                        .text(". Point state_directory at a directory selfie can read"),
+                }
+            }
             Self::StateDirectoryNotWritable {
                 directory,
                 blocked,
@@ -616,12 +670,21 @@ pub(crate) enum StateDirectoryVerdict {
 }
 
 /// The verdict on the state directory at `directory`, whose state is `state`.
-pub(crate) fn state_directory_verdict(
+/// `filesystem` is asked which directory above it blocked the check, when one did.
+pub(crate) fn state_directory_verdict<F: FileSystem>(
+    filesystem: &F,
     directory: &Path,
     state: DirectoryState,
 ) -> StateDirectoryVerdict {
     // Every consumer of the state directory asks this, so a run and a check of
     // the configuration agree about one path.
+    let unreadable = |blocked, cause| {
+        StateDirectoryVerdict::Refused(StateLoadFailure::StateDirectoryUnreadable {
+            path: directory.to_path_buf(),
+            blocked,
+            cause,
+        })
+    };
     match state {
         // A `0o000` state directory is a `Directory` here, and the read that
         // follows refuses it, naming the state file rather than the directory.
@@ -638,13 +701,10 @@ pub(crate) fn state_directory_verdict(
         }
         // A path selfie cannot classify may hold a state it must not overwrite, so it
         // refuses rather than starting from an empty one and writing over whatever is
-        // there. `Unlistable` is grouped in to keep the match total: only a listing
-        // discovers it, and this answer comes from a stat.
-        DirectoryState::Unlistable(error) | DirectoryState::Unknown(error) => {
-            StateDirectoryVerdict::Refused(StateLoadFailure::StateDirectoryUnreadable {
-                path: directory.to_path_buf(),
-                why: format!("could not be checked: {error}"),
-            })
+        // there.
+        DirectoryState::Unlistable(cause) => unreadable(None, cause),
+        DirectoryState::Unknown(cause) => {
+            unreadable(unsearchable_ancestor(filesystem, directory, &cause), cause)
         }
     }
 }
@@ -670,7 +730,11 @@ fn deploy_state_path<F: FileSystem>(
     let directory = state_directory_of(&path).to_path_buf();
     let configured = state_directory.is_some();
     let creation_refusal = || creation_failure_at(filesystem, &directory, configured);
-    match state_directory_verdict(&directory, filesystem.directory_state(&directory)) {
+    match state_directory_verdict(
+        filesystem,
+        &directory,
+        filesystem.directory_state(&directory),
+    ) {
         StateDirectoryVerdict::InUse => Ok(Located {
             creation_refusal: creation_refusal(),
             path,
@@ -1068,6 +1132,75 @@ mod tests {
         assert_eq!(blocked, locked.path());
     }
 
+    // A state directory the load cannot check because a directory above it may
+    // not be searched names that directory as the one to fix, however far below
+    // it the state directory is.
+    #[test]
+    fn an_unreadable_state_directory_names_the_unsearchable_directory_above_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let locked = test_common::LockedDir::create(&dir.path().join("locked"), 0o600);
+        if !locked.refuses_search() {
+            eprintln!("SKIP: this user can search a 0o600 directory");
+            return;
+        }
+
+        for directory in [
+            locked.path().join("state"),
+            locked.path().join("a").join("b").join("state"),
+        ] {
+            let StateLoad::Unusable(failure) =
+                load_deploy_state(&crate::fs::RealFileSystem, Some(&directory))
+            else {
+                panic!("{directory:?}: a state directory that cannot be checked is refused");
+            };
+            let message = failure.to_string();
+            assert!(
+                matches!(failure, StateLoadFailure::StateDirectoryUnreadable { .. }),
+                "{message}"
+            );
+            let locked = locked.path().display();
+            assert!(
+                message.contains(&format!("selfie cannot search '{locked}'")),
+                "{message}"
+            );
+            assert!(
+                message.contains(&format!("Make '{locked}' searchable")),
+                "{message}"
+            );
+            assert!(
+                !message.contains("at a directory selfie can read"),
+                "{message}"
+            );
+        }
+    }
+
+    // A state directory that could not be checked for any reason but permission
+    // has no directory above it to blame, so the sentence names the state
+    // directory and asks nothing of the filesystem. The mock has no expectations,
+    // so a question to it fails the test.
+    #[test]
+    fn a_state_directory_that_failed_to_stat_otherwise_is_named_itself() {
+        let fs = MockFileSystem::default();
+        let error = std::sync::Arc::new(std::io::Error::from_raw_os_error(5));
+
+        let StateDirectoryVerdict::Refused(failure) =
+            state_directory_verdict(&fs, Path::new(STATE_DIR), DirectoryState::Unknown(error))
+        else {
+            panic!("a state directory that could not be checked is refused");
+        };
+
+        let message = failure.to_string();
+        assert!(
+            message.starts_with("Cannot use the deploy state: '/state' could not be checked: "),
+            "{message}"
+        );
+        assert!(
+            message.ends_with(". Point state_directory at a directory selfie can read"),
+            "{message}"
+        );
+        assert!(!message.contains("search"), "{message}");
+    }
+
     // The typo remedy is offered only for a directory the user named: the default
     // has no setting to correct.
     #[test]
@@ -1198,6 +1331,18 @@ mod tests {
         fs.mock_directory_state(DirectoryState::Unknown(std::sync::Arc::new(
             std::io::Error::from(std::io::ErrorKind::PermissionDenied),
         )));
+        // Asked for a directory above to blame. Nothing in this mock is a
+        // directory, so the creation check's answer is the topmost path it could
+        // not check, which is not one to search, and the sentence names the state
+        // directory.
+        fs.expect_file_creation_refusal().returning(|_| {
+            Some(FileSystemError::CannotCreateIn {
+                path: "/".into(),
+                cause: std::sync::Arc::new(std::io::Error::from(
+                    std::io::ErrorKind::PermissionDenied,
+                )),
+            })
+        });
 
         let message = failure_of(load_deploy_state(&fs, Some(Path::new(STATE_DIR))));
 
@@ -1205,6 +1350,78 @@ mod tests {
             message.contains(STATE_DIR) && message.contains("could not be checked"),
             "got: {message}"
         );
+        assert!(!message.contains("search"), "got: {message}");
+    }
+
+    // A creation check that blames the state directory itself, or a directory
+    // not above it, does not explain the refused stat, so the sentence names the
+    // state directory alone, even when that path is a directory by now.
+    #[test]
+    fn a_blamed_directory_that_is_not_above_the_state_directory_is_not_named() {
+        for blamed in [STATE_DIR, "/elsewhere"] {
+            let mut fs = MockFileSystem::default();
+            fs.expect_directory_state().returning(|path| {
+                if path == Path::new(STATE_DIR) {
+                    DirectoryState::Unknown(std::sync::Arc::new(std::io::Error::from(
+                        std::io::ErrorKind::PermissionDenied,
+                    )))
+                } else {
+                    DirectoryState::Directory
+                }
+            });
+            fs.expect_file_creation_refusal().returning(move |_| {
+                Some(FileSystemError::CannotCreateIn {
+                    path: blamed.into(),
+                    cause: std::sync::Arc::new(std::io::Error::from(
+                        std::io::ErrorKind::PermissionDenied,
+                    )),
+                })
+            });
+
+            let message = failure_of(load_deploy_state(&fs, Some(Path::new(STATE_DIR))));
+
+            assert!(
+                message.contains("could not be checked"),
+                "{blamed}: {message}"
+            );
+            assert!(!message.contains("search"), "{blamed}: {message}");
+        }
+    }
+
+    // The creation check refuses a directory that may be searched but not
+    // written, and a directory that may be searched does not explain a refused
+    // stat below it. Only the one that may not be searched is named.
+    #[test]
+    fn a_blamed_directory_is_named_only_when_it_may_not_be_searched() {
+        for searchable in [true, false] {
+            let mut fs = MockFileSystem::default();
+            fs.expect_directory_state().returning(|path| {
+                if path == Path::new(STATE_DIR) {
+                    DirectoryState::Unknown(std::sync::Arc::new(std::io::Error::from(
+                        std::io::ErrorKind::PermissionDenied,
+                    )))
+                } else {
+                    DirectoryState::Directory
+                }
+            });
+            fs.expect_file_creation_refusal().returning(|_| {
+                Some(FileSystemError::CannotCreateIn {
+                    path: "/".into(),
+                    cause: std::sync::Arc::new(std::io::Error::from(
+                        std::io::ErrorKind::PermissionDenied,
+                    )),
+                })
+            });
+            fs.expect_can_search().returning(move |_| searchable);
+
+            let message = failure_of(load_deploy_state(&fs, Some(Path::new(STATE_DIR))));
+
+            assert_eq!(
+                message.contains("selfie cannot search '/'"),
+                !searchable,
+                "searchable {searchable}: {message}"
+            );
+        }
     }
 
     // A filesystem with the state directory but no state file in it: the stat

@@ -1070,6 +1070,11 @@ impl FileSystem for RealFileSystem {
             })
     }
 
+    // `access(X_OK)`, for the real uid, as `access_refusal` asks.
+    fn can_search(&self, directory: &Path) -> bool {
+        nix::unistd::access(directory, nix::unistd::AccessFlags::X_OK).is_ok()
+    }
+
     // A non-following stat, like `symlink_refusal`'s: a link put at the target after
     // it was read must not lend the file that replaces it its destination's mode.
     fn is_owner_only(&self, path: &TargetPath) -> Result<bool, FileSystemError> {
