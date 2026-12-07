@@ -188,8 +188,11 @@ impl crate::parts::Composed for NotARepository {
 /// A single package file that failed validation during sync push.
 #[derive(Debug, Clone)]
 pub struct PackageValidationFailure {
-    /// Relative path to the package file (e.g., `packages/topgrade.yml`).
-    pub path: String,
+    /// Path to the package file relative to the repository root (e.g.,
+    /// `packages/topgrade.yml`). Each file has one failure, spelled as its
+    /// directory lists it when the listed file is identified, and as git names
+    /// it otherwise.
+    pub path: PathBuf,
     /// Structured validation issues found in this file.
     pub issues: Vec<PackageValidationIssue>,
 }

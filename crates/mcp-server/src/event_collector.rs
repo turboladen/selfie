@@ -1054,7 +1054,8 @@ pub(crate) fn push_failures_json(
                     })
                 })
                 .collect();
-            serde_json::json!({ "path": &failure.path, "issues": issues })
+            // `display`, not serde: a path that is not UTF-8 fails to serialize.
+            serde_json::json!({ "path": failure.path.display().to_string(), "issues": issues })
         })
         .collect()
 }
@@ -2084,7 +2085,7 @@ mod tests {
         };
 
         let failures = vec![PackageValidationFailure {
-            path: "packages/bat.yml".to_string(),
+            path: "packages/bat.yml".into(),
             issues: vec![PackageValidationIssue {
                 level: selfie::validation::ValidationLevel::Error,
                 category: PushIssueCategory::ParseError,

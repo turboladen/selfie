@@ -1377,7 +1377,7 @@ mod tests {
 
         let error = SyncError::ValidationFailed {
             failures: vec![PackageValidationFailure {
-                path: "packages/bat.yml".to_string(),
+                path: "packages/bat.yml".into(),
                 issues: vec![PackageValidationIssue {
                     level: selfie::validation::ValidationLevel::Error,
                     category: PushIssueCategory::ParseError,

@@ -88,15 +88,16 @@ selfie sync push --include-ungrouped  # Include non-package files
 
 **Conventional commit messages** are generated automatically:
 
-| Change                | Message                                     |
-| --------------------- | ------------------------------------------- |
-| New YAML file         | `feat(starship): add package spec`          |
-| Modified YAML         | `chore(starship): update package spec`      |
-| Deleted YAML          | `chore(old-tool): remove package spec`      |
-| Renamed YAML          | `chore(bat): rename package spec`           |
-| Package removed whole | `chore(lazygit): remove spec and dotfiles`  |
-| Dotfile source only   | `chore(starship): update dotfile`           |
-| Both YAML and dotfile | `chore(starship): update spec and dotfiles` |
+| Change                       | Message                                      |
+| ---------------------------- | -------------------------------------------- |
+| New YAML file                | `feat(starship): add package spec`           |
+| Modified YAML                | `chore(starship): update package spec`       |
+| Deleted YAML                 | `chore(old-tool): remove package spec`       |
+| Renamed YAML                 | `chore(bat): rename package spec`            |
+| Package removed whole        | `chore(lazygit): remove spec and dotfiles`   |
+| YAML removed, dotfile edited | `chore(alpha): remove spec, update dotfiles` |
+| Dotfile source only          | `chore(starship): update dotfile`            |
+| Both YAML and dotfile        | `chore(starship): update spec and dotfiles`  |
 
 Before proposing commits, push validates every changed spec in the package directory and in the
 dotfiles directory, and refuses to push one with errors or warnings. The dotfiles directory counts

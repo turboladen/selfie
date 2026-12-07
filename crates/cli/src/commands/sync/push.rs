@@ -62,7 +62,7 @@ pub(crate) async fn handle_push(
             let groups: Vec<ValidationGroup> = failures
                 .iter()
                 .map(|f| ValidationGroup {
-                    label: DisplayPath::new(&f.path).into(),
+                    label: DisplayPath::of(&f.path).into(),
                     rows: f.issues.iter().map(crate::received::Issue::from).collect(),
                 })
                 .collect();

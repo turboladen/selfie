@@ -328,7 +328,12 @@ where
             &self.config.dotfiles_directory(),
         )
         .read();
-        validate_changes_against(&specs, &all_changed, environment)?;
+        validate_changes_against(
+            &crate::fs::RealFileSystem,
+            &specs,
+            &all_changed,
+            environment,
+        )?;
 
         if options.batch {
             let files: Vec<PathBuf> = all_changed.iter().map(|c| c.path.clone()).collect();
@@ -770,9 +775,11 @@ fn name_collision_message(names: &[String]) -> crate::parts::Message {
 /// dotfile always carries one, so counting it here would block `sync push` for
 /// every correct package that uses the feature.
 ///
-/// The failures [`SyncError::ValidationFailed`] carries are one group per path,
-/// sorted by path.
-fn validate_changes_against(
+/// The failures [`SyncError::ValidationFailed`] carries are one group per file,
+/// sorted by path. A file git and the spec directory spell differently, as on a
+/// case-insensitive volume, is one group under the directory's spelling.
+fn validate_changes_against<F: crate::fs::FileSystem + ?Sized>(
+    fs: &F,
     specs: &SpecListing,
     changes: &[PathChange],
     environment: &str,
@@ -832,7 +839,7 @@ fn validate_changes_against(
             .collect();
         let relative = files[0].strip_prefix(repo_root).unwrap_or(&files[0]);
         failures.push(PackageValidationFailure {
-            path: relative.display().to_string(),
+            path: relative.to_path_buf(),
             issues: vec![PackageValidationIssue {
                 level: crate::validation::ValidationLevel::Error,
                 category: PushIssueCategory::NameCollision,
@@ -854,6 +861,10 @@ fn validate_changes_against(
         std::collections::BTreeMap::new()
     };
 
+    // `validated` holds the files already validated. Two changes that name one
+    // file, such as two spellings on a case-insensitive volume, validate it
+    // once, so its issues are never listed twice.
+    let mut validated = std::collections::HashSet::new();
     for PathChange { path, kind, .. } in changes {
         if *kind == ChangeType::Deleted {
             continue;
@@ -863,13 +874,31 @@ fn validate_changes_against(
         };
 
         let abs_path = repo_root.join(path);
-        let path_str = path.display().to_string();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(crate::package::spec_name_from_file_name);
+        // The listed file that is this file. Failures are reported under it, so
+        // git's spelling and the directory's spelling of one file on a
+        // case-insensitive volume give one group, as the collision above is
+        // reported under the directory's.
+        let listed = name
+            .as_deref()
+            .and_then(|name| table.listed_as(fs, origin, name, &abs_path));
+        let reported = listed.unwrap_or(&abs_path);
+        if !validated.insert(reported.clone()) {
+            continue;
+        }
+        let path_buf = reported
+            .strip_prefix(repo_root)
+            .unwrap_or(reported)
+            .to_path_buf();
 
         let package = match load_spec(&abs_path, origin) {
             Ok(package) => package,
             Err(issue) => {
                 failures.push(PackageValidationFailure {
-                    path: path_str,
+                    path: path_buf,
                     issues: vec![issue],
                 });
                 continue;
@@ -896,20 +925,15 @@ fn validate_changes_against(
         // A changed spec deploying a file another spec deploys would be refused
         // with it on the machine that pulls. Only a changed spec is refused here: a
         // collision between two unchanged specs is not this push's to block.
-        // Matched through the table, by directory and folded name, so a change
-        // spelled differently from the listed file still finds its collisions.
-        let listed = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(crate::package::spec_name_from_file_name)
-            .and_then(|name| table.used_file(origin, &name));
+        // Matched through the listed file, so a change spelled differently from
+        // it still finds its collisions. Only a used file has any.
         if let Some(found) = listed.and_then(|file| across.get(file)) {
             issues.extend(found.iter().filter_map(push_issue));
         }
 
         if !issues.is_empty() {
             failures.push(PackageValidationFailure {
-                path: path_str,
+                path: path_buf,
                 issues,
             });
         }
@@ -921,7 +945,7 @@ fn validate_changes_against(
         // Collision entries are pushed ahead of the changed files, so this sort
         // interleaves them by path. It is stable so that a collision's issue stays
         // ahead of the issues of a changed file at the same path.
-        failures.sort_by(|a, b| Path::new(&a.path).cmp(Path::new(&b.path)));
+        failures.sort_by(|a, b| a.path.cmp(&b.path));
         // One group per path: a collision is reported at the first of its files,
         // which can also be a changed spec with errors of its own.
         let failures = failures.into_iter().fold(
@@ -1126,6 +1150,11 @@ fn generate_commit_message(name: &str, entries: &[PathChange]) -> String {
     // A package removed whole: its spec and every other file of the group gone.
     if has_deleted_yaml && entries.iter().all(|c| c.kind == ChangeType::Deleted) {
         return format!("chore({name}): remove spec and dotfiles");
+    }
+
+    // The spec removed while some of its dotfile sources are still edited.
+    if has_deleted_yaml && !has_new_yaml {
+        return format!("chore({name}): remove spec, update dotfiles");
     }
 
     if has_new_yaml && !has_non_yaml_changes {
@@ -1640,6 +1669,7 @@ fn gate(
     environment: &str,
 ) -> Result<(), SyncError> {
     validate_changes_against(
+        &crate::fs::RealFileSystem,
         &SpecDirectories::resolve(
             &crate::fs::RealFileSystem,
             repo_root,
@@ -1911,6 +1941,19 @@ mod tests {
         assert_eq!(
             generate_commit_message("lazygit", &entries),
             "chore(lazygit): remove spec and dotfiles"
+        );
+    }
+
+    // A spec removed beside an edited dotfile source says both.
+    #[test]
+    fn commit_message_spec_removed_dotfile_edited() {
+        let entries = vec![
+            crate::git::PathChange::new("alpha.yml", ChangeType::Deleted, false),
+            crate::git::PathChange::new("alpha/rc", ChangeType::Modified, false),
+        ];
+        assert_eq!(
+            generate_commit_message("alpha", &entries),
+            "chore(alpha): remove spec, update dotfiles"
         );
     }
 
@@ -3576,7 +3619,10 @@ mod push_validation_tests {
         let Err(SyncError::ValidationFailed { failures }) = result else {
             panic!("the push must be refused, got: {result:?}");
         };
-        failures.into_iter().map(|failure| failure.path).collect()
+        failures
+            .into_iter()
+            .map(|failure| failure.path.display().to_string())
+            .collect()
     }
 
     // Git reports changes in an order that differs between runs; the failures a
@@ -3642,7 +3688,7 @@ mod push_validation_tests {
         };
 
         assert_eq!(failures.len(), 1, "{failures:?}");
-        assert_eq!(failures[0].path, "m.yaml");
+        assert_eq!(failures[0].path, Path::new("m.yaml"));
         let categories: Vec<_> = failures[0].issues.iter().map(|i| i.category).collect();
         assert_eq!(
             categories,
@@ -3651,6 +3697,138 @@ mod push_validation_tests {
                 crate::sync_service::PushIssueCategory::ParseError
             ]
         );
+    }
+
+    // The failures of a push whose spec directory holds `Foo.yml`, broken, and
+    // `foo.yaml`, where git names the change `foo.yml`, as it does after a
+    // case-only rename on a case-insensitive volume. `same` says whether the
+    // file system answers that `foo.yml` and `Foo.yml` are one file. The
+    // identities are mocked, so the case runs alike on any volume.
+    fn failures_after_a_case_only_rename(
+        same: bool,
+    ) -> Vec<crate::sync_service::PackageValidationFailure> {
+        let temp = tempfile::TempDir::new().unwrap();
+        std::fs::write(temp.path().join("Foo.yml"), "environments: {oops\n").unwrap();
+        std::fs::write(temp.path().join("foo.yaml"), "name: foo\n").unwrap();
+        let changes = [crate::git::PathChange::new(
+            "foo.yml",
+            ChangeType::Modified,
+            false,
+        )];
+
+        let mut fs = crate::fs::MockFileSystem::default();
+        fs.expect_identity().returning(move |path| {
+            let inode = match path.file_name().and_then(|name| name.to_str()) {
+                Some("Foo.yml") => 1,
+                Some("foo.yaml") => 2,
+                Some("foo.yml") if same => 1,
+                _ => 3,
+            };
+            Ok(crate::fs::FileIdentity::new(1, inode))
+        });
+        let specs = SpecDirectories::resolve(
+            &crate::fs::RealFileSystem,
+            temp.path(),
+            temp.path(),
+            Path::new("/nonexistent/dotfiles"),
+        )
+        .read();
+
+        let result = validate_changes_against(&fs, &specs, &changes, "test");
+        let Err(SyncError::ValidationFailed { failures }) = result else {
+            panic!("the push must be refused, got: {result:?}");
+        };
+        failures
+    }
+
+    // One file spelled two ways is one failure, under the directory's
+    // spelling, holding the collision and the file's own issue. Which issue
+    // that is depends on the volume: a parse error where `foo.yml` opens
+    // `Foo.yml`, and a file error where it does not.
+    #[test]
+    fn two_spellings_of_one_file_are_one_failure() {
+        let failures = failures_after_a_case_only_rename(true);
+
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].path, Path::new("Foo.yml"));
+        assert_eq!(failures[0].issues.len(), 2, "{failures:?}");
+        assert_eq!(
+            failures[0].issues[0].category,
+            crate::sync_service::PushIssueCategory::NameCollision
+        );
+    }
+
+    // Two spellings that are two files stay two failures.
+    #[test]
+    fn two_spellings_of_two_files_are_two_failures() {
+        let paths: Vec<PathBuf> = failures_after_a_case_only_rename(false)
+            .into_iter()
+            .map(|failure| failure.path)
+            .collect();
+
+        assert_eq!(paths, [PathBuf::from("Foo.yml"), PathBuf::from("foo.yml")]);
+    }
+
+    // With identity unreadable, a change to a name the directory lists one file
+    // for is reported under that file's spelling, the file whose collisions
+    // were checked.
+    #[test]
+    fn a_change_to_a_names_only_file_is_reported_under_its_listed_spelling() {
+        let temp = tempfile::TempDir::new().unwrap();
+        std::fs::write(temp.path().join("Foo.yml"), "environments: {oops\n").unwrap();
+        let changes = [crate::git::PathChange::new(
+            "foo.yml",
+            ChangeType::Modified,
+            false,
+        )];
+        let mut fs = crate::fs::MockFileSystem::default();
+        fs.expect_identity()
+            .returning(|_| Err(crate::fs::FileSystemError::HomeDirNotFound));
+        let specs = SpecDirectories::resolve(
+            &crate::fs::RealFileSystem,
+            temp.path(),
+            temp.path(),
+            Path::new("/nonexistent/dotfiles"),
+        )
+        .read();
+
+        let result = validate_changes_against(&fs, &specs, &changes, "test");
+        let Err(SyncError::ValidationFailed { failures }) = result else {
+            panic!("the push must be refused, got: {result:?}");
+        };
+
+        let paths: Vec<PathBuf> = failures.into_iter().map(|failure| failure.path).collect();
+        assert_eq!(paths, [PathBuf::from("Foo.yml")]);
+    }
+
+    // Two changes naming one file validate it once, so its issue is listed once.
+    #[test]
+    fn two_changes_naming_one_file_validate_it_once() {
+        let temp = tempfile::TempDir::new().unwrap();
+        std::fs::write(temp.path().join("Foo.yml"), "environments: {oops\n").unwrap();
+        let changes = [
+            crate::git::PathChange::new("Foo.yml", ChangeType::Modified, false),
+            crate::git::PathChange::new("foo.yml", ChangeType::Added, false),
+        ];
+        let mut fs = crate::fs::MockFileSystem::default();
+        fs.expect_identity()
+            .returning(|_| Ok(crate::fs::FileIdentity::new(1, 1)));
+        let specs = SpecDirectories::resolve(
+            &crate::fs::RealFileSystem,
+            temp.path(),
+            temp.path(),
+            Path::new("/nonexistent/dotfiles"),
+        )
+        .read();
+
+        let result = validate_changes_against(&fs, &specs, &changes, "test");
+        let Err(SyncError::ValidationFailed { failures }) = result else {
+            panic!("the push must be refused, got: {result:?}");
+        };
+
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].path, Path::new("Foo.yml"));
+        assert_eq!(failures[0].issues.len(), 1, "{failures:?}");
     }
 }
 
@@ -5425,7 +5603,10 @@ mod standalone_specs {
                     failure.issues.iter().map(|issue| {
                         format!(
                             "{} {:?} {}: {}",
-                            failure.path, issue.category, issue.field, issue.message
+                            failure.path.display(),
+                            issue.category,
+                            issue.field,
+                            issue.message
                         )
                     })
                 })

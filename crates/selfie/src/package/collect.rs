@@ -386,6 +386,40 @@ pub(crate) fn same_directory<R: PackageRepository>(packages: &R, dotfiles: &R) -
     )
 }
 
+impl NameTable<PathBuf> {
+    /// The file of `name` listed in the directory `origin` names that is `path`:
+    /// the one spelled `path`, else the one `fs` shows is the same file, else,
+    /// when identity cannot be read, the name's only file. `None` when no listed
+    /// file is shown to be `path`.
+    pub(crate) fn listed_as(
+        &self,
+        fs: &(impl crate::fs::FileSystem + ?Sized),
+        origin: SpecOrigin,
+        name: &str,
+        path: &std::path::Path,
+    ) -> Option<&PathBuf> {
+        let files = self.files(origin, name);
+        // Without identity, a path on disk whose name lists one file is taken
+        // to be that file: a second file answering to the name would be listed
+        // too. This covers a case-insensitive volume where identity cannot be
+        // read. Where identity answers, it decides.
+        let unidentified =
+            |only: &PathBuf| fs.identity(only).is_err() || fs.identity(path).is_err();
+        files
+            .iter()
+            .find(|listed| *listed == path)
+            .or_else(|| {
+                files
+                    .iter()
+                    .find(|listed| crate::fs::same_file(fs, listed, path))
+            })
+            .or_else(|| match files {
+                [only] if unidentified(only) => Some(only),
+                _ => None,
+            })
+    }
+}
+
 /// What each folded name means across the two spec directories, from the files'
 /// names alone: which files claim it in each directory. A name several files of
 /// one directory claim is ambiguous, and a dotfiles-directory file under a name
@@ -485,6 +519,16 @@ impl<T: Ord> NameTable<T> {
                 Claim::Ambiguous(files) => Some((name, files)),
                 Claim::One | Claim::SetAside(_) => None,
             })
+    }
+
+    /// Every file of the directory `origin` names that claims `name`, sorted.
+    pub(crate) fn files(&self, origin: SpecOrigin, name: &str) -> &[T] {
+        let files = match origin {
+            SpecOrigin::PackageDirectory => self.packages.get(name),
+            SpecOrigin::DotfilesDirectory => self.dotfiles.get(name),
+            SpecOrigin::Memory => None,
+        };
+        files.map_or(&[], Vec::as_slice)
     }
 
     /// The file used for `name` in the directory `origin` names, if one is.
@@ -661,7 +705,7 @@ pub(crate) fn spec_label(package: &Package) -> Parts<'static> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::*;
     use crate::package::{
@@ -772,6 +816,84 @@ mod tests {
             )),
             "the name is refused as ambiguous"
         );
+    }
+
+    // A package-directory table of `files`, and a file system whose identities
+    // are `inodes` by file name, unreadable for any other name.
+    fn listing(
+        files: &[&str],
+        inodes: &'static [(&'static str, u64)],
+    ) -> (NameTable<PathBuf>, crate::fs::MockFileSystem) {
+        let table = NameTable::of(
+            files.iter().map(|file| PathBuf::from("/p").join(file)),
+            Vec::new(),
+            |path: &PathBuf| path.file_name().and_then(|name| name.to_str()),
+        );
+        let mut fs = crate::fs::MockFileSystem::default();
+        fs.expect_identity().returning(move |path| {
+            let name = path.file_name().and_then(|name| name.to_str());
+            inodes
+                .iter()
+                .find(|(file, _)| Some(*file) == name)
+                .map(|(_, inode)| crate::fs::FileIdentity::new(1, *inode))
+                .ok_or(crate::fs::FileSystemError::HomeDirNotFound)
+        });
+        (table, fs)
+    }
+
+    fn listed_as(
+        table: &NameTable<PathBuf>,
+        fs: &crate::fs::MockFileSystem,
+        path: &str,
+    ) -> Option<PathBuf> {
+        table
+            .listed_as(fs, SpecOrigin::PackageDirectory, "foo", Path::new(path))
+            .cloned()
+    }
+
+    // The file spelled as the path is the one, even where identity says
+    // otherwise.
+    #[test]
+    fn the_listed_file_spelled_as_the_path_is_it() {
+        let (table, fs) = listing(&["Foo.yml", "foo.yaml"], &[("Foo.yml", 1), ("foo.yaml", 1)]);
+        assert_eq!(
+            listed_as(&table, &fs, "/p/foo.yaml"),
+            Some(PathBuf::from("/p/foo.yaml"))
+        );
+    }
+
+    // A path spelled as no listed file is the one that is the same file.
+    #[test]
+    fn the_listed_file_that_is_the_same_file_is_it() {
+        let (table, fs) = listing(
+            &["Foo.yml", "foo.yaml"],
+            &[("Foo.yml", 1), ("foo.yaml", 2), ("FOO.yaml", 2)],
+        );
+        assert_eq!(
+            listed_as(&table, &fs, "/p/FOO.yaml"),
+            Some(PathBuf::from("/p/foo.yaml"))
+        );
+    }
+
+    // A name that lists one file answers with it when identity cannot be read;
+    // a name that lists several answers with none of them.
+    #[test]
+    fn without_identity_only_a_names_only_file_is_it() {
+        let (one, fs) = listing(&["Foo.yml"], &[]);
+        assert_eq!(
+            listed_as(&one, &fs, "/p/foo.yml"),
+            Some(PathBuf::from("/p/Foo.yml"))
+        );
+        let (two, fs) = listing(&["Foo.yml", "foo.yaml"], &[]);
+        assert_eq!(listed_as(&two, &fs, "/p/foo.yml"), None);
+    }
+
+    // Where identity shows the path is another file, a name's only file is not
+    // it.
+    #[test]
+    fn a_names_only_file_identity_shows_is_another_is_not_it() {
+        let (one, fs) = listing(&["Foo.yml"], &[("Foo.yml", 1), ("foo.yml", 2)]);
+        assert_eq!(listed_as(&one, &fs, "/p/foo.yml"), None);
     }
 
     // A name used from each directory is listed once; an ambiguous name and a
