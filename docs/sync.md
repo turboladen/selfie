@@ -34,13 +34,17 @@ When changes exist:
 
 ```
 ℹ Repository: ~/selfie-packages (main)
-  2 modified, 1 untracked
+  1 added, 2 modified (1 staged)
   Up to date with remote
 
 ⚠ Dotfile drift: 1 drifted out of 5 deployed
   ~/.config/starship.toml
   → Run 'selfie apply' to redeploy or 'selfie dotfiles drift' for details
 ```
+
+The changes line counts each changed path once, by what a push would record for it: added (on disk
+and not in the last commit), modified, or deleted (gone from disk). The count in parentheses says
+how many of those paths are staged.
 
 The summary reports counts and target paths. Above it, in the order the drift check reported them,
 `sync status` prints everything that check warned about, such as a package it would refuse, and
@@ -89,6 +93,8 @@ selfie sync push --include-ungrouped  # Include non-package files
 | New YAML file         | `feat(starship): add package spec`          |
 | Modified YAML         | `chore(starship): update package spec`      |
 | Deleted YAML          | `chore(old-tool): remove package spec`      |
+| Renamed YAML          | `chore(bat): rename package spec`           |
+| Package removed whole | `chore(lazygit): remove spec and dotfiles`  |
 | Dotfile source only   | `chore(starship): update dotfile`           |
 | Both YAML and dotfile | `chore(starship): update spec and dotfiles` |
 
@@ -140,9 +146,9 @@ Fetches and fast-forward merges from the remote:
 selfie sync pull
 ```
 
-Refuses if there are staged changes (indicating an in-progress commit). Modified and untracked files
-are allowed through — `git merge --ff-only` fails safely if they'd conflict. After pulling, shows
-what changed:
+Refuses if there are staged changes (indicating an in-progress commit), a deletion staged with
+`git rm` included. Unstaged changes are allowed through, because `git merge --ff-only` fails safely
+if they'd conflict. After pulling, shows what changed:
 
 ```
 ✓ Pulled 3 commits from remote

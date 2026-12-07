@@ -162,7 +162,10 @@ fn a_test_repository_reads_no_global_git_configuration() {
     );
     let status = user.repo_status(&repo).unwrap();
     assert!(
-        !status.untracked.iter().any(|p| p.ends_with("marker.txt")),
+        !status
+            .changes
+            .iter()
+            .any(|change| change.path.ends_with("marker.txt")),
         "{status:?}"
     );
     let listed = user.status_for_directory(&repo).unwrap();
@@ -177,7 +180,9 @@ fn a_test_repository_reads_no_global_git_configuration() {
     assert_eq!(info.remote_name, None, "{info:?}");
     let status = isolated.repo_status(&repo).unwrap();
     assert!(
-        status.untracked.iter().any(|p| p.ends_with("marker.txt")),
+        status.changes.iter().any(|change| {
+            change.path.ends_with("marker.txt") && change.kind == selfie::git::ChangeType::Added
+        }),
         "{status:?}"
     );
     let listed = isolated.status_for_directory(&repo).unwrap();

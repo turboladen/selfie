@@ -14,7 +14,7 @@ use crate::{
     dotfile_service::port::DotfileService,
     git::{
         message::GitMessage,
-        sync_provider::{ChangeType, GitSyncError, GitSyncProvider},
+        sync_provider::{ChangeType, GitSyncError, GitSyncProvider, PathChange},
     },
     package::event::{
         EventSender, EventStream, OperationContext, OperationFailure, OperationResult,
@@ -178,10 +178,10 @@ where
                     operation_info: sender.operation_info(),
                     repo_root: repo_info.root,
                     branch: repo_info.branch,
-                    modified_count: repo_status.modified.len(),
-                    staged_count: repo_status.staged.len(),
-                    untracked_count: repo_status.untracked.len(),
-                    deleted_count: repo_status.deleted.len(),
+                    added_count: repo_status.count_of(ChangeType::Added),
+                    modified_count: repo_status.count_of(ChangeType::Modified),
+                    deleted_count: repo_status.count_of(ChangeType::Deleted),
+                    staged_count: repo_status.staged_count(),
                     ahead: repo_status.ahead,
                     behind: repo_status.behind,
                 })
@@ -308,7 +308,7 @@ where
             });
         }
 
-        let all_changed = collect_changed_files(&status);
+        let all_changed = status.changes;
 
         if all_changed.is_empty() {
             return Ok(PrepareResult {
@@ -331,7 +331,7 @@ where
         validate_changes_against(&specs, &all_changed, environment)?;
 
         if options.batch {
-            let files: Vec<PathBuf> = all_changed.iter().map(|(p, _)| p.clone()).collect();
+            let files: Vec<PathBuf> = all_changed.iter().map(|c| c.path.clone()).collect();
             let message = options
                 .message
                 .clone()
@@ -353,7 +353,7 @@ where
         // layout. Built from the root, this set is empty whenever specs live in a
         // subdirectory, and every dotfile source is reported ungrouped instead of
         // committed with its package.
-        let spec_names = specs.spec_names();
+        let spec_names = specs.spec_names_with(&all_changed);
         let (commits, warnings) = group_changes_by_package(all_changed, options, &spec_names);
 
         Ok(PrepareResult {
@@ -584,9 +584,9 @@ where
             };
 
             // Step 2: Check for staged changes that would conflict with merge.
-            // Modified and untracked files are fine — git merge --ff-only handles
-            // them safely (fails if they'd conflict). Only staged files indicate
-            // an in-progress commit that shouldn't be disrupted.
+            // Unstaged changes are fine: git merge --ff-only refuses when one
+            // would be overwritten. A staged change, a deletion included,
+            // indicates an in-progress commit that shouldn't be disrupted.
             match blocking_git("status", {
                 let git = git.clone();
                 let root = repo_info.root.clone();
@@ -594,7 +594,7 @@ where
             })
             .await
             {
-                Ok(status) if !status.staged.is_empty() => {
+                Ok(status) if status.has_staged_changes() => {
                     sender
                         .send_completed(OperationResult::Failure(OperationFailure::Git(
                             GitFailure::at(GitStep::CheckStatus, GitSyncError::StagedChanges),
@@ -729,14 +729,6 @@ where
 
 // ─── File grouping and commit message generation ─────────────────────────────
 
-/// The kind of change for a file in the working tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FileChangeKind {
-    Added,
-    Modified,
-    Deleted,
-}
-
 // Both flavors leave the package unresolvable, but only one destroys a file, so
 // the refusals do not say the same thing. Two capitalizations of one file name
 // cannot both survive a checkout on a case-insensitive file system; two
@@ -782,7 +774,7 @@ fn name_collision_message(names: &[String]) -> crate::parts::Message {
 /// sorted by path.
 fn validate_changes_against(
     specs: &SpecListing,
-    changes: &[(PathBuf, FileChangeKind)],
+    changes: &[PathChange],
     environment: &str,
 ) -> Result<(), SyncError> {
     use super::port::{PackageValidationFailure, PackageValidationIssue, PushIssueCategory};
@@ -855,15 +847,15 @@ fn validate_changes_against(
     // Asked only when a spec changed, since only a changed spec is refused for it.
     let changes_a_spec = changes
         .iter()
-        .any(|(path, kind)| *kind != FileChangeKind::Deleted && spec_origin(path).is_some());
+        .any(|change| change.kind != ChangeType::Deleted && spec_origin(&change.path).is_some());
     let across = if changes_a_spec {
         collisions_across(specs, environment)
     } else {
         std::collections::BTreeMap::new()
     };
 
-    for (path, kind) in changes {
-        if *kind == FileChangeKind::Deleted {
+    for PathChange { path, kind, .. } in changes {
+        if *kind == ChangeType::Deleted {
             continue;
         }
         let Some(origin) = spec_origin(path) else {
@@ -982,39 +974,6 @@ fn apply_refusal_issue(
     })
 }
 
-/// Collect all changed files from a [`RepoStatus`] into a unified list.
-///
-/// Merges modified, staged (deduplicated against modified), untracked, and
-/// deleted files into `(path, kind)` pairs suitable for grouping. The pairs are
-/// sorted by path.
-fn collect_changed_files(
-    status: &crate::git::sync_provider::RepoStatus,
-) -> Vec<(PathBuf, FileChangeKind)> {
-    let mut changes = Vec::new();
-
-    for path in &status.modified {
-        changes.push((path.clone(), FileChangeKind::Modified));
-    }
-    for path in &status.staged {
-        // Staged files may overlap with modified — deduplicate
-        if !status.modified.contains(path) {
-            changes.push((path.clone(), FileChangeKind::Modified));
-        }
-    }
-    for path in &status.untracked {
-        changes.push((path.clone(), FileChangeKind::Added));
-    }
-    for path in &status.deleted {
-        changes.push((path.clone(), FileChangeKind::Deleted));
-    }
-
-    // Git's status order varies from run to run, and every consumer of the list
-    // (validation, the per-package commits, the batch commit) shows it, so the
-    // order is fixed here.
-    changes.sort_by(|a, b| a.0.cmp(&b.0));
-    changes
-}
-
 /// Group changed files by package name and generate per-package commits.
 ///
 /// Files that can't be associated with a package are either included as a
@@ -1023,17 +982,17 @@ fn collect_changed_files(
 ///
 /// Returns `(commits, warnings)`.
 fn group_changes_by_package(
-    changes: Vec<(PathBuf, FileChangeKind)>,
+    changes: Vec<PathChange>,
     options: &PushOptions,
     spec_names: &BTreeSet<String>,
 ) -> (Vec<PendingCommit>, Vec<String>) {
-    let mut groups: HashMap<String, Vec<(PathBuf, FileChangeKind)>> = HashMap::new();
-    let mut ungrouped: Vec<(PathBuf, FileChangeKind)> = Vec::new();
+    let mut groups: HashMap<String, Vec<PathChange>> = HashMap::new();
+    let mut ungrouped: Vec<PathChange> = Vec::new();
 
-    for (path, kind) in &changes {
-        match infer_package_name(path, spec_names) {
-            Some(name) => groups.entry(name).or_default().push((path.clone(), *kind)),
-            None => ungrouped.push((path.clone(), *kind)),
+    for change in changes {
+        match infer_package_name(&change.path, spec_names) {
+            Some(name) => groups.entry(name).or_default().push(change),
+            None => ungrouped.push(change),
         }
     }
 
@@ -1046,7 +1005,7 @@ fn group_changes_by_package(
     for name in package_names {
         let entries = groups.remove(&name).unwrap();
         let message = generate_commit_message(&name, &entries);
-        let files = entries.into_iter().map(|(p, _)| p).collect();
+        let files = entries.into_iter().map(|c| c.path).collect();
         commits.push(PendingCommit {
             name,
             message,
@@ -1056,7 +1015,7 @@ fn group_changes_by_package(
 
     let mut warnings = Vec::new();
     if !ungrouped.is_empty() && options.include_ungrouped {
-        let files = ungrouped.into_iter().map(|(p, _)| p).collect();
+        let files = ungrouped.into_iter().map(|c| c.path).collect();
         commits.push(PendingCommit {
             name: "housekeeping".to_string(),
             message: "chore: update miscellaneous files".to_string(),
@@ -1134,7 +1093,7 @@ fn dotfile_source_package(path: &Path, spec_names: &BTreeSet<String>) -> Option<
 }
 
 /// Generate a conventional commit message for a package's changes.
-fn generate_commit_message(name: &str, entries: &[(PathBuf, FileChangeKind)]) -> String {
+fn generate_commit_message(name: &str, entries: &[PathChange]) -> String {
     // The group's own spec, not merely any YAML in the group: a dotfile source
     // can be YAML too, and `lazygit/config.yml` alone would otherwise be
     // announced as adding lazygit's package spec.
@@ -1145,17 +1104,28 @@ fn generate_commit_message(name: &str, entries: &[(PathBuf, FileChangeKind)]) ->
             .is_some_and(|spec_name| spec_name == name)
     };
 
-    let has_yaml_changes = entries.iter().any(|(p, _)| is_the_spec(p));
-    let has_non_yaml_changes = entries.iter().any(|(p, _)| !is_the_spec(p));
+    let has_yaml_changes = entries.iter().any(|c| is_the_spec(&c.path));
+    let has_non_yaml_changes = entries.iter().any(|c| !is_the_spec(&c.path));
     let has_new_yaml = entries
         .iter()
-        .any(|(p, k)| is_the_spec(p) && *k == FileChangeKind::Added);
+        .any(|c| is_the_spec(&c.path) && c.kind == ChangeType::Added);
     let has_deleted_yaml = entries
         .iter()
-        .any(|(p, k)| is_the_spec(p) && *k == FileChangeKind::Deleted);
+        .any(|c| is_the_spec(&c.path) && c.kind == ChangeType::Deleted);
+
+    // One spelling of the spec removed and another added is a rename, as a
+    // case-only rename is.
+    if has_deleted_yaml && has_new_yaml && !has_non_yaml_changes {
+        return format!("chore({name}): rename package spec");
+    }
 
     if has_deleted_yaml && !has_non_yaml_changes {
         return format!("chore({name}): remove package spec");
+    }
+
+    // A package removed whole: its spec and every other file of the group gone.
+    if has_deleted_yaml && entries.iter().all(|c| c.kind == ChangeType::Deleted) {
+        return format!("chore({name}): remove spec and dotfiles");
     }
 
     if has_new_yaml && !has_non_yaml_changes {
@@ -1175,7 +1145,7 @@ fn generate_commit_message(name: &str, entries: &[(PathBuf, FileChangeKind)]) ->
 }
 
 /// Generate a batch commit message summarizing all changes.
-fn generate_batch_message(entries: &[(PathBuf, FileChangeKind)]) -> String {
+fn generate_batch_message(entries: &[PathChange]) -> String {
     let count = entries.len();
     let label = crate::pluralize(count, "file", "files");
     format!("chore: update {count} {label}")
@@ -1293,6 +1263,28 @@ impl SpecListing {
     /// The folded name of every spec either directory holds.
     fn spec_names(&self) -> BTreeSet<String> {
         self.table.names().map(str::to_string).collect()
+    }
+
+    /// The names of the specs listed, and of every spec `changes` names in a
+    /// spec directory, removed ones included. A package removed whole is still
+    /// a package to group its removed files under.
+    fn spec_names_with(&self, changes: &[PathChange]) -> BTreeSet<String> {
+        let SpecDirectories {
+            repo_root,
+            package_dir,
+            dotfiles_dir,
+        } = &self.directories;
+        let in_spec_directory = |path: &Path| {
+            repo_root.join(path).parent().is_some_and(|parent| {
+                parent == package_dir || dotfiles_dir.as_deref() == Some(parent)
+            })
+        };
+        let changed = changes
+            .iter()
+            .filter(|change| in_spec_directory(&change.path))
+            .filter_map(|change| change.path.file_name()?.to_str())
+            .filter_map(crate::package::spec_name_from_file_name);
+        self.spec_names().into_iter().chain(changed).collect()
     }
 }
 
@@ -1644,7 +1636,7 @@ fn gate(
     repo_root: &Path,
     package_dir: &Path,
     dotfiles_dir: &Path,
-    changes: &[(PathBuf, FileChangeKind)],
+    changes: &[PathChange],
     environment: &str,
 ) -> Result<(), SyncError> {
     validate_changes_against(
@@ -1796,9 +1788,10 @@ mod tests {
         assert!(has_dotfile_changes(&files, &spec_names));
 
         // And the commit says what changed, rather than announcing a spec.
-        let entries = vec![(
-            PathBuf::from("lazygit/config.yml"),
-            FileChangeKind::Modified,
+        let entries = vec![crate::git::PathChange::new(
+            "lazygit/config.yml",
+            ChangeType::Modified,
+            false,
         )];
         assert_eq!(
             generate_commit_message("lazygit", &entries),
@@ -1883,7 +1876,11 @@ mod tests {
 
     #[test]
     fn commit_message_new_yaml_only() {
-        let entries = vec![(PathBuf::from("starship.yml"), FileChangeKind::Added)];
+        let entries = vec![crate::git::PathChange::new(
+            "starship.yml",
+            ChangeType::Added,
+            false,
+        )];
         assert_eq!(
             generate_commit_message("starship", &entries),
             "feat(starship): add package spec"
@@ -1892,16 +1889,51 @@ mod tests {
 
     #[test]
     fn commit_message_deleted_yaml() {
-        let entries = vec![(PathBuf::from("old-tool.yml"), FileChangeKind::Deleted)];
+        let entries = vec![crate::git::PathChange::new(
+            "old-tool.yml",
+            ChangeType::Deleted,
+            false,
+        )];
         assert_eq!(
             generate_commit_message("old-tool", &entries),
             "chore(old-tool): remove package spec"
         );
     }
 
+    // A spec removed with every dotfile source of its group is the package's
+    // removal, not an update.
+    #[test]
+    fn commit_message_package_removed_whole() {
+        let entries = vec![
+            crate::git::PathChange::new("lazygit.yml", ChangeType::Deleted, false),
+            crate::git::PathChange::new("lazygit/theme.toml", ChangeType::Deleted, false),
+        ];
+        assert_eq!(
+            generate_commit_message("lazygit", &entries),
+            "chore(lazygit): remove spec and dotfiles"
+        );
+    }
+
+    // A spec removed under one spelling and added under another is renamed.
+    #[test]
+    fn commit_message_case_only_rename() {
+        let entries = vec![
+            crate::git::PathChange::new("Bat.yml", ChangeType::Added, true),
+            crate::git::PathChange::new("bat.yml", ChangeType::Deleted, true),
+        ];
+        assert_eq!(
+            generate_commit_message("bat", &entries),
+            "chore(bat): rename package spec"
+        );
+    }
+
     #[test]
     fn commit_message_modified_yaml() {
-        let entries = vec![(PathBuf::from("starship.yml"), FileChangeKind::Modified)];
+        let entries = vec![crate::git::PathChange::new(
+            "starship.yml",
+            ChangeType::Modified,
+            false,
+        )];
         assert_eq!(
             generate_commit_message("starship", &entries),
             "chore(starship): update package spec"
@@ -1910,9 +1942,10 @@ mod tests {
 
     #[test]
     fn commit_message_dotfile_only() {
-        let entries = vec![(
-            PathBuf::from("starship/starship.toml"),
-            FileChangeKind::Modified,
+        let entries = vec![crate::git::PathChange::new(
+            "starship/starship.toml",
+            ChangeType::Modified,
+            false,
         )];
         assert_eq!(
             generate_commit_message("starship", &entries),
@@ -1923,11 +1956,8 @@ mod tests {
     #[test]
     fn commit_message_yaml_and_dotfile() {
         let entries = vec![
-            (PathBuf::from("starship.yml"), FileChangeKind::Modified),
-            (
-                PathBuf::from("starship/starship.toml"),
-                FileChangeKind::Modified,
-            ),
+            crate::git::PathChange::new("starship.yml", ChangeType::Modified, false),
+            crate::git::PathChange::new("starship/starship.toml", ChangeType::Modified, false),
         ];
         assert_eq!(
             generate_commit_message("starship", &entries),
@@ -1939,15 +1969,19 @@ mod tests {
 
     #[test]
     fn batch_message_singular() {
-        let entries = vec![(PathBuf::from("starship.yml"), FileChangeKind::Modified)];
+        let entries = vec![crate::git::PathChange::new(
+            "starship.yml",
+            ChangeType::Modified,
+            false,
+        )];
         assert_eq!(generate_batch_message(&entries), "chore: update 1 file");
     }
 
     #[test]
     fn batch_message_plural() {
         let entries = vec![
-            (PathBuf::from("starship.yml"), FileChangeKind::Modified),
-            (PathBuf::from("fnm.yml"), FileChangeKind::Added),
+            crate::git::PathChange::new("starship.yml", ChangeType::Modified, false),
+            crate::git::PathChange::new("fnm.yml", ChangeType::Added, false),
         ];
         assert_eq!(generate_batch_message(&entries), "chore: update 2 files");
     }
@@ -2022,96 +2056,14 @@ mod tests {
         assert!(removed.is_empty());
     }
 
-    // ─── collect_changed_files tests ────────────────────────────────────────
-
-    #[test]
-    fn collect_merges_all_change_kinds() {
-        use crate::git::sync_provider::RepoStatus;
-
-        let status = RepoStatus {
-            modified: vec![PathBuf::from("a.yml")],
-            staged: vec![PathBuf::from("b.yml")],
-            untracked: vec![PathBuf::from("c.yml")],
-            deleted: vec![PathBuf::from("d.yml")],
-            ahead: 0,
-            behind: 0,
-        };
-
-        let changes = collect_changed_files(&status);
-
-        assert_eq!(changes.len(), 4);
-        assert!(changes.contains(&(PathBuf::from("a.yml"), FileChangeKind::Modified)));
-        assert!(changes.contains(&(PathBuf::from("b.yml"), FileChangeKind::Modified)));
-        assert!(changes.contains(&(PathBuf::from("c.yml"), FileChangeKind::Added)));
-        assert!(changes.contains(&(PathBuf::from("d.yml"), FileChangeKind::Deleted)));
-    }
-
-    #[test]
-    fn collect_deduplicates_staged_and_modified() {
-        use crate::git::sync_provider::RepoStatus;
-
-        let status = RepoStatus {
-            modified: vec![PathBuf::from("overlap.yml")],
-            staged: vec![
-                PathBuf::from("overlap.yml"),
-                PathBuf::from("only-staged.yml"),
-            ],
-            untracked: vec![],
-            deleted: vec![],
-            ahead: 0,
-            behind: 0,
-        };
-
-        let changes = collect_changed_files(&status);
-
-        // overlap.yml should appear once (from modified), only-staged.yml once (from staged)
-        assert_eq!(changes.len(), 2);
-    }
-
-    #[test]
-    fn collect_empty_status_returns_empty() {
-        use crate::git::sync_provider::RepoStatus;
-
-        let status = RepoStatus {
-            modified: vec![],
-            staged: vec![],
-            untracked: vec![],
-            deleted: vec![],
-            ahead: 0,
-            behind: 0,
-        };
-
-        assert!(collect_changed_files(&status).is_empty());
-    }
-
     // ─── group_changes_by_package tests ──────────────────────────────────────
-
-    // Git reports changes in an order that differs between runs, so the list
-    // every consumer reads must not follow it.
-    #[test]
-    fn collected_changes_are_listed_by_path() {
-        let status = crate::git::sync_provider::RepoStatus {
-            modified: vec![PathBuf::from("z.yml"), PathBuf::from("a.yml")],
-            staged: vec![PathBuf::from("m.yml")],
-            untracked: vec![PathBuf::from("k.yml")],
-            deleted: vec![PathBuf::from("b.yml")],
-            ..Default::default()
-        };
-
-        let paths: Vec<_> = collect_changed_files(&status)
-            .into_iter()
-            .map(|(path, _)| path.to_str().unwrap().to_owned())
-            .collect();
-
-        assert_eq!(paths, ["a.yml", "b.yml", "k.yml", "m.yml", "z.yml"]);
-    }
 
     #[test]
     fn group_creates_per_package_commits() {
         let temp = tempfile::TempDir::new().unwrap();
         let changes = vec![
-            (PathBuf::from("starship.yml"), FileChangeKind::Added),
-            (PathBuf::from("fnm.yml"), FileChangeKind::Modified),
+            crate::git::PathChange::new("starship.yml", ChangeType::Added, false),
+            crate::git::PathChange::new("fnm.yml", ChangeType::Modified, false),
         ];
         let options = PushOptions::default();
 
@@ -2128,8 +2080,8 @@ mod tests {
     fn group_ungrouped_files_warn_by_default() {
         let temp = tempfile::TempDir::new().unwrap();
         let changes = vec![
-            (PathBuf::from("starship.yml"), FileChangeKind::Added),
-            (PathBuf::from("README.md"), FileChangeKind::Modified),
+            crate::git::PathChange::new("starship.yml", ChangeType::Added, false),
+            crate::git::PathChange::new("README.md", ChangeType::Modified, false),
         ];
         let options = PushOptions::default();
 
@@ -2145,8 +2097,8 @@ mod tests {
     fn group_ungrouped_files_included_when_requested() {
         let temp = tempfile::TempDir::new().unwrap();
         let changes = vec![
-            (PathBuf::from("starship.yml"), FileChangeKind::Added),
-            (PathBuf::from("README.md"), FileChangeKind::Modified),
+            crate::git::PathChange::new("starship.yml", ChangeType::Added, false),
+            crate::git::PathChange::new("README.md", ChangeType::Modified, false),
         ];
         let options = PushOptions {
             include_ungrouped: true,
@@ -2165,11 +2117,8 @@ mod tests {
     fn group_bundles_yaml_and_dotfiles_together() {
         let (_temp, root) = repo_with_specs(&["starship.yml"]);
         let changes = vec![
-            (PathBuf::from("starship.yml"), FileChangeKind::Modified),
-            (
-                PathBuf::from("starship/starship.toml"),
-                FileChangeKind::Modified,
-            ),
+            crate::git::PathChange::new("starship.yml", ChangeType::Modified, false),
+            crate::git::PathChange::new("starship/starship.toml", ChangeType::Modified, false),
         ];
         let options = PushOptions::default();
 
@@ -2188,9 +2137,10 @@ mod tests {
     fn group_dotfile_only_change_groups_under_package() {
         // Dotfile-only changes should be grouped even when the YAML spec wasn't modified
         let (_temp, root) = repo_with_specs(&["starship.yml"]);
-        let changes = vec![(
-            PathBuf::from("starship/starship.toml"),
-            FileChangeKind::Modified,
+        let changes = vec![crate::git::PathChange::new(
+            "starship/starship.toml",
+            ChangeType::Modified,
+            false,
         )];
         let options = PushOptions::default();
 
@@ -2713,8 +2663,22 @@ mod tests {
             })
         }
 
+        // One path of each kind, and a second deletion that is staged, so
+        // each count differs from the others.
         fn repo_status(&self, _: &Path) -> Result<crate::git::RepoStatus, GitSyncError> {
-            Ok(crate::git::RepoStatus::default())
+            use crate::git::{ChangeType, PathChange};
+            Ok(crate::git::RepoStatus {
+                changes: vec![
+                    PathChange::new("a.yml", ChangeType::Added, false),
+                    PathChange::new("b.yml", ChangeType::Deleted, false),
+                    PathChange::new("c.yml", ChangeType::Deleted, true),
+                    PathChange::new("d.yml", ChangeType::Modified, true),
+                    PathChange::new("e.yml", ChangeType::Modified, false),
+                    PathChange::new("f.yml", ChangeType::Modified, false),
+                ],
+                ahead: 0,
+                behind: 0,
+            })
         }
 
         fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
@@ -2875,11 +2839,44 @@ mod tests {
         }
     }
 
-    // `status()` relays drift's warnings and skipped specs in the order the
-    // drift check reported them, all ahead of `SyncDriftSummary`. The loop
-    // that does this in `status()` could be deleted with
-    // `collect_drift_summary`'s own order test still green, because that
-    // test calls `collect_drift_summary` directly rather than `status()`.
+    // Each changed path is counted once by its kind, and the staged ones are
+    // counted apart.
+    #[tokio::test]
+    async fn status_counts_each_changed_path_once_by_its_kind() {
+        use futures::StreamExt;
+
+        let service = SyncServiceImpl::new(
+            GitReachingDrift,
+            DriftEmittingWarningsAndSkip,
+            crate::config::SelfieConfigBuilder::default()
+                .environment("test-env")
+                .package_directory("/tmp/selfie-packages")
+                .build(),
+            SudoPolicy::new(
+                crate::sync_service::service::credential_egress_tests::RunningAs(
+                    crate::privilege::Elevation::Unprivileged,
+                ),
+            ),
+        );
+
+        let events: Vec<PackageEvent> = service.status().await.collect().await;
+
+        let counts = events
+            .iter()
+            .find_map(|event| match event {
+                PackageEvent::SyncRepoStatus {
+                    added_count,
+                    modified_count,
+                    deleted_count,
+                    staged_count,
+                    ..
+                } => Some((*added_count, *modified_count, *deleted_count, *staged_count)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("status() must report the repository: {events:?}"));
+        assert_eq!(counts, (1, 3, 2, 2));
+    }
+
     // A drift check that reports itself canceled ends the status run as canceled.
     // The collector's catch-all used to drop `Canceled`, so the run went on to emit a
     // zero-count drift summary and "Sync status complete" to someone who had pressed
@@ -2931,6 +2928,11 @@ mod tests {
         );
     }
 
+    // `status()` relays drift's warnings and skipped specs in the order the
+    // drift check reported them, all ahead of `SyncDriftSummary`. The loop
+    // that does this in `status()` could be deleted with
+    // `collect_drift_summary`'s own order test still green, because that
+    // test calls `collect_drift_summary` directly rather than `status()`.
     #[tokio::test]
     async fn status_relays_drift_warnings_and_skipped_specs_in_order_ahead_of_the_summary() {
         use futures::StreamExt;
@@ -3474,7 +3476,11 @@ mod push_validation_tests {
             temp.path(),
             temp.path(),
             std::path::Path::new("/nonexistent/dotfiles"),
-            &[(relative, FileChangeKind::Modified)],
+            &[crate::git::PathChange::new(
+                relative,
+                ChangeType::Modified,
+                false,
+            )],
             "test",
         );
 
@@ -3499,7 +3505,11 @@ mod push_validation_tests {
             temp.path(),
             temp.path(),
             std::path::Path::new("/nonexistent/dotfiles"),
-            &[(relative, FileChangeKind::Modified)],
+            &[crate::git::PathChange::new(
+                relative,
+                ChangeType::Modified,
+                false,
+            )],
             "test",
         );
 
@@ -3527,7 +3537,11 @@ mod push_validation_tests {
             temp.path(),
             temp.path(),
             std::path::Path::new("/nonexistent/dotfiles"),
-            &[(relative, FileChangeKind::Modified)],
+            &[crate::git::PathChange::new(
+                relative,
+                ChangeType::Modified,
+                false,
+            )],
             "test",
         );
 
@@ -3551,7 +3565,7 @@ mod push_validation_tests {
     }
 
     // The failure paths a rejected push lists, in the order it lists them.
-    fn failed_paths(dir: &std::path::Path, changes: &[(PathBuf, FileChangeKind)]) -> Vec<String> {
+    fn failed_paths(dir: &std::path::Path, changes: &[crate::git::PathChange]) -> Vec<String> {
         let result = gate(
             dir,
             dir,
@@ -3574,7 +3588,7 @@ mod push_validation_tests {
             .iter()
             .map(|name| {
                 let path = write_package(temp.path(), name, "environments: {oops\n");
-                (path, FileChangeKind::Modified)
+                crate::git::PathChange::new(path, ChangeType::Modified, false)
             })
             .collect();
 
@@ -3594,8 +3608,8 @@ mod push_validation_tests {
         let broken_first = write_package(temp.path(), "a", "environments: {oops\n");
         let broken_last = write_package(temp.path(), "z", "environments: {oops\n");
         let changes = [
-            (broken_last, FileChangeKind::Modified),
-            (broken_first, FileChangeKind::Modified),
+            crate::git::PathChange::new(broken_last, ChangeType::Modified, false),
+            crate::git::PathChange::new(broken_first, ChangeType::Modified, false),
         ];
 
         let paths = failed_paths(temp.path(), &changes);
@@ -3610,7 +3624,11 @@ mod push_validation_tests {
         let temp = tempfile::TempDir::new().unwrap();
         std::fs::write(temp.path().join("m.yml"), "name: m\n").unwrap();
         std::fs::write(temp.path().join("m.yaml"), "environments: {oops\n").unwrap();
-        let changes = [(PathBuf::from("m.yaml"), FileChangeKind::Modified)];
+        let changes = [crate::git::PathChange::new(
+            "m.yaml",
+            ChangeType::Modified,
+            false,
+        )];
 
         let result = gate(
             temp.path(),
@@ -3711,7 +3729,11 @@ mod credential_egress_tests {
                 return Err(self.error());
             }
             Ok(RepoStatus {
-                modified: vec![PathBuf::from("starship.yml")],
+                changes: vec![crate::git::PathChange::new(
+                    "starship.yml",
+                    crate::git::ChangeType::Modified,
+                    false,
+                )],
                 ..Default::default()
             })
         }
@@ -4445,10 +4467,11 @@ mod name_collision_tests {
         let service = super::SyncServiceImpl::new(
             GitWithRepoAboveThePackageDir {
                 status: RepoStatus {
-                    modified: vec![PathBuf::from("packages/starship/starship.toml")],
-                    staged: vec![],
-                    untracked: vec![],
-                    deleted: vec![],
+                    changes: vec![crate::git::PathChange::new(
+                        "packages/starship/starship.toml",
+                        crate::git::ChangeType::Modified,
+                        false,
+                    )],
                     ahead: 0,
                     behind: 0,
                 },
@@ -4483,6 +4506,53 @@ mod name_collision_tests {
         assert_eq!(names, vec!["starship"], "got: {names:?}");
     }
 
+    // A spec deleted from disk is pushed as its removal. Validation skips it,
+    // since there is nothing to read, so the push is not refused for it.
+    #[tokio::test]
+    async fn a_deleted_spec_is_prepared_as_its_removal() {
+        use crate::sync_service::port::{PushOptions, SyncService};
+
+        let root = tempfile::tempdir().unwrap();
+        let packages = root.path().join("packages");
+        std::fs::create_dir_all(&packages).unwrap();
+
+        let service = super::SyncServiceImpl::new(
+            GitWithRepoAboveThePackageDir {
+                status: RepoStatus {
+                    changes: vec![crate::git::PathChange::new(
+                        "packages/starship.yml",
+                        crate::git::ChangeType::Deleted,
+                        false,
+                    )],
+                    ahead: 0,
+                    behind: 0,
+                },
+            },
+            crate::sync_service::service::credential_egress_tests::UnusedDotfileService,
+            crate::config::SelfieConfigBuilder::default()
+                .environment("test-env")
+                .package_directory(&packages)
+                .build(),
+            super::SudoPolicy::new(
+                crate::sync_service::service::credential_egress_tests::RunningAs(
+                    crate::privilege::Elevation::Unprivileged,
+                ),
+            ),
+        );
+
+        let prepared = service
+            .prepare_push(&PushOptions::default())
+            .await
+            .expect("a deleted spec is not read, so preparing must succeed");
+
+        let messages: Vec<&str> = prepared
+            .pending_commits
+            .iter()
+            .map(|c| c.message.as_str())
+            .collect();
+        assert_eq!(messages, ["chore(starship): remove package spec"]);
+    }
+
     use super::{SpecDirectories, name_collision_message};
     use crate::package::collect::NameTable;
 
@@ -4509,17 +4579,17 @@ mod name_collision_tests {
     const UNREADABLE_TOP_LEVEL: &str = "extra:\n  ? [a, b]\n  : v\n";
 
     fn push_result(spec: &str) -> Result<(), super::SyncError> {
-        use super::{FileChangeKind, gate};
-        use std::path::PathBuf;
+        use super::{ChangeType, gate};
 
         let root = tempfile::tempdir().unwrap();
         let packages = root.path().join("packages");
         std::fs::create_dir_all(&packages).unwrap();
         std::fs::write(packages.join("myapp.yml"), spec).unwrap();
 
-        let changes = vec![(
-            PathBuf::from("packages/myapp.yml"),
-            FileChangeKind::Modified,
+        let changes = vec![crate::git::PathChange::new(
+            "packages/myapp.yml",
+            ChangeType::Modified,
+            false,
         )];
         gate(
             root.path(),
@@ -4803,8 +4873,7 @@ environments:
 
     #[test]
     fn a_push_touching_a_colliding_directory_is_refused() {
-        use super::{FileChangeKind, gate};
-        use std::path::PathBuf;
+        use super::{ChangeType, gate};
 
         let root = tempfile::tempdir().unwrap();
         let packages = root.path().join("packages");
@@ -4821,9 +4890,10 @@ environments:
             return;
         }
 
-        let changes = vec![(
-            PathBuf::from("packages/neovim.yml"),
-            FileChangeKind::Modified,
+        let changes = vec![crate::git::PathChange::new(
+            "packages/neovim.yml",
+            ChangeType::Modified,
+            false,
         )];
         // `packages`, not the root: that is where this fixture puts the specs,
         // and the scan looks where the repository loads them from.
@@ -4938,7 +5008,7 @@ environments:
     // reaches the same state without one.
     #[test]
     fn a_package_directory_named_through_a_symlink_is_still_validated() {
-        use super::{FileChangeKind, gate};
+        use super::{ChangeType, gate};
 
         let temp = tempfile::tempdir().unwrap();
         let real_root = temp.path().join("repo");
@@ -4953,9 +5023,10 @@ environments:
         std::os::unix::fs::symlink(&real_root, &linked_root).unwrap();
 
         let repo_root = dunce::canonicalize(&real_root).unwrap();
-        let changes = vec![(
-            PathBuf::from("packages/neovim.yml"),
-            FileChangeKind::Modified,
+        let changes = vec![crate::git::PathChange::new(
+            "packages/neovim.yml",
+            ChangeType::Modified,
+            false,
         )];
         let result = gate(
             &repo_root,
@@ -4985,7 +5056,7 @@ environments:
     // compares names.
     #[test]
     fn yaml_that_is_not_a_spec_does_not_fail_a_push() {
-        use super::{FileChangeKind, gate};
+        use super::{ChangeType, gate};
 
         let root = tempfile::tempdir().unwrap();
         let packages = root.path().join("packages");
@@ -4997,9 +5068,10 @@ environments:
         )
         .unwrap();
 
-        let changes = vec![(
-            PathBuf::from(".github/workflows/ci.yml"),
-            FileChangeKind::Modified,
+        let changes = vec![crate::git::PathChange::new(
+            ".github/workflows/ci.yml",
+            ChangeType::Modified,
+            false,
         )];
         let result = gate(
             root.path(),
@@ -5020,7 +5092,7 @@ environments:
     // that directory without descending into it.
     #[test]
     fn yaml_below_the_package_directory_is_not_a_spec() {
-        use super::{FileChangeKind, gate};
+        use super::{ChangeType, gate};
 
         let root = tempfile::tempdir().unwrap();
         let packages = root.path().join("packages");
@@ -5031,9 +5103,10 @@ environments:
         )
         .unwrap();
 
-        let changes = vec![(
-            PathBuf::from("packages/starship/config.yml"),
-            FileChangeKind::Modified,
+        let changes = vec![crate::git::PathChange::new(
+            "packages/starship/config.yml",
+            ChangeType::Modified,
+            false,
         )];
         let result = gate(
             root.path(),
@@ -5098,8 +5171,7 @@ environments:
     // case-insensitive file system too. Nothing here needs a skip.
     #[test]
     fn a_push_touching_two_extensions_of_one_name_is_refused() {
-        use super::{FileChangeKind, gate};
-        use std::path::PathBuf;
+        use super::{ChangeType, gate};
 
         let root = tempfile::tempdir().unwrap();
         let spec = "name: neovim\nenvironments:\n  test-env:\n    install: \"true\"\n";
@@ -5111,7 +5183,11 @@ environments:
             "both files must exist for this to test anything"
         );
 
-        let changes = vec![(PathBuf::from("neovim.yml"), FileChangeKind::Modified)];
+        let changes = vec![crate::git::PathChange::new(
+            "neovim.yml",
+            ChangeType::Modified,
+            false,
+        )];
         let result = gate(
             root.path(),
             root.path(),
@@ -5215,8 +5291,7 @@ environments:
     // place specs live.
     #[test]
     fn a_push_carrying_only_dotfile_sources_still_sees_a_collision() {
-        use super::{FileChangeKind, gate};
-        use std::path::PathBuf;
+        use super::{ChangeType, gate};
 
         let root = tempfile::tempdir().unwrap();
         let spec = "name: neovim\nenvironments:\n  test-env:\n    install: \"true\"\n";
@@ -5235,9 +5310,10 @@ environments:
         std::fs::write(root.path().join("starship/starship.toml"), "x = 1\n").unwrap();
 
         // Nothing here is a spec, so the per-file loop never reads the root.
-        let changes = vec![(
-            PathBuf::from("starship/starship.toml"),
-            FileChangeKind::Modified,
+        let changes = vec![crate::git::PathChange::new(
+            "starship/starship.toml",
+            ChangeType::Modified,
+            false,
         )];
         let result = gate(
             root.path(),
@@ -5261,8 +5337,7 @@ environments:
     // that holds no specs and lets the collision through.
     #[test]
     fn a_package_directory_below_the_repo_root_is_still_scanned() {
-        use super::{FileChangeKind, gate};
-        use std::path::PathBuf;
+        use super::{ChangeType, gate};
 
         let root = tempfile::tempdir().unwrap();
         let packages = root.path().join("packages");
@@ -5272,7 +5347,11 @@ environments:
         std::fs::write(packages.join("neovim.yaml"), spec).unwrap();
 
         std::fs::write(root.path().join("README.md"), "hi\n").unwrap();
-        let changes = vec![(PathBuf::from("README.md"), FileChangeKind::Modified)];
+        let changes = vec![crate::git::PathChange::new(
+            "README.md",
+            ChangeType::Modified,
+            false,
+        )];
         let result = gate(
             root.path(),
             &packages,
@@ -5316,7 +5395,7 @@ environments:
 mod standalone_specs {
     use std::path::{Path, PathBuf};
 
-    use super::{FileChangeKind, gate, spec_names};
+    use super::{ChangeType, gate, spec_names};
 
     // A repository holding `packages/` and `dotfiles/`.
     fn repo() -> (tempfile::TempDir, PathBuf, PathBuf) {
@@ -5332,7 +5411,11 @@ mod standalone_specs {
     const STANDALONE: &str = "name: gemrc\ndotfiles:\n  - source: gemrc/rc\n    target: ~/.gemrc\n";
 
     fn push(root: &Path, packages: &Path, dotfiles: &Path, changed: &str) -> String {
-        let changes = vec![(PathBuf::from(changed), FileChangeKind::Modified)];
+        let changes = vec![crate::git::PathChange::new(
+            changed,
+            ChangeType::Modified,
+            false,
+        )];
         // Each issue's message as its words, so an assertion reads the sentence.
         match gate(root, packages, dotfiles, &changes, "test") {
             Ok(()) => String::new(),
@@ -5479,11 +5562,8 @@ mod standalone_specs {
         std::fs::write(packages.join("alpha.yml"), ALSO_GEMRC).unwrap();
         std::fs::write(dotfiles.join("gemrc.yml"), STANDALONE).unwrap();
         let changes = vec![
-            (
-                PathBuf::from("packages/alpha.yml"),
-                FileChangeKind::Modified,
-            ),
-            (PathBuf::from("dotfiles/gemrc.yml"), FileChangeKind::Added),
+            crate::git::PathChange::new("packages/alpha.yml", ChangeType::Modified, false),
+            crate::git::PathChange::new("dotfiles/gemrc.yml", ChangeType::Added, false),
         ];
 
         let error = format!(
@@ -5696,7 +5776,7 @@ mod git_failure_words {
         // Discovery fails for another reason.
         Discover,
         Status,
-        // The status shows a staged file.
+        // The status shows a staged deletion, and nothing else staged.
         Staged,
         Push,
         Fetch,
@@ -5737,7 +5817,11 @@ mod git_failure_words {
             match self.0 {
                 Step::Status => Err(self.failed("status")),
                 Step::Staged => Ok(RepoStatus {
-                    staged: vec![PathBuf::from("a.yml")],
+                    changes: vec![crate::git::PathChange::new(
+                        "a.yml",
+                        crate::git::ChangeType::Deleted,
+                        true,
+                    )],
                     ..Default::default()
                 }),
                 _ => Ok(RepoStatus::default()),

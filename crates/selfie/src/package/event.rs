@@ -4003,10 +4003,16 @@ pub enum PackageEvent {
         operation_info: OperationInfo,
         repo_root: std::path::PathBuf,
         branch: Option<String>,
+        /// Changed paths on disk that HEAD lacks, staged or not.
+        added_count: usize,
+        /// Changed paths HEAD has and the disk still has.
         modified_count: usize,
-        staged_count: usize,
-        untracked_count: usize,
+        /// Changed paths absent from disk. The three counts sum to the number
+        /// of changed paths.
         deleted_count: usize,
+        /// Changed paths whose index entry differs from HEAD, counted apart
+        /// from the three above.
+        staged_count: usize,
         ahead: usize,
         behind: usize,
     },

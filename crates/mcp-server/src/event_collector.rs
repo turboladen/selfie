@@ -901,10 +901,10 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
         PackageEvent::SyncRepoStatus {
             repo_root,
             branch,
+            added_count,
             modified_count,
-            staged_count,
-            untracked_count,
             deleted_count,
+            staged_count,
             ahead,
             behind,
             ..
@@ -912,10 +912,10 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
             "type": "sync_repo_status",
             "repo_root": repo_root.display().to_string(),
             "branch": branch,
+            "added_count": added_count,
             "modified_count": modified_count,
-            "staged_count": staged_count,
-            "untracked_count": untracked_count,
             "deleted_count": deleted_count,
+            "staged_count": staged_count,
             "ahead": ahead,
             "behind": behind,
         })),
@@ -2508,6 +2508,44 @@ mod tests {
 
         assert!(result.success);
         assert_eq!(result.data["result"]["status"], "success");
+    }
+
+    // The repository row counts changed paths by kind, and the staged ones
+    // apart from them.
+    #[tokio::test]
+    async fn sync_repo_status_carries_the_counts_by_kind() {
+        let events = vec![
+            PackageEvent::SyncRepoStatus {
+                operation_info: test_op_info(),
+                repo_root: std::path::PathBuf::from("/repo"),
+                branch: Some("main".to_string()),
+                added_count: 1,
+                modified_count: 2,
+                deleted_count: 3,
+                staged_count: 4,
+                ahead: 0,
+                behind: 0,
+            },
+            PackageEvent::Completed {
+                operation_info: test_op_info(),
+                result: OperationResult::Success(OperationSuccess::Generic("done")),
+            },
+        ];
+
+        let result = collect_events(Box::pin(stream::iter(events))).await;
+
+        let row = &result.data["data"][0];
+        assert_eq!(row["type"], "sync_repo_status");
+        assert_eq!(
+            (
+                &row["added_count"],
+                &row["modified_count"],
+                &row["deleted_count"],
+                &row["staged_count"],
+            ),
+            (&1.into(), &2.into(), &3.into(), &4.into())
+        );
+        assert!(row.get("untracked_count").is_none(), "{row}");
     }
 
     // An assistant reading `sync_drift_summary` needs the count of relayed

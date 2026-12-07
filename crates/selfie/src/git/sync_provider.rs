@@ -157,17 +157,11 @@ pub struct RepoInfo {
     pub remote_name: Option<String>,
 }
 
-/// Working tree status summary.
+/// The repository's uncommitted changes and its position against its upstream.
 #[derive(Debug, Clone, Default)]
 pub struct RepoStatus {
-    /// Files with unstaged modifications.
-    pub modified: Vec<PathBuf>,
-    /// Files staged in the index.
-    pub staged: Vec<PathBuf>,
-    /// Untracked files.
-    pub untracked: Vec<PathBuf>,
-    /// Deleted files.
-    pub deleted: Vec<PathBuf>,
+    /// Every changed path, sorted by path, each named once.
+    pub changes: Vec<PathChange>,
     /// Commits ahead of the remote tracking branch.
     pub ahead: usize,
     /// Commits behind the remote tracking branch.
@@ -175,28 +169,63 @@ pub struct RepoStatus {
 }
 
 impl RepoStatus {
-    /// Returns `true` if the working tree has any changes (including untracked files).
+    /// Returns `true` if any path changed, untracked files included.
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        !self.modified.is_empty()
-            || !self.staged.is_empty()
-            || !self.untracked.is_empty()
-            || !self.deleted.is_empty()
-    }
-
-    /// Returns `true` if there are tracked file changes that could conflict with a merge.
-    ///
-    /// Unlike [`is_dirty`](Self::is_dirty), this excludes untracked files since they
-    /// cannot conflict with a fast-forward merge. Use this for pull guards.
-    #[must_use]
-    pub fn has_uncommitted_changes(&self) -> bool {
-        !self.modified.is_empty() || !self.staged.is_empty() || !self.deleted.is_empty()
+        !self.changes.is_empty()
     }
 
     /// Returns `true` if the working tree is completely clean.
     #[must_use]
     pub fn is_clean(&self) -> bool {
         !self.is_dirty()
+    }
+
+    /// Returns `true` if the index differs from HEAD at any path, a staged
+    /// deletion included.
+    #[must_use]
+    pub fn has_staged_changes(&self) -> bool {
+        self.changes.iter().any(|change| change.staged)
+    }
+
+    /// How many changed paths are of `kind`.
+    #[must_use]
+    pub fn count_of(&self, kind: ChangeType) -> usize {
+        self.changes
+            .iter()
+            .filter(|change| change.kind == kind)
+            .count()
+    }
+
+    /// How many changed paths are staged, whatever their kind.
+    #[must_use]
+    pub fn staged_count(&self) -> usize {
+        self.changes.iter().filter(|change| change.staged).count()
+    }
+}
+
+/// One changed path, and what committing it as it is on disk records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathChange {
+    /// The path relative to the repository root, spelled as git names it.
+    pub path: PathBuf,
+    /// The path's state on disk measured against HEAD: `Deleted` when it is
+    /// absent from disk, `Added` when HEAD lacks it, and `Modified` otherwise.
+    pub kind: ChangeType,
+    /// Whether the index differs from HEAD at this path.
+    pub staged: bool,
+}
+
+impl PathChange {
+    /// A change to `path`, for a test double of [`GitSyncProvider`].
+    #[cfg(any(test, feature = "with_mocks"))]
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>, kind: ChangeType, staged: bool) -> Self {
+        Self {
+            path: path.into(),
+            kind,
+            staged,
+        }
     }
 }
 
@@ -237,7 +266,8 @@ pub struct ChangedFile {
     pub change_type: ChangeType,
 }
 
-/// Type of change for a file between commits.
+/// What a change does to a path: between two commits, or between HEAD and
+/// the working tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeType {
     Added,
@@ -441,44 +471,34 @@ mod tests {
         let status = RepoStatus::default();
         assert!(status.is_clean());
         assert!(!status.is_dirty());
+        assert!(!status.has_staged_changes());
     }
 
     #[test]
-    fn repo_status_dirty_with_modified() {
+    fn repo_status_dirty_with_an_unstaged_change() {
         let status = RepoStatus {
-            modified: vec![PathBuf::from("foo.yml")],
+            changes: vec![PathChange::new("new.yml", ChangeType::Added, false)],
             ..Default::default()
         };
         assert!(status.is_dirty());
         assert!(!status.is_clean());
+        assert!(!status.has_staged_changes());
     }
 
+    // A staged deletion is a staged change, as a staged edit is.
     #[test]
-    fn repo_status_dirty_with_untracked() {
+    fn a_staged_deletion_is_a_staged_change() {
         let status = RepoStatus {
-            untracked: vec![PathBuf::from("new.yml")],
+            changes: vec![
+                PathChange::new("a.yml", ChangeType::Modified, false),
+                PathChange::new("b.yml", ChangeType::Deleted, true),
+                PathChange::new("c.yml", ChangeType::Added, false),
+            ],
             ..Default::default()
         };
-        assert!(status.is_dirty());
-    }
-
-    #[test]
-    fn has_uncommitted_changes_excludes_untracked() {
-        let status = RepoStatus {
-            untracked: vec![PathBuf::from("new.yml")],
-            ..Default::default()
-        };
-        // Untracked files are dirty but NOT uncommitted changes
-        assert!(status.is_dirty());
-        assert!(!status.has_uncommitted_changes());
-    }
-
-    #[test]
-    fn has_uncommitted_changes_includes_modified() {
-        let status = RepoStatus {
-            modified: vec![PathBuf::from("foo.yml")],
-            ..Default::default()
-        };
-        assert!(status.has_uncommitted_changes());
+        assert!(status.has_staged_changes());
+        assert_eq!(status.staged_count(), 1);
+        assert_eq!(status.count_of(ChangeType::Deleted), 1);
+        assert_eq!(status.count_of(ChangeType::Added), 1);
     }
 }

@@ -20,7 +20,7 @@ pub use self::status_provider::{
 };
 pub use self::sync_provider::{
     ChangeType, ChangedFile, CommitId, FastForwardResult, GitSyncError, GitSyncProvider,
-    InProgressOperation, RepoInfo, RepoStatus,
+    InProgressOperation, PathChange, RepoInfo, RepoStatus,
 };
 
 #[cfg(any(test, feature = "with_mocks"))]
