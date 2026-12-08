@@ -75,6 +75,10 @@ so does the deploy-state fallback whenever no `state_directory` is configured an
 `install`, `check` and `audit` commands, and any `command:` dotfile source, still run for real on
 this machine, so fixtures must use inert commands such as `true` or `echo`.
 
+An empty or unset `HOME` is not a sandbox: Rust's home lookup falls back to `getpwuid`, so selfie
+reads **your** real config. Any run that changes `HOME` also sets `SELFIE_CONFIG_DIR` and
+`XDG_CONFIG_HOME` to sandbox paths.
+
 `just sandbox-run` mints a **new** `HOME` per invocation and never reuses one, and leaves it behind
 under `TMPDIR` for inspection, where `just clean-scratch` deletes it after three idle days. Nothing
 carries over between calls: `just sandbox-run apply` followed by `just sandbox-run dotfiles drift`

@@ -29,6 +29,10 @@ conversation, then build once. The signs that show up early: each fix adds an en
 special case, the same fact is classified in more places after the fix than before, and reviewers
 start naming findings about which layer a check lives in.
 
+Stopping does not have to mean holding the PR. When the branch is already strictly better than
+`main`, the maintainer may choose to ship it with no new special cases, then file the redesign as an
+ADR revision with the remaining findings attached.
+
 ## Two review rounds per PR
 
 `/code-review` runs at most twice on a PR. A third round is the design trigger above, not a third
