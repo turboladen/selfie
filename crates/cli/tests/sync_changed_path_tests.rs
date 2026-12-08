@@ -1,0 +1,327 @@
+// Each changed path's kind, driven through the real binary over a real
+// repository with a local bare remote, as a user meets it.
+
+pub mod common;
+
+use std::fs;
+use std::path::Path;
+
+use common::{
+    CLEAN, FAILED, RunOutput, SELFIE_ENV, git, isolated_git, package_repo_with_remote,
+    run_sandboxed, setup_default_test_config,
+};
+use tempfile::TempDir;
+
+fn valid_spec(name: &str) -> String {
+    format!("name: {name}\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n")
+}
+
+// A sandbox whose package repository holds `bat.yml` and `fd.yml`, committed
+// and pushed to its remote.
+fn pushed_repo() -> TempDir {
+    let temp_dir = setup_default_test_config();
+    let packages = temp_dir.path().join("packages");
+    fs::write(packages.join("bat.yml"), valid_spec("bat")).unwrap();
+    fs::write(packages.join("fd.yml"), valid_spec("fd")).unwrap();
+    package_repo_with_remote(&temp_dir);
+    temp_dir
+}
+
+// Runs `git` with `args` in `dir` and returns what it printed on stdout,
+// trimmed.
+fn git_output(dir: &Path, args: &[&str]) -> String {
+    let output = isolated_git()
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?} failed in {dir:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+// Returns the file names the remote's `main` holds.
+fn remote_files(temp_dir: &TempDir) -> String {
+    git_output(
+        &temp_dir.path().join("remote.git"),
+        &["ls-tree", "--name-only", "main"],
+    )
+}
+
+fn shown(out: &RunOutput) -> String {
+    format!("{}{}", out.stdout, out.stderr)
+}
+
+// A spec deleted with a plain `rm` is pushed as its removal, not refused for
+// a file it cannot read.
+#[test]
+fn a_spec_removed_from_disk_is_pushed_as_its_removal() {
+    let temp_dir = pushed_repo();
+    fs::remove_file(temp_dir.path().join("packages/bat.yml")).unwrap();
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    assert!(
+        out.stdout.contains("chore(bat): remove package spec"),
+        "{}",
+        shown(&out)
+    );
+    assert_eq!(remote_files(&temp_dir), "fd.yml");
+}
+
+// `sync status` counts one deleted file once.
+#[test]
+fn a_spec_removed_from_disk_is_one_deleted_change_in_status() {
+    let temp_dir = pushed_repo();
+    fs::remove_file(temp_dir.path().join("packages/bat.yml")).unwrap();
+
+    let out = run_sandboxed(&temp_dir, &["sync", "status"]);
+
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    let line = out
+        .stdout
+        .lines()
+        .find(|line| line.contains("deleted"))
+        .unwrap_or_else(|| panic!("no changes line: {}", shown(&out)));
+    assert_eq!(line.trim(), "1 deleted");
+}
+
+// A spec written again after `git rm` is on disk, so a broken one is refused
+// and nothing reaches the remote.
+#[test]
+fn a_broken_spec_rewritten_after_git_rm_is_refused() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    git(&packages, &["rm", "-q", "bat.yml"]);
+    fs::write(packages.join("bat.yml"), "environments: [not, a, map\n").unwrap();
+    let before = git_output(&temp_dir.path().join("remote.git"), &["rev-parse", "main"]);
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(FAILED), "{}", shown(&out));
+    assert!(out.stderr.contains("failed validation"), "{}", shown(&out));
+    assert!(out.stderr.contains("bat.yml"), "{}", shown(&out));
+    assert_eq!(
+        git_output(&temp_dir.path().join("remote.git"), &["rev-parse", "main"]),
+        before
+    );
+}
+
+// A valid spec written again after `git rm` is pushed as an update holding
+// the new content, not as a removal.
+#[test]
+fn a_valid_spec_rewritten_after_git_rm_is_pushed_as_an_update() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    git(&packages, &["rm", "-q", "bat.yml"]);
+    let rewritten = format!("{}description: rewritten\n", valid_spec("bat"));
+    fs::write(packages.join("bat.yml"), &rewritten).unwrap();
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    assert!(
+        out.stdout.contains("chore(bat): update package spec"),
+        "{}",
+        shown(&out)
+    );
+    assert_eq!(
+        git_output(
+            &temp_dir.path().join("remote.git"),
+            &["show", "main:bat.yml"]
+        ),
+        rewritten.trim()
+    );
+}
+
+// A staged deletion is a staged change, so pull refuses it as it refuses a
+// staged edit.
+#[test]
+fn pull_refuses_when_the_only_staged_change_is_a_deletion() {
+    let temp_dir = pushed_repo();
+    git(&temp_dir.path().join("packages"), &["rm", "-q", "bat.yml"]);
+
+    let out = run_sandboxed(&temp_dir, &["sync", "pull"]);
+
+    assert_eq!(out.code, Some(FAILED), "{}", shown(&out));
+    assert!(
+        shown(&out).contains("Staged changes detected"),
+        "{}",
+        shown(&out)
+    );
+}
+
+// A case-only rename is one deleted and one added path, on a volume that
+// finds the old spelling by its case too, and pushes as a rename.
+#[test]
+fn a_case_only_rename_is_counted_and_pushed_as_a_rename() {
+    let temp_dir = pushed_repo();
+    git(
+        &temp_dir.path().join("packages"),
+        &["mv", "bat.yml", "Bat.yml"],
+    );
+
+    let status = run_sandboxed(&temp_dir, &["sync", "status"]);
+    let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(status.code, Some(CLEAN), "{}", shown(&status));
+    let line = status
+        .stdout
+        .lines()
+        .find(|line| line.contains("added"))
+        .unwrap_or_else(|| panic!("no changes line: {}", shown(&status)));
+    assert_eq!(line.trim(), "1 added, 1 deleted (2 staged)");
+    assert_eq!(push.code, Some(CLEAN), "{}", shown(&push));
+    assert!(
+        push.stdout.contains("chore(bat): rename package spec"),
+        "{}",
+        shown(&push)
+    );
+    assert_eq!(remote_files(&temp_dir), "Bat.yml\nfd.yml");
+}
+
+// A broken spec renamed by case alone is validated once, so its one failure
+// is listed once.
+#[test]
+fn a_broken_spec_renamed_by_case_is_one_failure() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    git(&packages, &["mv", "bat.yml", "Bat.yml"]);
+    fs::write(packages.join("Bat.yml"), "environments: [not, a, map\n").unwrap();
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(FAILED), "{}", shown(&out));
+    assert!(
+        out.stderr.contains("1 changed package failed validation"),
+        "{}",
+        shown(&out)
+    );
+    assert_eq!(out.stderr.matches("Bat.yml").count(), 1, "{}", shown(&out));
+}
+
+// Files written where HEAD has a submodule leave status, push and pull
+// working. The submodule's commit is not in the repository, as a real
+// submodule's is not.
+#[test]
+fn files_replacing_a_submodule_are_pushed() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    git(
+        &packages,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000,1234567890123456789012345678901234567890,nvim",
+        ],
+    );
+    git(&packages, &["commit", "-q", "-m", "submodule"]);
+    git(&packages, &["push", "-q"]);
+    git(&packages, &["rm", "-q", "--cached", "nvim"]);
+    fs::create_dir(packages.join("nvim")).unwrap();
+    fs::write(packages.join("nvim/init.lua"), "-- init\n").unwrap();
+
+    let status = run_sandboxed(&temp_dir, &["sync", "status"]);
+    let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes", "--include-ungrouped"]);
+    let pull = run_sandboxed(&temp_dir, &["sync", "pull"]);
+
+    assert_eq!(status.code, Some(CLEAN), "{}", shown(&status));
+    assert_eq!(push.code, Some(CLEAN), "{}", shown(&push));
+    assert_eq!(pull.code, Some(CLEAN), "{}", shown(&pull));
+    assert_eq!(
+        git_output(
+            &temp_dir.path().join("remote.git"),
+            &["ls-tree", "-r", "--name-only", "main"]
+        ),
+        "bat.yml\nfd.yml\nnvim/init.lua"
+    );
+}
+
+// Renames `bat.yml` to `Bat.yml` with a plain rename, as `mv` does, writing
+// `content` first. Returns whether the volume still finds `bat.yml`, as a
+// case-insensitive one does; git then records the file under `bat.yml`.
+fn rename_by_case_outside_git(packages: &Path, content: &str) -> bool {
+    fs::write(packages.join("bat.yml"), content).unwrap();
+    fs::rename(packages.join("bat.yml"), packages.join("tmp.yml")).unwrap();
+    fs::rename(packages.join("tmp.yml"), packages.join("Bat.yml")).unwrap();
+    fs::symlink_metadata(packages.join("bat.yml")).is_ok()
+}
+
+// A broken spec renamed by case outside git is validated and refused, whether
+// git records it under its old spelling or its new one.
+#[test]
+fn a_broken_spec_renamed_by_case_outside_git_is_refused() {
+    let temp_dir = pushed_repo();
+    rename_by_case_outside_git(
+        &temp_dir.path().join("packages"),
+        "environments: [not, a, map\n",
+    );
+    let before = git_output(&temp_dir.path().join("remote.git"), &["rev-parse", "main"]);
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(FAILED), "{}", shown(&out));
+    assert!(out.stderr.contains("parse error"), "{}", shown(&out));
+    assert_eq!(
+        git_output(&temp_dir.path().join("remote.git"), &["rev-parse", "main"]),
+        before
+    );
+}
+
+// A valid spec renamed by case outside git is pushed as git records it: an
+// update of `bat.yml` where the volume still finds that spelling, a rename
+// where it does not.
+#[test]
+fn a_valid_spec_renamed_by_case_outside_git_is_pushed_as_git_records_it() {
+    let temp_dir = pushed_repo();
+    let content = format!("{}description: renamed\n", valid_spec("bat"));
+    let folds_case = rename_by_case_outside_git(&temp_dir.path().join("packages"), &content);
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    let (message, spelling) = if folds_case {
+        ("chore(bat): update package spec", "bat.yml")
+    } else {
+        ("chore(bat): rename package spec", "Bat.yml")
+    };
+    assert!(out.stdout.contains(message), "{}", shown(&out));
+    assert_eq!(
+        git_output(
+            &temp_dir.path().join("remote.git"),
+            &["show", &format!("main:{spelling}")]
+        ),
+        content.trim()
+    );
+}
+
+// A package removed whole with `rm`, its spec and its dotfile sources, is one
+// removal commit for that package, with nothing left ungrouped.
+#[test]
+fn a_package_removed_whole_is_one_removal_commit() {
+    let temp_dir = setup_default_test_config();
+    let packages = temp_dir.path().join("packages");
+    fs::write(packages.join("lazygit.yml"), valid_spec("lazygit")).unwrap();
+    fs::write(packages.join("fd.yml"), valid_spec("fd")).unwrap();
+    fs::create_dir(packages.join("lazygit")).unwrap();
+    fs::write(packages.join("lazygit/config.yml"), "gui: {}\n").unwrap();
+    fs::write(packages.join("lazygit/theme.toml"), "dark = true\n").unwrap();
+    package_repo_with_remote(&temp_dir);
+    fs::remove_file(packages.join("lazygit.yml")).unwrap();
+    fs::remove_dir_all(packages.join("lazygit")).unwrap();
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    assert!(
+        out.stdout
+            .contains("chore(lazygit): remove spec and dotfiles (3 files)"),
+        "{}",
+        shown(&out)
+    );
+    assert!(!shown(&out).contains("not associated"), "{}", shown(&out));
+    assert_eq!(remote_files(&temp_dir), "fd.yml");
+    assert_eq!(git_output(&packages, &["status", "--porcelain"]), "");
+}

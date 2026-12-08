@@ -6,6 +6,9 @@ Accepted. Staging, the commit and its refusals, and signing are implemented. The
 shell-outs and the preconditions in the last two sections of the decision are decided here and not
 implemented yet.
 
+Refined by [0017](0017-a-changed-paths-kind-is-decided-once-from-head-and-the-disk.md), which
+decides which paths staging and the commit are handed and what each one is.
+
 ## Context
 
 `selfie sync push` stages the files it groups by package and commits each group. Its commit was

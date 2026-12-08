@@ -203,12 +203,6 @@ impl<F: FileSystem> YamlPackageRepository<F> {
         matches
     }
 
-    // Whether `a` and `b` are one file, by identity, so two spellings of one name on
-    // a case-insensitive volume count as one. Either one unreadable means no.
-    fn same_file(&self, a: &Path, b: &Path) -> bool {
-        matches!((self.fs.identity(a), self.fs.identity(b)), (Ok(a), Ok(b)) if a == b)
-    }
-
     // Returns the one file `name` names, or why there is not exactly one: nothing answers
     // to it, or several files do.
     fn resolve(&self, name: &str) -> Result<PathBuf, PackageRepoError> {
@@ -573,7 +567,9 @@ impl<F: FileSystem> PackageRepository for YamlPackageRepository<F> {
         // by identity. A name that answers to nothing is left to the comparison
         // below, which finds the file gone.
         match self.resolve(&name) {
-            Ok(answering) if answering != *path && !self.same_file(&answering, path) => {
+            Ok(answering)
+                if answering != *path && !crate::fs::same_file(&self.fs, &answering, path) =>
+            {
                 return Err(PackageRepoError::AnotherFileAnswers {
                     path: path.to_path_buf(),
                     answering,

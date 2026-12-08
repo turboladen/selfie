@@ -17,3 +17,13 @@ pub use self::target::{
 
 #[cfg(any(test, feature = "with_mocks"))]
 pub use self::filesystem::MockFileSystem;
+
+/// Whether `a` and `b` are one file by identity, so two spellings of one name on
+/// a case-insensitive volume count as one. Either one unreadable means no.
+pub(crate) fn same_file(
+    fs: &(impl FileSystem + ?Sized),
+    a: &std::path::Path,
+    b: &std::path::Path,
+) -> bool {
+    matches!((fs.identity(a), fs.identity(b)), (Ok(a), Ok(b)) if a == b)
+}

@@ -40,10 +40,10 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
         PackageEvent::SyncRepoStatus {
             repo_root,
             branch,
+            added_count,
             modified_count,
-            staged_count,
-            untracked_count,
             deleted_count,
+            staged_count,
             ahead,
             behind,
             ..
@@ -54,8 +54,9 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
                 |branch| Shown::from(Name::new(branch)),
             );
 
-            let total_changes = modified_count + staged_count + untracked_count + deleted_count;
-            let is_clean = total_changes == 0;
+            let changes =
+                changes_line(*added_count, *modified_count, *deleted_count, *staged_count);
+            let is_clean = changes.is_none();
 
             if is_clean && *ahead == 0 && *behind == 0 {
                 display.print_success(shown!("Repository: {} ({})", short_root, branch_str));
@@ -70,22 +71,8 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
                     display.print_info(shown!("Repository: {} ({})", short_root, branch_str));
                 }
 
-                // File changes summary
-                if total_changes > 0 {
-                    let parts = [
-                        (*modified_count, lit!("modified")),
-                        (*staged_count, lit!("staged")),
-                        (*untracked_count, lit!("untracked")),
-                        (*deleted_count, lit!("deleted")),
-                    ]
-                    .into_iter()
-                    .filter(|(count, _)| *count > 0)
-                    .map(|(count, word)| shown!("{} {}", count, word));
-                    display.println(shown!(
-                        "{}{}",
-                        INDENT,
-                        crate::formatters::comma_joined(parts)
-                    ));
+                if let Some(changes) = changes {
+                    display.println(shown!("{}{}", INDENT, changes));
                 }
 
                 // Remote tracking
@@ -209,6 +196,29 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
     }
 }
 
+// The changed paths by kind, or `None` when nothing changed. A staged path is
+// also counted by its kind, so the staged count follows in parentheses rather
+// than as another part of the sum. Split out for the reason `no_drift_line` is.
+fn changes_line(added: usize, modified: usize, deleted: usize, staged: usize) -> Option<Shown> {
+    if added + modified + deleted == 0 {
+        return None;
+    }
+    let parts = [
+        (added, lit!("added")),
+        (modified, lit!("modified")),
+        (deleted, lit!("deleted")),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, word)| shown!("{} {}", count, word));
+    let joined = crate::formatters::comma_joined(parts);
+    Some(if staged > 0 {
+        shown!("{} ({} staged)", joined, staged)
+    } else {
+        joined
+    })
+}
+
 // The wording and the level for a run that found no drift.
 //
 // The check mark may not appear over a run that skipped something: a failed
@@ -217,8 +227,8 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
 // the line clean, since it is reported on a line of its own, and so does an
 // unverifiable secret-bearing entry, which is unverifiable by design.
 //
-// Split out because it is the only part of this renderer a test can see:
-// `DisplayManager` writes through a `MultiProgress`, which a test cannot capture.
+// Split out so a test can see it: `DisplayManager` writes through a
+// `MultiProgress`, which a test cannot capture.
 fn no_drift_line(
     total_deployed: usize,
     drift_outcome: Outcome,
@@ -270,10 +280,10 @@ mod tests {
             operation_info: make_operation_info(),
             repo_root: PathBuf::from("/tmp/repo"),
             branch: Some("main".to_string()),
+            added_count: 0,
             modified_count: 0,
-            staged_count: 0,
-            untracked_count: 0,
             deleted_count: 0,
+            staged_count: 0,
             ahead: 0,
             behind: 0,
         };
@@ -288,15 +298,37 @@ mod tests {
             operation_info: make_operation_info(),
             repo_root: PathBuf::from("/tmp/repo"),
             branch: Some("main".to_string()),
+            added_count: 0,
             modified_count: 3,
-            staged_count: 1,
-            untracked_count: 0,
             deleted_count: 0,
+            staged_count: 1,
             ahead: 2,
             behind: 0,
         };
 
         assert!(handle_status_event(&event, &display));
+    }
+
+    // One deleted file is one change, and nothing is staged.
+    #[test]
+    fn one_deleted_file_is_one_change() {
+        let line = super::changes_line(0, 0, 1, 0).unwrap();
+        assert_eq!(line.to_string(), "1 deleted");
+    }
+
+    // The staged count is part of the line but not of the sum of kinds.
+    #[test]
+    fn the_staged_count_follows_the_kinds() {
+        let line = super::changes_line(1, 2, 1, 1).unwrap();
+        assert_eq!(
+            line.to_string(),
+            "1 added, 2 modified, 1 deleted (1 staged)"
+        );
+    }
+
+    #[test]
+    fn no_changed_path_is_no_line() {
+        assert!(super::changes_line(0, 0, 0, 0).is_none());
     }
 
     // Copilot flagged the shipped version of this: a green check beside a
