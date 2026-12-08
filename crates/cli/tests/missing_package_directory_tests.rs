@@ -1,6 +1,6 @@
 pub mod common;
 
-use common::{SELFIE_ENV, sandboxed_command, setup_default_test_config, setup_test_config};
+use common::{sandboxed_command, setup_default_test_config};
 
 // A configured package directory that does not exist is an ordinary mistake — a
 // typo, a machine where the dotfiles repo has not been cloned yet — and the fix
@@ -169,38 +169,6 @@ fn a_listing_command_still_gives_the_same_guidance() {
     assert!(
         output.contains("does not exist") && output.contains("mkdir -p"),
         "got: {output}"
-    );
-}
-
-// A package directory given as a relative path whose first component is a dangling
-// symlink. `mkdir -p` cannot create through the link, so the sentence names the link
-// as the component in the way and offers no creation command. The relative spelling
-// matters: its shallowest ancestor is the empty path, which must not read as missing.
-// It is written in the file, because a relative flag is made absolute first.
-#[test]
-fn a_relative_package_directory_below_a_dangling_symlink_names_the_link() {
-    let temp_dir = setup_test_config(&format!(
-        "environment: {SELFIE_ENV}\npackage_directory: dl/pkgs\n"
-    ));
-    std::os::unix::fs::symlink(temp_dir.path().join("nowhere"), temp_dir.path().join("dl"))
-        .unwrap();
-
-    let output = sandboxed_command(&temp_dir)
-        .current_dir(temp_dir.path())
-        .args(["spec", "list"])
-        .assert()
-        .get_output()
-        .clone();
-    let mut both = String::from_utf8(output.stderr).unwrap();
-    both.push_str(&String::from_utf8(output.stdout).unwrap());
-
-    assert!(
-        both.contains("dl/pkgs is below dl, which is not a directory"),
-        "the link must be named as the component in the way, got: {both}"
-    );
-    assert!(
-        !both.contains("mkdir -p"),
-        "mkdir -p cannot create through a dangling link, got: {both}"
     );
 }
 

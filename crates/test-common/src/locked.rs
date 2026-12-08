@@ -54,6 +54,17 @@ impl LockedDir {
         let _ = std::fs::remove_file(&probe);
         refused
     }
+
+    /// Whether this process is kept from looking up a name in the directory.
+    ///
+    /// The question for a mode without the search bit, such as `0o600`, which
+    /// still lets the directory be listed, so [`holds`](Self::holds) answers
+    /// false for it. False when running as root.
+    #[must_use]
+    pub fn refuses_search(&self) -> bool {
+        std::fs::symlink_metadata(self.path.join(".locked-dir-probe"))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+    }
 }
 
 impl Drop for LockedDir {

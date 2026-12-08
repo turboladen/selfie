@@ -83,7 +83,7 @@ command_timeout: 30
 
     cmd.assert()
         .code(FAILED)
-        .stdout(predicate::str::contains("relative and cannot be resolved"));
+        .stdout(predicate::str::contains("is not an absolute path"));
 }
 
 // =============================================================================

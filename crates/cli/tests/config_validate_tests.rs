@@ -99,7 +99,7 @@ package_directory: "relative/path"
 
     cmd.assert()
         .code(FAILED)
-        .stdout(predicates::str::contains("relative and cannot be resolved"));
+        .stdout(predicates::str::contains("is not an absolute path"));
 }
 
 // Every command that reads the package directory fails without it, so

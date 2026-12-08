@@ -253,13 +253,18 @@ fn a_dangling_state_directory_names_its_destination_by_its_path() {
     assert_eq!(run.code, Some(FAILED), "{run:?}");
 }
 
-// The line holding `opening` names the deploy state file's path, escaped, right
-// after "IO error: ", once.
-fn assert_names_the_failed_write(run: &RunOutput, home: &std::path::Path, opening: &str) {
+// The line holding `opening` names the deploy state file's path, and the error's
+// own path `named` below `home`, escaped, right after "IO error: ", once.
+fn assert_names_the_failed_write(
+    run: &RunOutput,
+    home: &std::path::Path,
+    named: &str,
+    opening: &str,
+) {
     assert_shows_the_state_path(run, opening);
     let both = format!("{}{}", run.stdout, run.stderr);
     let line = both.lines().find(|line| line.contains(opening)).unwrap();
-    let cause = format!("IO error: {}/{SHOWN}/deploy-state.yml: ", home.display());
+    let cause = format!("IO error: {}/{named}: ", home.display());
     assert_eq!(line.matches(&cause).count(), 1, "{both}");
 }
 
@@ -291,14 +296,16 @@ fn a_state_file_selfie_cannot_replace_is_named_by_its_path() {
     let track = sandbox.run(&["dotfiles", "track", "rc", "~/.trackme"]);
     drop(immutable);
 
-    assert_names_the_failed_write(&apply, home, "The deploy state cannot be written");
-    assert_names_the_failed_write(&track, home, "The deploy state cannot be written");
+    // The rename over the file is what fails, so the error names the file.
+    let named = format!("{SHOWN}/deploy-state.yml");
+    assert_names_the_failed_write(&apply, home, &named, "The deploy state cannot be written");
+    assert_names_the_failed_write(&track, home, &named, "The deploy state cannot be written");
     assert_eq!(apply.code, Some(FAILED), "{apply:?}");
     assert_eq!(track.code, Some(FAILED), "{track:?}");
 }
 
 // A state directory that stops accepting files partway through apply names
-// the state file, and the error's own path, escaped on one line. The second
+// the state file, and the error's own path and directory, escaped on one line. The second
 // entry's command locks the directory after the first entry is recorded, so
 // the third entry's record fails. Track runs nothing between its first write
 // and its record, so only the macOS test above reaches it.
@@ -352,6 +359,15 @@ fn apply_names_a_state_it_could_not_record_by_its_path() {
     let run = sandbox.run(&["apply"]);
     drop(unlock);
 
-    assert_names_the_failed_write(&run, home, "but cannot record it");
+    // The locked directory refuses the temporary file, so the error names the
+    // file and that directory.
+    let named = format!("{SHOWN}/deploy-state.yml");
+    assert_names_the_failed_write(&run, home, &named, "but cannot record it");
+    let both = format!("{}{}", run.stdout, run.stderr);
+    let refused_in = format!(
+        "cannot create a temporary file in {}/{SHOWN}: ",
+        home.display()
+    );
+    assert!(both.contains(&refused_in), "{both}");
     assert_eq!(run.code, Some(FAILED), "{run:?}");
 }

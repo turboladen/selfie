@@ -475,10 +475,11 @@ pub trait FileSystem: Send + Sync {
     /// over. Under [`IfPresent::ReplaceIfHolding`] such a node is not an error:
     /// it is kept, and the write answers [`Placed::Kept`].
     ///
-    /// Returns another [`FileSystemError`], naming the target path except as
-    /// [`IfPresent::ReplaceIfHolding`] describes, if the
-    /// parent directory cannot be created, the temporary file cannot be created
-    /// or written, the target cannot be read back under
+    /// Returns another [`FileSystemError`] if the parent directory cannot be
+    /// created, naming the directory; if the temporary file cannot be created,
+    /// naming the target and the directory; or, naming the target except as
+    /// [`IfPresent::ReplaceIfHolding`] describes, if the temporary file cannot be
+    /// written, the target cannot be read back under
     /// [`IfPresent::ReplaceIfHolding`], the rename into place fails, or flushing
     /// to disk fails. Flushing can fail after the write itself succeeded, and
     /// `ENOSPC` surfacing only at flush time is the usual case.
@@ -565,9 +566,10 @@ pub trait FileSystem: Send + Sync {
     /// fifo, socket or device node, except under [`IfPresent::ReplaceIfHolding`],
     /// which keeps such a node and answers [`Placed::Kept`].
     ///
-    /// Returns another [`FileSystemError`], naming the target except as
-    /// [`IfPresent::ReplaceIfHolding`] describes, if the parent
-    /// directory cannot be created, the temporary file cannot be created,
+    /// Returns another [`FileSystemError`] if the parent directory cannot be
+    /// created, naming the directory; if the temporary file cannot be created,
+    /// naming the target and the directory; or, naming the target except as
+    /// [`IfPresent::ReplaceIfHolding`] describes, if the temporary file cannot be
     /// written or flushed, the target cannot be read back under
     /// [`IfPresent::ReplaceIfHolding`], or the rename fails. Replacing a file
     /// needs write permission on its directory, not on the file: a read-only
@@ -669,6 +671,10 @@ pub trait FileSystem: Send + Sync {
     /// Asks about `directory` alone; [`file_creation_refusal`](Self::file_creation_refusal)
     /// is the question about a path that may not exist yet.
     fn access_refusal(&self, directory: &Path) -> Option<FileSystemError>;
+
+    /// Whether this process may look up names in the existing directory
+    /// `directory`. `false` as well when the question cannot be answered.
+    fn can_search(&self, directory: &Path) -> bool;
 
     /// The refusal that keeps a new file from being created in `directory`, or
     /// `None` when its permissions allow one. An absent `directory` is judged by
@@ -805,14 +811,16 @@ pub trait FileSystem: Send + Sync {
     /// [`DirectoryState::from_listing`].
     fn directory_state(&self, path: &Path) -> DirectoryState;
 
-    /// Expand `~` and environment variables in a path, for user-provided paths
-    /// out of configuration files.
+    /// `path` with a leading `~` or `~/` expanded to the home directory, then
+    /// canonicalized. `~user` is not expanded.
     ///
     /// # Errors
     ///
-    /// [`FileSystemError`] if the home directory cannot be determined for `~`,
-    /// an environment variable cannot be expanded, or the result contains
-    /// invalid characters.
+    /// [`FileSystemError::HomeDirNotFound`] if `path` needs the home directory
+    /// and it cannot be determined, and [`FileSystemError::NotAbsolute`] naming
+    /// it if it is not an absolute path. An [`IoError`](FileSystemError::IoError)
+    /// naming the path if, expanded, it is not absolute or cannot be
+    /// canonicalized.
     fn expand_path(&self, path: &Path) -> Result<PathBuf, FileSystemError>;
 
     /// Every entry in a directory, files and subdirectories alike, as absolute
@@ -862,8 +870,9 @@ pub trait FileSystem: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`FileSystemError`] if the home directory cannot be determined or the
-    /// configuration directory cannot be accessed.
+    /// [`FileSystemError::HomeDirNotFound`] if the home directory is needed and
+    /// cannot be determined, and [`FileSystemError::NotAbsolute`] if the
+    /// directory would not be an absolute path.
     fn config_dir(&self) -> Result<PathBuf, FileSystemError>;
 }
 
@@ -895,21 +904,9 @@ impl FileIdentity {
 #[derive(Debug, Clone)]
 pub struct IoFailure {
     path: Option<PathBuf>,
+    // Where a write of `path` could not create its temporary file.
+    temporary_in: Option<PathBuf>,
     error: Arc<io::Error>,
-    // Private with the other two, so a failure cannot be rebuilt with its
-    // origin lost.
-    origin: IoOrigin,
-}
-
-// Who wrote the error's message, which decides how a sentence carries it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IoOrigin {
-    // The operating system, through std: a description and an error number,
-    // naming no path.
-    Os,
-    // The tempfile crate, which appends the temporary file's path to the
-    // operating system's message (`PathError`'s "{err} at path {path:?}").
-    Tempfile,
 }
 
 impl IoFailure {
@@ -920,6 +917,13 @@ impl IoFailure {
         self.path.as_deref()
     }
 
+    /// The directory a write of [`path`](Self::path) could not create its
+    /// temporary file in, when that is what failed.
+    #[must_use]
+    pub fn temporary_directory(&self) -> Option<&Path> {
+        self.temporary_in.as_deref()
+    }
+
     /// The error the operation returned.
     #[must_use]
     pub fn error(&self) -> &io::Error {
@@ -927,7 +931,6 @@ impl IoFailure {
     }
 
     // The error, for a caller that names a path for a failure that named none.
-    // A tempfile failure always names one, so no origin is lost.
     pub(crate) fn into_error(self) -> Arc<io::Error> {
         self.error
     }
@@ -936,19 +939,22 @@ impl IoFailure {
     pub fn at(path: &Path, error: impl Into<Arc<io::Error>>) -> Self {
         Self {
             path: Some(path.to_path_buf()),
+            temporary_in: None,
             error: error.into(),
-            origin: IoOrigin::Os,
         }
     }
 
-    /// Wraps `error`, which the tempfile crate returned while creating or
-    /// writing a temporary file for `path`, together with `path`. Its message
-    /// names the temporary file itself, so a sentence carries it as foreign
-    /// text.
-    pub(crate) fn from_tempfile(path: &Path, error: io::Error) -> Self {
+    /// Wraps `error` from creating the temporary file a write of `target` uses
+    /// in `directory`. The message names both.
+    pub fn creating_temporary(
+        target: &Path,
+        directory: &Path,
+        error: impl Into<Arc<io::Error>>,
+    ) -> Self {
         Self {
-            origin: IoOrigin::Tempfile,
-            ..Self::at(path, error)
+            path: Some(target.to_path_buf()),
+            temporary_in: Some(directory.to_path_buf()),
+            error: error.into(),
         }
     }
 }
@@ -957,30 +963,15 @@ crate::parts::display_from_parts!(IoFailure);
 
 impl Composed for IoFailure {
     fn parts(&self) -> Parts<'_> {
-        match self.origin {
-            IoOrigin::Os => io_parts(self.path.as_deref(), &self.error),
-            IoOrigin::Tempfile => match self.path.as_deref() {
-                Some(path) => Parts::new().path(path).text(": "),
-                None => Parts::new(),
-            }
-            .tempfile(TempfileText(&self.error)),
+        match (&self.path, &self.temporary_in) {
+            (Some(path), Some(directory)) => Parts::new()
+                .path(path)
+                .text(": cannot create a temporary file in ")
+                .path(directory)
+                .text(": ")
+                .cause(&*self.error),
+            _ => io_parts(self.path.as_deref(), &self.error),
         }
-    }
-}
-
-/// An error the tempfile crate built, whose message names its temporary file.
-///
-/// Only a tempfile failure's own sentence builds one, so a foreign part from
-/// outside git comes from tempfile and nowhere else.
-pub(crate) struct TempfileText<'a>(&'a io::Error);
-
-impl TempfileText<'_> {
-    /// The error's message, without the line breaks at its end.
-    pub(crate) fn text(&self) -> String {
-        self.0
-            .to_string()
-            .trim_end_matches(['\r', '\n'])
-            .to_string()
     }
 }
 
@@ -994,8 +985,8 @@ impl From<Arc<io::Error>> for IoFailure {
     fn from(error: Arc<io::Error>) -> Self {
         Self {
             path: None,
+            temporary_in: None,
             error,
-            origin: IoOrigin::Os,
         }
     }
 }
@@ -1026,6 +1017,15 @@ impl IrregularKind {
     }
 }
 
+/// Where a directory taken from the environment came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvironmentDirectory {
+    /// The home directory, from `HOME` or the user database.
+    Home,
+    /// The `SELFIE_CONFIG_DIR` override for the configuration directory.
+    SelfieConfigDir,
+}
+
 /// Every way a file system operation here can fail.
 // No variant has a source: a CLI error with a chain longer than one prints the
 // chain, so a source here would print the cause twice.
@@ -1036,6 +1036,15 @@ pub enum FileSystemError {
 
     /// Home directory could not be determined (needed for path expansion)
     HomeDirNotFound,
+
+    /// A directory taken from the environment is not an absolute path, so
+    /// using it would resolve it against the current directory.
+    NotAbsolute {
+        /// Where the directory came from.
+        of: EnvironmentDirectory,
+        /// The directory, as the environment gives it.
+        path: PathBuf,
+    },
 
     /// A write was refused because the final path component is a symlink
     ///
@@ -1097,6 +1106,13 @@ impl Composed for FileSystemError {
         match self {
             Self::IoError(failure) => Parts::new().text("IO error: ").append(failure.parts()),
             Self::HomeDirNotFound => Parts::new().text("Home directory not found"),
+            Self::NotAbsolute { of, path } => Parts::new()
+                .text(match of {
+                    EnvironmentDirectory::Home => "Home directory '",
+                    EnvironmentDirectory::SelfieConfigDir => "SELFIE_CONFIG_DIR '",
+                })
+                .path(path)
+                .text("' is not an absolute path"),
             Self::SymlinkedTarget { path, points_to } => {
                 let to = points_to.as_deref().map_or_else(Parts::new, |destination| {
                     Parts::new().text(" to '").path(destination).text("'")
@@ -1114,10 +1130,16 @@ impl Composed for FileSystemError {
             Self::CannotCreateIn { path, cause } => {
                 Parts::new().path(path).text(": ").cause(&**cause)
             }
-            // The message names the directory the write could not create.
-            Self::BelowNonDirectory { path, cause, .. } => Parts::new()
-                .text("IO error: ")
-                .append(io_parts(Some(parent_dir(path)), cause)),
+            // The message names the component that is not a directory, and the
+            // directory the write could not create when that was not found.
+            Self::BelowNonDirectory {
+                path,
+                parent,
+                cause,
+            } => Parts::new().text("IO error: ").append(io_parts(
+                Some(below_non_directory_blames(path, parent.as_deref())),
+                cause,
+            )),
             Self::DirectoryTarget { path, cause } => Parts::new()
                 .text("IO error: ")
                 .append(io_parts(Some(path), cause)),
@@ -1197,12 +1219,18 @@ pub(crate) fn repository_read_refusal(refusal: &FileSystemError) -> Parts<'_> {
 /// parent, or `.` for a bare name.
 ///
 /// `Path::parent` gives `Some("")` for a bare name like `config.toml`, and
-/// `File::open("")` is `ENOENT`. `create_dir_all` and `tempfile_in` both cope
-/// with the empty path; the directory fsync does not.
+/// `File::open("")` is `ENOENT`. `create_dir_all` and the temporary file's
+/// creation both cope with the empty path; the directory fsync does not.
 pub(crate) fn parent_dir(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
+}
+
+/// The path a `BelowNonDirectory` failure at `path` blames: the non-directory
+/// the write found, or else `path`'s own directory.
+pub(crate) fn below_non_directory_blames<'a>(path: &'a Path, parent: Option<&'a Path>) -> &'a Path {
+    parent.unwrap_or_else(|| parent_dir(path))
 }
 
 // The directory a walk climbs to from `path`, or `None` at the root or at `.`,
@@ -1409,11 +1437,10 @@ mod tests {
         assert_eq!(OwnerExecute::No.bits(), 0);
     }
 
-    // An error tempfile built names its temporary file in its own text, so a
-    // sentence carries that text as foreign, whatever character the path
-    // holds. An operating system's error, which names no path, stays text.
+    // An operating system's error names no path, so a sentence carries it as
+    // text, whatever it says, beside the path selfie names itself.
     #[test]
-    fn a_tempfile_errors_text_is_foreign() {
+    fn an_os_errors_text_is_text() {
         use crate::parts::Part;
 
         let path = Path::new("/h/r\u{A0}o/f");
@@ -1430,17 +1457,6 @@ mod tests {
                 })
                 .collect()
         };
-
-        let tempfile = IoFailure::from_tempfile(path, io::Error::other(text));
-        assert_eq!(
-            kinds(&tempfile),
-            [
-                "path".to_string(),
-                "text".to_string(),
-                format!("foreign {text}")
-            ]
-        );
-        assert_eq!(tempfile.to_string(), format!("/h/r\u{A0}o/f: {text}"));
 
         let os = IoFailure::at(path, io::Error::other(text));
         assert_eq!(kinds(&os), ["path", "text", "text"]);
@@ -1491,6 +1507,17 @@ mod tests {
             }
             .to_string(),
             "IO error: /state: denied"
+        );
+        // The component that is not a directory, when the write found it, rather
+        // than a directory below it that never existed.
+        assert_eq!(
+            FileSystemError::BelowNonDirectory {
+                path: PathBuf::from("/state/file/sub/deploy-state.yml"),
+                parent: Some(PathBuf::from("/state/file")),
+                cause: Arc::new(error()),
+            }
+            .to_string(),
+            "IO error: /state/file: denied"
         );
         assert_eq!(
             FileSystemError::DirectoryTarget {

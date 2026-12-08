@@ -344,9 +344,8 @@ writer escapes every escape sequence (§1.8).
      description and an error number and names no path; selfie names the path itself, as a `Path`. A
      `ParseFailure` is gated to selfie's own vocabulary and carries no file content.
    - `Foreign` is outside text that can quote a value: git's and gix's messages, which name any path
-     git touched, and an `io::Error` carrying a library's payload, such as the `PathError` the
-     `tempfile` crate appends its temporary file's path with. Git's text reaches a part only from a
-     `GitMessage`, which has already redacted and bounded it.
+     git touched. Git's text reaches a part only from a `GitMessage`, which has already redacted and
+     bounded it.
    - `Output` is what a command the user wrote printed, relayed as that command's output. An audit
      command's stderr stays `Output` inside the audit's failure sentence, because the cleaning §1.5
      gives a tool's output is what makes it readable; the strict escape would show a colored tool's

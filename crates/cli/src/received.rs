@@ -1034,8 +1034,7 @@ mod tests {
 
     // A filesystem error a real write returns names the path it failed on as a
     // path, right after "IO error: ", on every route that reports a failed
-    // state write. The write into an unwritable directory also carries
-    // tempfile's own copy of its temporary path, which this does not count.
+    // state write.
     #[test]
     fn a_real_write_failure_names_its_path_escaped() {
         use selfie::fs::FileSystem as _;
@@ -1057,7 +1056,7 @@ mod tests {
         };
         // Each entry holds a failed write and the path its error names.
         let mut failures = vec![
-            (write(&dir.join("file/sub/state.yml")), dir.join("file/sub")),
+            (write(&dir.join("file/sub/state.yml")), dir.join("file")),
             (write(&dir.join("occupied")), dir.join("occupied")),
         ];
         let locked = test_common::LockedDir::create(&dir.join("locked"), 0o500);

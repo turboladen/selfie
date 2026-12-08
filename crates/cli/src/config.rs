@@ -14,7 +14,10 @@ use crate::terminal_text::{DisplayPath, Name, Shown, lit, shown};
 use std::path::PathBuf;
 
 use selfie::{
-    config::{ConfigFile, IgnoredKey, LoadedConfig, Overrides, RequiredSetting, SelfieConfig},
+    config::{
+        ConfigFile, ConfigResolveError, DirectorySetting, IgnoredKey, LoadedConfig,
+        NotAbsoluteDirectory, Overrides, RequiredSetting, SelfieConfig,
+    },
     fs::FileSystem,
 };
 use serde::Deserialize;
@@ -303,6 +306,48 @@ impl std::fmt::Display for MissingRequiredSettings {
 
 impl std::error::Error for MissingRequiredSettings {}
 
+/// A directory setting the library refused as not absolute, with where its
+/// value came from: a flag, or the configuration file.
+#[derive(Debug)]
+pub(crate) struct NotAbsoluteSetting {
+    origin: SettingOrigin,
+    error: NotAbsoluteDirectory,
+}
+
+#[derive(Debug)]
+enum SettingOrigin {
+    Flag,
+    File(PathBuf),
+}
+
+impl NotAbsoluteSetting {
+    /// The refusal as the terminal shows it, each path escaped as a path.
+    pub(crate) fn shown(&self) -> Shown {
+        let refusal = crate::received::composed(&self.error);
+        let flag = match self.error.setting() {
+            DirectorySetting::PackageDirectory => lit!("--package-directory"),
+            DirectorySetting::DotfilesDirectory => lit!("--dotfiles-directory"),
+            DirectorySetting::StateDirectory => lit!("--state-directory"),
+        };
+        match &self.origin {
+            SettingOrigin::Flag => shown!("The {} flag cannot be used: {}", flag, refusal),
+            SettingOrigin::File(path) => shown!(
+                "The configuration file {} cannot be used: {}",
+                DisplayPath::of(path),
+                refusal
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for NotAbsoluteSetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.shown().fmt(f)
+    }
+}
+
+impl std::error::Error for NotAbsoluteSetting {}
+
 // A blank value is dropped first, by the library's own rule: it counts as not
 // given, as it does in the file, and `std::path::absolute` would turn one into
 // `./ `. A value starting with `~` is left for the library to expand, so
@@ -338,18 +383,36 @@ impl ClapCli {
     /// # Errors
     ///
     /// [`MissingRequiredSettings`] naming every required setting neither
-    /// supplied.
+    /// supplied, or else [`NotAbsoluteSetting`] for a package directory, a
+    /// dotfiles directory that is set, or a `--state-directory`, that is not an
+    /// absolute path.
     pub(crate) fn resolve_config(
         &self,
         fs: &impl FileSystem,
         file: &ConfigFile,
         source: SettingsSource,
-    ) -> Result<SelfieConfig, MissingRequiredSettings> {
-        file.resolve(fs, &self.overrides())
-            .map_err(|missing| MissingRequiredSettings {
+    ) -> anyhow::Result<SelfieConfig> {
+        let overrides = self.overrides();
+        file.resolve(fs, &overrides).map_err(|error| match error {
+            ConfigResolveError::Missing(missing) => MissingRequiredSettings {
                 source,
                 missing: missing.missing().to_vec(),
-            })
+            }
+            .into(),
+            ConfigResolveError::NotAbsolute(error) => {
+                let given = match error.setting() {
+                    DirectorySetting::PackageDirectory => &overrides.package_directory,
+                    DirectorySetting::DotfilesDirectory => &overrides.dotfiles_directory,
+                    DirectorySetting::StateDirectory => &overrides.state_directory,
+                };
+                // Without a file, every directory came from a flag.
+                let origin = match source {
+                    SettingsSource::File { path } if given.is_none() => SettingOrigin::File(path),
+                    _ => SettingOrigin::Flag,
+                };
+                NotAbsoluteSetting { origin, error }.into()
+            }
+        })
     }
 
     /// Apply the CLI's own flags to build a `CliConfig`.

@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use clap_complete::engine::CompletionCandidate;
-use selfie::config::{YamlLoader, loader::ConfigLoader};
+use selfie::config::{DirectorySetting, YamlLoader, loader::ConfigLoader};
 use selfie::fs::{FileSystem, RealFileSystem};
 
 /// Complete package names from the configured package directory.
@@ -33,12 +33,13 @@ pub(crate) fn complete_package_names(current: &OsStr) -> Vec<CompletionCandidate
 }
 
 /// The package directory the configuration file names, or `None` when there is
-/// no file, it does not load, or it names none.
+/// no file, it does not load, or it names none or one a run would refuse.
 fn resolve_package_directory(fs: &impl FileSystem) -> Option<PathBuf> {
     let loaded = YamlLoader::new(fs).load_config().ok()?;
     // The file's value alone, not `resolve`, which also requires `environment`:
     // a user who passes `--environment` on every command would get nothing.
-    loaded.config().package_directory(fs)
+    let directory = loaded.config().package_directory(fs)?;
+    DirectorySetting::PackageDirectory.check(directory).ok()
 }
 
 /// The package names in `dir`, empty when it cannot be listed.

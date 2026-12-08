@@ -404,8 +404,15 @@ impl<F: FileSystem> YamlPackageRepository<F> {
 fn spec_read_failure(path: &Path, failure: FileSystemError) -> PackageParseError {
     let kind = match failure {
         FileSystemError::IoError(cause) => PackageParseKind::Io { cause },
-        FileSystemError::BelowNonDirectory { path, cause, .. } => PackageParseKind::Io {
-            cause: IoFailure::at(crate::fs::filesystem::parent_dir(&path), cause),
+        FileSystemError::BelowNonDirectory {
+            path,
+            parent,
+            cause,
+        } => PackageParseKind::Io {
+            cause: IoFailure::at(
+                crate::fs::filesystem::below_non_directory_blames(&path, parent.as_deref()),
+                cause,
+            ),
         },
         FileSystemError::DirectoryTarget { path, cause } => PackageParseKind::Io {
             cause: IoFailure::at(&path, cause),
@@ -416,7 +423,7 @@ fn spec_read_failure(path: &Path, failure: FileSystemError) -> PackageParseError
         }
         // Not reachable from either call site -- neither expands a `~` -- and
         // worded so that if one ever does, it does not claim a refusal.
-        FileSystemError::HomeDirNotFound => {
+        FileSystemError::HomeDirNotFound | FileSystemError::NotAbsolute { .. } => {
             PackageParseKind::Unreadable(UnreadableSpecFile::HomeDirectory)
         }
         // Not reachable either: only the question about creating a file asks it.
@@ -1859,7 +1866,7 @@ mod tests {
         let below = spec_read_failure(
             spec,
             FileSystemError::BelowNonDirectory {
-                path: Path::new("/test/file/ghost.yml").to_path_buf(),
+                path: Path::new("/test/file/sub/ghost.yml").to_path_buf(),
                 parent: Some(Path::new("/test/file").to_path_buf()),
                 cause: error().into(),
             },

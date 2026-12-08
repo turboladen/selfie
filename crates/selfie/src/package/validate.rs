@@ -2735,7 +2735,7 @@ dotfiles:
 
     // selfie-jlum: `~alice/.gemrc` passed `selfie spec validate` and was then
     // silently skipped by apply, because the validator tested `starts_with('~')`
-    // and `shellexpand` leaves `~user` alone.
+    // and selfie does not expand `~user`.
     //
     // Asserts the message names the unsupported form rather than merely that
     // some error exists: this entry has a valid source, so an error here can

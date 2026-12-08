@@ -10,9 +10,9 @@ use std::{
 use etcetera::{AppStrategy, AppStrategyArgs, choose_app_strategy};
 
 use super::filesystem::{
-    AbsentReason, DirectoryState, ExecuteBits, FileIdentity, FileSystem, FileSystemError,
-    IfPresent, IoFailure, IrregularKind, OpenRefusal, OwnerExecute, Placed, Removal,
-    RepositoryRead, TargetRead, parent_dir,
+    AbsentReason, DirectoryState, EnvironmentDirectory, ExecuteBits, FileIdentity, FileSystem,
+    FileSystemError, IfPresent, IoFailure, IrregularKind, OpenRefusal, OwnerExecute, Placed,
+    Removal, RepositoryRead, TargetRead, parent_dir,
 };
 use super::target::TargetPath;
 
@@ -138,12 +138,8 @@ fn write_by_rename_with(
 ) -> Result<Placed, FileSystemError> {
     use std::io::Write as _;
 
-    // An IO error from the steps below names the target through
-    // `IoFailure::at`, since the rename, the fsync and the chmod carry no path.
-    // A directory that cannot be created is named instead, and one blocked by a
-    // non-directory is `BelowNonDirectory`, whose message names it through
-    // `parent_dir`. tempfile's own create and write errors go through
-    // `tempfile_err` instead (below).
+    // The write, rename, fsync and chmod carry no path, so their errors name
+    // the target.
     let target_err = |e: io::Error| FileSystemError::IoError(IoFailure::at(path, e));
 
     // A target whose directory does not exist yet is created rather than refused.
@@ -214,41 +210,28 @@ fn write_by_rename_with(
 
     // The temporary file must live in the target's own directory: elsewhere it may
     // be on another filesystem, making the rename non-atomic, or world-readable.
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".selfie-");
-    match (how, existing_mode) {
-        // Applied by the creating syscall, so the content is never briefly
-        // world-readable. The umask may restrict this further but can never
-        // loosen it.
-        (Replacement::OwnerOnly(execute), _) => {
-            builder.permissions(fs::Permissions::from_mode(0o600 | execute.bits()));
-        }
-        // What an ordinary `open(O_CREAT)` gives: the umask is applied by the
-        // kernel, so this is exactly what `fs::write` would have created.
-        // The execute bits go through the umask too, so a source at 0o755
-        // creates 0o755 under the usual umask of 0o022.
-        (Replacement::KeepingMode(execute), None) => {
-            builder.permissions(fs::Permissions::from_mode(0o666 | execute.bits()));
-        }
-        // Created at tempfile's default of 0o600 and widened by the `fchmod`
-        // below. Passing the mode here instead would put it through the umask,
-        // stripping group and other bits the user had set.
-        (Replacement::KeepingMode(_), Some(_)) => {}
-    }
-
-    // tempfile's create and write errors also name the temporary file, which
-    // the operator never chose, so they name two paths (selfie-c2lb), and the
-    // second is tempfile's text. `IoFailure::from_tempfile` keeps that text a
-    // foreign part, which `target_err` would make selfie's own.
-    let tempfile_err = |e| FileSystemError::IoError(IoFailure::from_tempfile(path, e));
+    let mode = temp_mode(how, existing_mode);
 
     // Randomly named and unlinked on drop, so it cannot collide with a concurrent
     // write and no *error* path leaves it behind. A crash is another matter: being
     // killed or losing power between here and the rename leaves a `.selfie-*` file
     // beside the target holding the complete content. For a secret it is mode
     // 0600 or 0700, so this is debris rather than disclosure, but nothing sweeps it up.
-    let mut tmp = builder.tempfile_in(parent).map_err(tempfile_err)?;
-    tmp.write_all(data).map_err(tempfile_err)?;
+    //
+    // Created through `make_in` and written through the `File`: tempfile's own
+    // create and `Write` add the temporary file's path to the error. A failed
+    // create names the target and the directory that refused the file.
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".selfie-")
+        .make_in(parent, |name| create_temp(name, mode))
+        .map_err(|e| {
+            FileSystemError::IoError(IoFailure::creating_temporary(
+                path,
+                parent,
+                without_tempfile_text(e),
+            ))
+        })?;
+    tmp.as_file_mut().write_all(data).map_err(target_err)?;
     if let Some(mode) = existing_mode {
         tmp.as_file()
             .set_permissions(fs::Permissions::from_mode(mode))
@@ -835,6 +818,67 @@ fn read_target(path: &Path, links: Links) -> Result<TargetRead, FileSystemError>
     }
 }
 
+// The mode the temporary file is created at. The creating syscall applies it,
+// so the content is never briefly wider than this; the umask may restrict it
+// further but can never loosen it.
+fn temp_mode(how: Replacement, existing_mode: Option<u32>) -> u32 {
+    match (how, existing_mode) {
+        (Replacement::OwnerOnly(execute), _) => 0o600 | execute.bits(),
+        // What an ordinary `open(O_CREAT)` gives: the umask is applied by the
+        // kernel, so this is exactly what `fs::write` would have created.
+        // The execute bits go through the umask too, so a source at 0o755
+        // creates 0o755 under the usual umask of 0o022.
+        (Replacement::KeepingMode(execute), None) => 0o666 | execute.bits(),
+        // Owner-only, and widened by the `fchmod` after the flush. Passing the
+        // existing mode here instead would put it through the umask, stripping
+        // group and other bits the user had set.
+        (Replacement::KeepingMode(_), Some(_)) => 0o600,
+    }
+}
+
+// Create the temporary file at `name`, at `mode`. `create_new` is
+// `O_CREAT | O_EXCL`, which fails on anything at the name, a symlink included,
+// so the content never lands anywhere but a new file. A name that is taken
+// returns `AlreadyExists`, which `make_in` answers by trying another.
+//
+// `Builder::permissions(..).tempfile_in(..)` cannot replace this. It wraps every
+// error in tempfile's private `PathError`, whose `source()` skips the wrapped
+// error, so the errno and its text cannot be recovered from what it returns.
+fn create_temp(name: &Path, mode: u32) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(name)
+}
+
+// The home directory `etcetera` and `std` resolve, refused unless absolute.
+fn absolute_home() -> Result<PathBuf, FileSystemError> {
+    let home = etcetera::home_dir().map_err(|_| FileSystemError::HomeDirNotFound)?;
+    if home.is_absolute() {
+        Ok(home)
+    } else {
+        Err(FileSystemError::NotAbsolute {
+            of: EnvironmentDirectory::Home,
+            path: home,
+        })
+    }
+}
+
+// `error` as `make_in` returned it, without any text tempfile added. Only one
+// error needs this: running out of names, which tempfile words itself with the
+// directory appended. Every other error comes from `create_temp` untouched.
+fn without_tempfile_text(error: io::Error) -> io::Error {
+    if error.raw_os_error().is_some() {
+        error
+    } else {
+        io::Error::new(error.kind(), "no free temporary name")
+    }
+}
+
 /// The first component above `path` that is not a directory: a file, or a symlink
 /// whose destination is not there. `None` when neither walk finds one.
 fn non_directory_ancestor(path: &Path) -> Option<PathBuf> {
@@ -1027,7 +1071,8 @@ impl FileSystem for RealFileSystem {
 
     // `access` answers for the real uid, which differs from the effective one only
     // in a setuid binary, and selfie is not installed as one. W and X are what
-    // `create_dir_all` and `tempfile_in` need of the directory they create in.
+    // `create_dir_all` and the temporary file's creation need of the directory
+    // they create in.
     fn access_refusal(&self, directory: &Path) -> Option<FileSystemError> {
         let wanted = nix::unistd::AccessFlags::W_OK | nix::unistd::AccessFlags::X_OK;
         nix::unistd::access(directory, wanted)
@@ -1036,6 +1081,11 @@ impl FileSystem for RealFileSystem {
                 path: directory.to_path_buf(),
                 cause: Arc::new(io::Error::from(errno)),
             })
+    }
+
+    // `access(X_OK)`, for the real uid, as `access_refusal` asks.
+    fn can_search(&self, directory: &Path) -> bool {
+        nix::unistd::access(directory, nix::unistd::AccessFlags::X_OK).is_ok()
     }
 
     // A non-following stat, like `symlink_refusal`'s: a link put at the target after
@@ -1146,12 +1196,23 @@ impl FileSystem for RealFileSystem {
     }
 
     fn expand_path(&self, path: &Path) -> Result<PathBuf, FileSystemError> {
-        let binding = path.to_string_lossy();
-        let expanded = shellexpand::tilde(&binding);
-
-        PathBuf::from(expanded.as_ref())
+        // By component, so `~` and `~/...` match and `~user` does not.
+        let expanded = match path.strip_prefix("~") {
+            Ok(rest) if rest.as_os_str().is_empty() => absolute_home()?,
+            Ok(rest) => absolute_home()?.join(rest),
+            Err(_) => path.to_path_buf(),
+        };
+        // `canonicalize` resolves a relative path against the current directory,
+        // which nobody named.
+        if !expanded.is_absolute() {
+            return Err(FileSystemError::IoError(IoFailure::at(
+                path,
+                io::Error::new(io::ErrorKind::InvalidInput, "not an absolute path"),
+            )));
+        }
+        expanded
             .canonicalize()
-            .map_err(|e| FileSystemError::IoError(e.into()))
+            .map_err(|e| FileSystemError::IoError(IoFailure::at(&expanded, e)))
     }
 
     fn list_directory(&self, path: &Path) -> Result<Vec<PathBuf>, FileSystemError> {
@@ -1182,11 +1243,21 @@ impl FileSystem for RealFileSystem {
     }
 
     fn config_dir(&self) -> Result<PathBuf, FileSystemError> {
-        // Check for environment variable override first
-        if let Ok(dir) = std::env::var("SELFIE_CONFIG_DIR") {
-            return Ok(PathBuf::from(dir));
+        // A relative directory would be searched from the current directory.
+        if let Some(dir) = std::env::var_os("SELFIE_CONFIG_DIR") {
+            let path = PathBuf::from(dir);
+            return if path.is_absolute() {
+                Ok(path)
+            } else {
+                Err(FileSystemError::NotAbsolute {
+                    of: EnvironmentDirectory::SelfieConfigDir,
+                    path,
+                })
+            };
         }
-
+        // The strategy joins `.config` to the home directory, and ignores an
+        // `XDG_CONFIG_HOME` that is not absolute, so only the home is checked.
+        absolute_home()?;
         choose_app_strategy(AppStrategyArgs {
             top_level_domain: "net".to_string(),
             author: "turboladen".to_string(),
@@ -1354,7 +1425,25 @@ mod tests {
         // Test expanding a non-existent path
         let non_existent = dir.path().join("non_existent");
         let err = fs.expand_path(&non_existent).unwrap_err();
-        assert!(matches!(err, FileSystemError::IoError(_)));
+        match err {
+            FileSystemError::IoError(failure) => {
+                assert_eq!(failure.path(), Some(non_existent.as_path()));
+            }
+            other => panic!("expected an IO error, got {other:?}"),
+        }
+
+        // A path that is not absolute once expanded is refused rather than
+        // resolved against the current directory, whatever the home directory
+        // is: `~user` is not expanded.
+        for relative in ["relative", "~user/x"] {
+            match fs.expand_path(Path::new(relative)).unwrap_err() {
+                FileSystemError::IoError(failure) => {
+                    assert_eq!(failure.path(), Some(Path::new(relative)));
+                    assert_eq!(failure.error().kind(), io::ErrorKind::InvalidInput);
+                }
+                other => panic!("{relative}: expected an IO error, got {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -1934,8 +2023,9 @@ mod private_write_tests {
             assert_eq!(entries(dir.path()), ["creds"]);
         }
 
-        // The failure names the file it was writing, as the ordinary writer's
-        // does, and the original survives it.
+        // The failure names the target and the directory that refused the
+        // temporary file, as the ordinary writer's does, and the original
+        // survives it.
         #[test]
         fn errors_when_the_parent_directory_is_not_writable() {
             if nix::unistd::Uid::effective().is_root() {
@@ -1961,11 +2051,14 @@ mod private_write_tests {
             // temporary directory behind.
             fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
 
-            assert!(matches!(err, FileSystemError::IoError(_)), "got {err:?}");
-            let message = err.to_string();
-            assert!(
-                message.contains(target.to_str().unwrap()),
-                "the failure does not name the target: {message}"
+            let FileSystemError::IoError(failure) = &err else {
+                panic!("got {err:?}");
+            };
+            assert_eq!(failure.path(), Some(target.as_path()), "{err}");
+            assert_eq!(
+                failure.temporary_directory(),
+                Some(parent.as_path()),
+                "{err}"
             );
             assert_eq!(fs::read(&target).unwrap(), b"old", "target was modified");
         }
@@ -2426,7 +2519,8 @@ mod no_follow_write_tests {
         // survive the failure untouched.
         //
         // The failure has to say which file it was writing: an apply over many
-        // dotfiles otherwise reports "No space left on device" and nothing else.
+        // dotfiles otherwise reports "Permission denied" and nothing else. It
+        // names the directory too, since that is what refused the temporary file.
         #[test]
         fn errors_when_the_parent_directory_is_not_writable() {
             if nix::unistd::Uid::effective().is_root() {
@@ -2448,11 +2542,14 @@ mod no_follow_write_tests {
             // temporary directory behind.
             fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
 
-            assert!(matches!(err, FileSystemError::IoError(_)), "got {err:?}");
-            let message = err.to_string();
-            assert!(
-                message.contains(target.to_str().unwrap()),
-                "the failure does not name the target: {message}"
+            let FileSystemError::IoError(failure) = &err else {
+                panic!("got {err:?}");
+            };
+            assert_eq!(failure.path(), Some(target.as_path()), "{err}");
+            assert_eq!(
+                failure.temporary_directory(),
+                Some(parent.as_path()),
+                "{err}"
             );
             assert_eq!(fs::read(&target).unwrap(), b"old", "target was modified");
         }
@@ -3773,34 +3870,56 @@ mod typed_failure_tests {
                 .unwrap_err()
         };
 
-        let below = write(&file.join("sub").join("config"));
-        let FileSystemError::BelowNonDirectory { cause, .. } = &below else {
-            panic!("expected a non-directory above, got {below:?}");
-        };
-        assert_eq!(
-            below.to_string(),
-            format!("IO error: {}: {cause}", file.join("sub").display())
-        );
+        // The file is what has to move, so it is named at every depth below it,
+        // never a directory under it that does not exist.
+        for below in [
+            write(&file.join("sub").join("config")),
+            write(&file.join("sub").join("deeper").join("config")),
+        ] {
+            let FileSystemError::BelowNonDirectory { cause, .. } = &below else {
+                panic!("expected a non-directory above, got {below:?}");
+            };
+            let message = below.to_string();
+            assert_eq!(message, format!("IO error: {}: {cause}", file.display()));
+            assert!(!message.contains("sub"), "{message}");
+        }
         match write(&occupied) {
             FileSystemError::DirectoryTarget { path, .. } => assert_eq!(path, occupied),
             other => panic!("expected a directory at the target, got {other:?}"),
         }
 
-        let locked = test_common::LockedDir::create(&dir.path().join("locked"), 0o500);
+        fs::create_dir(dir.path().join("locked")).unwrap();
+        fs::write(dir.path().join("locked").join("present"), "old").unwrap();
+        let locked = test_common::LockedDir::create(&dir.path().join("locked"), 0o555);
         if !locked.refuses_new_files() {
-            eprintln!("SKIP the 0o500 cases: this user can write into a 0o500 directory");
+            eprintln!("SKIP the 0o555 cases: this user can write into a 0o555 directory");
             return;
         }
-        let into_locked = write(&dir.path().join("locked").join("config"));
-        let below_locked = write(&dir.path().join("locked").join("sub").join("config"));
+        // A directory that refuses the temporary file is named beside the
+        // target, whether or not a target is already there. A directory that
+        // could not be created is named alone.
+        let locked_dir = dir.path().join("locked");
+        let into_locked = write(&locked_dir.join("config"));
+        let over_present = write(&locked_dir.join("present"));
+        let below_locked = write(&locked_dir.join("sub").join("config"));
         drop(locked);
-        for (error, named) in [
-            (into_locked, dir.path().join("locked").join("config")),
-            (below_locked, dir.path().join("locked").join("sub")),
+        for (error, named, temporary_in) in [
+            (
+                into_locked,
+                locked_dir.join("config"),
+                Some(locked_dir.as_path()),
+            ),
+            (
+                over_present,
+                locked_dir.join("present"),
+                Some(locked_dir.as_path()),
+            ),
+            (below_locked, locked_dir.join("sub"), None),
         ] {
             match error {
                 FileSystemError::IoError(failure) => {
                     assert_eq!(failure.path(), Some(named.as_path()));
+                    assert_eq!(failure.temporary_directory(), temporary_in);
                 }
                 other => panic!("expected a plain IO error, got {other:?}"),
             }
@@ -4911,5 +5030,87 @@ mod swap_if_holding_tests {
             assert_eq!(fs::read(&target).unwrap(), b"rewritten");
             assert_eq!(names(&dir), ["spec.yml"]);
         }
+    }
+}
+
+#[cfg(test)]
+mod temp_file_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    // The mode reaches the creating syscall, so it applies before any byte is
+    // written. A mode with an execute bit and a group bit tells it apart from
+    // any default under any umask.
+    #[test]
+    fn a_temporary_file_is_created_at_the_mode_asked_for() {
+        let dir = tempdir().unwrap();
+        let expected = created_at(dir.path(), 0o751);
+
+        let name = dir.path().join(".selfie-mode");
+        create_temp(&name, 0o751).unwrap();
+
+        assert_eq!(mode_of(&name), expected);
+    }
+
+    // Created exclusively: a link planted at the name is not followed, and a file
+    // already there is not reused, so the content goes nowhere but a new file.
+    #[test]
+    fn a_temporary_file_is_never_opened_through_what_is_at_its_name() {
+        let dir = tempdir().unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        fs::write(&elsewhere, "theirs").unwrap();
+        let linked = dir.path().join(".selfie-linked");
+        std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+        let dangling = dir.path().join(".selfie-dangling");
+        std::os::unix::fs::symlink(dir.path().join("nowhere"), &dangling).unwrap();
+        let existing = dir.path().join(".selfie-existing");
+        fs::write(&existing, "kept").unwrap();
+
+        for name in [&linked, &dangling, &existing] {
+            let error = create_temp(name, 0o600).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{name:?}");
+        }
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "theirs");
+        assert!(!dir.path().join("nowhere").exists());
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "kept");
+    }
+
+    // Each way of writing creates at the mode its contract names, and an
+    // existing file's mode is applied only after the content is flushed, so the
+    // file starts owner-only. Distinct execute bits tell the arms apart.
+    #[test]
+    fn each_replacement_creates_its_temporary_file_at_its_own_mode() {
+        let execute = ExecuteBits::of_mode(0o111);
+        assert_eq!(
+            temp_mode(Replacement::OwnerOnly(OwnerExecute::Yes), None),
+            0o700
+        );
+        assert_eq!(
+            temp_mode(Replacement::OwnerOnly(OwnerExecute::No), Some(0o644)),
+            0o600
+        );
+        assert_eq!(temp_mode(Replacement::KeepingMode(execute), None), 0o777);
+        assert_eq!(
+            temp_mode(Replacement::KeepingMode(execute), Some(0o755)),
+            0o600
+        );
+    }
+
+    // tempfile wraps the one error it builds itself, running out of names, in
+    // text naming the directory. 65536 collisions in a row cannot be arranged,
+    // so the error is built here as tempfile builds it: a wrapper with no OS
+    // error number.
+    #[test]
+    fn an_error_tempfile_worded_keeps_its_kind_and_loses_its_text() {
+        let wrapped = io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "too many temporary files exist at path \"/d\"",
+        );
+        let plain = without_tempfile_text(wrapped);
+        assert_eq!(plain.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(plain.to_string(), "no free temporary name");
+
+        let os = without_tempfile_text(io::Error::from_raw_os_error(13));
+        assert_eq!(os.raw_os_error(), Some(13));
     }
 }

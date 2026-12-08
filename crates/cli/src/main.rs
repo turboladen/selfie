@@ -118,13 +118,15 @@ fn report_startup_error(display: &DisplayManager, error: &anyhow::Error) {
     // A configuration file's error is composed from its parts, so its path is
     // escaped as a path whatever it holds. Only a bare one is: an error with a
     // context or a cause prints its whole chain below.
-    if let Some(composed) = (error.chain().count() == 1)
-        .then(|| error.downcast_ref::<ConfigLoadError>())
-        .flatten()
-        .map(crate::received::config_load_error)
-    {
-        display.print_error(composed);
-        return;
+    if error.chain().count() == 1 {
+        if let Some(load) = error.downcast_ref::<ConfigLoadError>() {
+            display.print_error(crate::received::config_load_error(load));
+            return;
+        }
+        if let Some(refused) = error.downcast_ref::<crate::config::NotAbsoluteSetting>() {
+            display.print_error(refused.shown());
+            return;
+        }
     }
     let text = format!("{error:#}");
     let mut lines = text.lines();
@@ -198,12 +200,12 @@ async fn main() -> anyhow::Result<()> {
                     Ok(selfie_config) => (selfie_config, notices, cli_load),
                     // Reported before the refusal: a key the file misspells is
                     // ignored, and may be the very setting that is missing.
-                    Err(missing) => {
+                    Err(refused) => {
                         notices.extend(cli_load.notices);
                         let display =
                             DisplayManager::new(!args.no_color && cli_load.section.use_colors);
                         crate::config::report_config_notices(&notices, &display);
-                        return Err(missing.into());
+                        return Err(refused);
                     }
                 }
             }

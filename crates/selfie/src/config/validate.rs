@@ -66,7 +66,7 @@ impl ConfigFile {
         // since they read it there.
         match super::setting_path(self.dotfiles_directory.as_deref()) {
             Some(path) => issues.extend(
-                validate_directory_path(fs, "dotfiles_directory", path, Unresolved::Tolerated)
+                validate_directory_path(fs, "dotfiles_directory", path)
                     .map_or_else(Some, |path| dotfiles_directory_issue(fs, &path, true)),
             ),
             None => {
@@ -81,7 +81,7 @@ impl ConfigFile {
         match super::setting_path(self.state_directory.as_deref()) {
             // A relative path is reported as one, and not loaded from as well.
             Some(path) => issues.extend(
-                validate_directory_path(fs, "state_directory", path, Unresolved::Refused)
+                validate_directory_path(fs, "state_directory", path)
                     .map_or_else(Some, |path| deploy_state_issue(fs, Some(&path))),
             ),
             None => issues.extend(deploy_state_issue(fs, None)),
@@ -200,79 +200,35 @@ fn validate_package_directory(
         )];
     }
 
-    validate_directory_path(
-        fs,
-        "package_directory",
-        package_directory,
-        Unresolved::Refused,
-    )
-    .map_or_else(Some, |path| package_directory_issue(fs, &path))
-    .into_iter()
-    .collect()
-}
-
-/// What a run does with a directory setting whose `~` it cannot resolve: it
-/// keeps the path as written, which is relative.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Unresolved {
-    /// The reading commands refuse it.
-    Refused,
-    /// The reading commands carry on without what it holds.
-    Tolerated,
+    validate_directory_path(fs, "package_directory", package_directory)
+        .map_or_else(Some, |path| package_directory_issue(fs, &path))
+        .into_iter()
+        .collect()
 }
 
 /// Validate a directory path: `~` is expanded through `fs`, and the result must
-/// be absolute. `unresolved` grades a `~` that cannot be resolved.
+/// be absolute, as a run requires. A refused path gets the sentence a run's
+/// refusal gives.
 ///
 /// `Ok` carries the expanded path, for the caller to check what is there.
 fn validate_directory_path(
     fs: &impl FileSystem,
     field_name: &str,
     path: &Path,
-    unresolved: Unresolved,
 ) -> Result<PathBuf, ValidationIssue> {
-    // The same expansion a run applies, which also says when the home directory
-    // could not be found, where a run would keep the path as written.
-    let expanded_path = match super::expand_setting(fs, path) {
-        Ok(expanded) => expanded,
-        Err(error) => {
-            let message = crate::parts::Message::from(
-                crate::parts::Parts::new()
-                    .text(format!(
-                        "The `{field_name}` path could not be checked: could not resolve ~: "
-                    ))
-                    .append(crate::parts::Composed::parts(&error)),
-            );
-            return Err(if unresolved == Unresolved::Tolerated {
-                ValidationIssue::warning(
-                    ValidationErrorCategory::Advisory,
-                    field_name,
-                    message.clone(),
-                    None,
-                )
-            } else {
-                ValidationIssue::error(
-                    ValidationErrorCategory::PathFormat,
-                    field_name,
-                    message,
-                    None,
-                )
-            });
-        }
-    };
-
-    if !expanded_path.is_absolute() {
-        return Err(ValidationIssue::error(
-            ValidationErrorCategory::PathFormat,
-            field_name,
-            crate::validation::IssueMessage::Text(format!(
-                "The `{field_name}` path is relative and cannot be resolved"
-            )),
-            Some("Provide an absolute path or use ~ for the home directory"),
-        ));
+    // The expansion a run applies, which keeps a `~` it cannot resolve as written.
+    let (expanded, unexpanded) = super::expansion(fs, path);
+    if expanded.is_absolute() {
+        return Ok(expanded);
     }
-
-    Ok(expanded_path)
+    let message =
+        crate::fs::target::unusable_setting_parts(field_name, &expanded, unexpanded.as_ref());
+    Err(ValidationIssue::error(
+        ValidationErrorCategory::PathFormat,
+        field_name,
+        crate::parts::Message::from(message),
+        None,
+    ))
 }
 
 /// What to report about the package directory at `path`: an error whenever it
@@ -618,7 +574,7 @@ mod tests {
             .collect();
 
         assert_eq!(path_issues.len(), 1);
-        assert!(path_issues[0].message().contains("relative"));
+        assert!(path_issues[0].message().contains("is not an absolute path"));
     }
 
     #[test]
@@ -683,6 +639,43 @@ mod tests {
             Some("Correct the setting if the path is a typo"),
             "{:?}",
             errors[0]
+        );
+    }
+
+    // A state directory below one that may not be searched is reported as a run
+    // refuses it, naming the directory to fix.
+    #[test]
+    fn a_state_directory_below_an_unsearchable_one_names_that_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let packages = tmp.path().join("packages");
+        std::fs::create_dir(&packages).unwrap();
+        let locked = test_common::LockedDir::create(&tmp.path().join("locked"), 0o600);
+        let state = locked.path().join("state");
+        if !locked.refuses_search() {
+            eprintln!("SKIP: this user can search a 0o600 directory");
+            return;
+        }
+        let config = SelfieConfigBuilder::default()
+            .environment("linux")
+            .package_directory(&packages)
+            .state_directory(state)
+            .build();
+
+        let result = as_file(&config).validate(&crate::fs::RealFileSystem);
+
+        let issue = result
+            .issues()
+            .errors()
+            .into_iter()
+            .find(|i| i.field == "state_directory")
+            .expect("an error about the state directory");
+        let message = issue.message().to_string();
+        assert!(
+            message.contains(&format!(
+                "selfie cannot search '{}'",
+                locked.path().display()
+            )),
+            "{message}"
         );
     }
 
@@ -1433,17 +1426,18 @@ mod tests {
                     .issues()
                     .errors()
                     .iter()
-                    .any(|i| i.field == "dotfiles_directory" && i.message().contains("relative")),
+                    .any(|i| i.field == "dotfiles_directory"
+                        && i.message().contains("is not an absolute path")),
                 "{setting}: {:?}",
                 result.issues()
             );
         }
     }
 
-    // A home directory selfie cannot resolve says nothing about the setting, so
-    // it is reported as a warning rather than as a relative path.
+    // A run keeps a `~` it cannot resolve as written and refuses the relative
+    // path that leaves, so validate reports an error in the run's words.
     #[test]
-    fn a_home_directory_that_cannot_be_resolved_is_a_warning() {
+    fn a_dotfiles_directory_whose_home_cannot_be_resolved_is_an_error() {
         let mut fs = MockFileSystem::default();
         fs.expect_expand_path()
             .returning(|_| Err(crate::fs::FileSystemError::HomeDirNotFound));
@@ -1465,8 +1459,13 @@ mod tests {
             .iter()
             .find(|i| i.field == "dotfiles_directory")
             .expect("an issue");
-        assert_eq!(issue.level, ValidationLevel::Warning);
-        assert!(issue.message().contains("could not resolve ~"), "{issue:?}");
+        assert_eq!(issue.level, ValidationLevel::Error, "{issue:?}");
+        assert!(
+            issue
+                .message()
+                .contains("'~/dotfiles' cannot be expanded: Home directory not found"),
+            "{issue:?}"
+        );
     }
 
     // A run keeps a `~` it cannot resolve as written and refuses the relative
@@ -1493,7 +1492,12 @@ mod tests {
             .find(|i| i.field == "state_directory")
             .expect("an issue");
         assert_eq!(issue.level, ValidationLevel::Error, "{issue:?}");
-        assert!(issue.message().contains("could not resolve ~"), "{issue:?}");
+        assert!(
+            issue
+                .message()
+                .contains("'~/state' cannot be expanded: Home directory not found"),
+            "{issue:?}"
+        );
     }
 
     #[test]

@@ -108,13 +108,19 @@ fn every_value_a_deploy_state_sentence_names_is_its_kind() {
     kinds.count(&dangling.parts(), &[], &[], &dangling);
     let io_failure = IoFailure::at(Path::new(&format!("{ROOT}/deploy-state.yml")), io());
     kinds.count(&io_failure.parts(), &[], &[], &io_failure);
+    let temporary = IoFailure::creating_temporary(
+        Path::new(&format!("{ROOT}/deploy-state.yml")),
+        Path::new(ROOT),
+        io(),
+    );
+    kinds.count(&temporary.parts(), &[], &[], &temporary);
 
     // Every value the fixtures name is counted, so a value pushed as text,
     // or a fixture added or lost, changes a count here. The track failure
     // offers the one command.
     assert_eq!(
         (kinds.names, kinds.paths, kinds.commands),
-        (0, 90, 1),
+        (0, 100, 1),
         "names, paths and commands"
     );
 }

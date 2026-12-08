@@ -545,6 +545,7 @@ where
             | Err(
                 FileSystemError::IoError(_)
                 | FileSystemError::HomeDirNotFound
+                | FileSystemError::NotAbsolute { .. }
                 | FileSystemError::CannotCreateIn { .. },
             ) => {
                 self.sender
