@@ -1873,12 +1873,13 @@ fn a_sync_outside_a_repository_names_the_directory_escaped() {
     }
 }
 
-// git's own text, naming a directory in the repository it could not read, shows
-// that directory escaped: in sync status's failure, sync push's, and the
-// warning spec info and spec list give when git status is unavailable.
+// A directory in the repository that git cannot read fails sync status and
+// sync push, and makes spec info and spec list warn that git status is
+// unavailable. Each says so in selfie's words, and none prints the directory's
+// blank unescaped.
 #[test]
 #[cfg(unix)]
-fn gits_own_text_names_a_directory_escaped() {
+fn an_unreadable_directory_is_reported_and_never_printed_unescaped() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let temp = setup_default_test_config();
@@ -1907,12 +1908,11 @@ fn gits_own_text_names_a_directory_escaped() {
         return;
     }
 
-    // Each line is found by selfie's own words where it has any, and by the
-    // escaped directory where git's text is all there is, never by git's or
-    // gix's wording, which changes with a release or a locale.
+    // Each line is found by selfie's own words, never by git's or gix's,
+    // which change with a release or a locale.
     let cases: [(&[&str], &str); 4] = [
         (&["sync", "status"], "Failed to get repo status: "),
-        (&["sync", "push", "--yes"], r"/q\u{200b}r"),
+        (&["sync", "push", "--yes"], "status: "),
         (&["spec", "info", "a"], "Git status unavailable: "),
         (&["spec", "list"], "Git status unavailable: "),
     ];
@@ -1938,7 +1938,10 @@ fn gits_own_text_names_a_directory_escaped() {
     fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755)).unwrap();
 
     for ((args, _), line) in cases.iter().zip(&shown) {
-        assert!(line.contains(r"/q\u{200b}r"), "{args:?}: {line}");
+        assert!(
+            line.contains("1 directory in the working tree could not be read"),
+            "{args:?}: {line}"
+        );
         assert!(!line.contains('\u{200B}'), "{args:?}: {line:?}");
     }
 }
