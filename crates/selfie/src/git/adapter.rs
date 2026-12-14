@@ -145,12 +145,10 @@ fn discover(scope: ConfigScope, path: &Path) -> Result<gix::Repository, gix::Err
     match scope {
         ConfigScope::User => gix::discover(path),
         ConfigScope::Isolated => {
-            let isolated = gix::sec::trust::Mapping {
-                full: gix::open::Options::isolated(),
-                reduced: gix::open::Options::isolated(),
-            };
-            gix::ThreadSafeRepository::discover_opts(path, Default::default(), isolated)
-                .map(Into::into)
+            gix::ThreadSafeRepository::discover_opts(path, Default::default(), |_, _| {
+                gix::open::Options::isolated()
+            })
+            .map(Into::into)
         }
     }
 }
@@ -324,13 +322,41 @@ fn failed_ref_lines(porcelain_stdout: &str) -> String {
 // records index paths, and a directory is never one. Renames are not tracked
 // for the same reason: a staged rename is the removal of one path and the
 // addition of another, and its new path alone leaves the old one in the tree.
-fn status_items(repo: &gix::Repository) -> Result<gix::status::Iter, String> {
-    repo.status(gix::progress::Discard)
+fn status_items(repo: &gix::Repository) -> Result<Vec<gix::status::Item>, String> {
+    let mut iter = repo
+        .status(gix::progress::Discard)
         .map_err(|e| e.to_string())?
         .untracked_files(gix::status::UntrackedFiles::Files)
         .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
         .into_iter(std::iter::empty::<gix::bstr::BString>())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let items = iter
+        .by_ref()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    // gix skips a directory it cannot read, as git does, and only counts it. A
+    // status missing part of the tree reports that part clean, and a commit
+    // built from it leaves the part out, so an incomplete walk is a failure.
+    // The outcome is filled once the iterator is drained; a missing one is
+    // treated as incomplete too.
+    let unread = iter
+        .outcome_mut()
+        .ok_or("gix's status did not complete")?
+        .index_worktree
+        .dirwalk
+        .as_ref()
+        .map_or(0, |walk| walk.read_dir_errors);
+    if unread > 0 {
+        let noun = if unread == 1 {
+            "directory"
+        } else {
+            "directories"
+        };
+        return Err(format!(
+            "{unread} {noun} in the working tree could not be read"
+        ));
+    }
+    Ok(items)
 }
 
 /// Intermediate representation of gix status output for
@@ -349,8 +375,6 @@ fn collect_raw_status(repo: &gix::Repository) -> Result<RawStatus, String> {
     let mut untracked = Vec::new();
 
     for item in status_items(repo)? {
-        let item = item.map_err(|e| e.to_string())?;
-
         match item {
             gix::status::Item::IndexWorktree(iw_item) => {
                 use gix::status::index_worktree::Item;
@@ -394,7 +418,7 @@ fn changed_paths(repo: &gix::Repository) -> Result<Vec<PathChange>, GitSyncError
     // bytes, since a lossy conversion of a non-UTF-8 name would lstat as absent.
     let mut staged = BTreeMap::<PathBuf, bool>::new();
     for item in status_items(repo).map_err(|e| git_sync_err("status", e))? {
-        let (path, in_index_diff) = match item.map_err(|e| git_sync_err("status", e))? {
+        let (path, in_index_diff) = match item {
             gix::status::Item::IndexWorktree(item) => {
                 use gix::status::index_worktree::Item;
                 match item {
@@ -466,7 +490,7 @@ fn in_tree(tree: &gix::Tree<'_>, path: &Path) -> Result<bool, GitSyncError> {
         }
         let next = entry.oid().to_owned();
         below = Some(
-            tree.repo
+            tree.repo()
                 .find_tree(next)
                 .map_err(|e| git_sync_err("status", e))?,
         );
@@ -1235,6 +1259,46 @@ mod tests {
         assert_eq!(
             changes(&path),
             [PathChange::new("new.yml", ChangeType::Added, false)]
+        );
+    }
+
+    // A directory in the working tree that cannot be read fails both statuses,
+    // rather than leaving its files out and reporting the rest. A readable
+    // untracked file beside it shows the walk ran and found something.
+    #[test]
+    fn an_unreadable_directory_fails_the_status() {
+        if nix::unistd::Uid::effective().is_root() {
+            return;
+        }
+        let (_temp, path) = init_repo();
+        fs::write(path.join("seen.yml"), "x").unwrap();
+        let locked = path.join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("hidden.yml"), "x").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let sync = isolated().repo_status(&path);
+        let status = isolated().status_for_directory(&path);
+
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        let expected = "1 directory in the working tree could not be read";
+        match sync {
+            Err(GitSyncError::OperationFailed { message, .. }) => {
+                assert_eq!(message.as_str(), expected);
+            }
+            other => panic!("expected the sync status to fail, got {other:?}"),
+        }
+        match status {
+            Err(GitStatusError::StatusError(message)) => assert_eq!(message.as_str(), expected),
+            other => panic!("expected the directory status to fail, got {other:?}"),
+        }
+        // The control: with the directory readable, the same status sees both.
+        assert_eq!(
+            changes(&path),
+            [
+                PathChange::new("locked/hidden.yml", ChangeType::Added, false),
+                PathChange::new("seen.yml", ChangeType::Added, false),
+            ]
         );
     }
 
