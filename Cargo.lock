@@ -2671,6 +2671,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trybuild",
+ "unicode-width",
  "uuid",
  "vt100",
 ]

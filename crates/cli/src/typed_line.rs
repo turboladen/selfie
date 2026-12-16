@@ -6,9 +6,10 @@
 
 use std::io;
 
-use console::{Key, measure_text_width};
+use console::{Key, strip_ansi_codes};
+use unicode_width::UnicodeWidthChar;
 
-use crate::terminal_text::{in_line_set, last_line};
+use crate::terminal_text::in_line_set;
 
 /// The terminal operations a typed line needs.
 ///
@@ -101,12 +102,15 @@ pub(crate) fn read(
     initial: Option<&str>,
 ) -> io::Result<String> {
     let mut line = Line::with_text(initial.unwrap_or_default());
-    draw(terminal, prompt, &line, cols(terminal))?;
+    draw(terminal, prompt, &line)?;
 
     loop {
         match terminal.read_key()? {
             Key::Enter => {
-                erase(terminal, prompt, &line)?;
+                rewind(
+                    terminal,
+                    cursor_rows(prompt, &line.text_before_cursor(), cols(terminal)),
+                )?;
                 terminal.flush()?;
                 return Ok(line.text());
             }
@@ -137,69 +141,72 @@ fn cols(terminal: &impl Terminal) -> usize {
     usize::from(terminal.size().1).max(1)
 }
 
-// The rows between the prompt's first row and the cursor, whose text reaches
-// `before` columns in from the input's start.
+// The rows between the prompt's first row and a cursor placed after `before`.
 //
 // The cursor is placed rather than left where writing stopped, so a column
-// exactly at the terminal's width is the next row's first. A prompt line wider
-// than the terminal takes the rows it wraps onto, not one row.
-fn cursor_rows(prompt: &str, before: usize, cols: usize) -> usize {
-    let (above, last) = match prompt.rsplit_once('\n') {
-        Some((head, last)) => (
-            head.split('\n')
-                .map(|line| occupied(measure_text_width(line), cols))
-                .sum::<usize>(),
-            last,
-        ),
-        None => (0, prompt),
-    };
-    above + placed_row(measure_text_width(last) + before, cols)
+// exactly at the terminal's width is the next row's first.
+fn cursor_rows(prompt: &str, before: &str, cols: usize) -> usize {
+    placed(&format!("{prompt}{before}"), cols).0
 }
 
-// The rows a line `width` columns wide takes on its own.
-fn occupied(width: usize, cols: usize) -> usize {
-    if width == 0 {
-        1
-    } else {
-        (width - 1) / cols + 1
+// Where writing `text` from a row's first column leaves the cursor, as (row,
+// column). A column of `cols` means the last character filled its row and the
+// terminal is holding the wrap until the next one. A line break starts a row.
+//
+// A terminal does not split a wide character at the margin: it leaves the
+// last cell blank and puts the whole character on the next row. So the rows
+// cannot be found by dividing the text's width by the terminal's. Each
+// character is measured alone; terminals disagree about emoji joined into one
+// sequence, and this counts the parts. Escape sequences take no cells.
+fn reach(text: &str, cols: usize) -> (usize, usize) {
+    let (mut row, mut col) = (0, 0);
+    for c in strip_ansi_codes(text).chars() {
+        if c == '\n' {
+            row += 1;
+            col = 0;
+            continue;
+        }
+        let width = c.width().unwrap_or(0);
+        if width == 0 {
+            continue;
+        }
+        if col + width > cols {
+            row += 1;
+            col = 0;
+        }
+        col += width;
+    }
+    (row, col)
+}
+
+// The cell a cursor placed after `text` sits on: the next row's first column
+// when the text fills its last row.
+fn placed(text: &str, cols: usize) -> (usize, usize) {
+    match reach(text, cols) {
+        (row, col) if col >= cols => (row + 1, 0),
+        at => at,
     }
 }
 
-// The row a cursor `columns` columns in from the start of the input sits on.
-fn placed_row(columns: usize, cols: usize) -> usize {
-    columns / cols
-}
-
-// Where writing the input leaves the cursor, and where it belongs `before`
-// columns in, each as (row, column) counted from the prompt's last line.
+// Where writing `text` after the prompt leaves the cursor, and where it
+// belongs, after `before`. Each is (row, column), counted from the prompt's
+// first row.
 //
 // Writing leaves the cursor on the last cell it wrote, while a placed cursor
 // sits after it, so a position exactly at the terminal's width is the next
 // row's first column. That is why the end and the target are computed
 // differently.
 fn placement(
-    start: usize,
-    before: usize,
-    whole: usize,
+    prompt: &str,
+    before: &str,
+    text: &str,
     cols: usize,
 ) -> ((usize, usize), (usize, usize)) {
-    let end = start + whole;
-    let written = if end == 0 {
-        (0, 0)
-    } else {
-        // Writing leaves the cursor just past the last cell, or on the last
-        // column when the next character would wrap.
-        (
-            (end - 1) / cols,
-            if end.is_multiple_of(cols) {
-                cols - 1
-            } else {
-                end % cols
-            },
-        )
-    };
-    let target = start + before;
-    (written, (placed_row(target, cols), target % cols))
+    let (row, col) = reach(&format!("{prompt}{text}"), cols);
+    (
+        (row, col.min(cols - 1)),
+        placed(&format!("{prompt}{before}"), cols),
+    )
 }
 
 // Move the cursor from `from` to `to`, both (row, column).
@@ -231,64 +238,42 @@ fn place_cursor(
     Ok(())
 }
 
-// Change the line, then draw it again if it changed. The rows to move up are
-// read before the change, while the terminal's cursor still sits where the last
-// draw put it.
+// Change the line, then draw it again if it changed.
+//
+// The prompt is redrawn from its first row rather than edited in place, so a
+// keystroke that changes the line's width cannot leave a character behind. The
+// caller suspends its spinners, but a verbose log line written on another
+// thread lands below the prompt and the clear takes it with the prompt's own
+// rows.
 fn edit(
     terminal: &mut impl Terminal,
     prompt: &str,
     line: &mut Line,
     change: impl FnOnce(&mut Line) -> bool,
 ) -> io::Result<()> {
-    let cols = cols(terminal);
-    let before = line.text_before_cursor();
-    let rows = cursor_rows(prompt, measure_text_width(&before), cols);
-    if change(line) {
-        redraw(terminal, prompt, line, rows, cols)
-    } else {
-        Ok(())
+    // Counted before the change, while the cursor still sits where the last
+    // draw put it.
+    let rows = cursor_rows(prompt, &line.text_before_cursor(), cols(terminal));
+    if !change(line) {
+        return Ok(());
     }
-}
-
-// Draw the whole line again, ending with the cursor where `line.position` is.
-//
-// `rows` is where it was before the edit. The prompt is redrawn from its first
-// row rather than edited in place, so a keystroke that changes the line's width
-// cannot leave a character behind. The caller suspends its spinners, but a
-// verbose log line written on another thread lands below the prompt and this
-// clear takes it with the prompt's own rows.
-fn redraw(
-    terminal: &mut impl Terminal,
-    prompt: &str,
-    line: &Line,
-    rows: usize,
-    cols: usize,
-) -> io::Result<()> {
-    terminal.move_cursor_up(rows)?;
-    terminal.clear_to_end_of_screen()?;
-    draw(terminal, prompt, line, cols)
+    rewind(terminal, rows)?;
+    draw(terminal, prompt, line)
 }
 
 // Write the prompt and the line, then put the cursor where `line.position` is.
-fn draw(terminal: &mut impl Terminal, prompt: &str, line: &Line, cols: usize) -> io::Result<()> {
+fn draw(terminal: &mut impl Terminal, prompt: &str, line: &Line) -> io::Result<()> {
     let text = line.text();
-    let before = line.text_before_cursor();
     terminal.write_str(prompt)?;
     terminal.write_str(&text)?;
-    let (from, to) = placement(
-        measure_text_width(last_line(prompt)),
-        measure_text_width(&before),
-        measure_text_width(&text),
-        cols,
-    );
+    let (from, to) = placement(prompt, &line.text_before_cursor(), &text, cols(terminal));
     place_cursor(terminal, from, to)?;
     terminal.flush()
 }
 
-// Remove the prompt from the terminal, leaving the cursor where it began.
-fn erase(terminal: &mut impl Terminal, prompt: &str, line: &Line) -> io::Result<()> {
-    let before = line.text_before_cursor();
-    let rows = cursor_rows(prompt, measure_text_width(&before), cols(terminal));
+// Move up `rows` to the prompt's first row and erase from there down, leaving
+// the cursor where the prompt began.
+fn rewind(terminal: &mut impl Terminal, rows: usize) -> io::Result<()> {
     terminal.move_cursor_up(rows)?;
     terminal.clear_to_end_of_screen()
 }
@@ -397,6 +382,11 @@ impl Line {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+
+    // `n` columns of ASCII text.
+    fn x(n: usize) -> String {
+        "x".repeat(n)
+    }
 
     // A terminal a test drives: a scripted key stream, every write kept, and
     // a vt100 screen that everything the reader sends is played on, so a test
@@ -657,24 +647,24 @@ mod tests {
     // column, because writing leaves it on the last cell written.
     #[test]
     fn a_cursor_at_the_margin_is_on_the_next_row() {
-        assert_eq!(cursor_rows("Name: ", 0, 80), 0);
-        assert_eq!(cursor_rows("Name: ", 73, 80), 0);
-        assert_eq!(cursor_rows("Name: ", 74, 80), 1);
-        assert_eq!(cursor_rows("Name: ", 153, 80), 1);
-        assert_eq!(cursor_rows("Name: ", 154, 80), 2);
-        assert_eq!(cursor_rows("Name: ", 234, 80), 3);
+        assert_eq!(cursor_rows("Name: ", "", 80), 0);
+        assert_eq!(cursor_rows("Name: ", &x(73), 80), 0);
+        assert_eq!(cursor_rows("Name: ", &x(74), 80), 1);
+        assert_eq!(cursor_rows("Name: ", &x(153), 80), 1);
+        assert_eq!(cursor_rows("Name: ", &x(154), 80), 2);
+        assert_eq!(cursor_rows("Name: ", &x(234), 80), 3);
     }
 
     // A prompt's line breaks each start a row, and an earlier line wider than
     // the terminal takes the rows it wraps onto.
     #[test]
     fn a_multiline_prompt_counts_the_rows_its_lines_take() {
-        assert_eq!(cursor_rows("Name:\nmore? ", 0, 80), 1);
-        assert_eq!(cursor_rows("Name:\n", 0, 80), 1);
-        let full = format!("{}\nPassword: ", "x".repeat(80));
-        assert_eq!(cursor_rows(&full, 0, 80), 1);
-        let wide = format!("{}\nPassword: ", "x".repeat(100));
-        assert_eq!(cursor_rows(&wide, 0, 80), 2);
+        assert_eq!(cursor_rows("Name:\nmore? ", "", 80), 1);
+        assert_eq!(cursor_rows("Name:\n", "", 80), 1);
+        let full = format!("{}\nPassword: ", x(80));
+        assert_eq!(cursor_rows(&full, "", 80), 1);
+        let wide = format!("{}\nPassword: ", x(100));
+        assert_eq!(cursor_rows(&wide, "", 80), 2);
     }
 
     // Writing stops on the last cell written, while the target is placed after
@@ -683,18 +673,29 @@ mod tests {
     fn placement_finds_the_written_end_and_the_target() {
         // The text ends exactly at the margin: writing holds the wrap on the
         // last column, and the target is the next row's first column.
-        assert_eq!(placement(29, 51, 51, 80), ((0, 79), (1, 0)));
+        assert_eq!(placement(&x(29), &x(51), &x(51), 80), ((0, 79), (1, 0)));
         // One column short of the margin: writing leaves the cursor one past
         // the line's end, which is the target.
-        assert_eq!(placement(29, 50, 50, 80), ((0, 79), (0, 79)));
+        assert_eq!(placement(&x(29), &x(50), &x(50), 80), ((0, 79), (0, 79)));
         // The target at the start of the input.
-        assert_eq!(placement(29, 0, 51, 80), ((0, 79), (0, 29)));
+        assert_eq!(placement(&x(29), "", &x(51), 80), ((0, 79), (0, 29)));
         // An empty line.
-        assert_eq!(placement(0, 0, 0, 80), ((0, 0), (0, 0)));
+        assert_eq!(placement("", "", "", 80), ((0, 0), (0, 0)));
         // The target two rows above the end, at the same column.
-        assert_eq!(placement(0, 10, 170, 80), ((2, 10), (0, 10)));
+        assert_eq!(placement("", &x(10), &x(170), 80), ((2, 10), (0, 10)));
         // The target a row above and five columns right of the end.
-        assert_eq!(placement(0, 95, 170, 80), ((2, 10), (1, 15)));
+        assert_eq!(placement("", &x(95), &x(170), 80), ((2, 10), (1, 15)));
+    }
+
+    // A wide character that would cross the margin starts the next row, and
+    // the cell it skipped counts toward no row. Escape sequences take no cells.
+    #[test]
+    fn reach_wraps_a_wide_character_whole() {
+        assert_eq!(reach(&format!("{}漢", x(9)), 10), (1, 2));
+        assert_eq!(reach(&format!("{}漢", x(8)), 10), (0, 10));
+        assert_eq!(placed(&format!("{}漢", x(8)), 10), (1, 0));
+        assert_eq!(cursor_rows(&format!("{}漢\nQ: ", x(9)), "", 10), 2);
+        assert_eq!(reach("\x1b[1mab\x1b[0m", 10), (0, 2));
     }
 
     // A placement whose column correction is positive moves right; a reader
@@ -734,10 +735,38 @@ mod tests {
     fn a_line_drawn_to_the_margin_leaves_the_cursor_on_a_new_row() {
         let mut terminal = Fake::new([] as [Key; 0]).wide(10).at_row_under(23, "");
 
-        draw(&mut terminal, "Q: ", &Line::with_text("abcdefg"), 10).unwrap();
+        draw(&mut terminal, "Q: ", &Line::with_text("abcdefg")).unwrap();
 
         assert_eq!(terminal.row(22), "Q: abcdefg");
         assert_eq!(terminal.cursor(), (23, 0));
+    }
+
+    // A wide character that does not fit before the margin moves whole to the
+    // next row, leaving a blank cell, so the line takes more rows than its
+    // width divided by the terminal's. The erase still starts from the right
+    // row and ends where the prompt began.
+    #[test]
+    fn wide_characters_wrapped_at_the_margin_are_counted_by_row() {
+        let mut keys: Vec<Key> = "a漢漢漢漢漢".chars().map(Key::Char).collect();
+        keys.extend([Key::ArrowLeft, Key::ArrowLeft, Key::Char('b'), Key::Enter]);
+        let mut terminal = Fake::new(keys.clone()).wide(5).at_row_under(5, "above");
+        keys.pop();
+
+        let answer = read(&mut terminal, "Q: ", None).unwrap();
+
+        assert_eq!(answer, "a漢漢漢b漢漢");
+        assert_eq!(terminal.row(4), "above");
+        assert_eq!(terminal.cursor(), (5, 0));
+
+        // Stopped before Enter: each wide character that did not fit starts a
+        // row, and the cursor sits after the `b`.
+        let mut terminal = Fake::new(keys).wide(5).at_row_under(5, "above");
+
+        read(&mut terminal, "Q: ", None).unwrap_err();
+
+        let rows: Vec<String> = (5..9).map(|row| terminal.row(row)).collect();
+        assert_eq!(rows, ["Q: a", "漢漢", "漢b漢", "漢"]);
+        assert_eq!(terminal.cursor(), (7, 3));
     }
 
     // Word moves follow dialoguer's: past a run of whitespace, to the start of
