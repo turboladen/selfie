@@ -267,7 +267,9 @@ when it is pasted.
    bidi control, a line separator or a tag character raw as it is typed or pasted. The reader keeps
    only what `terminal_text::in_line_set` allows — the set `Policy::CommandLine` escapes, read the
    other way — so a line break and a tab are dropped with the guard set, while a character that
-   renders as nothing is kept. A menu's filter (`FuzzySelect`) still echoes what is typed into it.
+   renders as nothing is kept. It reads keys through console with the terminal's input held raw for
+   the whole line, so nothing typed during a redraw is echoed, and keys typed past Enter are left
+   for the next prompt. A menu's filter (`FuzzySelect`) still echoes what is typed into it.
 
 ### 7. The remaining guarantees are checked, not trusted
 

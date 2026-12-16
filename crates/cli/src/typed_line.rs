@@ -4,28 +4,53 @@
 //! and inserts every character that is not an ASCII control; this reader drops
 //! the ones that would act on the terminal instead.
 
-use std::io;
+use std::{
+    fs::File,
+    io::{self, IsTerminal},
+    os::fd::{AsFd, OwnedFd},
+};
 
-use console::{Key, strip_ansi_codes};
+use console::strip_ansi_codes;
+use nix::{
+    errno::Errno,
+    sys::termios::{SetArg, Termios, cfmakeraw, tcgetattr, tcsetattr},
+};
 use unicode_width::UnicodeWidthChar;
 
 use crate::terminal_text::in_line_set;
 
+/// A key the reader acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Key {
+    Enter,
+    Backspace,
+    Left,
+    Right,
+    /// Alt-b.
+    WordLeft,
+    /// Alt-f.
+    WordRight,
+    /// A character typed with no modifier but Shift.
+    Char(char),
+}
+
 /// The terminal operations a typed line needs.
 ///
-/// In this crate only [`console::Term`] implements it. A test supplies its own
-/// so the reader runs with no tty.
+/// In this crate only [`Tty`] implements it. A test supplies its own so the
+/// reader runs with no tty.
 ///
 /// # Errors
 ///
 /// Every method but [`size`](Terminal::size) fails when the terminal cannot be
 /// written. [`read_key`](Terminal::read_key) also fails when the key cannot be
-/// read, as [`io::ErrorKind::Interrupted`] when the user pressed Ctrl+C.
+/// read, as [`io::ErrorKind::Interrupted`] when the user pressed Ctrl+C or a
+/// signal interrupted the read.
 pub(crate) trait Terminal {
     /// Write `text` where the cursor is.
     fn write_str(&mut self, text: &str) -> io::Result<()>;
 
-    /// Wait for the next key. Ctrl+C is reported as [`io::ErrorKind::Interrupted`].
+    /// Wait for the next key the reader acts on, skipping any other. Ctrl+C
+    /// and a signal are reported as [`io::ErrorKind::Interrupted`].
     fn read_key(&mut self) -> io::Result<Key>;
 
     /// The terminal's `(rows, columns)`.
@@ -48,39 +73,146 @@ pub(crate) trait Terminal {
     fn flush(&mut self) -> io::Result<()>;
 }
 
-impl Terminal for console::Term {
+/// The terminal a line is typed at: drawn on stderr, with keys read one at a
+/// time and not echoed until this is dropped.
+pub(crate) struct Tty {
+    term: console::Term,
+    _raw: RawInput,
+}
+
+impl Tty {
+    /// Draw on `term` and put the terminal's input in raw mode, for as long as
+    /// the returned value lives.
+    ///
+    /// # Errors
+    ///
+    /// When there is no terminal to read from, or its settings cannot be read
+    /// or set.
+    pub(crate) fn open(term: console::Term) -> io::Result<Self> {
+        Ok(Self {
+            term,
+            _raw: RawInput::enable()?,
+        })
+    }
+}
+
+impl Terminal for Tty {
     fn write_str(&mut self, text: &str) -> io::Result<()> {
-        console::Term::write_str(self, text)
+        self.term.write_str(text)
     }
 
+    // console reads a key a byte or a few at a time, so keys typed past
+    // Enter stay in the terminal for the prompt after this one. It saves the
+    // terminal's settings and restores them around each key, and the settings
+    // it saves are `RawInput`'s, so raw mode holds between keys. A signal
+    // interrupting its wait reads as Ctrl+C, and `read_key_raw` returns that
+    // as a key rather than raising SIGINT.
     fn read_key(&mut self) -> io::Result<Key> {
-        console::Term::read_key(self)
+        loop {
+            if let Some(key) = key(self.term.read_key_raw()?)? {
+                return Ok(key);
+            }
+        }
     }
 
     fn size(&self) -> (u16, u16) {
-        console::Term::size(self)
+        self.term.size()
     }
 
     fn move_cursor_up(&mut self, rows: usize) -> io::Result<()> {
-        console::Term::move_cursor_up(self, rows)
+        self.term.move_cursor_up(rows)
     }
 
     fn move_cursor_left(&mut self, cols: usize) -> io::Result<()> {
-        console::Term::move_cursor_left(self, cols)
+        self.term.move_cursor_left(cols)
     }
 
     fn move_cursor_right(&mut self, cols: usize) -> io::Result<()> {
-        console::Term::move_cursor_right(self, cols)
+        self.term.move_cursor_right(cols)
     }
 
     // console writes a carriage return before clearing, which is where the
     // contract's return to column 0 comes from.
     fn clear_to_end_of_screen(&mut self) -> io::Result<()> {
-        console::Term::clear_to_end_of_screen(self)
+        self.term.clear_to_end_of_screen()
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        console::Term::flush(self)
+        self.term.flush()
+    }
+}
+
+// The reader's key for `key`, if it acts on it. Ctrl+C is an error, as
+// `Terminal::read_key` reports it.
+fn key(key: console::Key) -> io::Result<Option<Key>> {
+    use console::Key as Console;
+    Ok(match key {
+        Console::CtrlC => return Err(io::ErrorKind::Interrupted.into()),
+        Console::Enter => Some(Key::Enter),
+        Console::Backspace => Some(Key::Backspace),
+        Console::ArrowLeft => Some(Key::Left),
+        Console::ArrowRight => Some(Key::Right),
+        Console::UnknownEscSeq(seq) if seq == ['b'] => Some(Key::WordLeft),
+        Console::UnknownEscSeq(seq) if seq == ['f'] => Some(Key::WordRight),
+        Console::Char(c) => Some(Key::Char(c)),
+        _ => None,
+    })
+}
+
+// The terminal's input in raw mode until this is dropped: keys arrive one at
+// a time and unechoed, and Ctrl+C is a key rather than a signal.
+//
+// It is held for the whole line. Switching per key, as console's key read
+// does on its own, turns echo back on between keys, so a paste arriving during a redraw
+// is echoed raw, a C1 or bidi control included, before the reader can drop
+// it. Output processing is left as it was, as console leaves it, so a line
+// feed any thread writes during the prompt still returns to column 0.
+struct RawInput {
+    fd: OwnedFd,
+    saved: Termios,
+}
+
+impl RawInput {
+    fn enable() -> io::Result<Self> {
+        // The terminal console reads keys from.
+        let fd = if io::stdin().is_terminal() {
+            io::stdin().as_fd().try_clone_to_owned()?
+        } else {
+            File::options()
+                .read(true)
+                .write(true)
+                .open("/dev/tty")?
+                .into()
+        };
+        Self::hold(fd)
+    }
+
+    // `fd`'s terminal in raw mode until the returned value is dropped.
+    fn hold(fd: OwnedFd) -> io::Result<Self> {
+        let saved = tcgetattr(&fd)?;
+        let mut raw = saved.clone();
+        cfmakeraw(&mut raw);
+        raw.output_flags = saved.output_flags;
+        set(&fd, &raw)?;
+        Ok(Self { fd, saved })
+    }
+}
+
+impl Drop for RawInput {
+    fn drop(&mut self) {
+        let _ = set(&self.fd, &self.saved);
+    }
+}
+
+// Apply `termios` once output already written has drained. Retried when a
+// signal interrupts it: a canceled run signals the prompting thread until the
+// prompt returns, and a restore abandoned there would leave the terminal raw.
+fn set(fd: &OwnedFd, termios: &Termios) -> io::Result<()> {
+    loop {
+        match tcsetattr(fd, SetArg::TCSADRAIN, termios) {
+            Err(Errno::EINTR) => {}
+            result => return Ok(result?),
+        }
     }
 }
 
@@ -114,24 +246,12 @@ pub(crate) fn read(
                 terminal.flush()?;
                 return Ok(line.text());
             }
-            Key::Char(c) if in_line_set(c) => {
-                edit(terminal, prompt, &mut line, |line| line.insert(c))?;
-            }
+            Key::Char(c) => edit(terminal, prompt, &mut line, |line| line.insert(c))?,
             Key::Backspace => edit(terminal, prompt, &mut line, Line::backspace)?,
-            Key::ArrowLeft => edit(terminal, prompt, &mut line, Line::left)?,
-            Key::ArrowRight => edit(terminal, prompt, &mut line, Line::right)?,
-            Key::UnknownEscSeq(seq) if seq == ['b'] => {
-                edit(terminal, prompt, &mut line, Line::word_left)?;
-            }
-            Key::UnknownEscSeq(seq) if seq == ['f'] => {
-                edit(terminal, prompt, &mut line, Line::word_right)?;
-            }
-            // Anything else, a character that acts on the terminal included, is
-            // dropped without a redraw. That is what dialoguer already does
-            // with an ASCII control, and keeping the answer's bytes equal to
-            // what was shown is what makes the report line and the spec files
-            // it lands in safe to write.
-            _ => {}
+            Key::Left => edit(terminal, prompt, &mut line, Line::left)?,
+            Key::Right => edit(terminal, prompt, &mut line, Line::right)?,
+            Key::WordLeft => edit(terminal, prompt, &mut line, Line::word_left)?,
+            Key::WordRight => edit(terminal, prompt, &mut line, Line::word_right)?,
         }
     }
 }
@@ -288,11 +408,14 @@ impl Line {
     /// A line holding `text`, with the cursor after it, and only a character
     /// that belongs on one line kept.
     fn with_text(text: &str) -> Self {
-        let chars: Vec<char> = text.chars().filter(|c| in_line_set(*c)).collect();
-        Self {
-            position: chars.len(),
-            chars,
+        let mut line = Self {
+            chars: Vec::new(),
+            position: 0,
+        };
+        for c in text.chars() {
+            line.insert(c);
         }
+        line
     }
 
     /// The line as typed.
@@ -305,8 +428,15 @@ impl Line {
         self.chars[..self.position].iter().collect()
     }
 
-    /// Put `c` at the cursor. Returns whether the line changed, which it does.
+    /// Put `c` at the cursor, if it belongs on one line. Returns whether it did.
     fn insert(&mut self, c: char) -> bool {
+        // A character that acts on the terminal is dropped without a redraw.
+        // That is what dialoguer already does with an ASCII control, and
+        // keeping the answer's bytes equal to what was shown is what makes the
+        // report line and the spec files it lands in safe to write.
+        if !in_line_set(c) {
+            return false;
+        }
         self.chars.insert(self.position, c);
         self.position += 1;
         true
@@ -453,11 +583,7 @@ mod tests {
     }
 
     fn screen(cols: u16) -> vt100::Parser {
-        vt100::Parser::new(
-            ROWS.try_into().unwrap(),
-            cols.try_into().unwrap(),
-            0,
-        )
+        vt100::Parser::new(ROWS.try_into().unwrap(), cols.try_into().unwrap(), 0)
     }
 
     impl Terminal for Fake {
@@ -545,7 +671,7 @@ mod tests {
         let mut terminal = Fake::new([
             Key::Char('a'),
             Key::Char('b'),
-            Key::ArrowLeft,
+            Key::Left,
             Key::Char('X'),
             Key::Backspace,
             Key::Char('c'),
@@ -587,10 +713,8 @@ mod tests {
     #[test]
     fn a_wrapped_line_is_edited_and_erased_from_its_first_row() {
         let mut keys: Vec<Key> = "abcdefghijklmnopq".chars().map(Key::Char).collect();
-        keys.extend([Key::ArrowLeft, Key::Backspace]);
-        let mut terminal = Fake::new(keys.clone())
-            .wide(10)
-            .at_row_under(5, "above");
+        keys.extend([Key::Left, Key::Backspace]);
+        let mut terminal = Fake::new(keys.clone()).wide(10).at_row_under(5, "above");
 
         read(&mut terminal, "Q: ", None).unwrap_err();
 
@@ -606,7 +730,10 @@ mod tests {
         assert_eq!(answer, "abcdefghijklmnoq");
         assert_eq!(terminal.cursor(), (5, 0));
         assert_eq!(terminal.row(4), "above");
-        assert_eq!((terminal.row(5), terminal.row(6)), (String::new(), String::new()));
+        assert_eq!(
+            (terminal.row(5), terminal.row(6)),
+            (String::new(), String::new())
+        );
     }
 
     // Initial text is placed after the prompt and can be edited, and a
@@ -748,7 +875,7 @@ mod tests {
     #[test]
     fn wide_characters_wrapped_at_the_margin_are_counted_by_row() {
         let mut keys: Vec<Key> = "a漢漢漢漢漢".chars().map(Key::Char).collect();
-        keys.extend([Key::ArrowLeft, Key::ArrowLeft, Key::Char('b'), Key::Enter]);
+        keys.extend([Key::Left, Key::Left, Key::Char('b'), Key::Enter]);
         let mut terminal = Fake::new(keys.clone()).wide(5).at_row_under(5, "above");
         keys.pop();
 
@@ -767,6 +894,71 @@ mod tests {
         let rows: Vec<String> = (5..9).map(|row| terminal.row(row)).collect();
         assert_eq!(rows, ["Q: a", "漢漢", "漢b漢", "漢"]);
         assert_eq!(terminal.cursor(), (7, 3));
+    }
+
+    // The guard turns off echo and line editing and leaves output processing
+    // as it was, so a line feed still returns to column 0, and dropping it puts
+    // the terminal back as it found it.
+    #[test]
+    fn raw_input_holds_raw_mode_until_dropped() {
+        use nix::{
+            pty::openpty,
+            sys::termios::{LocalFlags, OutputFlags},
+        };
+        let pty = openpty(None, None).unwrap();
+        let before = tcgetattr(&pty.slave).unwrap();
+        assert!(
+            before
+                .local_flags
+                .contains(LocalFlags::ICANON | LocalFlags::ECHO)
+        );
+
+        let raw = RawInput::hold(pty.slave.try_clone().unwrap()).unwrap();
+        let held = tcgetattr(&pty.slave).unwrap();
+        assert!(
+            !held
+                .local_flags
+                .intersects(LocalFlags::ICANON | LocalFlags::ECHO)
+        );
+        assert!(!held.local_flags.contains(LocalFlags::ISIG));
+        assert_eq!(held.output_flags, before.output_flags);
+        assert!(held.output_flags.contains(OutputFlags::OPOST));
+
+        drop(raw);
+        let after = tcgetattr(&pty.slave).unwrap();
+        // The kernel sets PENDIN itself when line editing comes back on.
+        assert_eq!(after.local_flags - LocalFlags::PENDIN, before.local_flags);
+        assert_eq!(after.input_flags, before.input_flags);
+    }
+
+    // console's keys map to the keys the reader acts on: Ctrl+C is an
+    // interrupt, Alt-b and Alt-f move by word, a character passes through for
+    // `Line::insert` to keep or drop, and every other key is skipped.
+    #[test]
+    fn console_keys_map_to_the_readers_keys() {
+        use console::Key as Console;
+        let mapped = |key: Console| super::key(key).unwrap();
+        assert_eq!(
+            super::key(Console::CtrlC).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(mapped(Console::Enter), Some(Key::Enter));
+        assert_eq!(mapped(Console::Backspace), Some(Key::Backspace));
+        assert_eq!(mapped(Console::ArrowLeft), Some(Key::Left));
+        assert_eq!(mapped(Console::ArrowRight), Some(Key::Right));
+        assert_eq!(
+            mapped(Console::UnknownEscSeq(vec!['b'])),
+            Some(Key::WordLeft)
+        );
+        assert_eq!(
+            mapped(Console::UnknownEscSeq(vec!['f'])),
+            Some(Key::WordRight)
+        );
+        assert_eq!(mapped(Console::Char('A')), Some(Key::Char('A')));
+        assert_eq!(mapped(Console::Char('\u{9b}')), Some(Key::Char('\u{9b}')));
+        assert_eq!(mapped(Console::UnknownEscSeq(vec!['['])), None);
+        assert_eq!(mapped(Console::Home), None);
+        assert_eq!(mapped(Console::Tab), None);
     }
 
     // Word moves follow dialoguer's: past a run of whitespace, to the start of

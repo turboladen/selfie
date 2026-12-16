@@ -536,9 +536,11 @@ mod prompts {
             self.theme
                 .format_input_prompt(&mut prompt, &self.text, None)
                 .map_err(format_failure)?;
-            let mut terminal = console::Term::stderr();
-            let answer = crate::typed_line::read(&mut terminal, &prompt, self.initial)
-                .map_err(dialoguer::Error::IO)?;
+            let terminal = console::Term::stderr();
+            let answer = {
+                let mut typed = crate::typed_line::Tty::open(terminal.clone())?;
+                crate::typed_line::read(&mut typed, &prompt, self.initial)?
+            };
             let mut shown = String::new();
             self.theme
                 .format_input_prompt_selection(&mut shown, &self.text, &answer)
