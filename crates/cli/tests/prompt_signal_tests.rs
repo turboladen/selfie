@@ -431,6 +431,118 @@ fn a_refused_package_name_is_not_prefilled() {
     assert!(!finished.output.contains("my app"), "{:?}", finished.output);
 }
 
+// A signal ends a text prompt as it ends dialoguer's, leaving the terminal
+// cooked.
+#[test]
+fn a_signal_at_a_text_prompt_ends_the_command_as_canceled() {
+    let temp = setup_default_test_config();
+    let mut run = PtyRun::spawn(&temp, &["spec", "create", "fresh", "--interactive"]);
+    run.wait_for_text("Package name");
+    run.wait_for_raw_mode();
+
+    run.signal(Signal::SIGINT);
+    let finished = run.finish();
+
+    assert_eq!(finished.code, Some(CANCELED), "{}", finished.output);
+    assert!(
+        finished.cooked,
+        "the terminal was left raw:\n{}",
+        finished.output
+    );
+    assert!(!exists(&temp.path().join("packages/fresh.yml")));
+}
+
+// A signal still ends a text prompt after half an escape sequence, which
+// leaves no whole key to read.
+#[test]
+fn a_signal_after_half_an_escape_sequence_ends_a_text_prompt() {
+    let temp = setup_default_test_config();
+    let mut run = PtyRun::spawn(&temp, &["spec", "create", "fresh", "--interactive"]);
+    run.wait_for_text("Package name");
+    run.type_keys(b"\x1b[");
+    sleep(Duration::from_millis(200));
+
+    run.signal(Signal::SIGINT);
+    let finished = run.finish();
+
+    assert_eq!(finished.code, Some(CANCELED), "{}", finished.output);
+    assert!(
+        finished.cooked,
+        "the terminal was left raw:\n{}",
+        finished.output
+    );
+}
+
+// Keys typed past a text prompt's Enter are left for the prompts after it,
+// a yes/no question included, rather than taken by the text prompt's reader.
+#[test]
+fn keys_typed_ahead_of_a_text_prompt_answer_the_prompts_after_it() {
+    let temp = setup_default_test_config();
+    let mut run = PtyRun::spawn(&temp, &["spec", "create", "fresh", "--interactive"]);
+    for (question, keys) in [
+        ("Package name", &b"\r"[..]),
+        ("Homepage URL", b"\r"),
+        ("Description", b"\r"),
+        ("Environment name", b"\r"),
+        // The Check command and "Add another environment?" answers ride along.
+        ("Install command", b"true\r\r\r"),
+        ("open the package file", b"n"),
+    ] {
+        run.wait_for_text(question);
+        run.type_keys(keys);
+    }
+    let finished = run.finish();
+
+    assert_eq!(finished.code, Some(CLEAN), "{}", finished.output);
+    let spec = std::fs::read_to_string(temp.path().join("packages/fresh.yml")).unwrap();
+    assert!(spec.contains("true"), "{spec}");
+}
+
+// A C1 control and a bidi control typed at a text prompt reach neither the
+// terminal nor the answer, and the line left on screen is the answer as kept.
+#[test]
+fn a_control_typed_at_a_text_prompt_is_neither_shown_nor_kept() {
+    let temp = setup_default_test_config();
+    let mut run = PtyRun::spawn(&temp, &["spec", "create", "fresh", "--interactive"]);
+    for (question, keys) in [
+        ("Package name", "\r"),
+        ("Homepage URL", "\r"),
+        ("Description", "ok\u{9b}\u{202e}k\r"),
+        ("Environment name", "\r"),
+        ("Install command", "true\r"),
+        ("Check command", "\r"),
+        ("Add another environment?", "\r"),
+        ("open the package file", "n"),
+    ] {
+        run.wait_for_text(question);
+        run.type_keys(keys.as_bytes());
+    }
+    let finished = run.finish();
+
+    assert_eq!(finished.code, Some(CLEAN), "{}", finished.output);
+    for acting in ['\u{9b}', '\u{202e}'] {
+        assert!(
+            !finished.output.contains(acting),
+            "{acting:?} reached the terminal: {:?}",
+            finished.output
+        );
+    }
+    let mut screen = vt100::Parser::new(24.try_into().unwrap(), 80.try_into().unwrap(), 0);
+    screen.process(finished.output.as_bytes());
+    let description = screen
+        .screen()
+        .rows(0, 80)
+        .find(|row| row.contains("Description"))
+        .unwrap_or_default();
+    assert!(
+        description.ends_with("okk"),
+        "{:?}",
+        screen.screen().contents()
+    );
+    let spec = std::fs::read_to_string(temp.path().join("packages/fresh.yml")).unwrap();
+    assert!(spec.contains("okk"), "{spec}");
+}
+
 // apply asks about a conflict on a thread of its own, which a signal never
 // reaches, so the run's cancellation has to end the prompt.
 #[test]

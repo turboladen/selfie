@@ -54,10 +54,21 @@ fn escape(text: &str, policy: Policy) -> Cow<'_, str> {
         Policy::Prose => escape_with(text, |c| c == '\t' || in_guard_set(c), Sgr::Escape),
         Policy::Output => Cow::Owned(cleaned(text)),
         Policy::Guard(sgr) => escape_with(text, in_guard_set, sgr),
-        Policy::CommandLine => {
-            escape_with(text, |c| c.is_control() || in_guard_set(c), Sgr::Escape)
-        }
+        Policy::CommandLine => escape_with(text, |c| !in_line_set(c), Sgr::Escape),
     }
+}
+
+/// Whether `c` belongs on one line of terminal text: it is neither a control,
+/// a line break or a tab included, nor one of the characters `in_guard_set`
+/// names. A character that renders as nothing is in the set, since it does not
+/// act on the terminal. [`Policy::CommandLine`] escapes its complement.
+pub(crate) fn in_line_set(c: char) -> bool {
+    !(c.is_control() || in_guard_set(c))
+}
+
+/// The last line of `text`, which is where text drawn after it starts.
+pub(crate) fn last_line(text: &str) -> &str {
+    text.rsplit_once('\n').map_or(text, |(_, last)| last)
 }
 
 // `line`, one line of a command's output, as a terminal would leave it: its
@@ -67,7 +78,7 @@ fn escape(text: &str, policy: Policy) -> Cow<'_, str> {
 // every control character, so only the guard set's other members are left to
 // escape.
 fn cleaned(line: &str) -> String {
-    if !line.chars().any(|c| c.is_control() || in_guard_set(c)) {
+    if line.chars().all(in_line_set) {
         return line.to_string();
     }
     let line = console::strip_ansi_codes(line);

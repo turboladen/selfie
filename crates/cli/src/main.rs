@@ -19,6 +19,7 @@ mod source_paths;
 mod status_style;
 mod tables;
 mod terminal_text;
+mod typed_line;
 
 use crate::terminal_text::DisplayPath;
 use std::process;
