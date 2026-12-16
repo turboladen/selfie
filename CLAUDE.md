@@ -150,6 +150,12 @@ console. Use the `tracing` crate for logging. Use `clap` for CLI and argument pa
 `thiserror` for error handling. Use `assert_cmd` and `mockall` for testing. Always use the latest
 versions of Rust and libraries.
 
+Read prompt keys with `console`'s `read_key_raw` under `typed_line`'s `RawInput` guard. crossterm
+buffers keys ahead of the next prompt and blocks mid-sequence; rustyline and crossterm retry the
+cancellation wakeup's EINTR; reedline queries the cursor on stdout, which breaks a redirected run.
+Test terminal drawing on a `vt100::Parser` screen and assert its rows and cursor, not the bytes
+written (`typed_line.rs` tests, `prompt_signal_tests.rs`).
+
 Don’t implement any backward compatibility when changing existing code. Reuse existing code when
 possible. Keep the codebase DRY and lean toward following the KISS principle. Lean towards using
 third party libraries for substantial features and functionality, so we can keep the codebase small.
