@@ -262,6 +262,12 @@ when it is pasted.
 4. `crates/cli/clippy.toml` bans the constructors (`new` and `with_theme`) of `Confirm`, `Select`,
    `FuzzySelect`, `MultiSelect`, `Input`, `Sort` and `Password`, beside its existing bans on their
    `interact` methods. The prompt module in `display_manager.rs` holds the one `#[expect]`.
+5. A text answer is read by the CLI's own line reader (`typed_line.rs`), not dialoguer's `Input`,
+   whose key loop inserts every character that is not an ASCII control and so echoes a C1 control, a
+   bidi control, a line separator or a tag character raw as it is typed or pasted. The reader keeps
+   only what `terminal_text::in_line_set` allows — the set `Policy::CommandLine` escapes, read the
+   other way — so a line break and a tab are dropped with the guard set, while a character that
+   renders as nothing is kept. A menu's filter (`FuzzySelect`) still echoes what is typed into it.
 
 ### 7. The remaining guarantees are checked, not trusted
 

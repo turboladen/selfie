@@ -18,8 +18,8 @@ use crate::event_processor::Exit;
 use crate::source_paths::relative_text;
 pub(crate) use crate::terminal_text::DisplayPath;
 use crate::terminal_text::{
-    Command, Content, ESCAPED, Literal, Name, Output, Paint, Prose, Shown, guard, lit, shown,
-    spaces, width,
+    Command, Content, ESCAPED, Literal, Name, Output, Paint, Prose, Shown, guard, last_line, lit,
+    shown, spaces, width,
 };
 use selfie_escape::LogEvent;
 
@@ -56,9 +56,9 @@ pub(crate) const INDENT: Literal = lit!("   ");
 
 /// A terminal prompt [`DisplayManager::prompt`] can ask.
 ///
-/// Implemented for each dialoguer prompt the CLI uses. The call that reads the
-/// answer happens inside `prompt`, so nothing else can draw on the terminal
-/// while the user answers.
+/// Implemented for each dialoguer prompt the CLI uses, and for the CLI's own
+/// text reader. The call that reads the answer happens inside `prompt`, so
+/// nothing else can draw on the terminal while the user answers.
 // Private, with `prompt`, so a widget built anywhere else cannot be asked.
 trait Prompt {
     /// What the user's answer is.
@@ -173,9 +173,9 @@ enum PromptTheme {
     Simple,
 }
 
-// The one place dialoguer's widgets are built and asked; crates/cli/clippy.toml
-// forbids their constructors and reading calls everywhere else, so a prompt
-// that bypasses these methods does not build.
+// The one place a prompt is built and asked. crates/cli/clippy.toml forbids
+// dialoguer's constructors and reading calls everywhere else, so a prompt that
+// bypasses these methods does not build.
 #[expect(
     clippy::disallowed_methods,
     reason = "every prompt is built here and asked inside DisplayManager::prompt"
@@ -291,26 +291,31 @@ mod prompts {
             let offered = offer(&suggested);
             loop {
                 let theme = self.theme();
-                // dialoguer's own empty check would re-ask silently, and never
-                // under a test's script, so a blank is judged below.
-                let mut widget = dialoguer::Input::<String>::with_theme(theme.as_ref())
-                    .with_prompt(text.clone())
-                    .allow_empty(true);
-                let (note, kept) = match &offered {
-                    Offer::Bare => (None, None),
-                    Offer::Prefill(text) => {
-                        widget = widget.with_initial_text(*text);
-                        (None, None)
-                    }
+                // A blank answer is judged below, so what it means stays the
+                // caller's rule; the prompt itself returns whatever Enter got.
+                let (note, kept, initial) = match &offered {
+                    Offer::Bare => (None, None, None),
+                    Offer::Prefill(initial) => (None, None, Some(*initial)),
                     Offer::Note { shown, keep } => {
                         let hint = match keep {
                             Some(_) => lit!("Enter keeps it"),
                             None => lit!("shown escaped; type the answer"),
                         };
-                        (Some(shown!("  Suggested: {} ({})", shown, hint)), *keep)
+                        (
+                            Some(shown!("  Suggested: {} ({})", shown, hint)),
+                            *keep,
+                            None,
+                        )
                     }
                 };
-                let typed = self.prompt_under(note, widget)?;
+                let typed = self.prompt_under(
+                    note,
+                    TypedLine {
+                        text: text.clone(),
+                        initial,
+                        theme: theme.as_ref(),
+                    },
+                )?;
                 let answer = match kept {
                     Some(kept) if typed.is_empty() => kept.to_string(),
                     _ => typed,
@@ -419,9 +424,11 @@ mod prompts {
             if is_confirmation(prompt.question()) {
                 self.prompt_under(
                     note,
-                    dialoguer::Input::<String>::with_theme(theme.as_ref())
-                        .with_prompt(text)
-                        .allow_empty(true),
+                    TypedLine {
+                        text,
+                        initial: None,
+                        theme: theme.as_ref(),
+                    },
                 )
             } else {
                 self.prompt_under(note, HiddenLine { text })
@@ -509,13 +516,44 @@ mod prompts {
         }
     }
 
-    // `interact_text`: line-editing keys, and no ASCII control typed into
-    // the answer.
-    impl Prompt for dialoguer::Input<'_, String> {
+    // A line read key by key and echoed only as it shows.
+    //
+    // Not dialoguer's `Input`: its key loop inserts every character that is not
+    // an ASCII control, so a C1 control, a bidi control, a line separator or a
+    // tag character typed or pasted into the prompt is echoed raw and acts on
+    // the terminal instead of showing.
+    struct TypedLine<'a> {
+        text: String,
+        initial: Option<&'a str>,
+        theme: &'a dyn Theme,
+    }
+
+    impl Prompt for TypedLine<'_> {
         type Answer = String;
+
         fn ask(self) -> dialoguer::Result<String> {
-            self.interact_text()
+            let mut prompt = String::new();
+            self.theme
+                .format_input_prompt(&mut prompt, &self.text, None)
+                .map_err(format_failure)?;
+            let mut terminal = console::Term::stderr();
+            let answer = crate::typed_line::read(&mut terminal, &prompt, self.initial)
+                .map_err(dialoguer::Error::IO)?;
+            let mut shown = String::new();
+            self.theme
+                .format_input_prompt_selection(&mut shown, &self.text, &answer)
+                .map_err(format_failure)?;
+            terminal.write_line(&shown)?;
+            terminal.flush()?;
+            Ok(answer)
         }
+    }
+
+    // A theme writes into a `String`, where formatting cannot fail. Converting
+    // the formatter's error keeps a draw that did fail in `dialoguer::Result`
+    // rather than panicking at the prompt.
+    fn format_failure(error: std::fmt::Error) -> dialoguer::Error {
+        dialoguer::Error::IO(std::io::Error::other(error))
     }
 }
 
@@ -2209,7 +2247,7 @@ pub(crate) fn content_lines(block: &str) -> Shown {
 // it. A tab in `text` is expanded from the text's own start, so a line hung
 // under the lead keeps the shape it has at column 0.
 fn led(lead: &Shown, text: impl Into<Shown>) -> Shown {
-    let last = lead.rsplit('\n').next().unwrap_or_default();
+    let last = last_line(lead.as_str());
     shown!(
         "{}{}",
         lead,
