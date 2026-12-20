@@ -1230,6 +1230,41 @@ A symlink at a path selfie is about to write **into** your repository is also re
 This holds wherever selfie writes a file itself. Git sync and the post-save formatter run through
 separate tools and are not covered.
 
+#### A source has to be UTF-8 text
+
+selfie reads a `source` file as UTF-8 text, and the template behind a
+[`vars:` entry](#provider-sourced-and-templated-dotfiles) the same way. A font, an image or any
+other binary file is refused by `selfie apply` and `selfie dotfiles drift`, which both exit non-zero
+and count the entry as refused:
+
+```
+⚠ Cannot read source '/home/you/.selfie/packages/myfont/MyFont.otf': IO error: stream did not contain valid UTF-8
+```
+
+`selfie spec validate` does not check a source's encoding, so it reports such a spec as valid.
+
+The track commands refuse a target that is not UTF-8 text, because `selfie apply` could not read the
+copy back. Nothing is copied and no spec is written:
+
+```
+✗ Cannot read target file: it is not UTF-8 text (invalid utf-8 sequence of 1 bytes from index 7)
+```
+
+To deploy a binary file, use a whole-file `command` that prints it. selfie writes a command's output
+byte for byte, and the command runs in the package file's directory, so the path is the one a
+`source` would name:
+
+```yaml
+dotfiles:
+  - command: cat myfont/MyFont.otf
+    target: ~/Library/Fonts/MyFont.otf
+```
+
+selfie handles that entry as it handles every
+[provider-sourced one](#provider-sourced-and-templated-dotfiles): the target is created readable
+only by its owner, an overwrite keeps no copy of what was there, no deploy state is recorded, and
+`selfie dotfiles drift` reports the entry as not verifiable.
+
 ### When a spec will not parse
 
 A command that names one spec prints the lines around the failure, with a caret under the column the
@@ -1673,6 +1708,9 @@ selfie package track-dotfile starship ~/.config/starship.toml
 
 The track commands copy the file into the repo, create or update the YAML spec with the
 source→target mapping, and record initial deploy state for drift detection.
+
+The file has to be UTF-8 text. [A source has to be UTF-8 text](#a-source-has-to-be-utf-8-text) shows
+the refusal and how to deploy a binary file instead.
 
 A few file names are instructions to the tools that walk a repository, about the files beside them:
 `.git`, `.gitignore` and `.gitattributes` for git, and `.ignore`, `.rgignore` and `.fdignore` for
