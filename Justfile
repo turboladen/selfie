@@ -311,3 +311,25 @@ docs:
 # Check for outdated dependencies
 outdated:
     cargo outdated
+
+# Every gate CI runs, without writing: the dev-workflow plugin's pre-push hook runs this
+ci: fmt-check typos clippy docs-check build test hack
+    @echo "All CI gates passed."
+
+# Format one file. Claude's format-on-edit hook (dev-workflow plugin) calls this after each edit.
+fmt-file path:
+    #!/usr/bin/env bash
+    case {{ quote(path) }} in
+      *.rs) rustfmt {{ quote(path) }} ;;
+      *.md | *.yaml | *.yml | *.svg) dprint fmt --allow-no-files {{ quote(path) }} ;;
+    esac
+
+# Line coverage of the workspace tests, as a summary table (`cargo install cargo-llvm-cov`).
+# Builds into the test directory like `just test`. Run it locally about weekly; not in CI.
+[positional-arguments]
+coverage *args:
+    {{ use_test_dir }}; cargo llvm-cov --workspace --summary-only "$@"
+
+# The same coverage as an HTML report under the test target directory
+coverage-html:
+    {{ use_test_dir }}; cargo llvm-cov --workspace --html
