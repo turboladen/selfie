@@ -778,7 +778,7 @@ impl GitStatusProvider for GixGitAdapter {
         let workdir = repo
             .workdir()
             .ok_or_else(|| GitStatusError::StatusError(BoundedText::of(&"bare repository")))?;
-        let workdir = dunce::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+        let workdir = std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
 
         let raw = collect_raw_status(&repo)
             .map_err(|e| GitStatusError::StatusError(BoundedText::of(&e)))?;
@@ -824,7 +824,7 @@ impl GitSyncProvider for GixGitAdapter {
                 message: BoundedText::of(&"bare repository"),
             })?
             .to_path_buf();
-        let root = dunce::canonicalize(&root).unwrap_or(root);
+        let root = std::fs::canonicalize(&root).unwrap_or(root);
 
         // Get branch name via git CLI (more reliable across gix versions)
         let branch = run_git(
@@ -1335,7 +1335,7 @@ mod tests {
         let (_temp, path) = init_repo();
         let info = isolated().discover_repo(&path).unwrap();
 
-        let expected = dunce::canonicalize(&path).unwrap();
+        let expected = std::fs::canonicalize(&path).unwrap();
         assert_eq!(info.root, expected);
     }
 

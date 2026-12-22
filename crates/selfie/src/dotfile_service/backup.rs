@@ -97,7 +97,14 @@ pub(super) fn keep<F: FileSystem>(
     target: &Path,
     current: &[u8],
 ) -> Result<Kept, Failure> {
-    keep_at(filesystem, root, target_key, current, &stamp()).map_err(|error| {
+    keep_at(
+        filesystem,
+        root,
+        target_key,
+        current,
+        &stamp(jiff::Timestamp::now()),
+    )
+    .map_err(|error| {
         failure(
             filesystem,
             root,
@@ -307,8 +314,8 @@ fn readable_part(target: &str) -> String {
 // When the copy was made, as the leading half of its name. Sorts by time and
 // carries no `:` to confuse a file browser. Uniqueness is `suffix`'s job, not
 // this one's -- two calls in the same millisecond get the same stamp.
-fn stamp() -> String {
-    chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ").to_string()
+fn stamp(now: jiff::Timestamp) -> String {
+    now.strftime("%Y%m%dT%H%M%S%.3fZ").to_string()
 }
 
 // What makes the name unique, whatever the clock says. Hex, so it cannot
@@ -587,10 +594,13 @@ mod tests {
     // the copy through a directory listing and never read its name.
     #[test]
     fn a_stamp_sorts_by_time_and_is_safe_in_a_file_name() {
-        let first = stamp();
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        let second = stamp();
+        let at = |nanoseconds| stamp(jiff::Timestamp::new(1_767_323_045, nanoseconds).unwrap());
+        let first = at(6_999_999);
+        let second = at(8_000_000);
 
+        // Cut to the millisecond rather than rounded, with its zeros kept, so
+        // every name is one width.
+        assert_eq!(first, "20260102T030405.006Z");
         assert!(
             !first.contains(':'),
             "a `:` confuses a file browser: {first}"

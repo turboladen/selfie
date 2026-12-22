@@ -1,7 +1,10 @@
 // Drives the built selfie-mcp binary over stdio, the way an MCP client does:
 // one JSON-RPC value per line, in a sandbox HOME with a cleared environment.
 
+use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -58,7 +61,13 @@ struct Server {
 
 impl Server {
     fn spawn(home: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_selfie-mcp"))
+        Self::spawn_with(home, |_| {})
+    }
+
+    // `spawn`, with `adjust` changing the command before it starts.
+    fn spawn_with(home: &Path, adjust: impl FnOnce(&mut Command)) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_selfie-mcp"));
+        command
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", home)
@@ -69,9 +78,9 @@ impl Server {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()
-            .expect("selfie-mcp starts");
+            .process_group(0);
+        adjust(&mut command);
+        let mut child = command.spawn().expect("selfie-mcp starts");
         let stdout = child.stdout.take().unwrap();
         let (sender, lines) = channel();
         std::thread::spawn(move || {
@@ -299,6 +308,53 @@ fn a_client_lists_the_tools_and_calls_them_over_stdio() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(status.success(), "{status}; stderr:\n{}", server.stop());
+}
+
+// A client such as Claude Desktop can start the server without HOME, and the
+// commands it runs read that variable. Only an unset one is filled in: an empty
+// or non-UTF-8 one reaches them as it is, as it does from the CLI.
+#[test]
+fn a_command_sees_the_users_home_when_the_client_set_none() {
+    let account = nix::unistd::User::from_uid(nix::unistd::getuid())
+        .unwrap()
+        .expect("the user running the tests has an account");
+    let not_utf8 = OsStr::from_bytes(b"/nowhere/\xff");
+    for (given, seen) in [
+        (None, account.dir.as_os_str()),
+        (Some(OsStr::new("")), OsStr::new("")),
+        (Some(not_utf8), not_utf8),
+    ] {
+        let (_temp, home) = sandbox();
+        std::fs::write(
+            home.join("packages/home.yaml"),
+            format!(
+                "name: home\nenvironments:\n  sandbox:\n    install: \"true\"\n    \
+                 check: printf %s \"$HOME\" > '{}/seen'\n",
+                home.display()
+            ),
+        )
+        .unwrap();
+        // It runs the command without a login shell, which would read the real
+        // user's profile once HOME names their directory.
+        let shell = home.join("shell");
+        std::fs::write(&shell, "#!/bin/sh\nexec /bin/sh -c \"$3\"\n").unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut server = Server::spawn_with(&home, |command| {
+            command.env("SHELL", &shell);
+            match given {
+                Some(value) => command.env("HOME", value),
+                None => command.env_remove("HOME"),
+            };
+        });
+        server.initialize();
+
+        let (body, failed) =
+            server.call_with("selfie_package_check", &json!({ "package": "home" }));
+
+        assert!(!failed, "{given:?}: {body}");
+        let read = std::fs::read(home.join("seen")).unwrap();
+        assert_eq!(OsStr::from_bytes(&read), seen, "{given:?}");
+    }
 }
 
 // A command that fails while contacting a remote names its URL, and the URL can

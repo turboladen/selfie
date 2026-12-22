@@ -52,7 +52,7 @@ impl GitDirectoryStatus {
         }
         // Canonicalize the lookup path to match the canonicalized keys in the HashMap.
         // This handles symlink mismatches (e.g., /tmp → /private/tmp on macOS).
-        let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         self.files
             .get(&canonical)
             .cloned()

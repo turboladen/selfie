@@ -22,22 +22,20 @@ use selfie::{
 use selfie_escape::LogEvent;
 use tokio_util::sync::CancellationToken;
 
-/// Recover HOME env var before the async runtime starts.
+/// Sets `HOME` to the user's home directory when it is unset, for the commands
+/// selfie runs to read. Call it before the process starts any thread.
 ///
-/// GUI-launched processes (like MCP servers started by Claude Desktop) may not
-/// have HOME set, which breaks tilde expansion in config paths. We do this
-/// before tokio starts so set_var is safe (truly single-threaded).
+/// A client started from a desktop, such as Claude Desktop, may not pass `HOME`
+/// on. An empty value is left alone.
+// selfie's own `~` needs none of this: it resolves through the same
+// `home_dir`, which reads the password database when `HOME` is unset or empty.
 fn ensure_home_env() {
-    if std::env::var("HOME").is_err() {
-        use std::ffi::CStr;
-        let pw = unsafe { libc::getpwuid(libc::getuid()) };
-        if !pw.is_null() {
-            let home = unsafe { CStr::from_ptr((*pw).pw_dir) };
-            if let Ok(home_str) = home.to_str() {
-                // SAFETY: called before tokio runtime starts — truly single-threaded
-                unsafe { std::env::set_var("HOME", home_str) };
-            }
-        }
+    if std::env::var_os("HOME").is_none()
+        && let Some(home) = std::env::home_dir()
+    {
+        // SAFETY: the process has one thread, since the async runtime has not
+        // started.
+        unsafe { std::env::set_var("HOME", home) };
     }
 }
 

@@ -54,6 +54,13 @@ pub struct DeployEntry {
     base: Option<BaseKind>,
 }
 
+/// `now` as a record writes it: RFC 3339 in UTC, to the clock's full precision.
+// `rebase` takes a changed text to mean a new deployment, so nothing is rounded
+// off. The offset is written `+00:00`, as in the records state files hold.
+fn deployed_at(now: jiff::Timestamp) -> String {
+    now.display_with_offset(jiff::tz::Offset::UTC).to_string()
+}
+
 impl DeployState {
     pub fn empty() -> Self {
         Self::default()
@@ -87,7 +94,7 @@ impl DeployState {
             DeployEntry {
                 source: source.to_string(),
                 checksum: checksum.to_string(),
-                deployed_at: chrono::Utc::now().to_rfc3339(),
+                deployed_at: deployed_at(jiff::Timestamp::now()),
                 package: package.map(str::to_string),
                 base,
             },
@@ -406,6 +413,18 @@ mod tests {
         assert_eq!(state.get("/t/legacy").unwrap().package(), Some("second"));
         assert_eq!(state.get("/t/owned").unwrap().package(), Some("second"));
         assert!(state.get("/t/absent").is_none());
+    }
+
+    // The text is RFC 3339 with a `+00:00` offset, as state files hold, and two
+    // times a nanosecond apart differ, which is what `rebase` compares.
+    #[test]
+    fn a_deployment_time_keeps_every_digit_the_clock_gave() {
+        let at =
+            |nanoseconds| deployed_at(jiff::Timestamp::new(1_767_323_045, nanoseconds).unwrap());
+
+        assert_eq!(at(123_456_789), "2026-01-02T03:04:05.123456789+00:00");
+        assert_eq!(at(123_456_788), "2026-01-02T03:04:05.123456788+00:00");
+        assert_eq!(at(0), "2026-01-02T03:04:05+00:00");
     }
 
     // Placing a record corrects its base, its source and its package, each on
