@@ -27,11 +27,11 @@ last two files"_, _"address review"_ and _"more of the same"_ describe the sessi
 - Review feedback on the PR. Fold it in too, unless it turns out to fix a genuinely different
   problem from the one under review.
 
-## Squash on the branch, not with the merge button
+## Group commits on the branch
 
-GitHub's **Squash and merge** always collapses a PR to exactly one commit, which is wrong whenever a
-PR solves more than one problem. Do the grouping on the branch with a rebase, then merge normally —
-this repo keeps merge commits, and a PR's individual commits stay on `main`.
+GitHub's **Squash and merge** collapses a PR to exactly one commit. That is fine for a PR that
+solves one problem. A PR that solves more than one problem is grouped on the branch with a rebase
+and merged with a merge commit, so that each problem's commit stays on `main`.
 
 **After any history rewrite, prove the tree did not move:**
 
