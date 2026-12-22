@@ -51,7 +51,7 @@ pub use package::{multi_env_test_package, simple_test_package, test_package_with
 pub use plant::{PLANTED, Plant, PlantsBeforeWrite, Rewrite};
 pub use runner::{command_output, secret_between_filler};
 pub use scripts::{LONG_THEN_QUIET, two_marking_lines, write_executable};
-pub use secrets::assert_secret_free;
+pub use secrets::{FIXTURE_TOKEN, LEAKY_TEXT_REDACTED, assert_secret_free, leaky_text};
 pub use selfie::commands::FakeCommandRunner;
 pub use service::{
     create_cli_service, create_service_test_service, create_service_test_service_with_runner,

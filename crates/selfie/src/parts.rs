@@ -41,7 +41,7 @@ pub struct SpecCommandText(String);
 
 impl SpecCommandText {
     // `command`, keeping both its ends and eliding its middle when it is longer
-    // than `BoundedText` keeps.
+    // than a `BoundedText` keeps.
     pub(crate) fn of(command: &str) -> Self {
         Self::within(command, crate::commands::runner::MAX_BOUNDED_BYTES)
     }
@@ -49,7 +49,7 @@ impl SpecCommandText {
     // `command`, bounded to its `share` of a sentence's bound.
     pub(crate) fn within(command: &str, share: usize) -> Self {
         let command = without_final_line_breaks(command);
-        Self(crate::commands::BoundedText::text_within(command, share).into_string())
+        Self(crate::commands::runner::own_words_within(command, share))
     }
 
     /// `command`, bounded as selfie bounds a spec's command, for building
@@ -525,7 +525,7 @@ pub(crate) fn cut_path(path: &Path, share: usize) -> Option<String> {
     // three-byte U+FFFD, so cutting the bytes first would show up to three times
     // the share.
     let decoded = path.to_string_lossy();
-    Some(crate::commands::BoundedText::text_within(&decoded, share).into_string())
+    Some(crate::commands::runner::own_words_within(&decoded, share))
 }
 
 /// A library value whose sentence is built from [`Parts`].

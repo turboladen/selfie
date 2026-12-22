@@ -15,7 +15,10 @@ use pty_process::{Pts, Pty};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use zeroize::Zeroizing;
 
-use super::runner::{BoundedText, CommandError};
+use super::{
+    redact::REDACTION,
+    runner::{BoundedText, CommandError},
+};
 
 /// How long a terminal stays quiet before text without a final newline counts
 /// as a question.
@@ -28,6 +31,9 @@ const QUIET: Duration = Duration::from_millis(250);
 const KEPT_BYTES: usize = 4096;
 
 /// What a command wrote to its terminal and then waited on.
+///
+/// A credential in a URL it names is not redacted, unlike in the
+/// [`CommandError::InputRequired`] a question without an answer becomes.
 #[derive(Debug, Clone)]
 pub struct TerminalPrompt {
     text: String,
@@ -348,18 +354,66 @@ pub(crate) async fn watch(
             Ok(Ok(0) | Err(_)) => break,
             Ok(Ok(read)) => {
                 shown.extend_from_slice(&chunk[..read]);
-                if shown.len() > KEPT_BYTES {
-                    shown.drain(..shown.len() - KEPT_BYTES);
-                }
+                keep_last(&mut shown);
             }
         }
     }
     std::future::pending().await
 }
 
+// Cuts `shown` down to about its last `KEPT_BYTES`.
+fn keep_last(shown: &mut Vec<u8>) {
+    if shown.len() <= KEPT_BYTES {
+        return;
+    }
+    shown.drain(..shown.len() - KEPT_BYTES);
+    // The cut can fall inside a URL's `://`, and the redaction does not take the
+    // `//TOKEN@host` that leaves for a credential. So the word the cut fell in
+    // is redacted here, up to its last `@`. Dropping the whole word instead
+    // could drop the question, which may be the only word there is.
+    let word = shown
+        .iter()
+        .position(u8::is_ascii_whitespace)
+        .unwrap_or(shown.len());
+    if let Some(at) = shown[..word].iter().rposition(|&byte| byte == b'@') {
+        shown.splice(..at, REDACTION.iter().copied());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use test_common::{FIXTURE_TOKEN, assert_secret_free};
+
+    // Wherever the cut falls in a credential URL, and however the text arrived,
+    // a prompt built from what is kept shows none of the credential and still
+    // ends in its question. The second question has no whitespace before it.
+    #[test]
+    fn a_cut_anywhere_in_a_url_leaves_no_credential_to_show() {
+        let url = format!("https://{FIXTURE_TOKEN}@host");
+        for question in [" said\nPassword: ", "/Password:"] {
+            for cut in 0..=url.len() {
+                let kept = url.len() - cut + question.len();
+                let filler = "/".repeat(KEPT_BYTES - kept);
+                let text = format!("before {url}{filler}{question}");
+                // Positive control: the cut falls where this case says.
+                assert!(text[text.len() - KEPT_BYTES..].starts_with(&url[cut..]));
+
+                for step in [1, 1024, text.len()] {
+                    let mut shown = Vec::new();
+                    for piece in text.as_bytes().chunks(step) {
+                        shown.extend_from_slice(piece);
+                        keep_last(&mut shown);
+                    }
+
+                    let shown = BoundedText::bound(&shown);
+                    let case = format!("cut at {cut}, pieces of {step}");
+                    assert_secret_free(shown.as_str(), FIXTURE_TOKEN, &case);
+                    assert!(shown.as_str().ends_with(question), "{case}");
+                }
+            }
+        }
+    }
 
     // The clock is paused, so the sleeps below cost nothing and the deadlines
     // are exact.

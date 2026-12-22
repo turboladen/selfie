@@ -16,6 +16,8 @@ use std::{
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use super::redact::{Redactor, Sink, redact};
+
 /// A chunk of output from a running command
 ///
 /// Represents either stdout or stderr output from a command execution.
@@ -820,19 +822,19 @@ impl StreamedExit {
     /// The command's stdout, bounded anew on each call.
     #[must_use]
     pub fn bounded_stdout(&self) -> BoundedText {
-        self.stdout.finish()
+        self.stdout.clone().finish()
     }
 
     /// The command's stderr, bounded anew on each call.
     #[must_use]
     pub fn bounded_stderr(&self) -> BoundedText {
-        self.stderr.finish()
+        self.stderr.clone().finish()
     }
 
     // How many bytes each pipe carried in all, kept or not.
     #[cfg(test)]
     pub(crate) fn totals(&self) -> (u64, u64) {
-        (self.stdout.total, self.stderr.total)
+        (self.stdout.total(), self.stderr.total())
     }
 
     // How many bytes both pipes' windows have reserved. A buffer never gives
@@ -978,18 +980,21 @@ pub(crate) const MAX_BOUNDED_BYTES: usize = 2000;
 /// bound instead of doubling it.
 const BOUNDED_END_BYTES: usize = MAX_BOUNDED_BYTES / 2;
 
-/// Text selfie does not control, bounded before it enters a diagnostic.
+/// Text selfie does not control, with URL credentials redacted and its length
+/// bounded before it enters a diagnostic.
 ///
-/// A command invoked with a verbose or debug flag can echo secret material to
-/// stderr, so the paths that forward such text bound it here rather than each
-/// deciding a limit. It is named for the text and not for stderr because the
-/// inputs differ: a command's stderr bytes at one site, at another a rendered
-/// error.
+/// Use it for any text a command, git or a library wrote. The part of a URL
+/// before its `@` is replaced with `***`, user name and password alike, and so
+/// is the part before the `@` of `git@github.com`, an email address, or a
+/// versioned package name such as `python@3.14`. A credential anywhere else in
+/// the text, such as a bare token or `?access_token=<token>`, is not found.
+///
+/// Never build content from one, since it alters the text.
 ///
 /// Outside the `selfie` crate, [`BoundedText::bound`] and [`BoundedText::of`]
 /// are the only ways to build one, so a field of this type, such as
 /// `CommandFailure::ExecutionFailed`'s `stdout` and `stderr`, cannot be given
-/// unbounded text. A caller whose field is a `String` (`AuditResult::Error`)
+/// raw text. A caller whose field is a `String` (`AuditResult::Error`)
 /// builds one and renders it into its sentence, and there the bound is a
 /// convention someone has to remember.
 ///
@@ -998,6 +1003,7 @@ const BOUNDED_END_BYTES: usize = MAX_BOUNDED_BYTES / 2;
 // Lives beside `CommandError`: the resolve path and the general failure path
 // forward the same bytes and must treat them alike. Other modules of this crate
 // go through `bound`, `of` or `text_within`, which keeps a sentence's share.
+// Every constructor redacts, so no site can pick one that only bounds.
 //
 // `Debug` is derived on purpose, unlike `ResolvedContent`. The leak tests scan an
 // event's `Debug` output for a secret literal, so a hand-written `Debug` printing
@@ -1006,12 +1012,13 @@ const BOUNDED_END_BYTES: usize = MAX_BOUNDED_BYTES / 2;
 // test's neighbor, which carries its own inline positive control.
 #[derive(Debug, Clone)]
 pub struct BoundedText {
-    text: String,
-    // Boxed, so an error type carrying a bounded text stays small.
+    // Both are boxed, so an error type carrying a bounded text stays small.
+    text: Box<str>,
     cut: Option<Box<Cut>>,
+    redacted: bool,
 }
 
-// Where `cut` put the marker in a `BoundedText`'s text: the kept head ends at
+// Where `CutText::cut` put the marker in its text: the kept head ends at
 // `head_end` and the kept tail starts at `tail_start`, both byte offsets into it.
 #[derive(Debug, Clone, Copy)]
 struct Cut {
@@ -1020,69 +1027,18 @@ struct Cut {
     tail_start: usize,
 }
 
-/// The two ways a [`BoundedText`] holds its input, from [`BoundedText::ends`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ends<'a> {
-    /// The whole input, decoded.
-    Whole(&'a str),
-    /// The input's first and last bytes, with `elided` input bytes cut from
-    /// between them. The text renders them as `head`, an [`Elision`], then
-    /// `tail`. For valid UTF-8 all three count the same bytes. For invalid
-    /// input `head` and `tail` are decoded, so each replaced byte grows to three,
-    /// while `elided` counts the input's bytes.
-    Cut {
-        head: &'a str,
-        elided: u64,
-        tail: &'a str,
-    },
+// A text cut in its middle, or whole when `cut` is `None`. It says nothing about
+// redaction: only `BoundedText`, built from one, does.
+struct CutText {
+    text: String,
+    cut: Option<Cut>,
 }
 
-/// Renders the marker that stands for a number of elided bytes, as a
-/// [`BoundedText`] spells it between the ends it kept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Elision(pub u64);
-
-impl std::fmt::Display for Elision {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "… ({} bytes elided) …", self.0)
-    }
-}
-
-impl BoundedText {
-    /// Bound `bytes`, keeping **both ends** and eliding the middle.
-    ///
-    /// Keeps 1000 input bytes at each end, 2000 in all, and replaces what is
-    /// between them with a marker naming how many bytes went. Both ends, because
-    /// a failing command puts its diagnosis at the end — `brew` prints pages of
-    /// `==> Downloading` and then one `Error:` line — while the head is where a
-    /// command names what it was doing.
-    ///
-    /// **The bound is on the input byte count, not on the length of the string
-    /// this returns.** Invalid UTF-8 decodes lossily and each bad byte becomes a
-    /// 3-byte `U+FFFD`, so 2000 bytes of binary input yield about 6000 bytes of
-    /// text. `as_str().len()` is not bounded; what is bounded is how much of the
-    /// command's output survives.
-    ///
-    /// An input barely over the bound is returned whole, since eliding it would
-    /// spend more bytes on the marker than the elision saved.
-    // Valid UTF-8 is cut between characters, so no character becomes U+FFFD.
-    // Anything else is cut as bytes and then decoded, since it has no character
-    // boundaries to keep; the tail's cut can land mid-character at the start of
-    // what it keeps.
-    //
-    // The whole-input comparison is against the decoded length, because for
-    // invalid UTF-8 the decoded string is already longer than the input no
-    // matter what this does.
-    #[must_use]
-    pub fn bound(bytes: &[u8]) -> Self {
-        Self::keeping_ends(bytes, BOUNDED_END_BYTES)
-    }
-
-    // `bound` for text, such as a spec's command or a path decoded lossily,
-    // that is one of the values a sentence's bound is shared among. It cuts on
-    // character boundaries, so no character is split into U+FFFD, and each end
-    // keeps at most `share / 2` of its bytes, plus one marker when it cuts.
-    pub(crate) fn text_within(text: &str, share: usize) -> Self {
+impl CutText {
+    // Cuts `text` on character boundaries, so no character is split into U+FFFD.
+    // Each end keeps at most `share / 2` of its bytes, plus one marker when it
+    // cuts.
+    fn cut_within(text: &str, share: usize) -> Self {
         let end = share / 2;
         if text.len() <= 2 * end {
             return Self::whole(text.to_string());
@@ -1103,11 +1059,11 @@ impl BoundedText {
         )
     }
 
-    // Keeps `end` input bytes at each end, the same number at both. Valid
-    // UTF-8 is cut between characters, as `text_within` cuts it.
+    // Keeps `end` bytes at each end of `bytes`. Valid UTF-8 is cut between
+    // characters, as `cut_within` cuts it.
     fn keeping_ends(bytes: &[u8], end: usize) -> Self {
         if let Ok(text) = std::str::from_utf8(bytes) {
-            return Self::text_within(text, 2 * end);
+            return Self::cut_within(text, 2 * end);
         }
         // Borrowed, not allocated, whenever the input is valid UTF-8.
         let whole = String::from_utf8_lossy(bytes);
@@ -1149,7 +1105,94 @@ impl BoundedText {
         };
         Self {
             text,
-            cut: Some(Box::new(cut)),
+            cut: Some(cut),
+        }
+    }
+}
+
+/// The two ways a [`BoundedText`] holds its input, from [`BoundedText::ends`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ends<'a> {
+    /// The whole input, redacted and decoded.
+    Whole(&'a str),
+    /// The redacted input's first and last bytes, with `elided` bytes of it cut
+    /// from between them. The text renders them as `head`, an [`Elision`], then
+    /// `tail`. For valid UTF-8 all three count the same bytes. For invalid
+    /// input `head` and `tail` are decoded, so each replaced byte grows to three,
+    /// while `elided` counts the input's bytes.
+    Cut {
+        head: &'a str,
+        elided: u64,
+        tail: &'a str,
+    },
+}
+
+/// Renders the marker that stands for a number of elided bytes, as a
+/// [`BoundedText`] spells it between the ends it kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Elision(pub u64);
+
+impl std::fmt::Display for Elision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "… ({} bytes elided) …", self.0)
+    }
+}
+
+impl BoundedText {
+    /// Redact `bytes` and bound them, keeping **both ends** and eliding the
+    /// middle.
+    ///
+    /// Keeps 1000 bytes at each end, 2000 in all, and replaces what is between
+    /// them with a marker naming how many bytes went. Both ends, because
+    /// a failing command puts its diagnosis at the end — `brew` prints pages of
+    /// `==> Downloading` and then one `Error:` line — while the head is where a
+    /// command names what it was doing.
+    ///
+    /// **The bound is on the byte count of the redacted input, not on the length
+    /// of the string this returns.** Invalid UTF-8 decodes lossily and each bad
+    /// byte becomes a 3-byte `U+FFFD`, so 2000 bytes of binary input yield about
+    /// 6000 bytes of text. `as_str().len()` is not bounded; what is bounded is
+    /// how much of the command's output survives.
+    ///
+    /// An input barely over the bound is returned whole, since eliding it would
+    /// spend more bytes on the marker than the elision saved.
+    // Valid UTF-8 is cut between characters, so no character becomes U+FFFD.
+    // Anything else is cut as bytes and then decoded, since it has no character
+    // boundaries to keep; the tail's cut can land mid-character at the start of
+    // what it keeps.
+    //
+    // The whole-input comparison is against the decoded length, because for
+    // invalid UTF-8 the decoded string is already longer than the input no
+    // matter what this does.
+    #[must_use]
+    pub fn bound(bytes: &[u8]) -> Self {
+        Self::redacted_ends(bytes, BOUNDED_END_BYTES)
+    }
+
+    // `bound` for text, such as an error's cause, that is one of the values a
+    // sentence's bound is shared among.
+    pub(crate) fn text_within(text: &str, share: usize) -> Self {
+        Self::redacted_ends(text.as_bytes(), share / 2)
+    }
+
+    // Redacts `bytes`, then keeps `end` bytes at each end.
+    fn redacted_ends(bytes: &[u8], end: usize) -> Self {
+        // Redact first, then bound. The bound keeps both ends and elides the
+        // middle, so a cut falling inside a URL strands `https://user:TOK` in
+        // the kept head with the `@` gone. Bounding first can manufacture a leak
+        // that the redaction then has no anchor left to find.
+        let text = redact(bytes);
+        let redacted = matches!(text, Cow::Owned(_));
+        Self::from_redacted(CutText::keeping_ends(&text, end), redacted)
+    }
+
+    // Takes a text cut from input that has been through the redaction, which
+    // replaced part of it if `redacted`. Nothing else builds a `BoundedText`.
+    fn from_redacted(CutText { text, cut }: CutText, redacted: bool) -> Self {
+        Self {
+            text: text.into(),
+            cut: cut.map(Box::new),
+            redacted,
         }
     }
 
@@ -1167,10 +1210,21 @@ impl BoundedText {
         }
     }
 
-    /// `text` rendered and bounded, as [`bound`](Self::bound) bounds its bytes.
+    /// Whether part of the input was redacted, in the text kept or in what was
+    /// cut. Positions in the text are then not positions in the input.
+    #[must_use]
+    pub fn is_redacted(&self) -> bool {
+        self.redacted
+    }
+
+    /// `text` rendered, redacted and bounded, as [`bound`](Self::bound) does
+    /// its bytes. An error that prints its cause only in the alternate form
+    /// (`{:#}`) keeps it.
+    // A gix error is one: without the alternate form it prints only its
+    // outermost context. Other types print the same either way.
     #[must_use]
     pub fn of(text: &impl std::fmt::Display) -> Self {
-        Self::bound(text.to_string().as_bytes())
+        Self::bound(format!("{text:#}").as_bytes())
     }
 
     /// Borrow the bounded text.
@@ -1182,7 +1236,7 @@ impl BoundedText {
     /// Take the bounded text, for a diagnostic whose field is a `String`.
     #[must_use]
     pub fn into_string(self) -> String {
-        self.text
+        self.text.into()
     }
 }
 
@@ -1192,21 +1246,87 @@ impl std::fmt::Display for BoundedText {
     }
 }
 
-/// At least how many bytes [`TailWindows`] keeps from the start of a long text.
+/// `text` cut to `share` bytes as a [`BoundedText`] is, but not redacted.
+///
+/// For the user's own words only, such as a spec's command or a path. Text a
+/// command, git or a library wrote goes through [`BoundedText`].
+// A `String` and not a `BoundedText`, so that type always means redacted. The
+// user wrote these words in their own files, and redacting them would misquote a
+// command such as `brew install python@3.14`.
+pub(crate) fn own_words_within(text: &str, share: usize) -> String {
+    CutText::cut_within(text, share).text
+}
+
+/// At least how many bytes [`PipeEnds`] keeps from the start of a long text.
 const HEAD_KEEP: usize = BOUNDED_END_BYTES + 4;
 
-/// At least how many bytes [`TailWindows`] keeps from the end of a long text.
+/// At least how many bytes [`PipeEnds`] keeps from the end of a long text.
 const TAIL_KEEP: usize = BOUNDED_END_BYTES + 4;
 
 /// The start and end of a pipe's bytes as they arrive in pieces, kept so that
-/// [`finish`](Self::finish) bounds them exactly as [`BoundedText::bound`]
-/// bounds the whole pipe, without holding the whole pipe.
+/// [`finish`](Self::finish) gives what [`BoundedText::bound`] gives for the
+/// whole pipe, without holding the whole pipe.
+///
+/// Holds at most about 8 KB, however long the pipe.
+// The redaction runs ahead of the windows, because a window's edge can fall
+// inside a URL just as the bound's cut can, and drops the `@` for good.
+#[derive(Clone)]
+pub(crate) struct TailWindows(Redactor<PipeEnds>);
+
+// It prints lengths only, because the windows hold bytes `finish` elides or
+// redacts.
+impl std::fmt::Debug for TailWindows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [settled, held] = self.0.sinks();
+        f.debug_struct("TailWindows")
+            .field("settled", settled)
+            .field("held", held)
+            .finish()
+    }
+}
+
+impl TailWindows {
+    // The most bytes the windows ever hold together, the carries aside.
+    #[cfg(test)]
+    pub(crate) const MOST_HELD: usize = 2 * PipeEnds::MOST_HELD;
+
+    pub(crate) fn new() -> Self {
+        Self(Redactor::new(PipeEnds::new(), PipeEnds::new()))
+    }
+
+    /// Add the next piece of the pipe.
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        self.0.push(bytes);
+    }
+
+    /// The pipe redacted and bounded, as [`BoundedText::bound`] does it whole.
+    pub(crate) fn finish(self) -> BoundedText {
+        let redacted = self.0.replaced();
+        BoundedText::from_redacted(self.0.finish().bounded(), redacted)
+    }
+
+    // How many bytes the pipe carried, less what the redaction took.
+    #[cfg(test)]
+    fn total(&self) -> u64 {
+        self.0.sinks().iter().map(|ends| ends.total).sum()
+    }
+
+    #[cfg(test)]
+    fn capacity(&self) -> usize {
+        self.0.sinks().iter().map(|ends| ends.capacity()).sum()
+    }
+}
+
+/// The start and end of a run of redacted bytes, enough of each for
+/// [`bounded`](Self::bounded) to cut them as [`BoundedText::bound`] cuts the
+/// whole run.
 ///
 /// Holds at most `HEAD_KEEP + 3 * TAIL_KEEP` bytes, about 4 KB, plus a carry of
-/// at most 3, however long the pipe.
-pub(crate) struct TailWindows {
+/// at most 3, however long the run.
+#[derive(Clone)]
+struct PipeEnds {
     // The head and tail each keep a few bytes past where `bound` cuts, so the
-    // character boundaries `finish` looks for are always inside them. Both are
+    // character boundaries `bounded` looks for are always inside them. Both are
     // reserved once and never grow.
     head: Vec<u8>,
     tail: Vec<u8>,
@@ -1219,11 +1339,11 @@ pub(crate) struct TailWindows {
     carry: ([u8; 3], usize),
 }
 
-// It prints lengths only, because the windows and the carry hold bytes `finish`
-// elides.
-impl std::fmt::Debug for TailWindows {
+// It prints lengths only, because the windows and the carry hold bytes
+// `bounded` elides.
+impl std::fmt::Debug for PipeEnds {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TailWindows")
+        f.debug_struct("PipeEnds")
             .field("head", &format_args!("<{} bytes>", self.head.len()))
             .field("tail", &format_args!("<{} bytes>", self.tail.len()))
             .field("total", &self.total)
@@ -1232,12 +1352,49 @@ impl std::fmt::Debug for TailWindows {
     }
 }
 
-impl TailWindows {
+impl Sink for PipeEnds {
+    fn push(&mut self, bytes: &[u8]) {
+        self.track(bytes);
+        self.total += bytes.len() as u64;
+        self.keep(bytes);
+    }
+
+    fn take_from(&mut self, held: &mut Self) {
+        if held.total == 0 {
+            return;
+        }
+        // Held text begins at the start of the pipe or after a whole character,
+        // so for UTF-8 there is never a character here for it to finish.
+        self.valid = self.utf8() && held.valid;
+        self.carry = held.carry;
+        self.total += held.total;
+        // When bytes are missing between the held head and tail, the held tail is
+        // longer than any cut `bounded` makes, so the gap is never in what it
+        // reads, and the total above still counts what is missing.
+        self.keep(&held.head);
+        self.keep(&held.tail);
+        held.clear();
+    }
+
+    fn clear(&mut self) {
+        self.head.clear();
+        self.tail.clear();
+        self.total = 0;
+        self.valid = true;
+        self.carry = ([0; 3], 0);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+}
+
+impl PipeEnds {
     // The most bytes the two windows ever hold together, the carry aside.
     #[cfg(test)]
-    pub(crate) const MOST_HELD: usize = HEAD_KEEP + 3 * TAIL_KEEP;
+    const MOST_HELD: usize = HEAD_KEEP + 3 * TAIL_KEEP;
 
-    pub(crate) fn new() -> Self {
+    fn new() -> Self {
         Self {
             head: Vec::with_capacity(HEAD_KEEP),
             tail: Vec::with_capacity(3 * TAIL_KEEP),
@@ -1247,14 +1404,13 @@ impl TailWindows {
         }
     }
 
-    /// Add the next piece of the pipe.
+    // Add `bytes`, already counted and tracked, to the windows.
+    //
     // Nothing is dropped until the pipe is past `HEAD_KEEP + 2 * TAIL_KEEP`
     // bytes, because a pipe barely over the bound is returned whole, and that
     // needs all of it. A piece that would push the tail past its reservation is
     // cut to its own last `TAIL_KEEP` bytes first.
-    pub(crate) fn push(&mut self, bytes: &[u8]) {
-        self.track(bytes);
-        self.total += bytes.len() as u64;
+    fn keep(&mut self, bytes: &[u8]) {
         let mut rest = bytes;
         if self.head.len() < HEAD_KEEP {
             let take = (HEAD_KEEP - self.head.len()).min(rest.len());
@@ -1323,16 +1479,16 @@ impl TailWindows {
         self.valid && self.carry.1 == 0
     }
 
-    /// The pipe bounded, as [`BoundedText::bound`] bounds it whole.
-    pub(crate) fn finish(&self) -> BoundedText {
+    // The run cut as `bound` cuts it once redacted.
+    fn bounded(&self) -> CutText {
         if !self.dropped() {
             let mut whole = self.head.clone();
             whole.extend_from_slice(&self.tail);
-            return BoundedText::bound(&whole);
+            return CutText::keeping_ends(&whole, BOUNDED_END_BYTES);
         }
         // The cut is `keeping_ends`'s, which `the_windows_bound_bytes_as_bound_does`
         // holds the two to: raw bytes, moved to character boundaries when the
-        // pipe is UTF-8, as `text_within` moves them.
+        // pipe is UTF-8, as `cut_within` moves them.
         let mut head = BOUNDED_END_BYTES;
         let mut at = self.tail.len() - BOUNDED_END_BYTES;
         if self.utf8() {
@@ -1349,7 +1505,7 @@ impl TailWindows {
         // windows the elided middle is over 1000 bytes and decodes to at least
         // as many, while the marker and the two seams cost far less.
         debug_assert!(elided > HEAD_KEEP as u64, "{elided} bytes elided");
-        BoundedText::cut(
+        CutText::cut(
             &String::from_utf8_lossy(&self.head[..head]),
             elided,
             &String::from_utf8_lossy(&self.tail[at..]),
@@ -1410,6 +1566,7 @@ impl StreamedTail {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use test_common::FIXTURE_TOKEN;
 
     // Rendering then bounding is the same bound as on the bytes.
     #[test]
@@ -1573,6 +1730,72 @@ mod tests {
         assert_eq!(bounded.as_str().len(), MAX_BOUNDED_BYTES * 3);
     }
 
+    // The credential straddles the elision cut, so a bound that ran first would
+    // keep the start of the token in the head with the `@` in the elided middle,
+    // leaving the redaction nothing to anchor on.
+    //
+    // The fixture has to be placed, not guessed: `assert_secret_free` matches a
+    // twelve-character window, so the cut must fall exactly twelve characters
+    // into the token. Any later and the whole credential lands in the elided
+    // middle, and the test passes whichever runs first.
+    #[test]
+    fn a_credential_across_the_cut_is_redacted_before_the_bound() {
+        const SCAN_WINDOW: usize = 12;
+        const URL_PREFIX: &str = "https://user:";
+
+        let head = "b".repeat(BOUNDED_END_BYTES - URL_PREFIX.len() - SCAN_WINDOW - 1);
+        let tail = "c".repeat(MAX_BOUNDED_BYTES * 2);
+        let text = format!("{head} {URL_PREFIX}{FIXTURE_TOKEN}@host/repo.git {tail}");
+        // Positive control: cut where the bound cuts it, the text leaks.
+        assert!(text[..BOUNDED_END_BYTES].ends_with(&FIXTURE_TOKEN[..SCAN_WINDOW]));
+
+        let bounded = [
+            ("bound", BoundedText::bound(text.as_bytes())),
+            ("of", BoundedText::of(&text)),
+            (
+                "text_within",
+                BoundedText::text_within(&text, MAX_BOUNDED_BYTES),
+            ),
+            ("windows", windows_of(text.as_bytes(), 4096).finish()),
+            ("windows, small", windows_of(text.as_bytes(), 1).finish()),
+        ];
+        for (name, bounded) in bounded {
+            test_common::assert_secret_free(&format!("{bounded:?}"), FIXTURE_TOKEN, name);
+            assert!(bounded.as_str().contains(" https://***@host/"), "{name}");
+            assert!(bounded.as_str().contains("bytes elided"), "{name}");
+        }
+    }
+
+    // An error that prints its cause only in the alternate form keeps it.
+    #[test]
+    fn of_keeps_the_cause_an_error_prints_only_when_asked() {
+        struct Chained;
+        impl std::fmt::Display for Chained {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(if f.alternate() {
+                    "Failed to open repository: permission denied"
+                } else {
+                    "Failed to open repository"
+                })
+            }
+        }
+
+        assert_eq!(
+            BoundedText::of(&Chained).as_str(),
+            "Failed to open repository: permission denied"
+        );
+    }
+
+    // The user's own command is quoted as written, and only cut.
+    #[test]
+    fn own_words_are_cut_and_not_redacted() {
+        assert_eq!(
+            own_words_within("brew install python@3.14", 100),
+            "brew install python@3.14"
+        );
+        assert!(own_words_within(&"w@x ".repeat(100), 40).contains("bytes elided"));
+    }
+
     // A text of about `len` bytes cycling through `pattern`, cut on a character
     // boundary, so characters of every width land on every cut across sizes.
     fn text_of(pattern: &str, len: usize) -> String {
@@ -1589,6 +1812,11 @@ mod tests {
             windows.push(piece);
         }
         windows
+    }
+
+    // The windows of the whole pipe once it has ended.
+    fn ends_of(windows: &TailWindows) -> PipeEnds {
+        windows.0.clone().finish()
     }
 
     // Multibyte text with `byte` written at both of `bound`'s cut points, so a
@@ -1671,7 +1899,20 @@ mod tests {
         let mut dropped = 0;
         let mut whole = 0;
         for size in sweep() {
-            let inputs: [(&str, Vec<u8>); 7] = [
+            // Credentials of every shape, so each cut falls inside one, and one
+            // longer than the windows with no `/` or space to settle it.
+            let url = text_of("https://us😀er:to,k=en@host/a@b?u=x@y git@h:p\n", size);
+            let long = format!("https://{}@host/r", text_of("ab€c😀dé", size));
+            let unended = format!("x https://{}", text_of("ab€c@😀dé", size));
+            let mut invalid_url = url.clone().into_bytes();
+            if let Some(byte) = invalid_url.get_mut(size / 3) {
+                *byte = 0xC3;
+            }
+            let inputs: [(&str, Vec<u8>); 11] = [
+                ("urls", url.into_bytes()),
+                ("one long userinfo", long.into_bytes()),
+                ("at signs with no end", unended.into_bytes()),
+                ("urls and an invalid byte", invalid_url),
                 ("ascii", text_of("0123456789\n", size).into_bytes()),
                 ("multibyte", text_of("ab€c😀dé\n", size).into_bytes()),
                 ("two-byte", text_of("é", size).into_bytes()),
@@ -1690,14 +1931,20 @@ mod tests {
             for (name, bytes) in inputs {
                 for step in [1, 3, 7, 997, 1004, 4096, usize::MAX] {
                     let windows = windows_of(&bytes, step);
-                    if windows.dropped() {
+                    if ends_of(&windows).dropped() {
                         dropped += 1;
                     } else {
                         whole += 1;
                     }
                     assert_eq!(
-                        windows.finish().as_str(),
+                        windows.clone().finish().as_str(),
                         BoundedText::bound(&bytes).as_str(),
+                        "{name}, {} bytes, pieces of {step}",
+                        bytes.len()
+                    );
+                    assert_eq!(
+                        windows.finish().is_redacted(),
+                        BoundedText::bound(&bytes).is_redacted(),
                         "{name}, {} bytes, pieces of {step}",
                         bytes.len()
                     );
@@ -1718,10 +1965,11 @@ mod tests {
 
         test_common::assert_secret_free(&format!("{windows:?}"), SECRET, "the windows' Debug");
         // Positive control: nothing was dropped, so the tail still holds it.
-        assert!(!windows.dropped());
+        let ends = ends_of(&windows);
+        test_common::assert_secret_free(&format!("{ends:?}"), SECRET, "the ends' Debug");
+        assert!(!ends.dropped());
         assert!(
-            windows
-                .tail
+            ends.tail
                 .windows(SECRET.len())
                 .any(|w| w == SECRET.as_bytes()),
             "the secret never reached the tail"
@@ -1737,10 +1985,8 @@ mod tests {
         let shown = format!("{windows:?}");
 
         // Positive control: the last byte is carried, not taken for invalid.
-        assert!(
-            windows.valid && !windows.utf8(),
-            "the last byte was not carried"
-        );
+        let ends = ends_of(&windows);
+        assert!(ends.valid && !ends.utf8(), "the last byte was not carried");
         for byte in ["MARK", "195", "c3", "C3", "77, 65"] {
             assert!(!shown.contains(byte), "{byte:?} in {shown}");
         }
@@ -1767,8 +2013,8 @@ mod tests {
                     n + 1
                 );
             }
-            assert_eq!(windows.total, bytes.len() as u64);
-            assert!(windows.dropped(), "a long pipe dropped nothing");
+            assert_eq!(windows.total(), bytes.len() as u64);
+            assert!(ends_of(&windows).dropped(), "a long pipe dropped nothing");
             assert_eq!(
                 windows.finish().as_str(),
                 BoundedText::bound(&bytes).as_str()

@@ -1158,7 +1158,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
-    use test_common::assert_secret_free;
+    use test_common::{FIXTURE_TOKEN, assert_secret_free};
 
     // This returns this crate's own adapter, isolated.
     // `test_common::isolated_git_adapter` builds the adapter of the `selfie`
@@ -2407,12 +2407,6 @@ mod tests {
     // `git` actually produced. Everything else in this change exercises
     // `GitMessage` on strings a test wrote.
 
-    // High-entropy and shaped like nothing else in a fixture, so it cannot
-    // collide with a path, a package name or an environment name. A fixture
-    // value, never a real credential: `assert_secret_free` prints an excerpt of
-    // whatever matched.
-    const FIXTURE_TOKEN: &str = "Zk9qP2mW7xR4tL6vB1nH3jD5";
-
     // A loopback server answering every request `401 Basic`, returning its port.
     //
     // A 401 is what puts git on the path that leaks: it has a username from the
@@ -2447,7 +2441,7 @@ mod tests {
         port
     }
 
-    // A repo whose `origin` carries [`FIXTURE_TOKEN`] as the URL's username —
+    // A repo whose `origin` carries `FIXTURE_TOKEN` as the URL's username —
     // the shape `gh auth setup-git` writes, and the one that leaks.
     fn repo_with_a_credential_bearing_remote(port: u16) -> (tempfile::TempDir, PathBuf) {
         let (temp, path) = init_repo_for_commits();

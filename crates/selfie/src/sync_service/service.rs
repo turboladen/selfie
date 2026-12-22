@@ -3876,9 +3876,7 @@ mod credential_egress_tests {
     };
     use crate::privilege::Elevation;
     use crate::sync_service::port::PushOptions;
-    use test_common::assert_secret_free;
-
-    const FIXTURE_TOKEN: &str = "Zk9qP2mW7xR4tL6vB1nH3jD5";
+    use test_common::{FIXTURE_TOKEN, assert_secret_free};
 
     // git 2.50.1's own output for a non-interactive fetch whose remote URL
     // carries a token as its username.

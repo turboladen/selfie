@@ -743,7 +743,8 @@ tail can begin mid-character. An install stopped by its timeout is cut after its
 so its cuts always fall between characters, whatever it printed. Output only slightly over the limit
 is passed through whole, since eliding it would cost more in marker text than it saved.
 
-The 2000 counts what the command wrote, not the length of the message you read: invalid UTF-8 is
+The 2000 counts what the command wrote, once URL credentials are
+[redacted](#credentials-in-command-output), not the length of the message you read: invalid UTF-8 is
 replaced character by character, so binary output can render longer than the bytes it came from. An
 install stopped by its timeout is the exception: its 2000 counts the decoded text, so output that is
 not valid UTF-8 keeps fewer of the command's own bytes.
@@ -770,6 +771,49 @@ installed sends its bounded standard output and standard error to a connected MC
 `audit` error is different: its message reaches a connected MCP client as well, which is why the
 same limit applies to it. Anything else you see about a failed command reached you through one of
 the channels above, as it ran.
+
+#### Credentials in command output
+
+A command that fails while contacting a remote often names its URL, and a URL can carry a
+credential. So before selfie cuts a command's output for a report, it replaces the **userinfo
+component of the URLs it recognizes with `***`**:
+
+```text
+fatal: could not read Password for 'https://***@github.com': terminal prompts disabled
+```
+
+This covers what a failed install, `check`, `audit` or dotfile command reports, a passing check's
+output, a question a command asked that nothing answered, and
+[git's own errors](sync.md#credentials-in-git-error-messages) — in the terminal and through the MCP
+server. It does not cover four things:
+
+- **An install's output as it runs**, which the terminal shows as the command wrote it, the last
+  lines printed when it fails included.
+- **A question a command asks on its terminal while you are there to answer it**, which is shown as
+  the command wrote it.
+- **The sources an `audit` command prints when it succeeds**, which are its answer.
+- **What a `command` or `vars` dotfile entry prints to standard output.** That is the file's
+  content, and it is deployed byte for byte.
+
+Both halves of the userinfo go, not just the password: a personal access token is usually the
+_username_. **Text that only looks like userinfo goes too**: `git@github.com` reads as
+`***@github.com`, an email address loses its name, and a versioned package such as `python@3.14`
+reads as `***@3.14`. selfie does not guess which names are harmless, since a wrong guess leaks a
+token. The command itself is still named as your package file spells it.
+
+**It covers URLs, not credentials in general.** A token echoed outside a URL's userinfo — a bare
+token, an `Authorization` header, a `?access_token=…` parameter — is not redacted, because there is
+no reliable way to recognize one.
+
+**And it recognizes URLs by position, not by parsing.** A credential is found at the start of a
+whitespace-delimited word, after `://`, and after `=` or `,` — which covers ordinary remotes,
+SSH-style remotes, a URL in a query parameter, and git's `url.<base>.insteadOf=<url>`. It is **not**
+found after a path separator, so a URL buried inside another URL's path is left alone; treating
+every `/` as a boundary would mangle the host out of ordinary messages, which costs more than it
+saves. Nor is it found in a URL whose slashes are escaped, as some tools write them in JSON:
+`https:\/\/user:<token>@host`.
+
+Treat selfie's error output as safer than the command's own, not as a guarantee.
 
 If a dotfile's content is itself a secret, use a `command` or `vars` dotfile entry rather than an
 install command — selfie treats those as secret-bearing and never puts their content in a message, a
