@@ -20,6 +20,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use selfie::parts::SuggestedCommand;
 use selfie_escape::{Sgr, escape_with, in_base_set, in_guard_set, in_strict_set};
 
 // One variant per distinct escape. `Name` and `DisplayPath` share `Strict`.
@@ -552,12 +553,13 @@ impl Command {
         ))
     }
 
-    /// Builds a command from selfie's own `words` followed by `quoted`, shell
-    /// words the library has already quoted, joined by spaces on one line. A
-    /// line break or a tab in `quoted` shows as an escape.
-    pub(crate) fn with_quoted(words: &[Literal], quoted: &str) -> Self {
+    /// Builds a command from selfie's own `words` followed by the operands of
+    /// `command`, which the library quoted when it built `command`, joined by
+    /// spaces on one line. A line break or a tab in an operand shows as an
+    /// escape.
+    pub(crate) fn with_quoted(words: &[Literal], command: &SuggestedCommand) -> Self {
         let mut line: Vec<&str> = words.iter().map(|literal| literal.as_str()).collect();
-        line.push(quoted);
+        line.push(command.word());
         Self(escape(&line.join(" "), Policy::CommandLine).into_owned())
     }
 
@@ -641,6 +643,10 @@ pub(crate) fn noted(text: Shown, command: &Command) -> Shown {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Trusted requires the seal, which is private to this module, so no other
+    // module can mark a type Trusted. This stops compiling once it does not.
+    static_assertions::assert_trait_sub_all!(Trusted: sealed::TerminalTextSeal);
 
     // Blank is what shows as no name at all: whitespace and the characters a
     // name's escape writes out. One visible character makes it not blank.

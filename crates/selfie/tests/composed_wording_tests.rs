@@ -176,13 +176,20 @@ fn every_state_path_absence_and_io_sentence_is_worded_as_pinned() {
 
 // A cause whose own text ends in a line break is embedded without it, so the
 // sentence holding it goes on on the same line, for the MCP server and the
-// CLI alike.
+// CLI alike. A `\r\n` goes as a whole, because a carriage return left behind
+// would move the cursor back over the sentence.
 #[test]
 fn a_cause_ending_in_a_line_break_is_embedded_without_it() {
+    for ending in ["\n", "\r\n"] {
+        assert_cause_embedded_without(ending);
+    }
+}
+
+fn assert_cause_embedded_without(ending: &str) {
     use selfie::dotfile_service::{StateLoadFailure, StateSaveError};
     use selfie::fs::FileSystemError;
 
-    let io = || Arc::new(std::io::Error::other("disk full\n"));
+    let io = || Arc::new(std::io::Error::other(format!("disk full{ending}")));
     let shown = [
         StateSaveError::Write {
             path: "/s/deploy-state.yml".into(),

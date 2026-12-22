@@ -70,6 +70,21 @@ jobs:
       - name: Rustdoc (zero warnings)
         run: just docs-check
 
+  test-no-mocks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The recipe keeps its build in a target directory of its own.
+          workspaces: . -> target/no-mocks/target
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: 1.60.0
+      - name: Run the library's unit tests without the with_mocks feature
+        run: just test-no-mocks
+
   build-and-test:
     runs-on: ubuntu-latest
     steps:

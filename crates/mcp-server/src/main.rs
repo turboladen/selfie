@@ -193,6 +193,9 @@ mod tests {
     }
 
     // What the server's subscriber writes while `log` runs.
+    // `test_common::capture_tracing` cannot stand in, because it formats records
+    // with a layer of its own. Log only from call sites inside `log`, which no
+    // other thread can reach first.
     fn logged(log: impl FnOnce()) -> String {
         let sink = Logged::default();
         let writer = sink.clone();

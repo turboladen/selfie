@@ -338,22 +338,15 @@ impl<'a> Engine<'a> {
         Ok(cmd)
     }
 
-    // The target directory is removed however the phase ends, so an error
-    // midway cannot leave a multi-gigabyte build behind.
-    fn build_and_test(
-        &self,
-        src: &Path,
-        dir: &Path,
-        sel: &Selection,
-        tests: &[String],
-        mutated: Option<&str>,
-    ) -> Result<Phase> {
-        let target = dir.join("target");
-        let phase = self.phase(src, dir, &target, sel, tests, mutated);
-        if target.exists() {
-            fs::remove_dir_all(&target)?;
-        }
-        phase
+    // Runs `f` in an archive extracted below `dir`, handing it the archive and
+    // the target directory to build into. Both are removed however `f` ends, so
+    // an error midway cannot leave a multi-gigabyte build behind.
+    fn in_archive<T>(&self, dir: &Path, f: impl FnOnce(&Path, &Path) -> Result<T>) -> Result<T> {
+        let (src, target) = (dir.join("src"), dir.join("target"));
+        workdir::then_delete(&[src.clone(), target.clone()], || {
+            self.archive(dir, &src)?;
+            f(&src, &target)
+        })
     }
 
     // The build runs with `--no-run` first, so a compile error is told apart
@@ -414,12 +407,10 @@ impl<'a> Engine<'a> {
         })
     }
 
-    fn archive(&self, dir: &Path) -> Result<PathBuf> {
+    fn archive(&self, dir: &Path, src: &Path) -> Result<()> {
         fs::create_dir_all(dir.parent().context("a run directory has a parent")?)?;
         fs::create_dir(dir).with_context(|| format!("could not create {}", dir.display()))?;
-        let src = dir.join("src");
-        self.repo.archive(&self.sha, &src)?;
-        Ok(src)
+        self.repo.archive(&self.sha, src)
     }
 
     fn baseline(
@@ -430,8 +421,9 @@ impl<'a> Engine<'a> {
         summary: &mut Summary,
     ) -> Result<Phase> {
         let dir = self.work.join("baselines").join(i.to_string());
-        let src = self.archive(&dir)?;
-        let phase = self.build_and_test(&src, &dir, sel, tests, None)?;
+        let phase = self.in_archive(&dir, |src, target| {
+            self.phase(src, &dir, target, sel, tests, None)
+        })?;
         summary.line(&format!(
             "baseline -p {} {}: {}\n    logs: {}",
             sel.package,
@@ -446,14 +438,15 @@ impl<'a> Engine<'a> {
     // runs differ only by the mutation. It is scored on its own named tests.
     fn mutate(&self, p: &Prepared, dir: &Path, run_tests: &[String]) -> Result<Verdict> {
         let m = &p.mutation;
-        let src = self.archive(dir)?;
-        let Some(diff) = apply(&src, p)? else {
-            return Ok(Verdict::NeverRan(Why::ArchiveDiffers));
-        };
-        fs::write(dir.join("mutation.diff"), diff)?;
-        let sel = Selection::of(m);
-        let phase = self.build_and_test(&src, dir, &sel, run_tests, Some(&m.file))?;
-        Ok(score(&phase, &m.tests))
+        self.in_archive(dir, |src, target| {
+            let Some(diff) = apply(src, p)? else {
+                return Ok(Verdict::NeverRan(Why::ArchiveDiffers));
+            };
+            fs::write(dir.join("mutation.diff"), diff)?;
+            let sel = Selection::of(m);
+            let phase = self.phase(src, dir, target, &sel, run_tests, Some(&m.file))?;
+            Ok(score(&phase, &m.tests))
+        })
     }
 
     fn run(

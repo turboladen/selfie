@@ -454,6 +454,7 @@ mod tests {
     use crate::terminal_text::{DisplayPath, shown};
     use selfie::package::event::{LinkAtTarget, RefusalKind, UnknownStatus};
     use selfie::package::port::{PackageError, PackageRepoError};
+    use selfie::validation::IssueMessage;
 
     // A name that shows as written is pre-filled; one the prompt can only show
     // escaped is unkeepable, so it is noted but never returned; a plain name
@@ -945,6 +946,14 @@ mod tests {
             link: LinkAtTarget::To("/etc/real".into()),
         };
         assert_eq!(skip_reason(&link).as_str(), link.to_string());
+    }
+
+    // An issue's own text is a sentence, so a line break in it stays a line
+    // break, which a name would show as an escape.
+    #[test]
+    fn an_issues_own_text_keeps_its_line_break() {
+        let text = IssueMessage::Text("The spec is wrong:\nline 2 says why".to_string());
+        assert_eq!(composed(&text).as_str(), text.to_string());
     }
 
     use selfie::dotfile_service::{

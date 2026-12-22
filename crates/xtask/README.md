@@ -6,6 +6,10 @@ recipes named below. Each works on committed trees only: it extracts every commi
 never measured. Cargo's build directory is pinned to the same place, so a `build.build-dir` in your
 cargo config cannot share intermediate artifacts between builds.
 
+Each archive and its target directory are deleted as soon as the build in them is scored, whatever
+the verdict. The verdicts, logs and diffs stay in the work directory. `just percommit` keeps the
+archives and builds too when given `--keep-builds`.
+
 The work directory defaults to a new directory under `TMPDIR` and is kept, so its logs can be read
 afterwards, until `just clean-scratch` deletes it after three idle days. `--work-dir` overrides it
 with a new or empty directory. Either must be absolute and outside every checkout of the repository,

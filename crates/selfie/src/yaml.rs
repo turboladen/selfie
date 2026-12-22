@@ -47,26 +47,25 @@ pub enum SerializeFailure {
 }
 
 impl SerializeFailure {
-    // Classified from the variant alone. Two of serde-saphyr's variants carry free
-    // text: `Message` holds whatever a `Serialize` impl said, which can name a key
-    // or quote a value, and `Unexpected` holds the serializer's own words. Neither
-    // is rendered.
-    //
-    // The value's: `Message`, `Format` (a `Display` impl failing inside
-    // `collect_str`), and the four the `SingleQuoted` and `Tagged` wrappers raise
-    // about what they were given. Selfie's: `Unexpected`, serde-saphyr's own
-    // invariant violation; `InvalidOptions`, since selfie passes none; and `IO`,
-    // which only the `io::Write` adapter builds, while `serialize` writes into a
-    // `String` through `fmt::Write`.
+    // This classifies from the variant alone and renders no text from it.
+    // `Message` holds whatever a `Serialize` impl said, which can name a key or
+    // quote a value, and `Unexpected` holds the serializer's own words.
     fn of(error: &serde_saphyr::SerializeError) -> Self {
         use serde_saphyr::SerializeError as E;
         match error {
+            // The value is at fault. `Format` is a `Display` impl failing inside
+            // `collect_str`, and the last four are what the `SingleQuoted` and
+            // `Tagged` wrappers raise about what they were given.
             E::Message { .. }
             | E::Format { .. }
             | E::SingleQuotedRequiresEscaping { .. }
             | E::EmptyResolvedTag
             | E::InvalidGlobalTagUri { .. }
             | E::CoreTypeTagAsEnumVariant { .. } => Self::Value,
+            // Selfie is at fault. `Unexpected` is serde-saphyr's own invariant
+            // violation, and selfie passes no options that could be invalid. Only
+            // the `io::Write` adapter builds `IO`, and `serialize` writes into a
+            // `String` through `fmt::Write`.
             E::Unexpected { .. } | E::InvalidOptions(_) | E::IO { .. } => Self::Internal,
             // `SerializeError` is `#[non_exhaustive]`, so a variant added later
             // lands here. It is classed as selfie's until someone reads what it

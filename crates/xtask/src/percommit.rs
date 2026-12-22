@@ -30,9 +30,10 @@ pub struct Args {
     /// Check HEAD as well, even when the working tree matches it.
     #[arg(long)]
     include_tip: bool,
-    /// Keep each commit's target directory instead of deleting it once scored.
+    /// Keep each commit's archive and target directory instead of deleting them
+    /// once it is scored.
     #[arg(long)]
-    keep_targets: bool,
+    keep_builds: bool,
     /// Before the real run, inject a type error and a clippy warning into the
     /// merge base and require each to fail the check on the injected line.
     #[arg(long)]
@@ -154,7 +155,7 @@ struct Checked {
 
 struct Runner<'a> {
     repo: &'a Repo,
-    keep_targets: bool,
+    keep_builds: bool,
     deadline: Duration,
     // HEAD's Justfile, written over each archive's own so every commit is
     // held to the recipe CI runs at the tip. A commit that weakened its own
@@ -206,11 +207,10 @@ impl Runner<'_> {
         Ok(Checked { verdict, log, src })
     }
 
-    fn drop_target(&self, target: &Path) -> Result<()> {
-        if !self.keep_targets && target.exists() {
-            fs::remove_dir_all(target)?;
-        }
-        Ok(())
+    // Runs `f`, then deletes `scratch` unless the caller asked to keep builds.
+    fn then_delete<T>(&self, scratch: &[PathBuf], f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let scratch = if self.keep_builds { &[] } else { scratch };
+        workdir::then_delete(scratch, f)
     }
 }
 
@@ -243,9 +243,24 @@ fn self_test(runner: &Runner, sha: &str, work: &Path, summary: &mut Summary) -> 
     // Both controls share one target directory. Each archive's injected
     // `lib.rs` is newer than anything built before it, so cargo rebuilds it.
     let target = work.join("self-test-target");
+    runner.then_delete(std::slice::from_ref(&target), || {
+        self_test_controls(runner, sha, work, &target, summary)
+    })?;
+    summary.line("self-test: both controls failed with an error on the injected line")
+}
+
+fn self_test_controls(
+    runner: &Runner,
+    sha: &str,
+    work: &Path,
+    target: &Path,
+    summary: &mut Summary,
+) -> Result<()> {
     for control in &CONTROLS {
         let dir = work.join(format!("self-test-{}", control.name));
-        let checked = runner.check(sha, &dir, Some(control), &target)?;
+        let checked = runner.then_delete(&[dir.join("src")], || {
+            runner.check(sha, &dir, Some(control), target)
+        })?;
         let text = String::from_utf8_lossy(&fs::read(&checked.log)?).into_owned();
         let on_marker = marker_in_error(&text);
         summary.line(&format!(
@@ -267,8 +282,21 @@ fn self_test(runner: &Runner, sha: &str, work: &Path, summary: &mut Summary) -> 
             );
         }
     }
-    runner.drop_target(&target)?;
-    summary.line("self-test: both controls failed with an error on the injected line")
+    Ok(())
+}
+
+// Writes a commit's verdict, then the toolchain `probe` answers, if any. The
+// verdict goes first so a probe that fails cannot lose it.
+fn report(
+    summary: &mut Summary,
+    verdict: &str,
+    probe: impl FnOnce() -> Result<Option<String>>,
+) -> Result<()> {
+    summary.line(verdict)?;
+    if let Some(toolchain) = probe()? {
+        summary.line(&format!("    toolchain: {toolchain}"))?;
+    }
+    Ok(())
 }
 
 /// Runs the per-commit check and prints one verdict per commit.
@@ -290,7 +318,7 @@ pub fn run(args: &Args) -> Result<ExitCode> {
     let work = workdir::resolve(args.work_dir.as_deref(), "percommit", &repo.checkouts()?)?;
     let runner = Runner {
         repo: &repo,
-        keep_targets: args.keep_targets,
+        keep_builds: args.keep_builds,
         deadline: Duration::from_secs(args.timeout_mins.saturating_mul(60)),
         justfile: repo.show(&head, "Justfile")?,
     };
@@ -322,20 +350,21 @@ pub fn run(args: &Args) -> Result<ExitCode> {
     for (i, sha) in commits.iter().enumerate() {
         let dir = work.join(sha);
         let target = dir.join("target");
-        let checked = runner.check(sha, &dir, None, &target)?;
-        runner.drop_target(&target)?;
-        all_ok &= checked.verdict == Verdict::Ok;
-        summary.line(&format!(
-            "{} {}  {}\n    log: {}",
-            &sha[..12],
-            checked.verdict,
-            repo.subject(sha)?,
-            checked.log.display()
-        ))?;
-        // The toolchain is probed once per run, in the first commit's archive.
-        if i == 0 {
-            summary.line(&format!("    toolchain: {}", toolchain(&checked.src)?))?;
-        }
+        let subject = repo.subject(sha)?;
+        runner.then_delete(&[dir.join("src"), target.clone()], || {
+            let checked = runner.check(sha, &dir, None, &target)?;
+            all_ok &= checked.verdict == Verdict::Ok;
+            let line = format!(
+                "{} {}  {subject}\n    log: {}",
+                &sha[..12],
+                checked.verdict,
+                checked.log.display()
+            );
+            // The toolchain is probed once per run, in the first commit's archive.
+            report(&mut summary, &line, || {
+                (i == 0).then(|| toolchain(&checked.src)).transpose()
+            })
+        })?;
     }
     summary.line(&format!("summary: {}", work.join("summary.txt").display()))?;
     Ok(if all_ok {
@@ -383,6 +412,16 @@ mod tests {
         let log = "    Checking selfie v0.1.0 (/x)\nerror: could not compile `selfie`\n";
         let verdict = score(log, Outcome::Exited(Some(0)));
         assert_eq!(verdict, Verdict::Fail(Fail::CompileError));
+    }
+
+    #[test]
+    fn a_verdict_is_written_even_when_the_toolchain_probe_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("summary.txt");
+        let mut summary = Summary::create(&path).unwrap();
+        let failed = report(&mut summary, "abc ok", || bail!("no rustc"));
+        assert_eq!(failed.unwrap_err().to_string(), "no rustc");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "abc ok\n");
     }
 
     #[test]
