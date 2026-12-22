@@ -44,6 +44,42 @@ fn pull_refuses_to_replace_an_ignored_local_file() {
     assert_pull_refused(&temp_dir, ".env", "local only\n");
 }
 
+// Under this strategy git makes a merge commit without the remote's file and exits
+// 0, which is no pull.
+#[test]
+fn pull_refuses_a_merge_strategy_that_drops_the_remotes_files() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    git(
+        &packages,
+        &["config", "branch.main.mergeOptions", "-s ours"],
+    );
+    push_from_another_machine(&temp_dir, "new.yml", &valid_spec("new"));
+
+    for run in ["first", "second"] {
+        let out = run_sandboxed(&temp_dir, &["sync", "pull"]);
+
+        assert_eq!(out.code, Some(FAILED), "{run}: {}", shown(&out));
+        assert!(!out.stdout.contains("Pulled"), "{run}: {}", shown(&out));
+        assert!(
+            out.stderr.contains("'branch.main.mergeOptions'"),
+            "{run}: {}",
+            shown(&out)
+        );
+        git(
+            &packages,
+            &["merge-base", "--is-ancestor", "HEAD", "origin/main"],
+        );
+    }
+
+    git(
+        &packages,
+        &["config", "--unset", "branch.main.mergeOptions"],
+    );
+    let out = run_sandboxed(&temp_dir, &["sync", "pull"]);
+    assert!(out.stdout.contains("added: new"), "{}", shown(&out));
+}
+
 // `merge.autoStash` does not turn a conflicting edit into a pull that reports
 // success and leaves conflict markers in the spec.
 #[test]

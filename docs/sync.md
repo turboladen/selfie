@@ -208,6 +208,13 @@ the same file. Then it is refused, changes none of your files, and names the fil
 unstaged edit, even one to other lines than the remote changed and even when git is set to
 autostash; an untracked file; and a file your ignore rules cover, which `git merge` on its own would
 replace. Move a file aside, or set an edit aside with `git stash`, then pull again and put it back.
+
+Pull only fast-forwards. It refuses, and merges nothing, when `branch.<name>.mergeOptions` names the
+`ours` or `subtree` merge strategy, because git makes a merge commit under those, and under `ours`
+drops the remote's changes. A `pull.twohead` setting is ignored. If the branch still ends anywhere
+but at the remote's commit, as it can when a `post-merge` hook commits, the pull fails and says
+where the branch is and where it was.
+
 After pulling, shows what changed:
 
 ```
