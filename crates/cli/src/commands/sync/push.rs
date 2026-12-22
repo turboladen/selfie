@@ -7,7 +7,9 @@ use tokio_util::sync::CancellationToken;
 
 use selfie::{
     package::event::{OperationResult, OperationSuccess, PackageEvent},
-    sync_service::{ConfirmedCommit, PrepareResult, PushOptions, SyncError, SyncService},
+    sync_service::{
+        ConfirmedCommit, PrepareResult, PushFate, PushMode, PushOptions, SyncError, SyncService,
+    },
 };
 
 use crate::display_manager::Channel;
@@ -22,8 +24,7 @@ use crate::{
 };
 
 pub(crate) struct PushArgs {
-    pub batch: bool,
-    pub message: Option<String>,
+    pub mode: PushMode,
     pub yes: bool,
     pub include_ungrouped: bool,
 }
@@ -37,9 +38,7 @@ pub(crate) async fn handle_push(
     let service = create_sync_service(config, cancellation_token);
 
     let options = PushOptions {
-        batch: args.batch,
-        message: args.message.clone(),
-        auto_accept: args.yes,
+        mode: args.mode.clone(),
         include_ungrouped: args.include_ungrouped,
     };
 
@@ -78,14 +77,28 @@ pub(crate) async fn handle_push(
             display.print_suggestion(received::message(refusal.suggestion()));
             return Exit::Failed;
         }
+        // A bad command line, as `--message` without `--batch` is: the message
+        // here is always the one the flag gave.
+        Err(e @ SyncError::BlankMessage) => {
+            display.print_error(received::composed(&e));
+            return Exit::Usage;
+        }
         Err(e) => {
             display.print_error(received::composed(&e));
             return Exit::Failed;
         }
     };
 
+    // Decided ahead of the warnings, which must not say that a push refused here
+    // commits anything.
+    let cannot_ask = !pending_commits.is_empty() && !args.yes && !display.can_prompt();
+    let fate = if cannot_ask {
+        PushFate::Refused
+    } else {
+        PushFate::GoingAhead
+    };
     for warning in &warnings {
-        display.print_warning(received::message(warning));
+        display.print_warning(received::message(warning.sentence(fate)));
     }
 
     if pending_commits.is_empty() && ahead == 0 {
@@ -106,7 +119,7 @@ pub(crate) async fn handle_push(
 
     // Refused before the preview, which is printed only to be confirmed: a run
     // that cannot ask would leave the list on stdout as if it were an answer.
-    if !args.yes && !display.can_prompt() {
+    if cannot_ask {
         return display.refuse_prompt(
             &PromptFailure::NoTerminal,
             lit!("Editing the commit messages"),

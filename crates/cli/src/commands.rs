@@ -17,6 +17,7 @@ pub(crate) mod validation_display;
 
 use common::create_package_service;
 use package::list::ListCommand;
+use selfie::sync_service::PushMode;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
@@ -219,8 +220,14 @@ async fn dispatch_sync_command(
             include_ungrouped,
         } => {
             let args = sync::push::PushArgs {
-                batch: *batch,
-                message: message.clone(),
+                // clap refuses a message without --batch, so none is dropped.
+                mode: if *batch {
+                    PushMode::Batch {
+                        message: message.clone(),
+                    }
+                } else {
+                    PushMode::PerPackage
+                },
                 yes: *yes,
                 include_ungrouped: *include_ungrouped,
             };

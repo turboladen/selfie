@@ -101,6 +101,12 @@ selfie sync push --batch --message "update all specs"
 selfie sync push --include-ungrouped  # Include non-package files
 ```
 
+A blank `--message`, one that is empty or only whitespace, is refused with exit code 2 before
+anything is committed, as `--message` without `--batch` is. When there is nothing to commit but
+earlier commits wait to be pushed, a `--message` is refused with exit code 1, since no commit could
+carry it. The refusal says how many commits are waiting; `selfie sync push` without a message pushes
+them. With none waiting there is nothing to push, and the run exits 0.
+
 **File grouping rules:**
 
 - YAML files (`*.yml` / `*.yaml`) -> package name is the file stem (`starship.yml` -> `starship`)
@@ -219,7 +225,16 @@ The MCP server exposes three sync tools for AI assistant integration:
 | `selfie_sync_pull`   | none                                                | Returns what changed    |
 
 The `messages` parameter on `selfie_sync_push` is a map of package name to custom commit message,
-allowing AI assistants to provide meaningful messages without interactive prompting.
+allowing AI assistants to provide meaningful messages without interactive prompting. Names are
+compared ignoring case, and a package the map leaves out gets its generated message.
+
+A message the push could not use is refused before anything is committed, and the error names the
+argument: `message` without `batch`, `messages` with `batch`, a blank message in either, two names
+in `messages` that differ only in case, a name in it with nothing to commit, or `message` with
+nothing to commit while earlier commits wait to be pushed. When commits are waiting, as after a push
+that failed, the refusal for either of the last two says how many, and a call without the unused
+message pushes them. With nothing to commit and nothing waiting, neither is refused: the call
+succeeds with status `nothing_to_push`.
 
 ## Two files claiming one package name
 

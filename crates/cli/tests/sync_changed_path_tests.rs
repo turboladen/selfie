@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use common::{
-    CLEAN, FAILED, git, git_output, package_repo_with_remote, pushed_repo, run_sandboxed,
+    CLEAN, FAILED, USAGE, git, git_output, package_repo_with_remote, pushed_repo, run_sandboxed,
     setup_default_test_config, shown, valid_spec,
 };
 use tempfile::TempDir;
@@ -322,11 +322,50 @@ fn a_push_names_the_files_only_their_owner_can_access() {
             .collect();
         assert_eq!(named.len(), 1, "{}", shown(&out));
         assert!(
-            named[0].contains("commits a file only you can access: 'bat/netrc'."),
+            named[0].contains("This push commits a file only you can access: 'bat/netrc'."),
             "{}",
             shown(&out)
         );
     }
+}
+
+// A push refused for want of a terminal to ask on commits nothing, so its warning
+// says what a push would commit.
+#[test]
+fn a_refused_push_says_which_owner_only_files_a_push_would_commit() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp_dir = pushed_repo();
+    let sources = temp_dir.path().join("packages/bat");
+    fs::create_dir_all(&sources).unwrap();
+    fs::write(sources.join("netrc"), "x\n").unwrap();
+    fs::set_permissions(sources.join("netrc"), fs::Permissions::from_mode(0o600)).unwrap();
+    let before = remote_files(&temp_dir);
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push"]);
+
+    assert_eq!(out.code, Some(USAGE), "{}", shown(&out));
+    assert!(
+        out.stderr.contains("needs a terminal to ask on"),
+        "{}",
+        shown(&out)
+    );
+    let named: Vec<&str> = out
+        .stderr
+        .lines()
+        .filter(|line| line.contains("only you can access"))
+        .collect();
+    assert_eq!(named.len(), 1, "{}", shown(&out));
+    assert!(
+        named[0].ends_with(
+            "A push would commit a file only you can access: 'bat/netrc'. Anyone who can read \
+             the remote can read what it pushes, so keep a file that holds a secret out of the \
+             repository."
+        ),
+        "{}",
+        shown(&out)
+    );
+    assert_eq!(remote_files(&temp_dir), before);
 }
 
 // Status names each changed file only its owner can access, before any push. A

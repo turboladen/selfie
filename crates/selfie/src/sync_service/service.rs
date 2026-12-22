@@ -24,8 +24,8 @@ use crate::{
 };
 
 use super::port::{
-    ConfirmedCommit, GitFailure, GitStep, NotARepository, PendingCommit, PrepareResult,
-    PushOptions, SyncError, SyncService,
+    BLANK_COMMIT_MESSAGE, ConfirmedCommit, GitFailure, GitStep, NotARepository, PendingCommit,
+    PrepareResult, PushMode, PushOptions, PushWarning, SyncError, SyncService, is_blank_message,
 };
 
 /// Concrete implementation of [`SyncService`].
@@ -286,6 +286,14 @@ where
             return Err(SyncError::Privilege(refusal));
         }
 
+        let given_message = match &options.mode {
+            PushMode::PerPackage => None,
+            PushMode::Batch { message } => message.as_deref(),
+        };
+        if given_message.is_some_and(is_blank_message) {
+            return Err(SyncError::BlankMessage);
+        }
+
         let repo_info = blocking_git("discover repository", {
             let git = self.git.clone();
             let dir = self.config.package_directory().to_path_buf();
@@ -306,6 +314,12 @@ where
         .map_err(SyncError::GitError)?;
 
         let ahead = status.ahead;
+
+        // Pushing the commits already made would drop the message silently. With
+        // none waiting nothing is pushed, so a scheduled push stays clean.
+        if status.is_clean() && ahead > 0 && given_message.is_some() {
+            return Err(SyncError::UnusedMessage { ahead });
+        }
 
         if status.is_clean() && ahead == 0 {
             return Ok(PrepareResult {
@@ -342,10 +356,9 @@ where
             environment,
         )?;
 
-        if options.batch {
+        if let PushMode::Batch { message } = &options.mode {
             let files: Vec<PathBuf> = all_changed.iter().map(|c| c.path.clone()).collect();
-            let message = options
-                .message
+            let message = message
                 .clone()
                 .unwrap_or_else(|| generate_batch_message(&all_changed));
             let commits = vec![PendingCommit {
@@ -407,6 +420,15 @@ where
                     .send_completed(OperationResult::Failure(OperationFailure::Privilege(
                         refusal,
                     )))
+                    .await;
+                return;
+            }
+
+            // Every message is checked before the first commit, so a blank one
+            // late in the list does not leave the earlier commits made.
+            if commits.iter().any(|c| is_blank_message(&c.message)) {
+                sender
+                    .send_completed(OperationResult::Failure(BLANK_COMMIT_MESSAGE.into()))
                     .await;
                 return;
             }
@@ -1024,7 +1046,7 @@ fn group_changes_by_package(
     changes: Vec<PathChange>,
     options: &PushOptions,
     spec_names: &BTreeSet<String>,
-) -> (Vec<PendingCommit>, Vec<String>) {
+) -> (Vec<PendingCommit>, Vec<PushWarning>) {
     let mut groups: HashMap<String, Vec<PathChange>> = HashMap::new();
     let mut ungrouped: Vec<PathChange> = Vec::new();
 
@@ -1062,10 +1084,7 @@ fn group_changes_by_package(
         });
     } else if !ungrouped.is_empty() {
         let count = ungrouped.len();
-        let label = crate::pluralize(count, "file", "files");
-        warnings.push(format!(
-            "{count} {label} not associated with any package — use --include-ungrouped to commit them"
-        ));
+        warnings.push(PushWarning::Ungrouped { count });
         tracing::warn!(count, "Ungrouped files excluded from push");
     }
 
@@ -1078,24 +1097,13 @@ fn owner_only_warning<F: crate::fs::FileSystem>(
     fs: &F,
     repo_root: &Path,
     commits: &[PendingCommit],
-) -> Option<String> {
+) -> Option<PushWarning> {
     let files = owner_only_files(
         fs,
         repo_root,
         commits.iter().flat_map(|commit| &commit.files),
     );
-    (!files.is_empty()).then(|| {
-        let named: Vec<String> = files
-            .iter()
-            .map(|file| format!("'{}'", file.display()))
-            .collect();
-        format!(
-            "This push commits {} only you can access: {}. Anyone who can read the remote can \
-             read what it pushes, so keep a file that holds a secret out of the repository.",
-            crate::pluralize(files.len(), "a file", "files"),
-            named.join(", ")
-        )
-    })
+    (!files.is_empty()).then_some(PushWarning::OwnerOnly { files })
 }
 
 /// Those of `files`, relative to `repo_root`, that only their owner can access.
@@ -2191,8 +2199,7 @@ mod tests {
             group_changes_by_package(changes, &options, &spec_names_in(temp.path()));
 
         assert_eq!(commits.len(), 1);
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("--include-ungrouped"));
+        assert_eq!(warnings, [PushWarning::Ungrouped { count: 1 }]);
     }
 
     #[test]
@@ -4534,6 +4541,59 @@ mod credential_egress_tests {
                     }
                 )
             })
+        }
+
+        // Any git call panics, so a refusal here came before git ran. A second
+        // commit with a good message shows one blank message stops them all.
+        #[tokio::test]
+        async fn a_blank_commit_message_is_refused_before_git_runs() {
+            for blank in ["", " \n\t"] {
+                let unprivileged = || {
+                    SyncServiceImpl::new(
+                        GitThatMustNotRun,
+                        UnusedDotfileService,
+                        crate::config::SelfieConfigBuilder::default()
+                            .environment("test-env")
+                            .package_directory("/tmp/selfie-packages")
+                            .build(),
+                        SudoPolicy::new(RunningAs(Elevation::Unprivileged)),
+                    )
+                };
+
+                let error = unprivileged()
+                    .prepare_push(&PushOptions {
+                        mode: PushMode::Batch {
+                            message: Some(blank.to_string()),
+                        },
+                        ..PushOptions::default()
+                    })
+                    .await
+                    .expect_err("a blank message must not prepare a push");
+                assert!(matches!(error, SyncError::BlankMessage), "{error:?}");
+                assert_eq!(error.to_string(), BLANK_COMMIT_MESSAGE);
+
+                let commit = |message: &str| ConfirmedCommit {
+                    files: vec![PathBuf::from("starship.yml")],
+                    message: message.to_string(),
+                };
+                let events: Vec<PackageEvent> = unprivileged()
+                    .execute_push(vec![commit("chore: update"), commit(blank)])
+                    .await
+                    .collect()
+                    .await;
+                assert!(
+                    matches!(
+                        events.last(),
+                        Some(PackageEvent::Completed {
+                            result: OperationResult::Failure(OperationFailure::Generic(
+                                BLANK_COMMIT_MESSAGE
+                            )),
+                            ..
+                        })
+                    ),
+                    "{events:?}"
+                );
+            }
         }
 
         // Refused at the query step, ahead of the git work, because the CLI
