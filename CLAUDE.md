@@ -17,6 +17,7 @@ just test-no-mocks                             # Run selfie's unit tests with wi
 just clippy                                    # Lint with -D warnings, the CI form (see below)
 just docs-check                                # Build the docs with warnings as errors
 just typos                                     # Spell-check the tree
+just deps-check                                # Check dependencies against deny.toml (needs cargo-deny and network)
 just fmt                                       # cargo fmt + dprint fmt (Markdown/YAML)
 just fmt-check                                 # Verify both without modifying
 cargo run -p selfie-cli -- <args>              # Run the CLI (from workspace root)
@@ -98,9 +99,11 @@ Before every commit (unless instructed otherwise), run `just check` and fix any 
 failure. It leaves out `hack`, which checks selfie with and without its one feature and is the
 slowest step, and `test-no-mocks`, which runs selfie's unit tests with `with_mocks` off. CI runs
 both. Run both locally when a change touches a feature gate or adds a test double: a mock gated on
-the feature alone fails only under `just test-no-mocks`. `Justfile` is the source of truth for these
-gates — do not retype the commands. Its `fmt` step rewrites files, so commit after it runs, then
-check `git status` for its output.
+the feature alone fails only under `just test-no-mocks`. It also leaves out `deps-check`, which
+checks advisories, duplicate versions, licenses and sources and needs the network; CI runs it, and
+it is worth running locally after any change to `Cargo.toml` or `Cargo.lock`. `Justfile` is the
+source of truth for these gates — do not retype the commands. Its `fmt` step rewrites files, so
+commit after it runs, then check `git status` for its output.
 
 It needs `typos` on `PATH` (`cargo install typos-cli`), and `just hack` needs `cargo-hack`; the
 recipes fail with that instruction when either is missing. Passing it means every CI job's command
