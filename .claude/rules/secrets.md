@@ -5,7 +5,9 @@ paths:
   - "crates/selfie/src/package/service/audit.rs"
   - "crates/selfie/src/package/service/install.rs"
   - "crates/selfie/src/package/service/steps.rs"
+  - "crates/selfie/src/commands/redact.rs"
   - "crates/selfie/src/commands/runner.rs"
+  - "crates/selfie/src/commands/terminal.rs"
   - "crates/selfie/src/git/**/*.rs"
   - "crates/selfie/src/sync_service/**/*.rs"
   - "crates/selfie/src/fs/**/*.rs"
@@ -75,7 +77,7 @@ Test egress at the **boundary**, not by listing known paths:
   has already claimed; and it must stay **fixed**, because a collision that happens on every run is
   diagnosable and documentable, while one that happens on a fraction of runs gets retried instead of
   investigated. Do not read this as new exposure: before the descriptor existed, the content
-  travelled on stdout, where `exec >somewhere` in a profile collected it every time.
+  traveled on stdout, where `exec >somewhere` in a profile collected it every time.
 - **Never `#[derive(Debug)]` on a type holding secret bytes.** Hand-write it to print `<N bytes>`.
   No test can see this exit, because nothing formats the struct today — which is the argument for
   removing it by construction rather than testing for it. The exception is `BoundedText`
@@ -97,11 +99,12 @@ Test egress at the **boundary**, not by listing known paths:
   - **`CommandFailure::ExecutionFailed` carries both pipes, each a `BoundedText`, and so do
     `CommandFailure::InstallTimedOut`, the install stopped by its timeout, and
     `OperationFailure::NotInstalledAfterInstall`, the install whose check still says no.** Each
-    reaches every adapter, the MCP transcript included. The last 1000 input bytes of each pipe are
-    always forwarded, so a short failing command that echoed a token forwards it whole. For a
-    timed-out install they are the last 1000 decoded bytes, and nothing is forwarded when the relay
-    did not finish, since that timeout is reported with no pipes. That is the maintainer's ruling
-    for install commands, whose output the terminal already shows.
+    reaches every adapter, the MCP transcript included. The last 1000 bytes of each pipe, once URL
+    credentials are redacted, are always forwarded, so a short failing command that echoed a token
+    outside a URL forwards it whole. For a timed-out install they are the last 1000 decoded bytes,
+    and nothing is forwarded when the relay did not finish, since that timeout is reported with no
+    pipes. That is the maintainer's ruling for install commands, whose output the terminal already
+    shows.
   - **Only `OperationFailure::command_failed(&StreamedOutput)`,
     `OperationFailure::not_installed_after_install(.., &StreamedOutput)` and
     `OperationFailure::install_timed_out(.., StreamedTail)` build them, from an install's output.**
@@ -111,13 +114,16 @@ Test egress at the **boundary**, not by listing known paths:
     returns a `StreamedExit`, which no failure constructor takes, so streaming some other command
     through the public trait does not produce forwardable output either; the `compile_fail` doctests
     on `StreamedOutput` hold that. Neither the runner nor the relay holds more than the two ends of
-    each pipe: each keeps them in a `TailWindows`, which holds at most about 4 KB per pipe however
-    long the command runs. The runner's windows count raw bytes, so `ExecutionFailed`'s bound counts
-    what the command printed. Three gaps remain: `StreamedOutput::from_output` is `pub` but compiled
+    each pipe: each keeps them in a `TailWindows`, which holds at most about 8 KB per pipe however
+    long the command runs. The redaction runs ahead of the windows, on the bytes as they arrive,
+    because a window's edge can fall inside a URL and drop its `@`. The runner's windows take the
+    command's bytes before any decoding, so `ExecutionFailed`'s bound counts those bytes as the
+    redaction leaves them. Three gaps remain: `StreamedOutput::from_output` is `pub` but compiled
     only under `with_mocks`, which `just build` keeps out of the binaries; `StreamedOutput::new` and
     `StreamedTail::new` are `pub(crate)`, so a second caller inside `selfie` could wrap other
     output, and the variants are struct literals that any crate can write, since
-    `BoundedText::bound` is `pub`. The `BoundedText` fields still bound whatever any gap lets in.
+    `BoundedText::bound` is `pub`. The `BoundedText` fields still redact and bound whatever any gap
+    lets in.
 
   Render a `CommandError` with `to_string()`, never `{:?}`: `Display` writes the sentence its
   `Composed::parts` curates, while `Debug` prints whatever fields a future variant adds. Still
@@ -127,26 +133,29 @@ Test egress at the **boundary**, not by listing known paths:
   only from a failing or timed-out install, as above. It is content selfie does not control; a
   provider run with a verbose flag can echo secret material to stderr. Every failure's sentence
   names the package file's own `command:` string only as a `SpecCommandText` part, which bounds it.
-  `BoundedText` in `commands/runner.rs` is the one bound. It is `pub` and re-exported as
-  `selfie::commands::BoundedText`, so the CLI and the MCP server can construct one — this rule is
-  followable from every crate it is scoped to. Call `BoundedText::bound` rather than deciding a
-  limit per site. What it _enforces_ is uneven, and the difference is the part worth knowing:
+  That part is not redacted, since the command is the user's own words. `BoundedText` in
+  `commands/runner.rs` is the one bound, and it redacts URL credentials before it cuts. It is `pub`
+  and re-exported as `selfie::commands::BoundedText`, so the CLI and the MCP server can construct
+  one — this rule is followable from every crate it is scoped to. Call `BoundedText::bound` rather
+  than deciding a limit per site. What it _enforces_ is uneven, and the difference is the part worth
+  knowing:
   - **`CommandFailure::ExecutionFailed`'s and `CommandFailure::InstallTimedOut`'s `stdout` and
     `stderr` and the resolve path's `RunFailure::Exited` are compiler-enforced.** Their type is
-    `BoundedText`, whose field is private, so no struct-variant literal — library, adapter, or test
-    — can put unbounded text there. A runner error on the resolve path stays a `CommandError`, whose
-    parts bound each value it names.
+    `BoundedText`, whose fields are private, so no struct-variant literal — library, adapter, or
+    test — can put raw or unbounded text there. A runner error on the resolve path stays a
+    `CommandError`, whose parts bound each value it names.
   - **`AuditResult::Error` is a `String`.** It builds a `BoundedText` at the construction site and
     renders it into its sentence, because it is a rendered sentence rather than a stderr field. The
-    bound there is still something a person has to remember; it is the site to check when adding a
-    failure exit.
+    redaction and the bound there are still something a person has to remember (selfie-k4gb); it is
+    the site to check when adding a failure exit.
   - **Each path's bound counts what that path was given, never the length of the string it
     returns.** `BoundedText::bound` (`ExecutionFailed`, `NotInstalledAfterInstall`,
-    `RunFailure::Exited`) counts the command's raw bytes. Invalid UTF-8 decodes lossily, and each
-    bad byte becomes a 3-byte `U+FFFD`, so 2000 bytes of binary stderr yield about 6000 bytes of
-    text. A timed-out install's tail is bounded by the streaming relay, which receives text already
-    decoded, so it counts decoded bytes. For invalid UTF-8 that keeps fewer of the command's bytes
-    than `bound` would, never more. Each elision marker names a count in its own path's unit.
+    `RunFailure::Exited`) counts the command's bytes after redaction and before decoding. Invalid
+    UTF-8 decodes lossily, and each bad byte becomes a 3-byte `U+FFFD`, so 2000 bytes of binary
+    stderr yield about 6000 bytes of text. A timed-out install's tail is bounded by the streaming
+    relay, which receives text already decoded, so it counts redacted, decoded bytes. For invalid
+    UTF-8 that keeps fewer of the command's bytes than `bound` would, never more. Each elision
+    marker names a count in its own path's unit.
   - **It keeps both ends, not a prefix.** The surviving 2000 bytes are split between the head and
     the tail, with the elided byte count named in between, because a failing command puts its
     diagnosis last. That means **the last bytes of each pipe it forwards always survive** — a leak
@@ -159,22 +168,24 @@ Test egress at the **boundary**, not by listing known paths:
     do not read the bullet above as a claim that they are bounded.
 - **Streamed command output reaches every adapter's event stream, and each adapter decides who sees
   it.** `execute_command_streaming` sends every chunk of an install command's stdout **and** stderr
-  as `PackageEvent::Info`, on success and on failure alike, unbounded. The CLI prints those
-  verbatim. The MCP server drops them in `event_to_json`'s exhaustive match, so an MCP client sees
-  an install's output only in a failure's bounded pipes. The relay also keeps the first and last
-  window of each pipe, and nothing else, for the failure of an install that times out. Only the
-  adapter enforces that: a new adapter, or an MCP path that bypasses `collect_events`, must decide
-  again. The `tracing` mirror in `send_info` records the pipe and the decoded text's length, never
-  the text. A dotfile provider does not use this path; the resolve path runs its own non-streaming
-  execution.
-- **Git's stderr is untrusted output too, and it has its own bound.** A remote URL can carry a
-  credential in its userinfo, and a git that cannot prompt for a password names that URL in the
-  failure — `could not read Password for 'http://<token>@host'`. That reaches an AI transcript
-  through `selfie_sync_push` / `selfie_sync_pull`. `GitMessage` (`git/message.rs`) is the one place
-  that text is cleaned, and like `CommandFailure::ExecutionFailed`'s `stderr` it is
-  **compiler-enforced**: its field is private, and both `GitSyncError::OperationFailed`'s fields and
-  `GitStatusError::StatusError` are typed as it, so no struct-variant literal anywhere can carry raw
-  git output. Three things about it are worth knowing before extending it:
+  as `PackageEvent::Info`, on success and on failure alike, unbounded and unredacted. The CLI shows
+  them as the command wrote them, control characters aside: every line under `--verbose`, the latest
+  one beside the spinner on a terminal, and a failed step's last ten. The MCP server drops them in
+  `event_to_json`'s exhaustive match, so an MCP client sees an install's output only in a failure's
+  bounded pipes. The relay also keeps the first and last window of each pipe, and nothing else, for
+  the failure of an install that times out. Only the adapter enforces that: a new adapter, or an MCP
+  path that bypasses `collect_events`, must decide again. The `tracing` mirror in `send_info`
+  records the pipe and the decoded text's length, never the text. A dotfile provider does not use
+  this path; the resolve path runs its own non-streaming execution.
+- **`BoundedText` redacts the userinfo of every URL it recognizes, then bounds.** A remote URL can
+  carry a credential in its userinfo, and a command that cannot reach the remote names that URL in
+  the failure — git's `could not read Password for 'http://<token>@host'`. That reaches an AI
+  transcript through any MCP tool that reports a failure, `selfie_sync_push` and `selfie_sync_pull`
+  included. The redaction is `Redactor` in `commands/redact.rs`. Every constructor of `BoundedText`
+  goes through it, so there is none that only bounds, and git's errors carry the same type:
+  `GitSyncError::OperationFailed`'s `message` and `GitStatusError::StatusError`. Never build
+  deployed content from a `BoundedText`, since it alters the text. Four things about it are worth
+  knowing before extending it:
   - **It redacts both halves of the userinfo, not just the password.** A personal access token is
     normally the _username_: `https://ghp_…@host/repo.git`. `gix::Url`'s redacting `Display` blanks
     only the password — verified in `gix-url/src/impls.rs`, and warned about in that crate's own
@@ -182,11 +193,27 @@ Test egress at the **boundary**, not by listing known paths:
     token. Do not swap the hand-rolled redaction for it.
   - **Redaction runs before the bound, and the order is load-bearing.** `BoundedText` elides the
     middle; a cut falling inside a URL strands `https://user:TOK` in the kept head with no `@` left
-    to anchor on, so bounding first can _manufacture_ a leak.
+    to anchor on, so bounding first can _manufacture_ a leak. The comment that records this is in
+    `BoundedText::redacted_ends`, and `a_credential_across_the_cut_is_redacted_before_the_bound`
+    pins it. The same trap applies to any earlier cut: `TailWindows` redacts ahead of its windows,
+    and `keep_last` in `commands/terminal.rs`, which keeps the last 4096 bytes a command wrote to
+    its terminal, redacts the word its cut falls in.
   - **It covers URLs, not credentials.** A token outside a userinfo — a `GIT_TRACE` header dump, a
-    credential-helper echo — is not redacted, and deliberately so: matching known token prefixes is
-    an allowlist that fails open for every provider not on it while looking complete. The precise
-    uncovered set is on `redact_credentials`; keep it accurate rather than aspirational.
+    credential-helper echo, `?access_token=<token>` — is not redacted, and deliberately so: matching
+    known token prefixes is an allowlist that fails open for every provider not on it while looking
+    complete. Some URL shapes are missed too, among them an authority after a path separator, and a
+    URL with JSON-escaped slashes, `https:\/\/<token>@host` (selfie-2jh7). The precise uncovered set
+    is the `# Not covered` list on `Redactor`; keep it accurate rather than aspirational.
+  - **Text that never becomes a `BoundedText` is not redacted.** Four known exits show a command's
+    text as written, a URL credential included:
+    - A failed install step's last ten lines, which `DisplayManager::end_waiting` prints without
+      `--verbose`, on a pipe as well as on a terminal, so a CI log gets them. `FailedStep::unshown`
+      then leaves those lines out of the redacted report, so for a short stderr the unredacted copy
+      is the only one printed.
+    - An install's output as it runs: every line under `--verbose`, and the spinner's latest line.
+    - A question a command asks on its terminal while someone can answer it. `TerminalPrompt`
+      carries it raw; the `CommandError::InputRequired` that reports an unanswered one is redacted.
+    - The sources a successful audit prints, in the terminal and in the MCP JSON (selfie-d14j).
 - **`auto_accept` must not apply to secret-bearing entries.** Their conflicts are always reported
   and skipped without an interactive resolver. Default-false is not the same as cannot-be-set-true,
   and MCP exposes it as a caller-settable parameter.
@@ -260,23 +287,24 @@ Test egress at the **boundary**, not by listing known paths:
   the people you are hiding it from on a shared machine.
 - **All package-relative source paths go through `crate::paths` containment.** This guard has been
   re-established in this repository three times — `fd494e1`, PRs #30/#34, and the dotfiles work. It
-  is lexical and does not follow symlinks; say that rather than claiming more. All four call sites
-  now state the limit, `is_within` carries the reasoning, and
+  is lexical and does not follow symlinks; say that rather than claiming more. Its three callers are
+  `within_package`, the YAML repository's read of a file a package names, and track's copy into the
+  repository. `is_within` carries the reasoning, and
   `a_symlinked_source_escapes_the_containment_guard` pins it as an executable fact — it asserts the
   escape **succeeds**, so strengthening the guard must delete the test and the prose together.
 - **An irregular target is refused everywhere a symlinked one is, and the two questions take
   different stats on purpose.** A fifo, socket or device node at a target is refused by `apply`,
   `dotfiles drift` and `dotfiles track` through `refusal::guard_refusal`; apply and drift word it
-  with `refusal_warning`, track with its own remedy, and drift counts it as refused. Those three
-  refuse a link to one as a link, without asking what is behind it. The secret path, which replaces
-  links, asks both questions through `refusal::guard_target` and refuses a link whose destination is
-  one. The symlink question (`symlink_refusal`) uses `symlink_metadata`, which does **not** follow,
-  because it is about the name. The irregular question (`irregular_target_refusal`) uses `metadata`,
-  which **does** follow, because the hazard is what an `open` lands on. Swapping the second for a
-  non-following stat lets a secret entry's link to a fifo through its check: the provider command
-  runs, and the writer refuses the link only afterwards, as a failed write. `read_file_no_follow` is
-  the second layer for a read, not a reason to drop the first: opening a device node can have side
-  effects, which only the stat avoids.
+  with `refusal::refusal_for`, track with its own remedy, and drift counts it as refused. Those
+  three refuse a link to one as a link, without asking what is behind it. The secret path, which
+  replaces links, asks both questions through `refusal::guard_target` and refuses a link whose
+  destination is one. The symlink question (`symlink_refusal`) uses `symlink_metadata`, which does
+  **not** follow, because it is about the name. The irregular question (`irregular_target_refusal`)
+  uses `metadata`, which **does** follow, because the hazard is what an `open` lands on. Swapping
+  the second for a non-following stat lets a secret entry's link to a fifo through its check: the
+  provider command runs, and the writer refuses the link only afterwards, as a failed write.
+  `read_file_no_follow` is the second layer for a read, not a reason to drop the first: opening a
+  device node can have side effects, which only the stat avoids.
 - **A symlinked dotfile target is refused for repository-file content, and every command says so the
   same way.** `apply`, `dotfiles drift` and `dotfiles track` all ask `refusal::guard_refusal` before
   they read the target, so a link is refused whether or not its content matches, and none of them
