@@ -164,3 +164,12 @@ fn pull_names_both_packages_of_a_renamed_spec() {
 
     assert_eq!(pulled_packages(&temp_dir), ["added: cat", "removed: bat"]);
 }
+
+// A spec whose name is not ASCII is listed like any other.
+#[test]
+fn pull_names_a_package_with_a_non_ascii_name() {
+    let temp_dir = pushed_repo();
+    push_from_another_machine(&temp_dir, "café.yml", &valid_spec("café"));
+
+    assert_eq!(pulled_packages(&temp_dir), ["added: café"]);
+}

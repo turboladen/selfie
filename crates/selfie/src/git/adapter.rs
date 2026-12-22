@@ -310,10 +310,21 @@ fn run_git(
     operation: &'static str,
     args: &[&str],
 ) -> Result<String, GitSyncError> {
-    let output = git_output(scope, repo_root, operation, args)?;
+    let stdout = git_stdout(scope, repo_root, operation, args)?;
+    Ok(String::from_utf8_lossy(&stdout).trim().to_string())
+}
 
+// Run `git` as `run_git` does and hand back the bytes it printed, for output
+// that names files, whose names need not be UTF-8.
+fn git_stdout(
+    scope: ConfigScope,
+    repo_root: &Path,
+    operation: &'static str,
+    args: &[&str],
+) -> Result<Vec<u8>, GitSyncError> {
+    let output = git_output(scope, repo_root, operation, args)?;
     if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        Ok(output.stdout)
     } else {
         Err(failure(operation, &output, ""))
     }
@@ -830,22 +841,36 @@ fn precomposed(name: &std::ffi::OsStr) -> std::ffi::OsString {
     gix::utils::str::precompose_os_string(std::borrow::Cow::Borrowed(name)).into_owned()
 }
 
-/// Parse a single line from `git diff --name-status --no-renames` output into a
-/// [`ChangedFile`], returning `None` for blank or unparsable lines.
-fn parse_diff_line(line: &str) -> Option<ChangedFile> {
-    let (status, path) = line.split_once('\t')?;
-    let change_type = match status {
-        "A" => ChangeType::Added,
-        "M" => ChangeType::Modified,
-        "D" => ChangeType::Deleted,
-        // `T`, a file that became a symbolic link or the reverse.
-        _ => ChangeType::Modified,
-    };
-
-    Some(ChangedFile {
-        path: PathBuf::from(path),
-        change_type,
-    })
+// The files `git diff --name-status --no-renames -z` lists: a status and a path
+// for each, every field ended by a NUL and no path quoted. Only a rename or a
+// copy names two paths, and `--no-renames` reports neither. `None` for output
+// that is not such a list.
+fn parse_name_status(output: &[u8]) -> Option<Vec<ChangedFile>> {
+    if output.is_empty() {
+        return Some(Vec::new());
+    }
+    let fields: Vec<&[u8]> = output.strip_suffix(b"\0")?.split(|b| *b == 0).collect();
+    let (files, rest) = fields.as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    files
+        .iter()
+        .map(|[status, path]| {
+            let change_type = match *status {
+                b"A" => ChangeType::Added,
+                b"D" => ChangeType::Deleted,
+                // `T` is a file that became a symbolic link or the reverse.
+                b"M" | b"T" => ChangeType::Modified,
+                _ => return None,
+            };
+            let path = gix::path::from_byte_slice(path).ok()?;
+            Some(ChangedFile {
+                path: path.to_path_buf(),
+                change_type,
+            })
+        })
+        .collect()
 }
 
 // The author or committer git configuration names, owned.
@@ -1438,13 +1463,25 @@ impl GitSyncProvider for GixGitAdapter {
         // ignore and the order they want. `--no-renames` overrides
         // `diff.renames`, since a rename pairs two paths that can name different
         // packages.
-        let output = run_git(
+        // Without `-z` git quotes a path by `core.quotePath`, and one with a
+        // newline, a tab, a quote or a backslash whatever that says.
+        let output = git_stdout(
             self.scope,
             repo_root,
             DIFF_NAME_STATUS,
-            &["diff", "--name-status", "--no-renames", &from.0, &to.0],
+            &[
+                "diff",
+                "--name-status",
+                "--no-renames",
+                "-z",
+                &from.0,
+                &to.0,
+            ],
         )?;
-        Ok(output.lines().filter_map(parse_diff_line).collect())
+        parse_name_status(&output).ok_or_else(|| {
+            let output = String::from_utf8_lossy(&output);
+            git_sync_err(DIFF_NAME_STATUS, format!("unexpected output {output:?}"))
+        })
     }
 }
 
@@ -1827,35 +1864,47 @@ mod tests {
         }
     }
 
-    // ─── parse_diff_line tests ──────────────────────────────────────────────
+    // ─── parse_name_status tests ────────────────────────────────────────────
 
     #[test]
-    fn parse_diff_line_added() {
-        let result = parse_diff_line("A\tnew_file.yml").unwrap();
-        assert_eq!(result.path, PathBuf::from("new_file.yml"));
-        assert_eq!(result.change_type, ChangeType::Added);
+    fn name_status_records_become_changed_files() {
+        let changes = parse_name_status(b"A\0new\nline.yml\0M\0\xff.yml\0D\0 d \0T\0t\0").unwrap();
+
+        let changes: Vec<_> = changes
+            .iter()
+            .map(|change| {
+                (
+                    change.path.as_os_str().as_encoded_bytes(),
+                    change.change_type,
+                )
+            })
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (&b"new\nline.yml"[..], ChangeType::Added),
+                (b"\xff.yml", ChangeType::Modified),
+                (b" d ", ChangeType::Deleted),
+                (b"t", ChangeType::Modified),
+            ]
+        );
+        assert!(parse_name_status(b"").unwrap().is_empty());
     }
 
+    // A record selfie does not know fails the read, so no path is taken for a
+    // status or left out unsaid.
     #[test]
-    fn parse_diff_line_modified() {
-        let result = parse_diff_line("M\texisting.yml").unwrap();
-        assert_eq!(result.change_type, ChangeType::Modified);
-    }
-
-    #[test]
-    fn parse_diff_line_deleted() {
-        let result = parse_diff_line("D\tremoved.yml").unwrap();
-        assert_eq!(result.change_type, ChangeType::Deleted);
-    }
-
-    #[test]
-    fn parse_diff_line_empty_returns_none() {
-        assert!(parse_diff_line("").is_none());
-    }
-
-    #[test]
-    fn parse_diff_line_no_tab_returns_none() {
-        assert!(parse_diff_line("M").is_none());
+    fn name_status_output_of_another_shape_is_refused() {
+        for output in [
+            &b"R100\0old.yml\0new.yml\0"[..],
+            b"R100\0old.yml\0new.yml\0M\0a.yml\0",
+            b"M\0a.yml",
+            b"M\0",
+            b"M\ta.yml\n",
+            b"X\0a.yml\0",
+        ] {
+            assert!(parse_name_status(output).is_none(), "{output:?}");
+        }
     }
 
     // ─── GitStatusProvider tests ─────────────────────────────────────────────
@@ -2998,6 +3047,52 @@ mod tests {
             let branch = git(&path, &["symbolic-ref", "--quiet", "HEAD"]).ok();
             assert_eq!(branch.is_none(), state == "detached");
             assert_eq!(current_ref(&repo), branch, "{state}");
+        }
+    }
+
+    // Every path is the name git has recorded, whatever `core.quotePath` says. The
+    // tree is written without the files, since a file system can refuse a name or
+    // respell it.
+    #[test]
+    fn diff_commits_reports_each_path_as_git_records_it() {
+        let names = [
+            "a\nb.yml",
+            "a\tb.yml",
+            "a\"b.yml",
+            "a\\b.yml",
+            "a b .yml",
+            "café.yml",
+            "cafe\u{301}.yml",
+        ];
+        for quote_path in ["true", "false"] {
+            let (_temp, path) = init_repo_for_commits();
+            git(&path, &["config", "core.quotePath", quote_path]).unwrap();
+            git(&path, &["config", "core.precomposeUnicode", "false"]).unwrap();
+            let from = CommitId(head(&path));
+            fs::write(path.join("content"), "name: x\n").unwrap();
+            let blob = git(&path, &["hash-object", "-w", "content"]).unwrap();
+            for name in names {
+                let add = [
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    "100644",
+                    &blob,
+                    name,
+                ];
+                git(&path, &add).unwrap();
+            }
+            git(&path, &["commit", "-m", "names"]).unwrap();
+
+            let changes = isolated()
+                .diff_commits(&path, &from, &CommitId(head(&path)))
+                .unwrap();
+
+            let mut paths: Vec<_> = changes.iter().map(|c| c.path.to_str().unwrap()).collect();
+            paths.sort_unstable();
+            let mut expected = names;
+            expected.sort_unstable();
+            assert_eq!(paths, expected, "{quote_path}");
         }
     }
 
