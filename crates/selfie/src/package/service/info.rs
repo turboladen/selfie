@@ -28,7 +28,7 @@ use crate::{
 };
 
 // A repository's home directory, asked as `HomeDir` asks for one.
-struct RepoHome<'a, R>(&'a R);
+pub(super) struct RepoHome<'a, R>(pub(super) &'a R);
 
 impl<R: PackageRepository> crate::fs::target::HomeDir for RepoHome<'_, R> {
     fn home(&self) -> Result<std::path::PathBuf, crate::fs::filesystem::FileSystemError> {

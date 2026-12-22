@@ -400,6 +400,9 @@ impl FileSystem for PlantsBeforeWrite {
     fn identity(&self, path: &Path) -> Result<FileIdentity, FileSystemError> {
         RealFileSystem.identity(path)
     }
+    fn git_work_tree(&self, directory: &Path) -> Result<Option<PathBuf>, FileSystemError> {
+        RealFileSystem.git_work_tree(directory)
+    }
     fn config_dir(&self) -> Result<PathBuf, FileSystemError> {
         RealFileSystem.config_dir()
     }

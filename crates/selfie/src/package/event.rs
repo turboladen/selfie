@@ -4948,6 +4948,8 @@ pub enum Condition {
     TargetRule,
     /// The source or template lies outside the package directory.
     Escapes,
+    /// A credential would be written into the repository that holds the specs.
+    InRepository,
     /// A symlink is there.
     Symlink,
     /// A fifo, socket or device node is there, or behind a symlink there.

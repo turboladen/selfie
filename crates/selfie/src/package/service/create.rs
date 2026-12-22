@@ -89,7 +89,7 @@ where
 
     // The rule `spec validate` applies, so create never writes a spec that every
     // later command reports as broken or apply refuses.
-    let issues = all_issues(&package, repo, config.environment());
+    let issues = all_issues(&package, repo, config);
     // Nothing is at the path yet, so every collision with another spec is one
     // the create would bring in.
     let across = match collisions_with_other_specs(
@@ -295,7 +295,7 @@ mod tests {
     // A repository where the path is not taken, ready to save once if `saves` is 1,
     // or to refuse any save if it is 0.
     fn a_free_name(saves: usize) -> MockPackageRepository {
-        let mut repo = MockPackageRepository::new();
+        let mut repo = MockPackageRepository::new().with_targets_outside();
         repo.expect_path_is_occupied().returning(|_| false);
         repo.expect_create_package()
             .times(saves)

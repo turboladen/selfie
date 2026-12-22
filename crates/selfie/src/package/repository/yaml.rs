@@ -474,6 +474,14 @@ impl<F: FileSystem> PackageRepository for YamlPackageRepository<F> {
         self.fs.identity(&self.package_dir).ok()
     }
 
+    fn locate_in_repository(
+        &self,
+        directories: &crate::fs::RepositoryDirectories,
+        target: &crate::fs::TargetPath,
+    ) -> crate::fs::RepositoryPlace {
+        directories.locate(&self.fs, target)
+    }
+
     fn home_directory(&self) -> Result<PathBuf, FileSystemError> {
         crate::fs::target::HomeDir::home(&self.fs)
     }

@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+caseless = "0.2.2"
 etcetera.workspace = true
 futures.workspace = true
 gix.workspace = true

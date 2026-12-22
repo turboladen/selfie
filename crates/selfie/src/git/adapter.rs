@@ -205,6 +205,27 @@ fn discover(scope: ConfigScope, path: &Path) -> Result<gix::Repository, gix::Err
     }
 }
 
+// The resolved root of the repository's work tree, or `None` for a bare one.
+fn work_tree_root(repo: &gix::Repository) -> Option<PathBuf> {
+    repo.workdir()
+        .map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
+}
+
+/// The resolved root of the git work tree around `directory`, which is the one a
+/// sync of `directory` commits to. `None` when no repository is around it, or only
+/// a bare one.
+///
+/// # Errors
+///
+/// What went wrong when a repository was found and could not be opened.
+pub(crate) fn work_tree_around(directory: &Path) -> Result<Option<PathBuf>, BoundedText> {
+    match discover(ConfigScope::User, directory) {
+        Ok(repo) => Ok(work_tree_root(&repo)),
+        Err(error) if is_no_repository(&error, directory) => Ok(None),
+        Err(error) => Err(BoundedText::of(&error)),
+    }
+}
+
 /// Shorthand for creating a [`GitSyncError::OperationFailed`] from any error.
 fn git_sync_err(operation: &'static str, e: impl std::fmt::Display) -> GitSyncError {
     GitSyncError::OperationFailed {
@@ -775,10 +796,8 @@ impl GitStatusProvider for GixGitAdapter {
             }
         };
 
-        let workdir = repo
-            .workdir()
+        let workdir = work_tree_root(&repo)
             .ok_or_else(|| GitStatusError::StatusError(BoundedText::of(&"bare repository")))?;
-        let workdir = std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
 
         let raw = collect_raw_status(&repo)
             .map_err(|e| GitStatusError::StatusError(BoundedText::of(&e)))?;
@@ -817,14 +836,10 @@ impl GitSyncProvider for GixGitAdapter {
     fn discover_repo(&self, path: &Path) -> Result<RepoInfo, GitSyncError> {
         let repo = open_repo(self.scope, path)?;
 
-        let root = repo
-            .workdir()
-            .ok_or_else(|| GitSyncError::OperationFailed {
-                operation: "discover repository",
-                message: BoundedText::of(&"bare repository"),
-            })?
-            .to_path_buf();
-        let root = std::fs::canonicalize(&root).unwrap_or(root);
+        let root = work_tree_root(&repo).ok_or_else(|| GitSyncError::OperationFailed {
+            operation: "discover repository",
+            message: BoundedText::of(&"bare repository"),
+        })?;
 
         // Get branch name via git CLI (more reliable across gix versions)
         let branch = run_git(

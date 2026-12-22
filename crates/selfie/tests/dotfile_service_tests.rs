@@ -788,6 +788,12 @@ impl selfie::fs::FileSystem for CancelOnReadOf {
     ) -> Result<selfie::fs::FileIdentity, selfie::fs::FileSystemError> {
         self.0.identity(path)
     }
+    fn git_work_tree(
+        &self,
+        directory: &std::path::Path,
+    ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
+        self.0.git_work_tree(directory)
+    }
 
     fn config_dir(&self) -> Result<PathBuf, selfie::fs::FileSystemError> {
         self.0.config_dir()
@@ -821,6 +827,7 @@ struct RecordsTargetReads {
     )>,
     fifo_on_second_look: Option<(PathBuf, std::sync::Arc<std::sync::atomic::AtomicUsize>)>,
     link_before_mode_check: Option<(PathBuf, PathBuf)>,
+    parent_linked_after: Option<(PathBuf, usize, PathBuf)>,
     irregular_blind_for: Option<(
         PathBuf,
         usize,
@@ -844,7 +851,21 @@ impl RecordsTargetReads {
             fifo_on_second_look: None,
             irregular_blind_for: None,
             link_before_mode_check: None,
+            parent_linked_after: None,
         }
+    }
+
+    // Once the disk has been read `reads` times at `path`, replace the directory
+    // holding it with a link to `destination`: a link planted after every look and
+    // read, and before the write.
+    fn parent_linked_after(
+        mut self,
+        path: &std::path::Path,
+        reads: usize,
+        destination: &std::path::Path,
+    ) -> Self {
+        self.parent_linked_after = Some((path.to_path_buf(), reads, destination.to_path_buf()));
+        self
     }
 
     // The first `looks` irregular questions about `path` answer `None`, and the
@@ -1007,7 +1028,16 @@ impl selfie::fs::FileSystem for RecordsTargetReads {
         if let Some(found) = self.record_read(path.path()) {
             return Ok(found);
         }
-        self.inner.read_file_no_follow(path)
+        let found = self.inner.read_file_no_follow(path);
+        if let Some((target, reads, destination)) = &self.parent_linked_after
+            && target == path.path()
+            && self.reads_of(target) == *reads
+        {
+            let parent = target.parent().unwrap();
+            std::fs::rename(parent, parent.with_extension("moved")).unwrap();
+            std::os::unix::fs::symlink(destination, parent).unwrap();
+        }
+        found
     }
 
     fn write_file_private_executable(
@@ -1131,6 +1161,12 @@ impl selfie::fs::FileSystem for RecordsTargetReads {
         path: &std::path::Path,
     ) -> Result<selfie::fs::FileIdentity, selfie::fs::FileSystemError> {
         self.inner.identity(path)
+    }
+    fn git_work_tree(
+        &self,
+        directory: &std::path::Path,
+    ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
+        self.inner.git_work_tree(directory)
     }
 
     fn config_dir(&self) -> Result<PathBuf, selfie::fs::FileSystemError> {
@@ -1260,6 +1296,12 @@ impl selfie::fs::FileSystem for HomeAt {
         path: &std::path::Path,
     ) -> Result<selfie::fs::FileIdentity, selfie::fs::FileSystemError> {
         self.0.identity(path)
+    }
+    fn git_work_tree(
+        &self,
+        directory: &std::path::Path,
+    ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
+        self.0.git_work_tree(directory)
     }
     fn config_dir(&self) -> Result<PathBuf, selfie::fs::FileSystemError> {
         self.0.config_dir()
@@ -1410,6 +1452,12 @@ impl selfie::fs::FileSystem for SymlinkAppearsAfterFirstLook {
     ) -> Result<selfie::fs::FileIdentity, selfie::fs::FileSystemError> {
         self.inner.identity(path)
     }
+    fn git_work_tree(
+        &self,
+        directory: &std::path::Path,
+    ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
+        self.inner.git_work_tree(directory)
+    }
 
     fn config_dir(&self) -> Result<PathBuf, selfie::fs::FileSystemError> {
         self.inner.config_dir()
@@ -1556,6 +1604,12 @@ impl selfie::fs::FileSystem for FollowingStatPanicsAt {
         path: &std::path::Path,
     ) -> Result<selfie::fs::FileIdentity, selfie::fs::FileSystemError> {
         self.inner.identity(path)
+    }
+    fn git_work_tree(
+        &self,
+        directory: &std::path::Path,
+    ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
+        self.inner.git_work_tree(directory)
     }
 
     fn config_dir(&self) -> Result<PathBuf, selfie::fs::FileSystemError> {
@@ -1705,6 +1759,12 @@ impl selfie::fs::FileSystem for SecondLookIsAnUnknownRefusal {
     ) -> Result<selfie::fs::FileIdentity, selfie::fs::FileSystemError> {
         self.inner.identity(path)
     }
+    fn git_work_tree(
+        &self,
+        directory: &std::path::Path,
+    ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
+        self.inner.git_work_tree(directory)
+    }
 
     fn config_dir(&self) -> Result<PathBuf, selfie::fs::FileSystemError> {
         self.inner.config_dir()
@@ -1844,6 +1904,12 @@ impl selfie::fs::FileSystem for StateWritesFailAfter {
         path: &std::path::Path,
     ) -> Result<selfie::fs::FileIdentity, selfie::fs::FileSystemError> {
         self.inner.identity(path)
+    }
+    fn git_work_tree(
+        &self,
+        directory: &std::path::Path,
+    ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
+        self.inner.git_work_tree(directory)
     }
     fn config_dir(&self) -> Result<PathBuf, selfie::fs::FileSystemError> {
         self.inner.config_dir()
@@ -5266,7 +5332,7 @@ mod secret_bearing {
         }
     }
 
-    fn accepting() -> ApplyOptions {
+    pub(super) fn accepting() -> ApplyOptions {
         ApplyOptions {
             conflict_resolver: Some(Arc::new(AlwaysAcceptSecret)),
             ..Default::default()
@@ -9196,6 +9262,12 @@ mod symlinked_targets {
                 path: &std::path::Path,
             ) -> Result<selfie::fs::FileIdentity, FileSystemError> {
                 self.0.identity(path)
+            }
+            fn git_work_tree(
+                &self,
+                directory: &std::path::Path,
+            ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
+                self.0.git_work_tree(directory)
             }
             fn config_dir(&self) -> Result<PathBuf, FileSystemError> {
                 self.0.config_dir()
@@ -25104,5 +25176,380 @@ mod execute_bits_follow_the_file {
             track_while_chmodded(&dirs, 0o644, 0o755).await,
             created_at(0o666)
         );
+    }
+}
+
+// A credential never enters the repository, whichever way its target gets there.
+// GNU stow links a whole directory by default, so a target below `~/.config/foo`
+// can be a file of the package directory.
+mod secrets_in_the_repository {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    use selfie::commands::ShellCommandRunner;
+
+    use super::secret_bearing::accepting;
+    use super::symlinked_targets::deploy_counts;
+
+    const SECRET: &str = "s3cr3t-NEVER-IN-THE-REPO";
+    const TEMPLATE: &str = "token = {{ token }}\n";
+    const FETCH: &str = "fetch token";
+
+    // `target/foo` linked to `packages/foo`, which holds a template, with `entry` as
+    // the one dotfile of package `foo`.
+    fn stowed(entry: &str) -> TestDirs {
+        let dirs = TestDirs::new();
+        let stored = dirs.package_dir.join("foo");
+        std::fs::create_dir(&stored).unwrap();
+        std::fs::write(stored.join("conf"), TEMPLATE).unwrap();
+        symlink(&stored, dirs.target_dir.join("foo")).unwrap();
+        write_entry(&dirs, entry);
+        dirs
+    }
+
+    fn write_entry(dirs: &TestDirs, entry: &str) {
+        let yaml = format!(
+            "name: foo\nenvironments:\n  test:\n    install: \"echo i\"\ndotfiles:\n  - {}\n",
+            entry.replace("TARGET", dirs.target_dir.to_str().unwrap())
+        );
+        std::fs::write(dirs.package_dir.join("foo.yml"), yaml).unwrap();
+    }
+
+    // Every file below the package directory's `foo`, by name, with its content.
+    fn stored(dirs: &TestDirs) -> Vec<(String, String)> {
+        let mut files: Vec<_> = std::fs::read_dir(dirs.package_dir.join("foo"))
+            .unwrap()
+            .map(|file| {
+                let path = file.unwrap().path();
+                (
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    std::fs::read_to_string(&path).unwrap_or_default(),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn runner() -> FakeCommandRunner {
+        FakeCommandRunner::new().succeeding(FETCH, SECRET.as_bytes())
+    }
+
+    fn only_the_template() -> Vec<(String, String)> {
+        vec![("conf".to_string(), TEMPLATE.to_string())]
+    }
+
+    // The second entry's target is its own template, which an accepted conflict
+    // would replace. The third's directory does not exist yet, and a write would
+    // create it below the link.
+    #[tokio::test]
+    async fn every_command_refuses_a_target_below_a_link_into_the_packages() {
+        for entry in [
+            "command: \"fetch token\"\n    target: \"TARGET/foo/token\"",
+            "source: foo/conf\n    target: \"TARGET/foo/conf\"\n    vars:\n      token: \"fetch token\"",
+            "command: \"fetch token\"\n    target: \"TARGET/foo/new/dir/token\"",
+        ] {
+            let dirs = stowed(entry);
+            for (dry_run, auto_accept) in [(false, false), (false, true), (true, false)] {
+                let runner = runner();
+                let options = ApplyOptions {
+                    dry_run,
+                    auto_accept,
+                    ..Default::default()
+                };
+                let events = collect_events(
+                    dirs.service_with_runner(runner.clone())
+                        .apply_all(options)
+                        .await,
+                )
+                .await;
+                assert_eq!(
+                    refusals(&events),
+                    [(Condition::InRepository, Location::Target)],
+                    "{entry}: {events:?}"
+                );
+                assert_eq!(deploy_counts(&events), (0, 0, 0, 1), "{entry}");
+                assert_eq!(runner.calls(), [], "{entry}: no command may run");
+                assert_eq!(stored(&dirs), only_the_template(), "{entry}");
+            }
+
+            let runner = runner();
+            let events =
+                collect_events(dirs.service_with_runner(runner.clone()).check_drift().await).await;
+            assert_eq!(
+                refusals(&events),
+                [(Condition::InRepository, Location::Target)],
+                "{entry}: {events:?}"
+            );
+            assert_eq!(runner.calls(), [], "{entry}");
+        }
+    }
+
+    // The refusal names where the credential would have gone, since the spec's own
+    // spelling of the target looks harmless.
+    #[tokio::test]
+    async fn the_refusal_names_the_real_path_and_the_remedy() {
+        let dirs = stowed("command: \"fetch token\"\n    target: \"TARGET/foo/token\"");
+        let events = collect_events(
+            dirs.service_with_runner(runner())
+                .apply_all(ApplyOptions::default())
+                .await,
+        )
+        .await;
+
+        let target = dirs.target_dir.join("foo/token");
+        let packages = dirs.package_dir.canonicalize().unwrap();
+        assert_eq!(
+            warning_messages(&events),
+            [format!(
+                "Skipping '{0}': the target '{0}' is really '{1}/foo/token', in the package \
+                 directory '{1}', so selfie will not write a credential there. No command was \
+                 run. Point the entry's target outside it, or replace the symlink above the \
+                 target with a real directory.",
+                target.display(),
+                packages.display()
+            )]
+        );
+    }
+
+    // The control: the same entry with its target outside the repository deploys.
+    #[tokio::test]
+    async fn a_target_outside_the_repository_still_deploys() {
+        let dirs = stowed("command: \"fetch token\"\n    target: \"TARGET/bar/token\"");
+        let runner = runner();
+        let events = collect_events(
+            dirs.service_with_runner(runner.clone())
+                .apply_all(ApplyOptions::default())
+                .await,
+        )
+        .await;
+
+        assert_eq!(deploy_counts(&events), (1, 0, 0, 0), "{events:?}");
+        assert_eq!(runner.calls().len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(dirs.target_dir.join("bar/token")).unwrap(),
+            SECRET
+        );
+    }
+
+    // The least gix takes for a repository, in `dir`.
+    fn git_init(dir: &Path) {
+        for inside in [".git/objects", ".git/refs"] {
+            std::fs::create_dir_all(dir.join(inside)).unwrap();
+        }
+        std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+
+    // A home directory that is a git work tree, with the packages at `packages` in it
+    // and the dotfiles directory where it defaults to.
+    fn in_a_home_repository(packages: &str) -> (TestDirs, PathBuf) {
+        let mut dirs = TestDirs::new();
+        let home = dirs._temp.path().canonicalize().unwrap().join("home");
+        dirs.package_dir = home.join(packages);
+        dirs.dotfiles_dir = dirs.package_dir.with_file_name("dotfiles");
+        std::fs::create_dir_all(&dirs.package_dir).unwrap();
+        std::fs::create_dir_all(&dirs.dotfiles_dir).unwrap();
+        git_init(&home);
+        write_entry(
+            &dirs,
+            "command: \"fetch token\"\n    target: \"~/.config/foo/token\"",
+        );
+        (dirs, home)
+    }
+
+    async fn apply_at(
+        dirs: &TestDirs,
+        home: &Path,
+        runner: &FakeCommandRunner,
+    ) -> Vec<PackageEvent> {
+        let fs = HomeAt(RealFileSystem, home.to_path_buf());
+        let service = dirs.service_over(fs.clone(), fs, runner.clone(), CancellationToken::new());
+        collect_events(service.apply_all(ApplyOptions::default()).await).await
+    }
+
+    // The remedy the refusal below gives, followed.
+    #[tokio::test]
+    async fn packages_moved_into_their_own_repository_have_their_secrets_deployed() {
+        let (dirs, home) = in_a_home_repository("selfie-packages");
+        let events = apply_at(&dirs, &home, &runner()).await;
+        assert_eq!(
+            refusals(&events),
+            [(Condition::InRepository, Location::Target)],
+            "the control: still in the home directory's repository"
+        );
+
+        git_init(&dirs.package_dir);
+        let events = apply_at(&dirs, &home, &runner()).await;
+        assert_eq!(deploy_counts(&events), (1, 0, 0, 0), "{events:?}");
+        assert_eq!(
+            std::fs::read_to_string(home.join(".config/foo/token")).unwrap(),
+            SECRET
+        );
+    }
+
+    // The home directory is the git work tree and the packages are below it, so the
+    // target is in the repository through no link. The refusal has to say that, since
+    // no edit to the entry's own target under the home directory helps.
+    #[tokio::test]
+    async fn a_home_that_is_the_repository_is_refused_its_secrets() {
+        let (dirs, home) = in_a_home_repository(".config/selfie/packages");
+
+        let runner = runner();
+        let events = apply_at(&dirs, &home, &runner).await;
+
+        assert_eq!(
+            warning_messages(&events),
+            [format!(
+                "Skipping '~/.config/foo/token': the target '{0}/.config/foo/token' is in the git \
+                 repository '{0}', so selfie will not write a credential there. No command was \
+                 run. Point the entry's target outside it, or move your packages into a git \
+                 repository of their own, such as '~/selfie-packages'.",
+                home.display()
+            )]
+        );
+        assert_eq!(runner.calls(), []);
+        assert!(!home.join(".config/foo").exists());
+    }
+
+    // A repository file holds no credential, and a stow user's files live below such
+    // links.
+    #[tokio::test]
+    async fn a_repository_file_below_the_link_still_deploys() {
+        let dirs = stowed("source: foo/conf\n    target: \"TARGET/foo/copy\"");
+        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+
+        assert_eq!(deploy_counts(&events), (1, 0, 0, 0), "{events:?}");
+        assert_eq!(
+            std::fs::read_to_string(dirs.package_dir.join("foo/copy")).unwrap(),
+            TEMPLATE
+        );
+    }
+
+    // Apply for real, with a command that makes the symlink `late`, and check that the
+    // entry was refused all the same, before its target `late/token` was read.
+    async fn refused_after_the_command(dirs: &TestDirs, late: &Path) -> Vec<PackageEvent> {
+        let fs = RecordsTargetReads::new();
+        let service = dirs.service_with_fs(
+            fs.clone(),
+            ShellCommandRunner::new("/bin/sh", std::time::Duration::from_secs(30)),
+        );
+        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+
+        assert!(late.is_symlink(), "the command must have run");
+        // A target that is read can be put to a conflict prompt.
+        assert!(!fs.read(&late.join("token")), "refused before the read");
+        assert_eq!(
+            refusals(&events),
+            [(Condition::InRepository, Location::Target)],
+            "{events:?}"
+        );
+        events
+    }
+
+    // The dotfiles directory does not exist when the entry is accepted and nothing links
+    // to it yet. The command creates it and links the target's directory to it, so the
+    // look before the write has to resolve both sides again.
+    #[tokio::test]
+    async fn a_dotfiles_directory_made_while_the_command_runs_is_refused_before_the_write() {
+        let dirs = stowed("source: foo/conf\n    target: \"TARGET/unused\"");
+        std::fs::remove_dir(&dirs.dotfiles_dir).unwrap();
+        let (real, late) = (
+            dirs._temp.path().join("moved"),
+            dirs.target_dir.join("late"),
+        );
+        write_entry(
+            &dirs,
+            &format!(
+                "command: \"mkdir '{0}' && ln -s '{0}' '{1}' && ln -s '{0}' '{2}' && echo \
+                 {SECRET}\"\n    target: \"TARGET/late/token\"",
+                real.display(),
+                dirs.dotfiles_dir.display(),
+                late.display()
+            ),
+        );
+        refused_after_the_command(&dirs, &late).await;
+        assert!(!real.join("token").exists());
+    }
+
+    // The directory is linked into the repository by the command itself, after the
+    // entry was accepted, so only the look before the write can refuse it.
+    #[tokio::test]
+    async fn a_link_made_while_the_command_runs_is_refused_before_the_write() {
+        let dirs = stowed("source: foo/conf\n    target: \"TARGET/unused\"");
+        let late = dirs.target_dir.join("late");
+        write_entry(
+            &dirs,
+            &format!(
+                "command: \"ln -s '{}' '{}' && echo {SECRET}\"\n    target: \"TARGET/late/token\"",
+                dirs.package_dir.join("foo").display(),
+                late.display()
+            ),
+        );
+        let events = refused_after_the_command(&dirs, &late).await;
+        let warnings = warning_messages(&events);
+        assert!(
+            !warnings.iter().any(|w| w.contains("No command was run")),
+            "a command did run: {warnings:?}"
+        );
+        assert_eq!(stored(&dirs), only_the_template());
+    }
+    // The directory becomes a link into the repository once the target has been read,
+    // which is after the last look at it. Every kind of write has to ask again: a
+    // create, tightening a mode, and replacing after an accepted conflict.
+    #[tokio::test]
+    async fn a_link_made_after_the_last_read_is_refused_at_the_write() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        const OLD: &str = "old\n";
+        for (before, reads) in [(None, 1), (Some(SECRET), 1), (Some(OLD), 2)] {
+            let dirs = stowed("command: \"fetch token\"\n    target: \"TARGET/late/token\"");
+            let late = dirs.target_dir.join("late");
+            let target = late.join("token");
+            let kept = dirs.package_dir.join("foo/token");
+            std::fs::create_dir(&late).unwrap();
+            // The repository holds the same bytes, so a rewrite that landed there
+            // would find what it expects.
+            if let Some(before) = before {
+                for file in [&target, &kept] {
+                    std::fs::write(file, before).unwrap();
+                    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+                }
+            }
+            let fs = RecordsTargetReads::new().parent_linked_after(
+                &target,
+                reads,
+                &dirs.package_dir.join("foo"),
+            );
+            let events = collect_events(
+                dirs.service_with_fs(fs, runner())
+                    .apply_all(accepting())
+                    .await,
+            )
+            .await;
+
+            assert!(
+                late.is_symlink(),
+                "{before:?}: the link must have been made"
+            );
+            assert_eq!(
+                refusals(&events),
+                [(Condition::InRepository, Location::Target)],
+                "{before:?}: {events:?}"
+            );
+            assert_eq!(deploy_counts(&events), (0, 0, 0, 1), "{before:?}");
+            assert_eq!(
+                std::fs::read_to_string(&kept).ok().as_deref(),
+                before,
+                "{before:?}: something was written into the repository"
+            );
+            if before.is_some() {
+                let mode = kept.metadata().unwrap().permissions().mode() & 0o777;
+                assert_eq!(
+                    mode, 0o644,
+                    "{before:?}: the repository's file was replaced"
+                );
+            }
+        }
     }
 }

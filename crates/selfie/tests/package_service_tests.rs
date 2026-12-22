@@ -1221,6 +1221,14 @@ mod recommends_after_the_root_stops_loading {
             self.inner.directory_identity()
         }
 
+        fn locate_in_repository(
+            &self,
+            directories: &selfie::fs::RepositoryDirectories,
+            target: &selfie::fs::TargetPath,
+        ) -> selfie::fs::RepositoryPlace {
+            self.inner.locate_in_repository(directories, target)
+        }
+
         fn home_directory(&self) -> Result<PathBuf, selfie::fs::FileSystemError> {
             self.inner.home_directory()
         }

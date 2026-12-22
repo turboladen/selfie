@@ -34,8 +34,8 @@ use super::deploy_entry::write_failure;
 use super::diff::line_count;
 use super::port::ApplyOptions;
 use super::refusal::{
-    Link, TargetState, classify_link, classify_write, read_target_state, readable_or_refusal,
-    refusal_for,
+    Link, TargetState, Unrun, classify_link, classify_write, read_target_state,
+    readable_or_refusal, refusal_for, repository_place_refusal,
 };
 use super::state_file::StateLoadFailure;
 use crate::parts::{Composed as _, Message, Parts};
@@ -116,6 +116,14 @@ pub(super) type BeforeWrite<'g> = dyn FnMut() -> Result<(), StateLoadFailure> + 
 /// `?` then reads as "stop here if this phase decided the entry's fate", which
 /// is what every one of these steps does.
 type Phase<T = ()> = Result<T, SecretOutcome>;
+
+/// Why a write of a secret target did not happen.
+enum NotWritten {
+    /// The target lands where a push could publish it, or that could not be told.
+    Refused(Refusal),
+    /// The write was tried and failed.
+    Failed(FileSystemError),
+}
 
 /// What the looks and the read found at a secret target just before the write.
 enum Found {
@@ -269,7 +277,7 @@ where
         resolved: &ResolvedContent,
         before_write: &mut BeforeWrite<'_>,
     ) -> Phase<Option<Vec<u8>>> {
-        let found = match self.look(target.entry.target(), &target.path).await? {
+        let found = match self.look(target).await? {
             Some(link) => Found::Link(link),
             None => self.read_before_write(target).await?,
         };
@@ -311,7 +319,7 @@ where
         let state = match self.read_target(target) {
             // Planted after the last look. Looked at once more, which refuses a link
             // to a fifo in the looks' own words at any timing.
-            TargetState::Link(_) => match self.look(source, &target.path).await? {
+            TargetState::Link(_) => match self.look(target).await? {
                 Some(link) => return Ok(Found::Link(link)),
                 // No link any more: something else took its place since the read,
                 // perhaps the user's own file. Read again and settle that instead;
@@ -333,13 +341,32 @@ where
         }
     }
 
-    /// Ask both of the guard's questions of `path` again, sending the refusal when
-    /// there is one: the link to replace, or `None` for a target that is not a
-    /// link. `source` is the target as the package file spells it.
-    async fn look(&self, source: &str, path: &TargetPath) -> Phase<Option<Link>> {
-        match secret_target_link(self.filesystem, source, path) {
+    /// Ask again where the target lands and both of the guard's questions of it,
+    /// sending the refusal when there is one: the link to replace, or `None` for a
+    /// target that is not a link.
+    async fn look(&self, target: &SecretEntry<'_>) -> Phase<Option<Link>> {
+        // `place` asks where the target lands as well. Asking here too refuses before
+        // the target is read and before anyone is asked about a conflict.
+        let source = target.entry.target();
+        let link = self
+            .outside_repository(target)
+            .and_then(|()| secret_target_link(self.filesystem, source, &target.path));
+        match link {
             Ok(link) => Ok(link),
             Err(refusal) => Err(self.refuse(source, refusal).await),
+        }
+    }
+
+    /// The refusal of a target that a write would put where a push could publish it.
+    fn outside_repository(&self, target: &SecretEntry<'_>) -> Result<(), Refusal> {
+        let place = self
+            .config
+            .repository_directories()
+            .locate(self.filesystem, &target.path);
+        let source = target.entry.target();
+        match repository_place_refusal(source, &target.path, &place, Unrun::UNWRITTEN) {
+            Some(refusal) => Err(refusal),
+            None => Ok(()),
         }
     }
 
@@ -563,7 +590,10 @@ where
             Ok(Placed::Kept) => {
                 return Err(self.settle_changed(target, resolved, before_write).await);
             }
-            Err(e) => {
+            Err(NotWritten::Refused(refusal)) => {
+                return Err(self.refuse(target.entry.target(), refusal).await);
+            }
+            Err(NotWritten::Failed(e)) => {
                 let failure = FailedOperation::new(EntryOperation::PermissionFix, e.parts());
                 return Err(self.write_failed(target, &e, failure).await);
             }
@@ -776,29 +806,43 @@ where
         target: &SecretEntry<'_>,
         resolved: &ResolvedContent,
         if_present: IfPresent,
-    ) -> Result<Placed, FileSystemError> {
-        // Every write of a secret target goes through here, so none can forget
-        // the execute bit.
-        self.filesystem.write_file_private_executable(
-            &target.path,
-            &resolved.bytes,
-            if_present,
-            resolved.execute,
-        )
+    ) -> Result<Placed, NotWritten> {
+        // Every write of a secret target goes through here, so none can forget the
+        // execute bit or this check. A command, or a program running beside it, can
+        // link a directory above the target into the repository at any time, so an
+        // answer from before the read or the prompt does not hold for the write.
+        //
+        // The writer resolves the path again, and follows a link above the target. A
+        // link made between this check and the rename is therefore still followed.
+        self.outside_repository(target)
+            .map_err(NotWritten::Refused)?;
+        self.filesystem
+            .write_file_private_executable(
+                &target.path,
+                &resolved.bytes,
+                if_present,
+                resolved.execute,
+            )
+            .map_err(NotWritten::Failed)
     }
 
     /// Report a write of the resolved content to `target`.
     async fn report_write(
         &self,
         target: &SecretEntry<'_>,
-        written: Result<Placed, FileSystemError>,
+        written: Result<Placed, NotWritten>,
     ) -> SecretOutcome {
         match written {
             Ok(Placed::Written) => {}
             // Nothing was written, so nothing is reported as deployed. Only `create`
             // and `rewrite` keep what they find, and they settle it before reporting.
             Ok(Placed::Kept) => return SecretOutcome::Skipped,
-            Err(e) => return self.write_failed(target, &e, write_failure(&e)).await,
+            Err(NotWritten::Refused(refusal)) => {
+                return self.refuse(target.entry.target(), refusal).await;
+            }
+            Err(NotWritten::Failed(e)) => {
+                return self.write_failed(target, &e, write_failure(&e)).await;
+            }
         }
 
         self.sender

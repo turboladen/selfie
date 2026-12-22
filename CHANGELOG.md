@@ -42,6 +42,7 @@ use instead of replacing them.
 - A dotfile's content can come from a command, or from a template whose named values come from
   commands, so a credential can stay in your password manager. These files are readable only by you,
   and selfie never prints or records their content unless you ask to see it at a conflict prompt.
+  selfie refuses to write one where `selfie sync push` could publish it.
 - `selfie dotfiles drift` reports deployed files that differ from the repository, and files selfie
   deployed that no entry deploys to.
 - `selfie track`, `selfie dotfiles track` and `selfie package track-dotfile` bring an existing file

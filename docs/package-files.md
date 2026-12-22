@@ -1290,7 +1290,9 @@ To put a target under selfie's management, replace the symlink with a regular fi
 (`rm ~/.gitconfig` before the next `selfie apply`, which then writes it), or point the entry's
 `target` at the path the link points to.
 
-A symlinked **parent directory** is still followed. Only the final component is checked.
+A symlinked **parent directory** is still followed for these entries. Only the final component is
+checked. A secret-bearing entry is refused when following one leads
+[into your repository](#a-credential-is-never-written-into-the-repository).
 
 ### Fifo, socket and device targets
 
@@ -1692,7 +1694,8 @@ owner-only and holds the resolved content is in sync and is not written, so it k
 it.
 
 A symlink **at the target** is replaced rather than written through: writing through the link would
-send the credential wherever the link points. A symlinked **parent directory** is still followed.
+send the credential wherever the link points. A symlinked **parent directory** is still followed,
+unless it leads [into your repository](#a-credential-is-never-written-into-the-repository).
 
 For a secret-bearing entry, an existing target selfie cannot read is refused, as a repository-file
 entry's is: a warning names the target and the error, nothing is written, the entry counts as
@@ -1731,10 +1734,45 @@ deploy that would only be refused:
 - A target that exists and cannot be opened for reading. A rename could often still replace it, but
   selfie will not overwrite a credential it cannot see.
 - A plain target selfie cannot classify at all, such as one it has no permission to look at.
+- A target that lies in your repository, as the next section describes, or whose directory selfie
+  cannot resolve to find out.
 
 A directory or a fifo that appears while the commands run is refused when selfie reads the target.
 
 With `stop_on_error` set, any of these refusals stops the rest of the run.
+
+#### A credential is never written into the repository
+
+`selfie sync push` publishes what is in your repository, so selfie refuses a secret-bearing entry
+whose target is really in there. That can happen without the target looking like it: GNU Stow links
+whole directories by default, so with `~/.config/foo` linked to `~/selfie/packages/foo`, a target of
+`~/.config/foo/token` is a file of the package directory. A template can even be its own target that
+way.
+
+```
+⚠ Skipping '~/.config/foo/token': the target '/home/you/.config/foo/token' is really '/home/you/selfie/packages/foo/token', in the git repository '/home/you/selfie', so selfie will not write a credential there. No command was run. Point the entry's target outside it, or replace the symlink above the target with a real directory.
+```
+
+The repository is the package directory, the dotfiles directory, and the whole git work tree around
+the package directory, which is what `selfie sync push` commits to. selfie follows every symlink
+above the target to find out where the file would land, and does so for directories that do not
+exist yet, since the write would create them. It asks before running any command and again just
+before writing.
+
+`selfie apply`, `selfie apply --dry-run` and `selfie dotfiles drift` all refuse such an entry, and
+`selfie spec validate` reports it as an error. `--yes` does not lift the refusal. When selfie cannot
+find out where the target would land, cannot resolve one of those directories or open the git
+repository, or cannot tell two directories apart because the volume gives both one inode number,
+`apply` and `drift` refuse the entry and validation reports a warning. Validation looks at the
+entries this machine's environment uses, since where a target lands depends on the machine.
+`selfie sync push` does not make this check on the specs it pushes.
+
+If your home directory is itself the git repository that holds your packages, every target under it
+is in the repository, so every secret-bearing entry there is refused, including one git ignores.
+Move the packages into a repository of their own, such as `~/selfie-packages`, to use secret-bearing
+entries.
+
+A repository-file entry holds no credential, and still deploys below a linked directory.
 
 #### What is shown, and what is not
 

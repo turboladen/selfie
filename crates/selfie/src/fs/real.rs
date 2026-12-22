@@ -1253,6 +1253,17 @@ impl FileSystem for RealFileSystem {
         Ok(crate::fs::FileIdentity::of(metadata.dev(), metadata.ino()))
     }
 
+    // The git adapter's own discovery, so what counts as the repository here is what
+    // sync commits to.
+    fn git_work_tree(&self, directory: &Path) -> Result<Option<PathBuf>, FileSystemError> {
+        crate::git::adapter::work_tree_around(directory).map_err(|error| {
+            FileSystemError::IoError(IoFailure::at(
+                directory,
+                io::Error::other(error.to_string()),
+            ))
+        })
+    }
+
     fn config_dir(&self) -> Result<PathBuf, FileSystemError> {
         // A relative directory would be searched from the current directory.
         if let Some(dir) = std::env::var_os("SELFIE_CONFIG_DIR") {
