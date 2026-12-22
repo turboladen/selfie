@@ -36,7 +36,8 @@ use super::classify::{
     planned_entries, read_repo_file,
 };
 use super::deploy_entry::{
-    Decided, DeployUnit, Ledger, conflict_report, deploy_and_record, record_and_save,
+    Decided, DeployUnit, Ledger, conflict_report, deploy_and_record, owner_only_side,
+    record_and_save,
 };
 use super::orphan::{self, Catalog};
 use super::port::ApplyOptions;
@@ -728,7 +729,10 @@ where
                         let mut declined = false;
                         let accept = if options.dry_run {
                             false
-                        } else if options.auto_accept {
+                        } else if options.auto_accept && owner_only_side(access, &unit).is_none() {
+                            // A conflict whose content is hidden is not accepted unseen:
+                            // whoever asked for this may never have been told what the
+                            // target holds, so only the resolver can accept it.
                             true
                         } else if let Some(resolver) = &options.conflict_resolver {
                             // Written back before the prompt, so no answer is asked for

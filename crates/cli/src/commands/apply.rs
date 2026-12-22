@@ -82,6 +82,9 @@ struct InteractiveConflictResolver {
 struct Unasked {
     /// Repository-file conflicts, which `--yes` overwrites.
     files: usize,
+    /// Conflicts over a file only its owner can access, which only a terminal can
+    /// accept.
+    owner_only: usize,
     /// Secret-bearing conflicts, which only a terminal can accept.
     secrets: usize,
 }
@@ -89,7 +92,11 @@ struct Unasked {
 impl Unasked {
     /// Tell the user what settles each kind left unasked.
     fn report(&self, display: &DisplayManager) {
-        let Self { files, secrets } = *self;
+        let Self {
+            files,
+            owner_only,
+            secrets,
+        } = *self;
         if files > 0 {
             display.print_suggestion(shown!(
                 "{} {} left as {} with no terminal to ask on. Pass --yes to overwrite {}.",
@@ -97,6 +104,19 @@ impl Unasked {
                 crate::formatters::plural(files, lit!("conflict was"), lit!("conflicts were")),
                 crate::formatters::plural(files, lit!("it is"), lit!("they are")),
                 crate::formatters::plural(files, lit!("it"), lit!("them"))
+            ));
+        }
+        if owner_only > 0 {
+            display.print_suggestion(shown!(
+                "{} {} a file only you can access and {} left with no terminal to ask on. \
+                 Only a terminal can accept one; --yes does not.",
+                owner_only,
+                crate::formatters::plural(
+                    owner_only,
+                    lit!("conflict involves"),
+                    lit!("conflicts involve")
+                ),
+                crate::formatters::plural(owner_only, lit!("was"), lit!("were"))
             ));
         }
         if secrets > 0 {
@@ -117,8 +137,11 @@ impl Unasked {
 #[derive(Clone, Copy)]
 enum Prompt {
     /// A repository file. Content the write would destroy is copied aside first.
-    RepositoryFile {
-        /// Whether to offer showing a diff that is hidden.
+    RepositoryFile,
+    /// A repository file where only its owner can access the source or the target.
+    /// The write copies aside what it would destroy, as for any other.
+    OwnerOnlyFile {
+        /// Whether to offer showing the diff, which is hidden.
         reveal: bool,
     },
     /// A secret-bearing entry. Nothing is copied aside, ever.
@@ -135,7 +158,7 @@ impl Prompt {
             // "anything it would destroy" rather than "the current content":
             // `BothChanged` is a conflict even when both sides hold the same
             // content, and then there is nothing to copy.
-            Self::RepositoryFile { .. } => {
+            Self::RepositoryFile | Self::OwnerOnlyFile { .. } => {
                 lit!("Accept (overwrite target; anything it would destroy is copied aside first)")
             }
             Self::Secret { .. } => {
@@ -164,7 +187,8 @@ impl InteractiveConflictResolver {
             Choice::labeled(kind.accept_label(), Answer::Accept),
         ];
         let reveal = match kind {
-            Prompt::RepositoryFile { reveal } => {
+            Prompt::RepositoryFile => None,
+            Prompt::OwnerOnlyFile { reveal } => {
                 reveal.then(|| lit!("Show the hidden diff, then choose"))
             }
             Prompt::Secret { reveal } => reveal.then(|| lit!("Reveal the two values, then choose")),
@@ -177,7 +201,8 @@ impl InteractiveConflictResolver {
             self.display
                 .select(lit!("How should this conflict be resolved?"), &choices),
             |unasked| match kind {
-                Prompt::RepositoryFile { .. } => unasked.files += 1,
+                Prompt::RepositoryFile => unasked.files += 1,
+                Prompt::OwnerOnlyFile { .. } => unasked.owner_only += 1,
                 Prompt::Secret { .. } => unasked.secrets += 1,
             },
         )
@@ -322,7 +347,7 @@ impl ConflictResolver for InteractiveConflictResolver {
                         if self.private_diffs == PrivateDiffs::Hidden =>
                     {
                         self.ask_hidden(
-                            |reveal| Prompt::RepositoryFile { reveal },
+                            |reveal| Prompt::OwnerOnlyFile { reveal },
                             || {
                                 if self.confirms_reveal(
                                     lit!(
@@ -337,10 +362,18 @@ impl ConflictResolver for InteractiveConflictResolver {
                             },
                         )
                     }
-                    _ => match self.prompt(Prompt::RepositoryFile { reveal: false }) {
-                        Some(Answer::Accept) => ConflictResolution::Accept,
-                        _ => ConflictResolution::Skip,
-                    },
+                    _ => {
+                        let prompt = match report {
+                            ConflictReport::OwnerOnly { .. } => {
+                                Prompt::OwnerOnlyFile { reveal: false }
+                            }
+                            _ => Prompt::RepositoryFile,
+                        };
+                        match self.prompt(prompt) {
+                            Some(Answer::Accept) => ConflictResolution::Accept,
+                            _ => ConflictResolution::Skip,
+                        }
+                    }
                 }
             }
 
@@ -461,9 +494,7 @@ mod tests {
     // that only checks the prompt appeared cannot see.
     #[test]
     fn each_accept_label_says_what_happens_to_the_current_content() {
-        let repository = Prompt::RepositoryFile { reveal: false }
-            .accept_label()
-            .as_str();
+        let repository = Prompt::RepositoryFile.accept_label().as_str();
         let secret = Prompt::Secret { reveal: false }.accept_label().as_str();
 
         assert!(

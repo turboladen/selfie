@@ -185,3 +185,29 @@ fn an_owner_only_targets_diff_needs_the_flag() {
         assert!(!shared.contains("--show-private-diffs"), "{shared}");
     }
 }
+
+// `--yes` leaves a conflict over an owner-only file, and the run names what would
+// settle it, which is not `--yes`.
+#[test]
+fn yes_leaves_a_conflict_over_an_owner_only_target() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (temp, target) = one_dotfile("from-repo\n", Some("mine\n"));
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let output = sandboxed_command(&temp)
+        .args(["apply", "--yes"])
+        .assert()
+        .code(CLEAN);
+    let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
+
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine\n");
+    assert!(
+        stderr.contains(
+            "1 conflict involves a file only you can access and was left with no terminal to ask \
+             on. Only a terminal can accept one; --yes does not."
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Pass --yes"), "{stderr}");
+}

@@ -984,8 +984,8 @@ conflict    starship/starship.toml → ~/.config/starship.toml
 ```
 
 The prompt appears only in a terminal; a run without one skips the conflict, reports it, and ends by
-saying what would settle it: `--yes` for a repository file, a terminal for a secret-bearing entry,
-which `--yes` never overwrites.
+saying what would settle it: `--yes` for a repository file; a terminal for a secret-bearing entry or
+where only you can access the source or the target, which `--yes` never overwrites.
 
 Without `--yes`, conflicts are reported but the target file is left untouched. With `--dry-run` they
 are reported the same way, diff included, and you are not asked to resolve them: nothing would be
@@ -1010,9 +1010,10 @@ printing it, and is offered only when stdout is a terminal too. Either way the c
 scrollback and in any recording of the session.
 
 The MCP server's `selfie_apply_dotfiles` returns the same line counts and the reason for such a
-conflict, and has no parameter that returns the diff. Its `auto_accept` still replaces the target,
-which nobody has then been shown. For any other conflict it returns the diff, with whatever stands
-before an `@` in a URL or an address shown as `***` and the middle of a long diff cut out.
+conflict, and has no parameter that returns the diff. Its `auto_accept`, like `--yes`, leaves such a
+conflict alone; to accept it, run `selfie apply` in a terminal. For any other conflict it returns
+the diff, with whatever stands before an `@` in a URL or an address shown as `***` and the middle of
+a long diff cut out.
 
 A repository-file target that selfie cannot read is not a conflict, and it is not empty. That
 includes a target behind a parent directory selfie is not allowed to search, or below a symlink
@@ -1712,12 +1713,13 @@ its own keypress. It is never the default and is never reachable by accepting on
 provides no interactive resolver at all, so it cannot reach that path.
 
 `--yes` / `auto_accept` does **not** apply to these entries. For an ordinary dotfile it forces the
-overwrite of a conflicting target, never of a target that is a symlink, which apply refuses; for a
-secret-bearing one the conflict is always reported and skipped, and only an interactive answer can
-overwrite. The reason is asymmetric risk: an ordinary target that gets overwritten wrongly can be
-recovered from the repository, whereas a credential can not, because selfie recorded nothing about
-it. This matters most for non-interactive callers such as the MCP server, which can set the flag but
-has no human behind it.
+overwrite of a conflicting target, never of a target that is a symlink, which apply refuses, or
+[where only you can access the source or the target](#conflict-detection); for a secret-bearing one
+the conflict is always reported and skipped, and only an interactive answer can overwrite. The
+reason is asymmetric risk: an ordinary target that gets overwritten wrongly can be recovered from
+the repository, whereas a credential can not, because selfie recorded nothing about it. This matters
+most for non-interactive callers such as the MCP server, which can set the flag but has no human
+behind it.
 
 `--dry-run` does not run any provider or `vars` command. That means it usually cannot tell you
 whether a secret-bearing entry would change — knowing that needs the content, and the content needs

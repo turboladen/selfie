@@ -139,7 +139,8 @@ where
 pub struct ApplyOptions {
     /// Show what would change without writing
     pub dry_run: bool,
-    /// Auto-accept overwrite for conflicts (--yes flag)
+    /// Auto-accept overwrite for conflicts (--yes flag), except one whose content
+    /// may be a credential; see `conflict_resolver`.
     pub auto_accept: bool,
     /// Interactive conflict resolver. When set, a conflict is put to it first.
     /// A conflict it answers Skip for is reported as a `DotfileConflict` event
@@ -148,9 +149,10 @@ pub struct ApplyOptions {
     /// undeclined, and skipped.
     ///
     /// For an ordinary repository-file conflict this is ignored when
-    /// `auto_accept` is true. For a secret-bearing entry it is the **only** way
-    /// to accept an overwrite: `auto_accept` is not consulted there at all, so a
-    /// caller that supplies no resolver always gets the conflict reported and
+    /// `auto_accept` is true. For a secret-bearing entry, and for a repository file
+    /// where only its owner can access the source or the target, it is the **only**
+    /// way to accept an overwrite: `auto_accept` is not consulted there at all, so
+    /// a caller that supplies no resolver always gets the conflict reported and
     /// skipped.
     ///
     /// With a resolver, the run waits at each conflict until the stream's

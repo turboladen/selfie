@@ -15,17 +15,13 @@ pub struct EventCollectorResult {
 }
 
 /// What a conflict row carries instead of a diff: how many lines each side
-/// holds, `reason`, a label for why no content is shown, and `message`, what
-/// `auto_accept` does to the target.
-fn hidden_content(
-    reason: &str,
-    message: &str,
-    resolved_lines: usize,
-    current_lines: usize,
-) -> Value {
+/// holds, `reason`, a label for why no content is shown, and `message`, which says
+/// who can accept the conflict.
+fn hidden_content(reason: &str, resolved_lines: usize, current_lines: usize) -> Value {
     serde_json::json!({
         "reason": reason,
-        "message": message,
+        "message": "auto_accept has no effect on this conflict. Only the user can accept it, by \
+                    running `selfie apply` in a terminal.",
         "resolved_lines": resolved_lines,
         "current_lines": current_lines,
     })
@@ -877,8 +873,6 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
                             OwnerOnlySide::Target => "owner_only_target",
                             OwnerOnlySide::RepositoryFile => "owner_only_source",
                         },
-                        "auto_accept=true replaces this target without its content having been \
-                         shown. Ask the user first.",
                         *resolved_lines,
                         *current_lines,
                     ),
@@ -888,13 +882,7 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
                     current_lines,
                 } => (
                     Value::Null,
-                    hidden_content(
-                        "secret_bearing_entry",
-                        "auto_accept has no effect on this entry. Only the user can accept it, in \
-                         a terminal.",
-                        *resolved_lines,
-                        *current_lines,
-                    ),
+                    hidden_content("secret_bearing_entry", *resolved_lines, *current_lines),
                 ),
             };
             Some(with_source(
@@ -2060,8 +2048,8 @@ mod tests {
             rows[1]["hidden"],
             serde_json::json!({
                 "reason": "secret_bearing_entry",
-                "message": "auto_accept has no effect on this entry. Only the user can accept \
-                            it, in a terminal.",
+                "message": "auto_accept has no effect on this conflict. Only the user can accept it, by \
+                    running `selfie apply` in a terminal.",
                 "resolved_lines": 1,
                 "current_lines": 12
             })
@@ -2071,8 +2059,8 @@ mod tests {
             rows[2]["hidden"],
             serde_json::json!({
                 "reason": "owner_only_target",
-                "message": "auto_accept=true replaces this target without its content having \
-                            been shown. Ask the user first.",
+                "message": "auto_accept has no effect on this conflict. Only the user can accept it, by \
+                    running `selfie apply` in a terminal.",
                 "resolved_lines": 3,
                 "current_lines": 4
             })

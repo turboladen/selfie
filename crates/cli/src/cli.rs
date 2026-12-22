@@ -605,8 +605,9 @@ pub(crate) struct ApplyArgs {
     pub(crate) dry_run: bool,
 
     /// Auto-accept overwrite for conflicts (non-interactive mode). Does not
-    /// apply to secret-bearing entries: their conflicts are still asked
-    /// about, and skipped when no terminal is attached.
+    /// apply to secret-bearing entries, or where only you can access the source
+    /// or the target: those conflicts are still asked about, and skipped when no
+    /// terminal is attached.
     #[arg(long, short)]
     pub(crate) yes: bool,
 

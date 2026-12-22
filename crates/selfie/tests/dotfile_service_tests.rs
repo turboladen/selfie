@@ -2248,6 +2248,64 @@ async fn an_owner_only_sources_conflict_is_reported_as_owner_only() {
     assert_secret_free(&format!("{events:?}"), FIXTURE_TOKEN, "the events' Debug");
 }
 
+// `auto_accept` does not overwrite what it was not shown: a conflict where either
+// file is owner-only is left, and only a resolver can accept it.
+#[tokio::test]
+async fn auto_accept_leaves_a_conflict_over_an_owner_only_file() {
+    use selfie::dotfile_service::port::{ConflictDetail, ConflictResolution, ConflictResolver};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+
+    struct FixedAnswer(ConflictResolution);
+
+    impl ConflictResolver for FixedAnswer {
+        fn resolve(&self, _: &str, _: ConflictDetail<'_>) -> ConflictResolution {
+            self.0
+        }
+    }
+
+    for (source_mode, target_mode, resolver, overwritten) in [
+        (0o644, 0o600, None, false),
+        (0o600, 0o644, None, false),
+        (0o644, 0o600, Some(ConflictResolution::Skip), false),
+        (0o644, 0o600, Some(ConflictResolution::Accept), true),
+        (0o644, 0o644, None, true),
+    ] {
+        let dirs = TestDirs::new();
+        let source = dirs.package_dir.join("npmrc");
+        std::fs::write(&source, "from-repo\n").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(source_mode)).unwrap();
+        let target = dirs.target_dir.join(".npmrc");
+        std::fs::write(&target, "mine\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(target_mode)).unwrap();
+        create_package_with_dotfiles(
+            &dirs.package_dir,
+            "npm",
+            &[("npmrc", target.to_str().unwrap())],
+        );
+
+        let options = ApplyOptions {
+            auto_accept: true,
+            conflict_resolver: resolver
+                .map(|answer| Arc::new(FixedAnswer(answer)) as Arc<dyn ConflictResolver>),
+            ..Default::default()
+        };
+        let events = collect_events(dirs.service().apply_all(options).await).await;
+
+        let held = std::fs::read_to_string(&target).unwrap();
+        assert_eq!(
+            held == "from-repo\n",
+            overwritten,
+            "{source_mode:o} over {target_mode:o}, {resolver:?}: {events:?}"
+        );
+        let conflicts = events
+            .iter()
+            .filter(|event| matches!(event, PackageEvent::DotfileConflict { .. }))
+            .count();
+        assert_eq!(conflicts, usize::from(!overwritten), "{events:?}");
+    }
+}
+
 // Deleting `vars:` turns a deployed secret into an ordinary repository file, whose
 // conflict shows a diff. The credential is still in the target, which was written
 // owner-only, and that keeps it apart.

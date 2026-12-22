@@ -530,19 +530,30 @@ pub(super) fn conflict_report(
     unit: &DeployUnit<'_>,
 ) -> ConflictReport {
     let diff = conflict_diff(current, unit);
-    // The diff holds lines of both files, so either one being owner-only hides it.
-    let owner_only = match (access, unit.source_access) {
-        (Some(TargetAccess::Shared), TargetAccess::Shared) => {
-            return ConflictReport::Diff(ConflictDiff::new(diff));
-        }
-        (Some(TargetAccess::Shared), TargetAccess::OwnerOnly) => OwnerOnlySide::RepositoryFile,
-        (Some(TargetAccess::OwnerOnly) | None, _) => OwnerOnlySide::Target,
+    let Some(owner_only) = owner_only_side(access, unit) else {
+        return ConflictReport::Diff(ConflictDiff::new(diff));
     };
     ConflictReport::OwnerOnly {
         owner_only,
         diff: OwnerOnlyDiff::new(diff),
         resolved_lines: line_count(unit.source_content.as_bytes()),
         current_lines: line_count(current),
+    }
+}
+
+/// Which file of a conflict hides its content, or `None` when both may be shown.
+/// `access` is as [`conflict_report`] takes it.
+// The diff holds lines of both files, so either one being owner-only hides it.
+pub(super) fn owner_only_side(
+    access: Option<TargetAccess>,
+    unit: &DeployUnit<'_>,
+) -> Option<OwnerOnlySide> {
+    match (access, unit.source_access) {
+        (Some(TargetAccess::Shared), TargetAccess::Shared) => None,
+        (Some(TargetAccess::Shared), TargetAccess::OwnerOnly) => {
+            Some(OwnerOnlySide::RepositoryFile)
+        }
+        (Some(TargetAccess::OwnerOnly) | None, _) => Some(OwnerOnlySide::Target),
     }
 }
 
