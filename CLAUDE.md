@@ -199,12 +199,12 @@ they are relevant rather than in every session:
 - `domain.md` — what packages, environments and dotfiles are; configuration keys
 - `secrets.md` — handling credential-bearing dotfile content; egress, permissions, path rules
 - `testing.md` — why a green test proves little here, and the mutation practice that does
+- `units.md` — how a session scopes, bounds and finishes a unit of work; review rounds, bead hygiene
 - `verification.md` — confirm before asserting; verify in a copy, never in a shared tree
 
-`verification.md` loads every session, and most of the rest load when you touch matching files.
-`commits.md` is the exception — it has no file type to key on, so read it before grouping a branch's
-commits or opening a PR. Read the relevant rule before working in an area rather than inferring the
-convention from nearby code.
+`comments.md`, `commits.md`, `units.md` and `verification.md` have no `paths:` key and load every
+session. The rest load when you touch matching files. Read the relevant rule before working in an
+area rather than inferring the convention from nearby code.
 
 A problem found while doing other work goes in a **bead**, not a PR description or a code comment. A
 PR body is read once and buried; a bead is queryable and shows up in `bd ready`.
@@ -236,30 +236,24 @@ bd close <id>         # Complete work
 
 ## Session Completion
 
-**When ending a work session**, you MUST complete ALL steps below. Work is NOT complete until
-`git push` succeeds.
+A work session ends with the work pushed, because unpushed commits are stranded on this machine.
+Before ending one:
 
-**MANDATORY WORKFLOW:**
-
-1. **File issues for remaining work** - Create issues for anything that needs follow-up
-2. **Run quality gates** (if code changed) - Tests, linters, builds
-3. **Update issue status** - Close finished work, update in-progress items
-4. **PUSH TO REMOTE** - This is MANDATORY:
+1. File issues for anything that needs follow-up.
+2. Run the quality gates if code changed.
+3. Close finished beads and update in-progress ones.
+4. Push:
    ```bash
    git pull --rebase
    bd dolt push
    git push
-   git status  # MUST show "up to date with origin"
+   git status  # shows "up to date with origin"
    ```
-5. **Clean up** - Clear stashes, prune remote branches
-6. **Verify** - All changes committed AND pushed
-7. **Hand off** - Provide context for next session
+5. Clear stashes and prune remote branches.
+6. Confirm every change is committed and pushed.
+7. Hand off context for the next session.
 
-**CRITICAL RULES:**
-
-- Work is NOT complete until `git push` succeeds
-- NEVER stop before pushing - that leaves work stranded locally
-- NEVER say "ready to push when you are" - YOU must push
-- If push fails, resolve and retry until it succeeds
+Push yourself; do not end with "ready to push when you are". If the push fails, resolve the cause
+and retry.
 
 <!-- END BEADS INTEGRATION -->

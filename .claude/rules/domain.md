@@ -41,7 +41,8 @@ environment in config so selfie knows which commands to run.
 
 ## Configuration
 
-Config file: `~/.config/selfie/config.yml`. Also settable via CLI flags.
+Config file: `~/.config/selfie/config.yaml` (`config.yml` is also accepted). Also settable via CLI
+flags.
 
 Core settings (top-level, read by `SelfieConfig`):
 
