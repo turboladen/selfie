@@ -1,4 +1,5 @@
-//! A line typed at a prompt, read key by key and echoed as it shows.
+//! A line typed at a prompt, read key by key and either echoed as it shows or
+//! kept hidden.
 //!
 //! The CLI reads the line itself because dialoguer's `Input` owns its key loop
 //! and inserts every character that is not an ASCII control; this reader drops
@@ -16,6 +17,7 @@ use nix::{
     sys::termios::{SetArg, Termios, cfmakeraw, tcgetattr, tcsetattr},
 };
 use unicode_width::UnicodeWidthChar;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::terminal_text::in_line_set;
 
@@ -24,6 +26,10 @@ use crate::terminal_text::in_line_set;
 pub(crate) enum Key {
     Enter,
     Backspace,
+    /// Ctrl-U.
+    EraseToStart,
+    /// Ctrl-W.
+    EraseWord,
     Left,
     Right,
     /// Alt-b.
@@ -32,6 +38,17 @@ pub(crate) enum Key {
     WordRight,
     /// A character typed with no modifier but Shift.
     Char(char),
+}
+
+/// What the terminal shows of a line as it is typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Echo<'a> {
+    /// The line, which starts as `initial`. Backspace, Ctrl-U, Ctrl-W, Left,
+    /// Right, Alt-b and Alt-f edit it.
+    Shown { initial: &'a str },
+    /// Nothing, not even the line's length. The line starts empty, and
+    /// Backspace, Ctrl-U and Ctrl-W are the only keys that edit it.
+    Hidden,
 }
 
 /// The terminal operations a typed line needs.
@@ -84,14 +101,26 @@ impl Tty {
     /// Draw on `term` and put the terminal's input in raw mode, for as long as
     /// the returned value lives.
     ///
+    /// Input that has arrived and not been read when the value is dropped is
+    /// left for the next reader when `echo` is [`Echo::Shown`], and discarded
+    /// when it is [`Echo::Hidden`].
+    ///
     /// # Errors
     ///
     /// When there is no terminal to read from, or its settings cannot be read
     /// or set.
-    pub(crate) fn open(term: console::Term) -> io::Result<Self> {
+    pub(crate) fn open(term: console::Term, echo: Echo<'_>) -> io::Result<Self> {
+        // What follows the first line break of a paste at a hidden prompt may be
+        // more of the secret. Left unread, it would be typed into the next
+        // prompt, or at the shell once selfie exits. A part of the paste that
+        // arrives after the restore is not caught.
+        let restore = match echo {
+            Echo::Shown { .. } => SetArg::TCSADRAIN,
+            Echo::Hidden => SetArg::TCSAFLUSH,
+        };
         Ok(Self {
             term,
-            _raw: RawInput::enable()?,
+            _raw: RawInput::enable(restore)?,
         })
     }
 }
@@ -102,7 +131,7 @@ impl Terminal for Tty {
     }
 
     // console reads a key a byte or a few at a time, so keys typed past
-    // Enter stay in the terminal for the prompt after this one. It saves the
+    // Enter stay in the terminal until `RawInput` is dropped. It saves the
     // terminal's settings and restores them around each key, and the settings
     // it saves are `RawInput`'s, so raw mode holds between keys. A signal
     // interrupting its wait reads as Ctrl+C, and `read_key_raw` returns that
@@ -152,6 +181,9 @@ fn key(key: console::Key) -> io::Result<Option<Key>> {
         Console::Backspace => Some(Key::Backspace),
         Console::ArrowLeft => Some(Key::Left),
         Console::ArrowRight => Some(Key::Right),
+        // console names no key for these two and passes the control through.
+        Console::Char('\u{15}') => Some(Key::EraseToStart),
+        Console::Char('\u{17}') => Some(Key::EraseWord),
         Console::UnknownEscSeq(seq) if seq == ['b'] => Some(Key::WordLeft),
         Console::UnknownEscSeq(seq) if seq == ['f'] => Some(Key::WordRight),
         Console::Char(c) => Some(Key::Char(c)),
@@ -170,10 +202,12 @@ fn key(key: console::Key) -> io::Result<Option<Key>> {
 struct RawInput {
     fd: OwnedFd,
     saved: Termios,
+    restore: SetArg,
 }
 
 impl RawInput {
-    fn enable() -> io::Result<Self> {
+    // `restore` is as for `hold`.
+    fn enable(restore: SetArg) -> io::Result<Self> {
         // The terminal console reads keys from.
         let fd = if io::stdin().is_terminal() {
             io::stdin().as_fd().try_clone_to_owned()?
@@ -184,32 +218,35 @@ impl RawInput {
                 .open("/dev/tty")?
                 .into()
         };
-        Self::hold(fd)
+        Self::hold(fd, restore)
     }
 
-    // `fd`'s terminal in raw mode until the returned value is dropped.
-    fn hold(fd: OwnedFd) -> io::Result<Self> {
+    // `fd`'s terminal in raw mode until the returned value is dropped, which puts
+    // its settings back as `restore` says: `TCSAFLUSH` discards unread input and
+    // `TCSADRAIN` keeps it.
+    fn hold(fd: OwnedFd, restore: SetArg) -> io::Result<Self> {
         let saved = tcgetattr(&fd)?;
         let mut raw = saved.clone();
         cfmakeraw(&mut raw);
         raw.output_flags = saved.output_flags;
-        set(&fd, &raw)?;
-        Ok(Self { fd, saved })
+        set(&fd, &raw, SetArg::TCSADRAIN)?;
+        Ok(Self { fd, saved, restore })
     }
 }
 
 impl Drop for RawInput {
     fn drop(&mut self) {
-        let _ = set(&self.fd, &self.saved);
+        let _ = set(&self.fd, &self.saved, self.restore);
     }
 }
 
-// Apply `termios` once output already written has drained. Retried when a
+// Apply `termios` as `when` says, which is never before output already written
+// has drained. Retried when a
 // signal interrupts it: a canceled run signals the prompting thread until the
 // prompt returns, and a restore abandoned there would leave the terminal raw.
-fn set(fd: &OwnedFd, termios: &Termios) -> io::Result<()> {
+fn set(fd: &OwnedFd, termios: &Termios, when: SetArg) -> io::Result<()> {
     loop {
-        match tcsetattr(fd, SetArg::TCSADRAIN, termios) {
+        match tcsetattr(fd, when, termios) {
             Err(Errno::EINTR) => {}
             result => return Ok(result?),
         }
@@ -218,11 +255,12 @@ fn set(fd: &OwnedFd, termios: &Termios) -> io::Result<()> {
 
 /// Read one line: `prompt` first, then the keys, until Enter.
 ///
-/// `prompt` is shown as given, so the caller escapes and styles it. `initial`
-/// starts the line; Backspace, Left, Right, Alt-b and Alt-f edit it, and a
-/// character that could act on the terminal is dropped rather than returned,
-/// typed or in `initial`. The answer is erased before this returns, leaving the
-/// cursor where the prompt began.
+/// `prompt` is shown as given, so the caller escapes and styles it. `echo` says
+/// whether the line is drawn and which keys edit it. A character that could act
+/// on the terminal is dropped rather than returned, typed or in the initial
+/// text. The prompt and the line are erased before this returns, leaving the
+/// cursor where the prompt began. The answer and the buffer it was typed into are
+/// wiped from memory when dropped.
 ///
 /// # Errors
 ///
@@ -231,9 +269,9 @@ fn set(fd: &OwnedFd, termios: &Termios) -> io::Result<()> {
 pub(crate) fn read(
     terminal: &mut impl Terminal,
     prompt: &str,
-    initial: Option<&str>,
-) -> io::Result<String> {
-    let mut line = Line::with_text(initial.unwrap_or_default());
+    echo: Echo<'_>,
+) -> io::Result<Zeroizing<String>> {
+    let mut line = Line::new(echo);
     draw(terminal, prompt, &line)?;
 
     loop {
@@ -241,13 +279,18 @@ pub(crate) fn read(
             Key::Enter => {
                 rewind(
                     terminal,
-                    cursor_rows(prompt, &line.text_before_cursor(), cols(terminal)),
+                    cursor_rows(prompt, &line.shown_before_cursor(), cols(terminal)),
                 )?;
                 terminal.flush()?;
                 return Ok(line.text());
             }
             Key::Char(c) => edit(terminal, prompt, &mut line, |line| line.insert(c))?,
             Key::Backspace => edit(terminal, prompt, &mut line, Line::backspace)?,
+            Key::EraseToStart => edit(terminal, prompt, &mut line, Line::erase_to_start)?,
+            Key::EraseWord => edit(terminal, prompt, &mut line, Line::erase_word)?,
+            // Nothing shows where the cursor of a hidden line is, so a key that
+            // moved it would misplace the characters typed after it.
+            _ if line.hidden => {}
             Key::Left => edit(terminal, prompt, &mut line, Line::left)?,
             Key::Right => edit(terminal, prompt, &mut line, Line::right)?,
             Key::WordLeft => edit(terminal, prompt, &mut line, Line::word_left)?,
@@ -358,7 +401,7 @@ fn place_cursor(
     Ok(())
 }
 
-// Change the line, then draw it again if it changed.
+// Change the line, then draw it again if what it shows changed.
 //
 // The prompt is redrawn from its first row rather than edited in place, so a
 // keystroke that changes the line's width cannot leave a character behind. The
@@ -371,9 +414,15 @@ fn edit(
     line: &mut Line,
     change: impl FnOnce(&mut Line) -> bool,
 ) -> io::Result<()> {
+    // A redraw per key would tell a recording of the terminal how long a
+    // hidden line is.
+    if line.hidden {
+        change(line);
+        return Ok(());
+    }
     // Counted before the change, while the cursor still sits where the last
     // draw put it.
-    let rows = cursor_rows(prompt, &line.text_before_cursor(), cols(terminal));
+    let rows = cursor_rows(prompt, &line.shown_before_cursor(), cols(terminal));
     if !change(line) {
         return Ok(());
     }
@@ -381,12 +430,13 @@ fn edit(
     draw(terminal, prompt, line)
 }
 
-// Write the prompt and the line, then put the cursor where `line.position` is.
+// Write the prompt and what the line shows, then put the cursor where
+// `line.position` is.
 fn draw(terminal: &mut impl Terminal, prompt: &str, line: &Line) -> io::Result<()> {
-    let text = line.text();
+    let text = line.shown();
     terminal.write_str(prompt)?;
     terminal.write_str(&text)?;
-    let (from, to) = placement(prompt, &line.text_before_cursor(), &text, cols(terminal));
+    let (from, to) = placement(prompt, &line.shown_before_cursor(), &text, cols(terminal));
     place_cursor(terminal, from, to)?;
     terminal.flush()
 }
@@ -400,32 +450,71 @@ fn rewind(terminal: &mut impl Terminal, rows: usize) -> io::Result<()> {
 
 /// The text typed so far, and where the cursor is in it.
 struct Line {
-    chars: Vec<char>,
+    // Wiped when dropped, since it may hold a secret. A `Vec` that reallocates
+    // frees its old block unwiped, so `insert` grows it through `widened`.
+    chars: Zeroizing<Vec<char>>,
     position: usize,
+    hidden: bool,
+}
+
+// The characters a line holds before it first grows, more than a password has.
+const CAPACITY: usize = 256;
+
+// A buffer with twice the room of `full`, holding its characters. `full` is left
+// empty and wiped.
+fn widened(full: &mut Vec<char>) -> Vec<char> {
+    let mut wider = Vec::with_capacity(full.capacity() * 2);
+    wider.extend_from_slice(full);
+    full.zeroize();
+    wider
 }
 
 impl Line {
-    /// A line holding `text`, with the cursor after it, and only a character
-    /// that belongs on one line kept.
-    fn with_text(text: &str) -> Self {
-        let mut line = Self {
-            chars: Vec::new(),
-            position: 0,
+    /// The line `echo` starts with, with the cursor after its initial text, and
+    /// only a character that belongs on one line kept.
+    fn new(echo: Echo<'_>) -> Self {
+        let (initial, hidden) = match echo {
+            Echo::Shown { initial } => (initial, false),
+            Echo::Hidden => ("", true),
         };
-        for c in text.chars() {
+        let mut line = Self {
+            chars: Zeroizing::new(Vec::with_capacity(CAPACITY)),
+            position: 0,
+            hidden,
+        };
+        for c in initial.chars() {
             line.insert(c);
         }
         line
     }
 
     /// The line as typed.
-    fn text(&self) -> String {
-        self.chars.iter().collect()
+    fn text(&self) -> Zeroizing<String> {
+        // Sized up front, so that it never leaves an unwiped copy behind by
+        // growing.
+        let bytes = self.chars.iter().map(|c| c.len_utf8()).sum();
+        let mut text = Zeroizing::new(String::with_capacity(bytes));
+        text.extend(self.chars.iter());
+        text
     }
 
-    /// The text before the cursor.
-    fn text_before_cursor(&self) -> String {
-        self.chars[..self.position].iter().collect()
+    /// What the terminal shows of the line: nothing of a hidden one.
+    fn shown(&self) -> String {
+        self.shown_part(&self.chars)
+    }
+
+    /// What the terminal shows of the line before the cursor.
+    fn shown_before_cursor(&self) -> String {
+        self.shown_part(&self.chars[..self.position])
+    }
+
+    // Everything drawn passes through here, so a hidden line has one gate.
+    fn shown_part(&self, chars: &[char]) -> String {
+        if self.hidden {
+            String::new()
+        } else {
+            chars.iter().collect()
+        }
     }
 
     /// Put `c` at the cursor, if it belongs on one line. Returns whether it did.
@@ -437,7 +526,16 @@ impl Line {
         if !in_line_set(c) {
             return false;
         }
+        if self.chars.len() == self.chars.capacity() {
+            *self.chars = widened(&mut self.chars);
+        }
+        let capacity = self.chars.capacity();
         self.chars.insert(self.position, c);
+        debug_assert_eq!(
+            capacity,
+            self.chars.capacity(),
+            "the line's buffer moved without being wiped"
+        );
         self.position += 1;
         true
     }
@@ -450,6 +548,22 @@ impl Line {
         self.position -= 1;
         self.chars.remove(self.position);
         true
+    }
+
+    // Ctrl-U: remove what is before the cursor, which is all of a hidden line.
+    fn erase_to_start(&mut self) -> bool {
+        let changed = self.position != 0;
+        self.chars.drain(..self.position);
+        self.position = 0;
+        changed
+    }
+
+    // Ctrl-W: remove what Alt-b would move over.
+    fn erase_word(&mut self) -> bool {
+        let end = self.position;
+        let changed = self.word_left();
+        self.chars.drain(self.position..end);
+        changed
     }
 
     /// Move the cursor one character left. Returns whether it did.
@@ -512,6 +626,8 @@ impl Line {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+
+    const SHOWN: Echo<'static> = Echo::Shown { initial: "" };
 
     // `n` columns of ASCII text.
     fn x(n: usize) -> String {
@@ -651,9 +767,9 @@ mod tests {
             Key::Enter,
         ]);
 
-        let answer = read(&mut terminal, "Name: ", None).unwrap();
+        let answer = read(&mut terminal, "Name: ", SHOWN).unwrap();
 
-        assert_eq!(answer, "ok");
+        assert_eq!(*answer, "ok");
         let shown = terminal.shown();
         assert!(shown.contains("ok"), "the typed text is shown: {shown:?}");
         for acting in ['\u{9b}', '\u{202e}', '\u{85}', '\u{2028}'] {
@@ -662,6 +778,162 @@ mod tests {
                 "{acting:?} reached the terminal: {shown:?}"
             );
         }
+    }
+
+    // A hidden line writes the prompt once and nothing for a key, so neither the
+    // answer nor its length reaches the terminal. The answer is the control: the
+    // keys were read.
+    #[test]
+    fn a_hidden_line_writes_only_its_prompt() {
+        let keys = [
+            Key::Char('p'),
+            Key::Char('w'),
+            Key::Char('x'),
+            Key::Backspace,
+            Key::Char('漢'),
+        ];
+        let mut terminal = Fake::new(keys).at_row_under(5, "above");
+
+        read(&mut terminal, "Password: ", Echo::Hidden).unwrap_err();
+
+        assert_eq!(terminal.shown(), "Password: ");
+        assert_eq!(terminal.row(5), "Password: ");
+        assert_eq!(terminal.cursor(), (5, 10));
+
+        let keys = keys.into_iter().chain([Key::Enter]);
+        let mut terminal = Fake::new(keys).at_row_under(5, "above");
+
+        let answer = read(&mut terminal, "Password: ", Echo::Hidden).unwrap();
+
+        assert_eq!(*answer, "pw漢");
+        assert_eq!(terminal.shown(), "Password: ");
+        assert_eq!(terminal.row(4), "above");
+        assert_eq!(terminal.row(5), "");
+        assert_eq!(terminal.cursor(), (5, 0));
+    }
+
+    // On a narrow terminal a long hidden line takes no rows, so Enter erases the
+    // prompt's own rows and leaves the row above them.
+    #[test]
+    fn a_long_hidden_line_takes_no_rows() {
+        let mut keys: Vec<Key> = x(35).chars().map(Key::Char).collect();
+        keys.push(Key::Enter);
+        let mut terminal = Fake::new(keys).wide(10).at_row_under(5, "above");
+
+        let answer = read(&mut terminal, "Your password: ", Echo::Hidden).unwrap();
+
+        assert_eq!(*answer, x(35));
+        assert_eq!(terminal.row(4), "above");
+        assert_eq!(terminal.cursor(), (5, 0));
+        assert_eq!(terminal.row(5), "");
+        assert_eq!(terminal.row(6), "");
+    }
+
+    // A hidden line keeps the characters a shown one keeps.
+    #[test]
+    fn a_hidden_line_drops_what_a_shown_one_drops() {
+        let typed = "o\u{9b}\u{202e}\u{85}\u{2028}\u{16}\u{200b}k";
+        let keys = || typed.chars().map(Key::Char).chain([Key::Enter]);
+
+        let hidden = read(&mut Fake::new(keys()), "Password: ", Echo::Hidden).unwrap();
+        let shown = read(&mut Fake::new(keys()), "Name: ", SHOWN).unwrap();
+
+        assert_eq!(*hidden, "o\u{200b}k");
+        assert_eq!(hidden, shown);
+    }
+
+    // Ctrl-U removes all of a hidden line and Ctrl-W its last word, with the
+    // whitespace after it.
+    #[test]
+    fn erase_keys_edit_a_hidden_line() {
+        let typed = |text: &str| -> Vec<Key> { text.chars().map(Key::Char).collect() };
+        let mut keys = typed("wrnog");
+        keys.push(Key::EraseToStart);
+        keys.extend(typed("one two three "));
+        keys.push(Key::EraseWord);
+        keys.extend(typed("four"));
+        keys.push(Key::Enter);
+        let mut terminal = Fake::new(keys);
+
+        let answer = read(&mut terminal, "Password: ", Echo::Hidden).unwrap();
+
+        assert_eq!(*answer, "one two four");
+        assert_eq!(terminal.shown(), "Password: ");
+    }
+
+    // On a shown line the erase keys act before the cursor, keep what is after
+    // it, and the line is drawn again. At the start they change nothing.
+    #[test]
+    fn erase_keys_act_before_a_shown_lines_cursor() {
+        let start = Echo::Shown {
+            initial: "one two three",
+        };
+        let mut terminal = Fake::new([Key::WordLeft, Key::EraseWord]);
+
+        read(&mut terminal, "Q: ", start).unwrap_err();
+
+        assert_eq!(terminal.row(0), "Q: one three");
+        assert_eq!(terminal.cursor(), (0, 7));
+
+        let mut terminal = Fake::new([
+            Key::WordLeft,
+            Key::EraseToStart,
+            Key::EraseToStart,
+            Key::EraseWord,
+        ]);
+
+        read(&mut terminal, "Q: ", start).unwrap_err();
+
+        assert_eq!(terminal.row(0), "Q: three");
+        assert_eq!(terminal.cursor(), (0, 3));
+    }
+
+    // Growing a line leaves its old buffer wiped, and an insert never lets the
+    // buffer grow by itself, which `insert` asserts. The answer is allocated once
+    // at its own size, so it leaves no smaller copy behind either.
+    //
+    // This does not read freed memory, so it pins the steps that wipe and not
+    // that no copy is left anywhere.
+    #[test]
+    fn a_line_outgrows_its_buffer_without_leaving_a_copy() {
+        let mut full = vec!['s'; 4];
+        let wider = widened(&mut full);
+        assert_eq!(wider, ['s'; 4]);
+        assert!(wider.capacity() > 4);
+        assert!(full.is_empty(), "the old buffer still holds {full:?}");
+
+        let mut line = Line::new(Echo::Hidden);
+        for _ in 0..CAPACITY * 2 + 1 {
+            assert!(line.insert('漢'));
+        }
+
+        let answer = line.text();
+        assert_eq!(*answer, "漢".repeat(CAPACITY * 2 + 1));
+        assert_eq!(answer.capacity(), answer.len());
+    }
+
+    // The cursor keys leave a hidden line's cursor at its end, where Backspace
+    // and the next character act.
+    #[test]
+    fn cursor_keys_do_not_move_in_a_hidden_line() {
+        let mut terminal = Fake::new([
+            Key::Char('a'),
+            Key::Char(' '),
+            Key::Char('b'),
+            Key::Left,
+            Key::Char('c'),
+            Key::WordLeft,
+            Key::Char('d'),
+            Key::Right,
+            Key::WordRight,
+            Key::Backspace,
+            Key::Char('e'),
+            Key::Enter,
+        ]);
+
+        let answer = read(&mut terminal, "Password: ", Echo::Hidden).unwrap();
+
+        assert_eq!(*answer, "a bce");
     }
 
     // The editing keys move the cursor and change the line, and the answer is
@@ -678,9 +950,9 @@ mod tests {
             Key::Enter,
         ]);
 
-        let answer = read(&mut terminal, "Name: ", None).unwrap();
+        let answer = read(&mut terminal, "Name: ", SHOWN).unwrap();
 
-        assert_eq!(answer, "acb");
+        assert_eq!(*answer, "acb");
         assert!(
             terminal.shown().contains("acb"),
             "the edited line is shown: {:?}",
@@ -694,14 +966,14 @@ mod tests {
     fn a_line_across_the_margin_wraps_with_the_cursor_after_it() {
         let mut terminal = Fake::new("abcdefg".chars().map(Key::Char)).wide(10);
 
-        read(&mut terminal, "Q: ", None).unwrap_err();
+        read(&mut terminal, "Q: ", SHOWN).unwrap_err();
 
         assert_eq!(terminal.row(0), "Q: abcdefg");
         assert_eq!(terminal.cursor(), (1, 0));
 
         let mut terminal = Fake::new("abcdefghijklmnopq".chars().map(Key::Char)).wide(10);
 
-        read(&mut terminal, "Q: ", None).unwrap_err();
+        read(&mut terminal, "Q: ", SHOWN).unwrap_err();
 
         assert_eq!(terminal.row(0), "Q: abcdefg");
         assert_eq!(terminal.row(1), "hijklmnopq");
@@ -716,7 +988,7 @@ mod tests {
         keys.extend([Key::Left, Key::Backspace]);
         let mut terminal = Fake::new(keys.clone()).wide(10).at_row_under(5, "above");
 
-        read(&mut terminal, "Q: ", None).unwrap_err();
+        read(&mut terminal, "Q: ", SHOWN).unwrap_err();
 
         assert_eq!(terminal.row(5), "Q: abcdefg");
         assert_eq!(terminal.row(6), "hijklmnoq");
@@ -725,9 +997,9 @@ mod tests {
         keys.push(Key::Enter);
         let mut terminal = Fake::new(keys).wide(10).at_row_under(5, "above");
 
-        let answer = read(&mut terminal, "Q: ", None).unwrap();
+        let answer = read(&mut terminal, "Q: ", SHOWN).unwrap();
 
-        assert_eq!(answer, "abcdefghijklmnoq");
+        assert_eq!(*answer, "abcdefghijklmnoq");
         assert_eq!(terminal.cursor(), (5, 0));
         assert_eq!(terminal.row(4), "above");
         assert_eq!(
@@ -743,9 +1015,16 @@ mod tests {
     fn initial_text_is_placed_and_editable() {
         let mut terminal = Fake::new([Key::Char('!'), Key::Enter]);
 
-        let answer = read(&mut terminal, "Name: ", Some("de\u{202e}v\n\t")).unwrap();
+        let answer = read(
+            &mut terminal,
+            "Name: ",
+            Echo::Shown {
+                initial: "de\u{202e}v\n\t",
+            },
+        )
+        .unwrap();
 
-        assert_eq!(answer, "dev!");
+        assert_eq!(*answer, "dev!");
         assert!(terminal.shown().contains("dev!"));
         for dropped in ['\u{202e}', '\n', '\t'] {
             assert!(
@@ -765,7 +1044,7 @@ mod tests {
             .keys
             .push_back(Err(io::Error::from(io::ErrorKind::Interrupted)));
 
-        let error = read(&mut terminal, "Name: ", None).unwrap_err();
+        let error = read(&mut terminal, "Name: ", SHOWN).unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     }
@@ -847,9 +1126,9 @@ mod tests {
         keys.push(Key::Enter);
         let mut terminal = Fake::new(keys).wide(10).at_row_under(23, "above");
 
-        let answer = read(&mut terminal, "Q: ", None).unwrap();
+        let answer = read(&mut terminal, "Q: ", SHOWN).unwrap();
 
-        assert_eq!(answer, "abcdefghijklmnopq");
+        assert_eq!(*answer, "abcdefghijklmnopq");
         // The line took three rows, so the screen scrolled by two.
         assert_eq!(terminal.row(20), "above");
         assert_eq!(terminal.cursor(), (21, 0));
@@ -862,7 +1141,12 @@ mod tests {
     fn a_line_drawn_to_the_margin_leaves_the_cursor_on_a_new_row() {
         let mut terminal = Fake::new([] as [Key; 0]).wide(10).at_row_under(23, "");
 
-        draw(&mut terminal, "Q: ", &Line::with_text("abcdefg")).unwrap();
+        draw(
+            &mut terminal,
+            "Q: ",
+            &Line::new(Echo::Shown { initial: "abcdefg" }),
+        )
+        .unwrap();
 
         assert_eq!(terminal.row(22), "Q: abcdefg");
         assert_eq!(terminal.cursor(), (23, 0));
@@ -879,9 +1163,9 @@ mod tests {
         let mut terminal = Fake::new(keys.clone()).wide(5).at_row_under(5, "above");
         keys.pop();
 
-        let answer = read(&mut terminal, "Q: ", None).unwrap();
+        let answer = read(&mut terminal, "Q: ", SHOWN).unwrap();
 
-        assert_eq!(answer, "a漢漢漢b漢漢");
+        assert_eq!(*answer, "a漢漢漢b漢漢");
         assert_eq!(terminal.row(4), "above");
         assert_eq!(terminal.cursor(), (5, 0));
 
@@ -889,7 +1173,7 @@ mod tests {
         // row, and the cursor sits after the `b`.
         let mut terminal = Fake::new(keys).wide(5).at_row_under(5, "above");
 
-        read(&mut terminal, "Q: ", None).unwrap_err();
+        read(&mut terminal, "Q: ", SHOWN).unwrap_err();
 
         let rows: Vec<String> = (5..9).map(|row| terminal.row(row)).collect();
         assert_eq!(rows, ["Q: a", "漢漢", "漢b漢", "漢"]);
@@ -913,7 +1197,7 @@ mod tests {
                 .contains(LocalFlags::ICANON | LocalFlags::ECHO)
         );
 
-        let raw = RawInput::hold(pty.slave.try_clone().unwrap()).unwrap();
+        let raw = RawInput::hold(pty.slave.try_clone().unwrap(), SetArg::TCSADRAIN).unwrap();
         let held = tcgetattr(&pty.slave).unwrap();
         assert!(
             !held
@@ -931,6 +1215,35 @@ mod tests {
         assert_eq!(after.input_flags, before.input_flags);
     }
 
+    // Input unread when the guard is dropped stays for the next reader or is
+    // discarded, as the guard was told. Reading the first byte of the one write
+    // shows that the rest has arrived too, so both cases drop the guard with the
+    // same three waiting.
+    #[test]
+    fn raw_input_keeps_or_discards_what_is_unread() {
+        use nix::{
+            fcntl::{FcntlArg, OFlag, fcntl},
+            pty::openpty,
+            unistd::{read, write},
+        };
+        for (restore, left) in [
+            (SetArg::TCSADRAIN, Ok(3)),
+            (SetArg::TCSAFLUSH, Err(Errno::EAGAIN)),
+        ] {
+            let pty = openpty(None, None).unwrap();
+            let raw = RawInput::hold(pty.slave.try_clone().unwrap(), restore).unwrap();
+            assert_eq!(write(&pty.master, b"\rabc"), Ok(4));
+            assert_eq!(read(&pty.slave, &mut [0; 1]), Ok(1));
+
+            drop(raw);
+
+            // Raw again, because a cooked terminal hands over only whole lines.
+            let _raw = RawInput::hold(pty.slave.try_clone().unwrap(), SetArg::TCSADRAIN).unwrap();
+            fcntl(&pty.slave, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
+            assert_eq!(read(&pty.slave, &mut [0; 8]), left, "{restore:?}");
+        }
+    }
+
     // console's keys map to the keys the reader acts on: Ctrl+C is an
     // interrupt, Alt-b and Alt-f move by word, a character passes through for
     // `Line::insert` to keep or drop, and every other key is skipped.
@@ -944,6 +1257,8 @@ mod tests {
         );
         assert_eq!(mapped(Console::Enter), Some(Key::Enter));
         assert_eq!(mapped(Console::Backspace), Some(Key::Backspace));
+        assert_eq!(mapped(Console::Char('\u{15}')), Some(Key::EraseToStart));
+        assert_eq!(mapped(Console::Char('\u{17}')), Some(Key::EraseWord));
         assert_eq!(mapped(Console::ArrowLeft), Some(Key::Left));
         assert_eq!(mapped(Console::ArrowRight), Some(Key::Right));
         assert_eq!(
@@ -966,7 +1281,9 @@ mod tests {
     // change, so the reader does not redraw for it.
     #[test]
     fn word_moves_cross_whitespace_as_dialoguer_does() {
-        let mut line = Line::with_text("one two three");
+        let mut line = Line::new(Echo::Shown {
+            initial: "one two three",
+        });
 
         assert!(line.word_left());
         assert_eq!(line.position, 8);

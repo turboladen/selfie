@@ -182,6 +182,9 @@ enum PromptTheme {
 )]
 mod prompts {
     use dialoguer::theme::{ColorfulTheme, SimpleTheme, Theme};
+    use zeroize::Zeroizing;
+
+    use crate::typed_line::Echo;
 
     use super::{
         Blank, Choice, DisplayManager, Name, Offer, Prompt, PromptFailure, PromptTheme, Shown,
@@ -294,25 +297,21 @@ mod prompts {
                 // A blank answer is judged below, so what it means stays the
                 // caller's rule; the prompt itself returns whatever Enter got.
                 let (note, kept, initial) = match &offered {
-                    Offer::Bare => (None, None, None),
-                    Offer::Prefill(initial) => (None, None, Some(*initial)),
+                    Offer::Bare => (None, None, ""),
+                    Offer::Prefill(initial) => (None, None, *initial),
                     Offer::Note { shown, keep } => {
                         let hint = match keep {
                             Some(_) => lit!("Enter keeps it"),
                             None => lit!("shown escaped; type the answer"),
                         };
-                        (
-                            Some(shown!("  Suggested: {} ({})", shown, hint)),
-                            *keep,
-                            None,
-                        )
+                        (Some(shown!("  Suggested: {} ({})", shown, hint)), *keep, "")
                     }
                 };
                 let typed = self.prompt_under(
                     note,
                     TypedLine {
                         text: text.clone(),
-                        initial,
+                        echo: Echo::Shown { initial },
                         theme: theme.as_ref(),
                     },
                 )?;
@@ -403,8 +402,8 @@ mod prompts {
 
     impl DisplayManager {
         /// Ask the question a command wrote to its terminal and return what the
-        /// user typed. The answer is hidden unless the question is a yes-or-no
-        /// confirmation.
+        /// user typed, which is wiped from memory when dropped. The answer is
+        /// hidden unless the question is a yes-or-no confirmation.
         ///
         /// What the command said above its question is noted over the prompt,
         /// escaped, because the command's own text may hold terminal escapes.
@@ -415,24 +414,29 @@ mod prompts {
         pub(crate) fn terminal_question(
             &self,
             prompt: &selfie::commands::TerminalPrompt,
-        ) -> Result<String, PromptFailure> {
-            let question = Name::new(prompt.question());
-            let text = self.prompt_text(question);
+        ) -> Result<Zeroizing<String>, PromptFailure> {
+            let question = prompt.question();
+            // The theme ends the question with a separator of its own, so the
+            // colon most commands end theirs with would show twice.
+            let asked = question.strip_suffix(':').unwrap_or(question);
+            let text = self.prompt_text(Name::new(asked));
             let said = prompt.said();
             let note = (!said.is_empty()).then(|| shown!("{}", Name::new(said)));
-            let theme = self.theme();
-            if is_confirmation(prompt.question()) {
-                self.prompt_under(
-                    note,
-                    TypedLine {
-                        text,
-                        initial: None,
-                        theme: theme.as_ref(),
-                    },
-                )
+            let echo = if is_confirmation(question) {
+                Echo::Shown { initial: "" }
             } else {
-                self.prompt_under(note, HiddenLine { text })
-            }
+                Echo::Hidden
+            };
+            let theme = self.theme();
+            self.prompt_under(
+                note,
+                TypedLine {
+                    text,
+                    echo,
+                    theme: theme.as_ref(),
+                },
+            )
+            .map(Zeroizing::new)
         }
     }
 
@@ -480,51 +484,17 @@ mod prompts {
         }
     }
 
-    // A line typed with nothing drawn for it, as `sudo` takes a password.
+    // A line read key by key, and echoed only as it shows or not at all.
     //
-    // Not dialoguer's `Password`: it reads with `read_secure_line`, which retries
-    // when a signal interrupts the read, so the wakeup that ends a prompt on
-    // Ctrl+C never reaches it and the run cannot exit. Reading keys is what the
-    // other prompts do, and `read_key` reports the interrupt.
-    struct HiddenLine {
-        text: String,
-    }
-
-    impl Prompt for HiddenLine {
-        type Answer = String;
-        fn ask(self) -> dialoguer::Result<String> {
-            use console::Key;
-
-            let term = console::Term::stderr();
-            term.write_str(&format!("? {} › ", self.text))?;
-            let mut typed = String::new();
-            let ended = loop {
-                match term.read_key() {
-                    Ok(Key::Enter) => break Ok(()),
-                    Ok(Key::Backspace) => {
-                        typed.pop();
-                    }
-                    Ok(Key::Char(typed_char)) => typed.push(typed_char),
-                    Ok(_) => {}
-                    Err(error) => break Err(error),
-                }
-            };
-            // The answer ends the line it was typed on, or the interrupt ends it.
-            term.write_line("")?;
-            ended?;
-            Ok(typed)
-        }
-    }
-
-    // A line read key by key and echoed only as it shows.
-    //
-    // Not dialoguer's `Input`: its key loop inserts every character that is not
-    // an ASCII control, so a C1 control, a bidi control, a line separator or a
-    // tag character typed or pasted into the prompt is echoed raw and acts on
-    // the terminal instead of showing.
+    // A shown line does not use dialoguer's `Input`, whose key loop inserts every
+    // character that is not an ASCII control, so a C1 control, a bidi control, a
+    // line separator or a tag character is echoed raw and acts on the terminal.
+    // A hidden line does not use dialoguer's `Password`, which retries when a
+    // signal interrupts the read, so the wakeup that ends a prompt on
+    // cancellation never reaches it and the run cannot exit.
     struct TypedLine<'a> {
         text: String,
-        initial: Option<&'a str>,
+        echo: Echo<'a>,
         theme: &'a dyn Theme,
     }
 
@@ -537,17 +507,27 @@ mod prompts {
                 .format_input_prompt(&mut prompt, &self.text, None)
                 .map_err(format_failure)?;
             let terminal = console::Term::stderr();
-            let answer = {
-                let mut typed = crate::typed_line::Tty::open(terminal.clone())?;
-                crate::typed_line::read(&mut typed, &prompt, self.initial)?
+            let mut answer = {
+                let mut typed = crate::typed_line::Tty::open(terminal.clone(), self.echo)?;
+                crate::typed_line::read(&mut typed, &prompt, self.echo)?
             };
             let mut shown = String::new();
-            self.theme
-                .format_input_prompt_selection(&mut shown, &self.text, &answer)
-                .map_err(format_failure)?;
+            match self.echo {
+                Echo::Shown { .. } => self
+                    .theme
+                    .format_input_prompt_selection(&mut shown, &self.text, &answer),
+                // The theme writes a fixed mark, which says nothing of the
+                // answer's length.
+                Echo::Hidden => self
+                    .theme
+                    .format_password_prompt_selection(&mut shown, &self.text),
+            }
+            .map_err(format_failure)?;
             terminal.write_line(&shown)?;
             terminal.flush()?;
-            Ok(answer)
+            // Moved out rather than copied, so the wrapper has nothing to wipe
+            // and the caller of a hidden prompt wraps the same buffer again.
+            Ok(std::mem::take(&mut *answer))
         }
     }
 
@@ -3686,7 +3666,7 @@ mod tests {
             ))
             .unwrap();
 
-        assert_eq!(typed, "hunter2");
+        assert_eq!(*typed, "hunter2");
         assert!(dm.printed().is_empty(), "{:?}", dm.printed());
     }
 
