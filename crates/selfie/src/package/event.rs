@@ -2280,7 +2280,17 @@ impl Composed for OperationSuccess {
                 audit_result,
                 ..
             } => package_named(package_name)
-                .text(format!(" audit completed {audit_result}"))
+                .text(match audit_result {
+                    AuditResult::NotInstalled => {
+                        " audit completed and found it not installed".to_string()
+                    }
+                    AuditResult::NoAuditCommand => " has no audit command defined".to_string(),
+                    AuditResult::Clean { .. }
+                    | AuditResult::Conflicts { .. }
+                    | AuditResult::Error(_)
+                    | AuditResult::CouldNotRun(_)
+                    | AuditResult::Unconfigured(_) => format!(" audit completed {audit_result}"),
+                })
                 .append(in_environment(environment)),
             OperationSuccess::PackageInstalled {
                 package_name,
