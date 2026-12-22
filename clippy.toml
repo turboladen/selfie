@@ -18,8 +18,12 @@
 disallowed-methods = [
   # The isolated git adapter reads none of the user's git configuration, so a
   # real run must never use it. Tests take it from test_common::isolated_git_adapter.
-  { path = "selfie::git::GixGitAdapter::isolated", reason = "tests only: a user's run reads their git configuration; use GixGitAdapter::default()" },
-  { path = "selfie::git::isolate_git_config", reason = "tests only: a user's git reads their git configuration" },
+  # Linting `selfie` itself reads this file too, and that crate cannot name itself
+  # by these paths, so `allow-invalid` silences the warning it would give. The
+  # `#[expect]`s in test_common's git module fail the lint if a path goes stale.
+  # For the same reason, neither ban reaches a call made inside `selfie` itself.
+  { path = "selfie::git::GixGitAdapter::isolated", reason = "tests only: a user's run reads their git configuration; use GixGitAdapter::default()", allow-invalid = true },
+  { path = "selfie::git::isolate_git_config", reason = "tests only: a user's git reads their git configuration", allow-invalid = true },
   { path = "serde_saphyr::from_str", reason = "use selfie::yaml::parse, which does not quote the file" },
   { path = "serde_saphyr::from_str_with_options", reason = "use selfie::yaml::parse, which does not quote the file" },
   { path = "serde_saphyr::from_slice", reason = "use selfie::yaml::parse, which does not quote the file" },
