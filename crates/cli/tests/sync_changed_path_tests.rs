@@ -7,38 +7,10 @@ use std::fs;
 use std::path::Path;
 
 use common::{
-    CLEAN, FAILED, RunOutput, SELFIE_ENV, git, isolated_git, package_repo_with_remote,
-    run_sandboxed, setup_default_test_config,
+    CLEAN, FAILED, git, git_output, package_repo_with_remote, pushed_repo, run_sandboxed,
+    setup_default_test_config, shown, valid_spec,
 };
 use tempfile::TempDir;
-
-fn valid_spec(name: &str) -> String {
-    format!("name: {name}\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n")
-}
-
-// A sandbox whose package repository holds `bat.yml` and `fd.yml`, committed
-// and pushed to its remote.
-fn pushed_repo() -> TempDir {
-    let temp_dir = setup_default_test_config();
-    let packages = temp_dir.path().join("packages");
-    fs::write(packages.join("bat.yml"), valid_spec("bat")).unwrap();
-    fs::write(packages.join("fd.yml"), valid_spec("fd")).unwrap();
-    package_repo_with_remote(&temp_dir);
-    temp_dir
-}
-
-// Runs `git` with `args` in `dir` and returns what it printed on stdout,
-// trimmed.
-fn git_output(dir: &Path, args: &[&str]) -> String {
-    let output = isolated_git()
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "git {args:?} failed in {dir:?}");
-    String::from_utf8_lossy(&output.stdout).trim().to_owned()
-}
 
 // Returns the file names the remote's `main` holds.
 fn remote_files(temp_dir: &TempDir) -> String {
@@ -46,10 +18,6 @@ fn remote_files(temp_dir: &TempDir) -> String {
         &temp_dir.path().join("remote.git"),
         &["ls-tree", "--name-only", "main"],
     )
-}
-
-fn shown(out: &RunOutput) -> String {
-    format!("{}{}", out.stdout, out.stderr)
 }
 
 // A spec deleted with a plain `rm` is pushed as its removal, not refused for

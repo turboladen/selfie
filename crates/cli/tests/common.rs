@@ -265,6 +265,12 @@ pub struct RunOutput {
     pub stderr: String,
 }
 
+/// Everything a run printed, stdout first, for an assertion's message.
+#[must_use]
+pub fn shown(out: &RunOutput) -> String {
+    format!("{}{}", out.stdout, out.stderr)
+}
+
 /// Whether `text` holds a CSI sequence, such as the SGR selfie writes for
 /// colors.
 #[must_use]
@@ -295,11 +301,33 @@ pub fn run_sandboxed_with_env(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> RunOutput {
-    let output = sandboxed_std_command(temp_dir)
+    let mut command = sandboxed_std_command(temp_dir);
+    command.args(args).envs(env.iter().copied());
+    captured(&mut command)
+}
+
+/// Run `selfie` as [`run_sandboxed_with_env`] does, from the directory `cwd`.
+///
+/// # Panics
+///
+/// Panics if the binary cannot be run.
+#[must_use]
+pub fn run_sandboxed_from(
+    temp_dir: &TempDir,
+    cwd: &std::path::Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> RunOutput {
+    let mut command = sandboxed_std_command(temp_dir);
+    command
         .args(args)
         .envs(env.iter().copied())
-        .output()
-        .unwrap();
+        .current_dir(cwd);
+    captured(&mut command)
+}
+
+fn captured(command: &mut std::process::Command) -> RunOutput {
+    let output = command.output().unwrap();
     RunOutput {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -334,6 +362,47 @@ pub fn git(dir: &std::path::Path, args: &[&str]) {
 }
 
 pub use test_common::isolated_git;
+
+/// Run `git` with `args` in `dir`, reading no configuration but the
+/// repository's own, and return what it printed on stdout, trimmed.
+///
+/// # Panics
+///
+/// Panics if git cannot be run or exits non-zero.
+#[must_use]
+pub fn git_output(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = isolated_git()
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?} failed in {dir:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+/// The text of a package spec named `name` that validates in [`SELFIE_ENV`] and
+/// whose install command does nothing.
+#[must_use]
+pub fn valid_spec(name: &str) -> String {
+    format!("name: {name}\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n")
+}
+
+/// A sandbox whose package repository holds the specs `bat.yml` and `fd.yml`,
+/// committed and pushed to its remote (see [`package_repo_with_remote`]).
+///
+/// # Panics
+///
+/// Panics if the sandbox cannot be written or a git command fails.
+#[must_use]
+pub fn pushed_repo() -> TempDir {
+    let temp_dir = setup_default_test_config();
+    let packages = temp_dir.path().join("packages");
+    fs::write(packages.join("bat.yml"), valid_spec("bat")).unwrap();
+    fs::write(packages.join("fd.yml"), valid_spec("fd")).unwrap();
+    package_repo_with_remote(&temp_dir);
+    temp_dir
+}
 
 /// Make `temp_dir`'s package directory a git repository holding what is there
 /// now as one commit, with a bare clone beside it as its upstream `origin`. The
