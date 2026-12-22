@@ -15,9 +15,10 @@ use crate::{
         target::TargetPath,
     },
     package::event::{
-        ConflictReport, DotfileSource, EntryOperation, EventSender, Failure, Refusal, RepoPath,
+        ConflictReport, DotfileSource, EntryOperation, EventSender, FailedOperation, Refusal,
+        RepoPath,
     },
-    parts::{Composed as _, Parts},
+    parts::Composed as _,
 };
 
 use super::apply::EntryOutcome;
@@ -200,7 +201,7 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
         }
     }
 
-    async fn failed(&mut self, failure: Failure) -> EntryOutcome {
+    async fn failed(&mut self, failure: FailedOperation) -> EntryOutcome {
         self.sender
             .send_dotfile_failed(self.unit.package_name, self.unit.entry_target, failure)
             .await;
@@ -400,7 +401,7 @@ fn keep_current<F: FileSystem>(
     filesystem: &F,
     unit: &DeployUnit<'_>,
     current: Option<&[u8]>,
-) -> Result<Option<backup::Kept>, Failure> {
+) -> Result<Option<backup::Kept>, FailedOperation> {
     let Some(root) = unit.backups else {
         return Ok(None);
     };
@@ -417,14 +418,7 @@ fn keep_current<F: FileSystem>(
         return Ok(None);
     }
 
-    backup::keep(
-        filesystem,
-        root,
-        unit.target_key,
-        unit.target_path.path(),
-        current,
-    )
-    .map(Some)
+    backup::keep(filesystem, root, unit.target_key, current).map(Some)
 }
 
 /// What the target holds as its write is about to happen: `None` for nothing
@@ -474,14 +468,8 @@ pub(super) fn conflict_diff(current: &[u8], unit: &DeployUnit<'_>) -> String {
 }
 
 /// The failure of a write to a target, named by `error`.
-pub(super) fn write_failure(error: &FileSystemError) -> Failure {
-    // The error already names the target; naming it in the head too would print
-    // the path twice.
-    Failure::new(
-        EntryOperation::Write,
-        Parts::new().text("Failed to write"),
-        error.parts(),
-    )
+pub(super) fn write_failure(error: &FileSystemError) -> FailedOperation {
+    FailedOperation::new(EntryOperation::Write, error.parts())
 }
 
 /// Record `unit` in the loaded state and write the state back. On failure,

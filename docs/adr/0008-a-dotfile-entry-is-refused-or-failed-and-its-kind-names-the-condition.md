@@ -127,9 +127,10 @@ about where a repository file lives.
   `failed`, whatever its status: `refused` when anything was refused, else `failed` when anything
   failed. A run stopped by `stop_on_error` and a canceled run end without a result's counts, as they
   end without its step count. The apply, drift and sync status descriptions list them.
-- The CLI prints one sentence per entry. A failure's sentence names the operation, so a failed
-  permission fix reads as one and not as a failed write. The summary names failed entries only when
-  there are some.
+- The CLI prints one sentence per entry. The library builds a failure's sentence whole, with the
+  package and the target, so the CLI prints what an MCP row's `message` holds. A failure's sentence
+  names the operation, so a failed permission fix reads as one and not as a failed write. The
+  summary names failed entries only when there are some.
 - A repository-file target below a non-directory is refused before any write, in apply and in drift,
   as a secret-bearing one is. Drift therefore reports it as a refusal (exit 1), not as drift (exit
   3).

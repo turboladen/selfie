@@ -22,8 +22,8 @@ use crate::{
     package::{
         DotfileEntry,
         event::{
-            ConflictReport, EntryOperation, EventSender, Failure, LinkAtTarget, Refusal, Settle,
-            SkipReason, StepEnding,
+            ConflictReport, EntryOperation, EventSender, FailedOperation, LinkAtTarget, Refusal,
+            Settle, SkipReason, StepEnding,
         },
     },
 };
@@ -357,7 +357,7 @@ where
     }
 
     /// Report `failure` of `target`'s entry.
-    async fn fail(&self, target: &SecretEntry<'_>, failure: Failure) {
+    async fn fail(&self, target: &SecretEntry<'_>, failure: FailedOperation) {
         self.sender
             .send_dotfile_failed(self.package, target.entry.target(), failure)
             .await;
@@ -369,7 +369,7 @@ where
         &self,
         target: &SecretEntry<'_>,
         error: &FileSystemError,
-        failure: Failure,
+        failure: FailedOperation,
     ) -> SecretOutcome {
         let entry_target = target.entry.target();
         match classify_write(entry_target, &target.path, error) {
@@ -474,14 +474,7 @@ where
                 // names, and — on failure only — bounded stderr or the runner's
                 // error, which can name a directory, a shell and an I/O cause.
                 // It never carries resolved content.
-                let failure = Failure::new(
-                    EntryOperation::Resolve,
-                    Parts::new()
-                        .text("Failed to resolve '")
-                        .path(Path::new(target.entry.target()))
-                        .text("'"),
-                    e.parts(),
-                );
+                let failure = FailedOperation::new(EntryOperation::Resolve, e.parts());
                 self.fail(target, failure).await;
                 Err(match e.failed_command(target.entry).and_then(program_of) {
                     Some(program) => SecretOutcome::CommandFailed(program),
@@ -575,13 +568,7 @@ where
                 return Err(self.settle_changed(target, resolved, before_write).await);
             }
             Err(e) => {
-                // The error already names the target; naming it in the head too
-                // would print the path twice.
-                let failure = Failure::new(
-                    EntryOperation::PermissionFix,
-                    Parts::new().text("Failed to tighten permissions"),
-                    e.parts(),
-                );
+                let failure = FailedOperation::new(EntryOperation::PermissionFix, e.parts());
                 return Err(self.write_failed(target, &e, failure).await);
             }
         }
@@ -874,7 +861,7 @@ where
             .await
     }
 
-    async fn failed(&mut self, failure: Failure) -> SecretOutcome {
+    async fn failed(&mut self, failure: FailedOperation) -> SecretOutcome {
         self.apply.fail(self.target, failure).await;
         SecretOutcome::Failed
     }

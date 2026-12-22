@@ -98,13 +98,12 @@ fn apply_prints_a_failed_resolve_as_an_error() {
     assert!(!target.exists(), "nothing is written for a failed resolve");
 }
 
-// The line for each kind of failed entry names the package once, and the target
-// once as the spec spells it. Either the library's sentence names the target or
-// the CLI adds it. Each kind runs with an absolute target, which its error
-// repeats, and with one under `~`, which a write's error does not.
+// The line for each kind of failed entry opens with the package and the target as
+// the spec spells it. Each kind runs with an absolute target, which a write's error
+// repeats, and with one under `~`, and both lines open alike.
 #[cfg(unix)]
 #[test]
-fn the_line_of_a_failed_entry_names_its_target_once() {
+fn the_line_of_a_failed_entry_opens_with_its_package_and_target() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let source = "source: rc";
@@ -114,11 +113,15 @@ fn the_line_of_a_failed_entry_names_its_target_once() {
         ("Failed to write: ", source, "shut/new"),
         ("Failed to tighten permissions: ", secret, "shut/lax"),
         (
-            "Failed to resolve ",
+            "Failed to resolve its content: ",
             "command: \"exit 1\"",
             "open/unresolved",
         ),
-        ("Failed to keep a copy of ", source, "open/edited"),
+        (
+            "Failed to keep a copy of it before overwriting it: ",
+            source,
+            "open/edited",
+        ),
     ];
     for absolute in [true, false] {
         for (sentence, content, file) in kinds {
@@ -167,7 +170,8 @@ fn the_line_of_a_failed_entry_names_its_target_once() {
                 .filter(|line| line.contains(sentence))
                 .collect();
             assert_eq!(lines.len(), 1, "{sentence}{target}:\n{stderr}");
-            assert_eq!(lines[0].matches(&target).count(), 1, "{}", lines[0]);
+            let opening = format!("'pk' dotfile '{target}': {sentence}");
+            assert!(lines[0].contains(&opening), "{}", lines[0]);
             assert_eq!(lines[0].matches("'pk'").count(), 1, "{}", lines[0]);
         }
     }

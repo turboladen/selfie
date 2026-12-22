@@ -1590,7 +1590,9 @@ mod tests {
                 failure: Failure {
                     operation,
                     error: test_common::message("Permission denied"),
-                    message: test_common::message("Failed to write: Permission denied"),
+                    message: test_common::message(
+                        "'bat' dotfile '~/.batrc': Failed to write: Permission denied",
+                    ),
                 },
             }];
 
@@ -1604,7 +1606,7 @@ mod tests {
                     "spec_target": "~/.batrc",
                     "operation": label,
                     "error": "Permission denied",
-                    "message": "Failed to write: Permission denied",
+                    "message": "'bat' dotfile '~/.batrc': Failed to write: Permission denied",
                 })
             );
         }

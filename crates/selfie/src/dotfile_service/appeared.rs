@@ -9,7 +9,7 @@ use std::future::Future;
 
 use crate::{
     fs::target::TargetPath,
-    package::event::{EntryOperation, EventSender, Failure},
+    package::event::{EntryOperation, EventSender, FailedOperation},
     parts::{Message, Parts},
 };
 
@@ -50,7 +50,7 @@ pub(super) trait Appeared {
     fn reread(&mut self) -> impl Future<Output = Result<Option<Vec<u8>>, Self::Outcome>> + Send;
 
     /// Report the entry as failed with `failure`.
-    fn failed(&mut self, failure: Failure) -> impl Future<Output = Self::Outcome> + Send;
+    fn failed(&mut self, failure: FailedOperation) -> impl Future<Output = Self::Outcome> + Send;
 
     /// Settle a target that already holds the content, writing nothing over it.
     fn in_sync(&mut self) -> impl Future<Output = Self::Outcome> + Send;
@@ -74,7 +74,7 @@ pub(super) async fn settle<A: Appeared + Send>(entry: &mut A) -> A::Outcome {
     };
     match current {
         None => {
-            let failure = gone_again(entry.target(), entry.during());
+            let failure = gone_again(entry.during());
             entry.failed(failure).await
         }
         Some(current) => settle_present(entry, &current).await,
@@ -122,7 +122,7 @@ pub(super) fn warning(target: &TargetPath, during: During) -> Message {
 
 /// The failure of an entry whose target was gone when read again after
 /// `during`.
-fn gone_again(target: &TargetPath, during: During) -> Failure {
+fn gone_again(during: During) -> FailedOperation {
     let cause = match during {
         During::Write => {
             "something appeared there while selfie was writing it, and is gone again; nothing \
@@ -131,15 +131,8 @@ fn gone_again(target: &TargetPath, during: During) -> Failure {
         During::Prompt => "it was removed while selfie was asking about it; nothing was written",
         During::Rewrite => "it was removed while selfie was writing it; nothing was written",
     };
-    Failure::new(
-        EntryOperation::Write,
-        Parts::new()
-            .text("Failed to write '")
-            .path(target.path())
-            .text("'"),
-        Parts::new().text(cause),
-    )
-    .with_remedy(Parts::new().text("Run apply again."))
+    FailedOperation::new(EntryOperation::Write, Parts::new().text(cause))
+        .with_remedy(Parts::new().text("Run apply again."))
 }
 
 #[cfg(test)]
@@ -152,12 +145,12 @@ mod tests {
     // What appeared and left again fails the write in these words, whole.
     #[test]
     fn a_target_gone_again_is_worded_whole() {
-        let failure = gone_again(&repository_path(Path::new("/home/u/my rc")), During::Write);
+        let failure = gone_again(During::Write).of_entry("bat", "~/my rc");
 
         assert_eq!(
             failure.message.to_string(),
-            "Failed to write '/home/u/my rc': something appeared there while selfie was writing \
-             it, and is gone again; nothing was written. Run apply again."
+            "'bat' dotfile '~/my rc': Failed to write: something appeared there while \
+             selfie was writing it, and is gone again; nothing was written. Run apply again."
         );
         assert_eq!(
             failure.error.to_string(),
@@ -170,15 +163,12 @@ mod tests {
     // these words, whole: nothing appeared there.
     #[test]
     fn a_rewritten_target_gone_is_worded_whole() {
-        let failure = gone_again(
-            &repository_path(Path::new("/home/u/my rc")),
-            During::Rewrite,
-        );
+        let failure = gone_again(During::Rewrite).of_entry("bat", "~/my rc");
 
         assert_eq!(
             failure.message.to_string(),
-            "Failed to write '/home/u/my rc': it was removed while selfie was writing it; \
-             nothing was written. Run apply again."
+            "'bat' dotfile '~/my rc': Failed to write: it was removed while selfie was \
+             writing it; nothing was written. Run apply again."
         );
     }
 

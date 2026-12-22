@@ -1039,8 +1039,9 @@ impl EventSender {
         &self,
         package: &str,
         spec_target: &str,
-        failure: Failure,
+        failed: FailedOperation,
     ) {
+        let failure = failed.of_entry(package, spec_target);
         let operation_info = self.touch_operation_info();
         tracing::warn!(
             operation_type = operation_info.operation_type.to_string(),
@@ -4858,27 +4859,66 @@ pub struct Failure {
     pub operation: EntryOperation,
     /// The error the operation returned, as a sentence fragment.
     pub error: crate::parts::Message,
-    /// The failure as a sentence for a person, naming the operation.
+    /// The failure as a sentence for a person, whole: it names the package, the
+    /// target and the operation, and gives the remedy where there is one.
     pub message: crate::parts::Message,
 }
 
-impl Failure {
-    /// A failure of `operation` with `error`, worded as `head` followed by the
-    /// error.
-    pub(crate) fn new(operation: EntryOperation, head: Parts<'_>, error: Parts<'_>) -> Self {
-        let error = crate::parts::Message::from(error);
+/// A failed operation on a dotfile entry, before the entry is named.
+/// [`EventSender::send_dotfile_failed`] names it and sends the [`Failure`].
+#[derive(Debug, Clone)]
+pub(crate) struct FailedOperation {
+    operation: EntryOperation,
+    error: crate::parts::Message,
+    remedy: Option<crate::parts::Message>,
+}
+
+impl FailedOperation {
+    /// A failure of `operation` with `error`, a sentence fragment.
+    pub(crate) fn new(operation: EntryOperation, error: Parts<'_>) -> Self {
         Self {
             operation,
-            message: head.text(": ").append(error.parts()).into(),
-            error,
+            error: error.into(),
+            remedy: None,
         }
     }
 
     /// The same failure with `remedy`, one or more sentences, after the error.
     pub(crate) fn with_remedy(self, remedy: Parts<'_>) -> Self {
         Self {
-            message: self.message.parts().text(". ").append(remedy).into(),
+            remedy: Some(remedy.into()),
             ..self
+        }
+    }
+
+    /// The failure of the entry of `package` whose target the package file
+    /// spells `spec_target`.
+    pub(crate) fn of_entry(self, package: &str, spec_target: &str) -> Failure {
+        // Named even where the error names the same path, so that a target reads
+        // the same way however the package file spells it.
+        let sentence = Parts::new()
+            .text("'")
+            .name(package)
+            .text("' dotfile '")
+            .path(std::path::Path::new(spec_target))
+            .text("'")
+            .text(": ")
+            .text(match self.operation {
+                EntryOperation::Resolve => "Failed to resolve its content",
+                EntryOperation::Backup => "Failed to keep a copy of it before overwriting it",
+                EntryOperation::Write => "Failed to write",
+                EntryOperation::PermissionFix => "Failed to tighten permissions",
+            })
+            .text(": ")
+            .append(self.error.parts());
+        let sentence = match &self.remedy {
+            Some(remedy) => sentence.text(". ").append(remedy.parts()),
+            None => sentence,
+        };
+        Failure {
+            operation: self.operation,
+            message: sentence.into(),
+            error: self.error,
         }
     }
 }
