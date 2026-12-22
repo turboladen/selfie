@@ -164,8 +164,7 @@ where
         )
         .await;
 
-    // Create a channel for streaming output
-    let (tx, mut rx) = mpsc::channel::<OutputChunk>(1000);
+    let (tx, mut rx) = mpsc::channel::<OutputChunk>(RELAY_CHUNKS);
 
     // Clone the sender for the async task
     let sender_clone = sender.clone();
@@ -239,6 +238,12 @@ where
         Err(error) => Err(StreamingFailure::of(error, windows)),
     }
 }
+
+// How many chunks of a command's output wait between the runner and the task that
+// relays them. A chunk is one read of a pipe, about 8 KB at most, so this bounds
+// the command's output held here to about 32 KB. When the relay falls behind, the
+// runner waits for it, with the command's timeout paused.
+const RELAY_CHUNKS: usize = 4;
 
 /// How a streamed command failed without exiting.
 #[derive(Debug)]
@@ -707,6 +712,16 @@ rm -rf package package.tar.gz";
             package_dir: &Path,
             cmd: &str,
         ) -> Result<StreamedOutput, StreamingFailure> {
+            let (tx, _rx) = mpsc::channel::<PackageEvent>(1000);
+            install_reporting_to(tx, package_dir, cmd).await
+        }
+
+        // The same, with the events sent to `tx`.
+        async fn install_reporting_to(
+            tx: mpsc::Sender<PackageEvent>,
+            package_dir: &Path,
+            cmd: &str,
+        ) -> Result<StreamedOutput, StreamingFailure> {
             let config = SelfieConfigBuilder::default()
                 .environment("test")
                 .package_directory(package_dir)
@@ -715,7 +730,6 @@ rm -rf package package.tar.gz";
                 ShellCommandRunner::default_shell(),
                 Duration::from_secs(5),
             );
-            let (tx, _rx) = mpsc::channel::<PackageEvent>(1000);
             let sender = EventSender::new_with_context(
                 tx,
                 OperationType::PackageInstall,
@@ -736,6 +750,39 @@ rm -rf package package.tar.gz";
                 &CancellationToken::new(),
             )
             .await
+        }
+
+        // A consumer that reads no events holds the command back, so its output
+        // stays in the command and not in selfie's memory. The command writes
+        // 4 MB and then a marker: the marker is absent while nobody reads, and
+        // appears once somebody does.
+        #[tokio::test]
+        async fn output_nobody_reads_holds_the_command_back() {
+            let temp = tempfile::tempdir().unwrap();
+            let marker = temp.path().join("wrote-it-all");
+            let (tx, mut rx) = mpsc::channel::<PackageEvent>(10);
+            let package_dir = temp.path().to_path_buf();
+            let run = tokio::spawn(async move {
+                let cmd = "head -c 4000000 /dev/zero | tr '\\0' a && touch wrote-it-all";
+                install_reporting_to(tx, &package_dir, cmd).await
+            });
+
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(!marker.exists(), "selfie took all 4 MB with nobody reading");
+
+            let mut relayed = 0;
+            while let Some(event) = rx.recv().await {
+                if let PackageEvent::Info {
+                    output: ConsoleOutput::Stdout(text),
+                    ..
+                } = event
+                {
+                    relayed += text.len();
+                }
+            }
+            assert!(run.await.unwrap().unwrap().is_success());
+            assert_eq!(relayed, 4_000_000);
+            assert!(marker.exists());
         }
 
         fn assert_names(failure: &StreamingFailure, dir: &Path) {
