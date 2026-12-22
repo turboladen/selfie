@@ -146,6 +146,10 @@ pub enum Program {
     Selfie(Subcommand),
     /// `mkdir -p --`, which creates a directory and every directory above it.
     MakeDirectory,
+    /// `git push -u`, which pushes a branch and makes it track where it went.
+    GitPushUpstream,
+    /// `git branch -u`, which makes the current branch track another.
+    GitTrackUpstream,
 }
 
 impl fmt::Display for Program {
@@ -155,6 +159,8 @@ impl fmt::Display for Program {
         match self {
             Self::Selfie(subcommand) => write!(f, "selfie {}", subcommand.word()),
             Self::MakeDirectory => f.write_str("mkdir -p --"),
+            Self::GitPushUpstream => f.write_str("git push -u"),
+            Self::GitTrackUpstream => f.write_str("git branch -u"),
         }
     }
 }
@@ -223,6 +229,27 @@ impl SuggestedCommand {
         // the user did not ask for.
         crate::fs::shell_quote(path).map(|word| Self {
             program: Program::MakeDirectory,
+            word,
+        })
+    }
+
+    /// The command pushing `branch` to `remote` and making that its upstream, or
+    /// `None` when either holds NUL.
+    #[must_use]
+    pub fn push_upstream(remote: &str, branch: &str) -> Option<Self> {
+        crate::fs::shell_operands(&[remote, branch]).map(|word| Self {
+            program: Program::GitPushUpstream,
+            word,
+        })
+    }
+
+    /// The command making the branch of the same name on `remote` the upstream
+    /// of `branch`, which has to be checked out, or `None` when either holds
+    /// NUL.
+    #[must_use]
+    pub fn track_upstream(remote: &str, branch: &str) -> Option<Self> {
+        crate::fs::shell_operand(&format!("{remote}/{branch}")).map(|word| Self {
+            program: Program::GitTrackUpstream,
             word,
         })
     }

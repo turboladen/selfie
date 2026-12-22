@@ -1155,7 +1155,9 @@ mod tests {
                 .into_iter()
                 .filter_map(|(spec, target)| SuggestedCommand::track_dotfile(spec, target)),
         );
-        assert_eq!(commands.len(), 11);
+        commands.extend(SuggestedCommand::push_upstream("origin", "a b"));
+        commands.extend(SuggestedCommand::track_upstream("origin", "a b"));
+        assert_eq!(commands.len(), 13);
         for command in &commands {
             assert_eq!(suggested(command).to_string(), command.to_string());
         }

@@ -183,6 +183,12 @@ pub(crate) fn suggested(command: &SuggestedCommand) -> Command {
         Program::MakeDirectory => {
             Command::with_quoted(&[lit!("mkdir"), lit!("-p"), lit!("--")], command)
         }
+        Program::GitPushUpstream => {
+            Command::with_quoted(&[lit!("git"), lit!("push"), lit!("-u")], command)
+        }
+        Program::GitTrackUpstream => {
+            Command::with_quoted(&[lit!("git"), lit!("branch"), lit!("-u")], command)
+        }
     }
 }
 

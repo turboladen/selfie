@@ -2797,6 +2797,10 @@ mod tests {
             })
         }
 
+        fn upstream(&self, _: &Path) -> Result<crate::git::Upstream, GitSyncError> {
+            Ok(crate::git::Upstream::IN_STEP)
+        }
+
         fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
             unreachable!("status() does not stage files")
         }
@@ -4010,6 +4014,10 @@ mod credential_egress_tests {
             })
         }
 
+        fn upstream(&self, _: &Path) -> Result<crate::git::Upstream, GitSyncError> {
+            Ok(crate::git::Upstream::IN_STEP)
+        }
+
         fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
             Ok(())
         }
@@ -4295,6 +4303,10 @@ mod credential_egress_tests {
                 Ok(RepoStatus::default())
             }
 
+            fn upstream(&self, _: &Path) -> Result<crate::git::Upstream, GitSyncError> {
+                Ok(crate::git::Upstream::IN_STEP)
+            }
+
             fn stage_files(&self, _: &Path, files: &[PathBuf]) -> Result<(), GitSyncError> {
                 self.record("stage", files);
                 Ok(())
@@ -4501,6 +4513,10 @@ mod credential_egress_tests {
             fn repo_status(&self, _: &Path) -> Result<RepoStatus, GitSyncError> {
                 unreachable!("{NEVER}")
             }
+            fn upstream(&self, _: &Path) -> Result<crate::git::Upstream, GitSyncError> {
+                unreachable!("a refused run reads no upstream")
+            }
+
             fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
                 unreachable!("{NEVER}")
             }
@@ -4742,6 +4758,10 @@ mod name_collision_tests {
 
         fn repo_status(&self, _: &Path) -> Result<RepoStatus, GitSyncError> {
             Ok(self.status.clone())
+        }
+
+        fn upstream(&self, _: &Path) -> Result<crate::git::Upstream, GitSyncError> {
+            Ok(crate::git::Upstream::IN_STEP)
         }
 
         fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
@@ -6160,6 +6180,10 @@ mod git_failure_words {
             }
         }
 
+        fn upstream(&self, _: &Path) -> Result<crate::git::Upstream, GitSyncError> {
+            Ok(crate::git::Upstream::IN_STEP)
+        }
+
         fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
             Ok(())
         }
@@ -6414,9 +6438,9 @@ mod git_failure_words {
             .await
             .expect_err("prepare must fail");
         assert_eq!(kinds(&error.parts()), foreign());
-        let branch = GitSyncError::NoRemote {
+        let branch = GitSyncError::MissingUpstream(crate::git::MissingUpstream::NoRemote {
             branch: "m\u{200B}n".to_string(),
-        };
+        });
         assert_eq!(kinds(&branch.parts()), [("name", "m\u{200B}n".to_string())]);
     }
 
