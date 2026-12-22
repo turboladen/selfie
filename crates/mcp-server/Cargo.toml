@@ -10,7 +10,6 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 futures.workspace = true
-libc = "0.2"
 # The default features include `chrono`, which RUSTSEC-2026-0543 reports as
 # unmaintained. The dev entry turns them off too, or a test build adds it back.
 rmcp = { version = "3.1", default-features = false, features = ["server", "transport-io", "macros"] }
@@ -25,7 +24,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-nix = { workspace = true, features = ["signal"] }
+nix = { workspace = true, features = ["signal", "user"] }
 rmcp = { version = "3.1", default-features = false, features = ["client"] }
 # The tests use selfie's mocks and test-only constructors, which only this
 # feature compiles. Dev-dependency features stay out of `cargo build`.
