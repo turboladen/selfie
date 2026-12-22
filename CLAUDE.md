@@ -28,9 +28,9 @@ just mutate <spec.toml>                        # Mutation runner (crates/xtask/R
 just clean-scratch [days]                      # Delete scratch idle for that many days (default 3)
 ```
 
-CI runs these same recipes (`.github/workflows/ci.yml`), so `Justfile` is the one place a gate's
-command is written. Change a gate there, never in the workflow. Four gate commands come with a
-catch:
+CI runs these same recipes (`.github/workflows/ci.yml`, and `deps-check.yml` for `just deps-check`),
+so `Justfile` is the one place a gate's command is written. Change a gate there, never in the
+workflow. Four gate commands come with a catch:
 
 - `cargo clippy --all-targets` **does not fail on warnings**, so it lets work pass locally that CI
   rejects. CI runs `cargo clippy --workspace --all-targets -- -D warnings`, and without
@@ -180,7 +180,8 @@ There are multiple crates in the repo, all under the `crates/` subdirectory:
    often requires the same type of set up),
 5. `xtask`, the verification instruments behind `just percommit` and `just mutate`.
 6. `selfie-escape` (in `escape/`), the character sets and escaping loop behind the CLI's terminal
-   text and both binaries' stderr logs.
+   text and both binaries' stderr logs. The `selfie` library depends on it too, for its test of
+   whether text shows anything.
 
 `selfie-mcp` has no library target, so tests that build a `SelfieServer` live in-crate
 (`crates/mcp-server/src/server/*_tests.rs`), and `crates/mcp-server/tests/` holds only tests that
