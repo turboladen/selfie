@@ -21,8 +21,11 @@ pub fn permission_denied() -> Arc<std::io::Error> {
 /// recording command stopped on.
 #[derive(Debug)]
 pub enum StateValue {
+    /// Why the state could not be loaded.
     Load(StateLoadFailure),
+    /// A problem a command reported and went on past.
     Warning(DeployStateWarning),
+    /// A problem that stopped a command that records deployments.
     Failure(DeployStateFailure),
 }
 
