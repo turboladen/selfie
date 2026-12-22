@@ -346,6 +346,44 @@ fn a_failing_command_sends_the_client_no_url_credential() {
     assert_secret_free(&logged, FIXTURE_TOKEN, "the server's log");
 }
 
+// An unknown argument comes back as a tool error an assistant can read and
+// correct, not as a JSON-RPC error, which `request` fails on. Its text names the
+// argument and the ones the tool has.
+#[test]
+fn an_unknown_argument_is_a_tool_error_naming_it() {
+    let (_temp, home) = sandbox();
+    let mut server = Server::spawn(&home);
+    server.initialize();
+
+    for (tool, arguments, refusal) in [
+        (
+            "selfie_apply_dotfiles",
+            json!({ "dryRun": true }),
+            "unknown field `dryRun`, expected one of `name`, `dry_run`, `auto_accept`",
+        ),
+        (
+            "selfie_sync_pull",
+            json!({ "dry_run": true }),
+            "unknown field `dry_run`, there are no fields",
+        ),
+    ] {
+        let result = server.request(
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        );
+
+        assert_eq!(result["isError"], true, "{tool}: {result}");
+        assert_eq!(
+            result["content"],
+            json!([{
+                "type": "text",
+                "text": format!("failed to deserialize parameters: {refusal}"),
+            }]),
+            "{tool}"
+        );
+    }
+}
+
 // A package directory that is not an absolute path would be read from the
 // directory the client started the server in, so the server refuses to start
 // and says which setting to fix. Stdin is closed, so a server that started

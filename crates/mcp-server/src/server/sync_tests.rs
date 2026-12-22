@@ -23,13 +23,13 @@ use tokio_util::sync::CancellationToken;
 use super::{
     SelfieServer, SyncPushParam,
     cancellation_tests::{connected, sh_runner},
-    tests::{server_with, server_wrapping, tool_json},
+    tests::{no_params, server_with, server_wrapping, tool_json},
 };
 use crate::services::{ConcreteDotfileService, ConcreteService, LiveServices, Scoped, ServiceSet};
 
 // The live package and dotfile services, with `sync` in place of the live
 // sync service for every request.
-struct MockedSync {
+pub(super) struct MockedSync {
     live: LiveServices,
     sync: Arc<MockSyncService>,
 }
@@ -59,7 +59,9 @@ impl ServiceSet for MockedSync {
 
 // A server over an empty package directory whose sync service is `sync`. The
 // tempdir lives as long as the server is used.
-fn server_mocking(sync: MockSyncService) -> (tempfile::TempDir, SelfieServer<MockedSync>) {
+pub(super) fn server_mocking(
+    sync: MockSyncService,
+) -> (tempfile::TempDir, SelfieServer<MockedSync>) {
     let temp = tempfile::TempDir::new().unwrap();
     let sync = Arc::new(sync);
     let server = server_wrapping(
@@ -260,7 +262,7 @@ async fn sync_pull_reports_the_step_and_kind_git_refused() {
     });
     let (_temp, server) = server_mocking(sync);
 
-    let result = server.selfie_sync_pull().await.unwrap();
+    let result = server.selfie_sync_pull(no_params()).await.unwrap();
 
     assert!(is_error(&result), "{result:?}");
     let json = tool_json(&result);
@@ -332,7 +334,7 @@ async fn sync_status_stops_with_its_request() {
     let json = tool_json(
         &server
             .for_request(CancellationToken::new())
-            .selfie_sync_status()
+            .selfie_sync_status(no_params())
             .await
             .unwrap(),
     );
@@ -349,7 +351,7 @@ async fn sync_status_stops_with_its_request() {
     let json = tool_json(
         &server
             .for_request(canceled)
-            .selfie_sync_status()
+            .selfie_sync_status(no_params())
             .await
             .unwrap(),
     );

@@ -75,8 +75,9 @@ env -i PATH="$PATH" HOME="$home" XDG_CONFIG_HOME="$home/.config" \
   inputs are environment variables (`SELFIE_CONFIG_DIR` beats `XDG_CONFIG_HOME`, which beats
   `HOME`-derived defaults) and the YAML config file they resolve to.
 - **Every MCP tool that names a package uses the JSON field `package`, not `name`.** A wrong field
-  fails server-side deserialization (`failed to deserialize parameters: missing field 'package'`),
-  not a client-side schema check. Read `inputSchema.properties` from `list-tools` output, or grep
+  fails server-side deserialization
+  (`` failed to deserialize parameters: unknown field `name`, expected `package` ``), not a
+  client-side schema check. Read `inputSchema.properties` from `list-tools` output, or grep
   `crates/mcp-server/src/server.rs`.
 - **The stdio framing is one bare JSON value per line**, with no LSP-style `Content-Length` header.
   A driver written for header framing hangs forever on the first `readline`.
