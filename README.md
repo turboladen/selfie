@@ -421,34 +421,61 @@ selfie --verbose package install package-name
 
 ## Status
 
-Selfie is actively developed and ready for daily use. Current features:
+selfie 0.1.0 is the first release. The features below work and are covered by tests. The file
+formats and command output may still change before 1.0. The [changelog](CHANGELOG.md) lists what the
+release contains.
 
-- ✅ Package installation with environment-specific commands
-- ✅ Dependency resolution and installation
-- ✅ Soft dependencies (`recommends`) with `--no-recommends` flag
-- ✅ Dotfile deployment (`selfie apply`) with conflict and drift detection, keeping a copy of the
-  content an overwrite displaces (not for provider-sourced files — see
-  [What an overwrite keeps](docs/package-files.md#what-an-overwrite-keeps))
-- ✅ Spec validation and package listing
-- ✅ Interactive spec creation and editing
-- ✅ Configuration management
-- ✅ Audit: detect installation sources and flag conflicts
-- ✅ Spec update: structured field modifications via MCP (`selfie_spec_update`); the CLI has no
-  `spec update` command
-- ✅ MCP server for AI assistant integration ([docs](crates/mcp-server/README.md))
-- ✅ Auto-formatting: `dprint fmt` runs on saved package files
-- ✅ Login shell execution for install/check/audit commands
-- ✅ Dotfile tracking: `selfie dotfiles track`, `selfie package track-dotfile`, `selfie track`
-- ✅ Dotfile drift detection: `selfie dotfiles drift`
-- ✅ Orphaned targets: `apply` and `dotfiles drift` report a file selfie deployed that no entry
-  deploys to any more, and never delete it
-- ✅ Sudo refusal: `apply`, the track commands and `sync push`/`pull` decline to run under `sudo`,
-  with `--allow-sudo` as the deliberate override
-- ✅ Dotfile listing: `selfie dotfiles list`
-- ✅ Provider-sourced and templated dotfiles: content from a command, or from a template with named
-  values, resolved at deploy time and never stored
-- ✅ Git sync: `selfie sync status/push/pull` with per-package conventional commits
-- 📋 Package groups and bulk operations (planned)
+### What works
+
+- **Packages**: install, check, list, status and audit, with dependencies, recommended packages and
+  different commands for each environment.
+- **Package files**: create, edit, search, inspect, validate and remove.
+- **Dotfiles**: deploy, track, list and check for drift. selfie reports a file you changed as a
+  conflict, with a diff, and overwrites it only when you accept that or pass `--yes`, which leaves a
+  secret-bearing file, or one only you can access, alone. It
+  [keeps a copy](docs/package-files.md#what-an-overwrite-keeps) of an ordinary dotfile's old
+  content.
+- **Secrets in dotfiles**: content from a command, or from a template with named values, resolved at
+  deploy time. selfie stores none of it in its state or backups.
+- **Git sync**: push with one commit per package, fast-forward pull, and status.
+- **MCP server**: tools for AI assistants covering the same areas. See its
+  [README](crates/mcp-server/README.md).
+
+### Known limitations
+
+- **Packages**
+  - selfie does not upgrade or uninstall packages.
+  - There are no package groups, and `package install` has no dry run.
+  - Commands shared by several environments have to be repeated, or reused through YAML anchors.
+  - selfie reads one package directory, and does not look in its subdirectories for specs.
+- **Package files**
+  - Commands that rewrite a spec, such as `package track-dotfile` and the MCP update tools, drop its
+    comments and anchors. `spec edit` leaves them alone.
+- **Dotfiles**
+  - selfie deploys by copying. It does not create symlinks, and it refuses to write through one.
+  - A `source` file has to be UTF-8 text. A
+    [`command` entry](docs/package-files.md#a-source-has-to-be-utf-8-text) can deploy a binary file.
+  - An entry cannot set the target's permissions.
+  - Drift checks cannot verify a file whose content comes from a command.
+  - selfie reports a deployed file that no entry deploys to, and never deletes it.
+- **Git sync**
+  - The branch needs an upstream, and diverged branches have to be merged with git.
+  - Commits made by `sync push` do not run git hooks.
+  - Git operations have no timeout, so an unresponsive remote can hang a push or pull.
+  - New files are missed when git's `status.showUntrackedFiles` is set to `no`.
+- **Shells**
+  - Commands run through your login shell, and bash, zsh and fish are fully supported. Under Elvish
+    no command runs. Under xonsh and PowerShell, dotfiles whose content comes from a command do not
+    deploy. See
+    [how selfie picks a shell](docs/package-files.md#working-directory-and-output-handling).
+
+### Platform support
+
+| Platform | Support                                                         |
+| -------- | --------------------------------------------------------------- |
+| macOS    | Supported. selfie is developed on it; CI does not run on it.    |
+| Linux    | Supported. CI builds and tests every change on Ubuntu.          |
+| Windows  | Not supported. See [Supported platforms](#supported-platforms). |
 
 ## Contributing
 
