@@ -62,12 +62,13 @@ to git.**
 
 ### Staging is `git add` over the named paths
 
-`GitSyncProvider::stage_files` runs `git --literal-pathspecs add --all -- <paths>` for exactly the
-paths of one group, non-interactively and reading the user's git configuration, as push and fetch
-do. Literal pathspecs keep a file name such as `*.yml` from matching other files. `--all` records a
-named path that is gone from the working tree as removed. What a path's blob, mode and index entry
-are is git's decision, so attributes, filters, symlinks and paths beyond a symlink are handled as
-`git add` handles them, and git maintains the index's extensions. Staging runs no hook.
+`GitSyncProvider::stage_files` runs `git --literal-pathspecs add --all` for exactly the paths of one
+group, non-interactively and reading the user's git configuration, as push and fetch do. The paths
+are given on stdin, since a large group's can be longer than a command line may be. Literal
+pathspecs keep a file name such as `*.yml` from matching other files. `--all` records a named path
+that is gone from the working tree as removed. What a path's blob, mode and index entry are is git's
+decision, so attributes, filters, symlinks and paths beyond a symlink are handled as `git add`
+handles them, and git maintains the index's extensions. Staging runs no hook.
 
 ### A commit changes only the paths it names
 

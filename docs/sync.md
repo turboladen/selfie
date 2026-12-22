@@ -5,8 +5,12 @@ commands are thin wrappers around git that generate useful per-package commits a
 
 ## Prerequisites
 
+Sync needs git 2.25 or later.
+
 Your package directory must be inside a git repository with a configured remote. Selfie discovers
-the repo by walking up from `package_directory`.
+the repo by walking up from `package_directory`, and by nothing else: it ignores `GIT_DIR`,
+`GIT_WORK_TREE`, `GIT_INDEX_FILE` and the other variables that point git at a repository, so a sync
+run from another repository's git hook still syncs your packages.
 
 ```bash
 cd ~/selfie-packages
@@ -182,11 +186,11 @@ The MCP server exposes three sync tools for AI assistant integration:
 | Tool                 | Parameters                                          | Notes                   |
 | -------------------- | --------------------------------------------------- | ----------------------- |
 | `selfie_sync_status` | none                                                | Returns structured JSON |
-| `selfie_sync_push`   | `batch`, `message`, `messages`, `include_ungrouped` | Disabled; see top       |
+| `selfie_sync_push`   | `batch`, `message`, `messages`, `include_ungrouped` | Commits and pushes      |
 | `selfie_sync_pull`   | none                                                | Returns what changed    |
 
-Once re-enabled, the `messages` parameter on `selfie_sync_push` is a map of package name to custom
-commit message, allowing AI assistants to provide meaningful messages without interactive prompting.
+The `messages` parameter on `selfie_sync_push` is a map of package name to custom commit message,
+allowing AI assistants to provide meaningful messages without interactive prompting.
 
 ## Two files claiming one package name
 

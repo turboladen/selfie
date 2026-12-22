@@ -12,6 +12,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    io::{Seek, Write},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
@@ -62,13 +63,44 @@ enum ConfigScope {
 }
 
 impl ConfigScope {
-    // Have `git` read the configuration this scope names.
+    // Have `git` read the configuration this scope names, in the repository its
+    // directory is in.
     fn apply(self, git: &mut Command) {
-        if self == Self::Isolated {
-            isolated_environment(git);
+        match self {
+            Self::User => {
+                for variable in REPOSITORY_VARIABLES {
+                    git.env_remove(variable);
+                }
+            }
+            Self::Isolated => isolated_environment(git),
         }
     }
 }
+
+// The variables that point git at a repository, or at another index, working
+// tree or object store than the repository's own. A git hook runs its programs
+// with some of them set, naming the hook's repository. Selfie's repository is
+// the one its directories are in, so no git it runs may follow them, and
+// `user_options` has gix ignore them too: staging in one index and committing
+// from another records the named files as removed.
+//
+// They are what `git rev-parse --local-env-vars` lists, which git itself clears
+// before it runs in another repository, without the `GIT_CONFIG*` ones. Those
+// carry the user's settings, such as a credential helper given with `-c`.
+const REPOSITORY_VARIABLES: [&str; 12] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
 
 // The one recipe for an isolated git: start from an empty environment, so
 // nothing the caller exports reaches git (an outer git's `GIT_DIR` or `-c`
@@ -139,11 +171,31 @@ fn is_no_repository(error: &gix::Error, path: &Path) -> bool {
         || !path.is_dir()
 }
 
-// `gix::discover`, reading only the repository's own configuration when
-// `scope` is isolated.
+// These options read the user's configuration, and none of the variables that
+// name a repository.
+//
+// `gix::discover` does not look at `GIT_DIR`, but the repository it opens takes
+// its working tree and index from `GIT_WORK_TREE` and `GIT_INDEX_FILE`. gix turns
+// those off in options copied for use with another repository, and keeps the
+// variables that say who commits and when. The copy has no trust of its own, so
+// gix opens the repository with the trust its discovery found. The replacement
+// object variables, which `REPOSITORY_VARIABLES` names too, are permitted apart.
+fn user_options(options: &gix::open::Options) -> gix::open::Options {
+    let mut options = options.clone_without_trust();
+    options.permissions.env.objects = gix::sec::Permission::Deny;
+    options
+}
+
+// This is `gix::discover` without the variables that name a repository. It reads
+// only the repository's own configuration when `scope` is isolated.
 fn discover(scope: ConfigScope, path: &Path) -> Result<gix::Repository, gix::Error> {
     match scope {
-        ConfigScope::User => gix::discover(path),
+        ConfigScope::User => {
+            gix::ThreadSafeRepository::discover_opts(path, Default::default(), |options, _| {
+                user_options(&options)
+            })
+            .map(Into::into)
+        }
         ConfigScope::Isolated => {
             gix::ThreadSafeRepository::discover_opts(path, Default::default(), |_, _| {
                 gix::open::Options::isolated()
@@ -264,10 +316,20 @@ const SYMBOLIC_REF: GitRun = GitRun::new(
     &["symbolic-ref", "--quiet", "HEAD"],
 );
 pub(crate) const FETCH: GitRun = GitRun::new("git fetch", &["fetch"]);
-// The paths follow a `--`. Literal pathspecs keep a name such as `*.yml` from
-// matching other files, and `--all` records a named path that is gone as
-// removed.
-const ADD: GitRun = GitRun::new("git add", &["--literal-pathspecs", "add", "--all"]);
+// The paths come on stdin, each ended by a NUL, because a large group's paths
+// can be longer than a command line may be. Literal pathspecs keep a name such as
+// `*.yml` from matching other files, and `--all` records a named path that is
+// gone as removed.
+const ADD: GitRun = GitRun::new(
+    "git add",
+    &[
+        "--literal-pathspecs",
+        "add",
+        "--all",
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+    ],
+);
 const REV_PARSE_HEAD: GitRun = GitRun::new("git rev-parse HEAD", &["rev-parse", "HEAD"]);
 const MERGE_FF: GitRun = GitRun::new("git merge --ff-only @{u}", &["merge", "--ff-only", "@{u}"]);
 const AHEAD_BEHIND: GitRun = GitRun::new(
@@ -652,6 +714,15 @@ fn refuse_unsafe_state(
     Ok(())
 }
 
+// Writes `paths` to an unnamed temporary file, and returns it ready to be read
+// from its start.
+fn path_list(paths: &[u8]) -> std::io::Result<std::fs::File> {
+    let mut list = tempfile::tempfile()?;
+    list.write_all(paths)?;
+    list.rewind()?;
+    Ok(list)
+}
+
 // Whether `file` has no index entry, no entries below it and nothing on disk,
 // as `git rm` leaves a path, so that `git add` would find nothing to match.
 fn is_gone(
@@ -807,11 +878,13 @@ impl GitSyncProvider for GixGitAdapter {
         // A gone path has nothing left to stage, and git refuses a pathspec
         // that matches nothing. The commit records its removal all the same,
         // because the index has no entry for it.
-        let mut paths = Vec::with_capacity(files.len());
+        let mut paths = Vec::new();
         let mut disk = Disk::new(workdir, &index);
         for file in files {
             if !is_gone(&index, &mut disk, file)? {
-                paths.push(file);
+                let path = gix::path::into_bstr(file).map_err(|e| git_sync_err("stage", e))?;
+                paths.extend_from_slice(&path);
+                paths.push(0);
             }
         }
         // `git add --all` with no paths stages the whole tree.
@@ -823,9 +896,14 @@ impl GitSyncProvider for GixGitAdapter {
         // repository's attributes and clean filters, which a git-crypt or LFS
         // repository depends on to keep plaintext and large files out of
         // history. Only the named paths are given to it.
+        //
+        // They are written to a file git then reads, not to a pipe. A write that
+        // failed partway through a pipe would leave git a shorter list, which it
+        // would act on: a cut path can name a directory, and no path at all names
+        // the whole tree.
+        let list = path_list(&paths).map_err(|e| git_sync_err("list the paths to stage", e))?;
         let output = git_command(self.scope, workdir, ADD.args)
-            .arg("--")
-            .args(paths)
+            .stdin(list)
             .output()
             .map_err(|e| git_sync_err(ADD.label, e))?;
         if !output.status.success() {
@@ -1122,6 +1200,23 @@ mod tests {
         configure_identity(&path);
         git(&path, &["commit", "--allow-empty", "-m", "initial"]).unwrap();
         (temp, path)
+    }
+
+    // git's own list decides which variables name a repository, so one it adds
+    // fails here until selfie clears it too. An older git lists fewer.
+    #[test]
+    fn every_variable_git_ties_to_a_repository_is_cleared() {
+        let (_temp, path) = init_repo();
+
+        let listed = git(&path, &["rev-parse", "--local-env-vars"]).unwrap();
+
+        assert!(listed.lines().any(|name| name == "GIT_DIR"), "{listed}");
+        for name in listed
+            .lines()
+            .filter(|name| !name.starts_with("GIT_CONFIG"))
+        {
+            assert!(REPOSITORY_VARIABLES.contains(&name), "{name}");
+        }
     }
 
     // ─── parse_diff_line tests ──────────────────────────────────────────────
@@ -1509,6 +1604,66 @@ mod tests {
         isolated().stage_files(&path, &[]).unwrap();
 
         assert_eq!(git(&path, &["ls-files"]).unwrap(), "");
+    }
+
+    // A freshly filled dotfiles repository can push thousands of files in one
+    // group, and their names together exceed what a command line may hold: 1 MiB
+    // on macOS and 2 MiB on Linux by default. The names here come to over 3 MiB.
+    // The untracked file beside them shows that only named paths are staged.
+    #[test]
+    fn a_group_longer_than_a_command_line_is_staged() {
+        let (_temp, path) = init_repo_for_commits();
+        let below: PathBuf = ["a", "b", "c"]
+            .iter()
+            .map(|name| name.repeat(200))
+            .collect();
+        fs::create_dir_all(path.join(&below)).unwrap();
+        let files: Vec<PathBuf> = (0..4000)
+            .map(|n| below.join(format!("{n:0>200}")))
+            .collect();
+        for file in &files {
+            fs::write(path.join(file), "").unwrap();
+        }
+        fs::write(path.join("notes.txt"), "note\n").unwrap();
+        let length: usize = files.iter().map(|file| file.as_os_str().len()).sum();
+        assert!(length > 3 * 1024 * 1024, "{length}");
+
+        isolated().stage_files(&path, &files).unwrap();
+
+        let staged = git(&path, &["ls-files"]).unwrap();
+        assert_eq!(staged.lines().map(PathBuf::from).collect::<Vec<_>>(), files);
+    }
+
+    // Each path reaches git as it is, whatever characters it holds: git reads a
+    // list of paths with its own quoting rules unless it is told not to, and a
+    // newline would end a path in one that is read line by line.
+    #[test]
+    fn a_name_git_would_quote_is_staged_as_itself() {
+        let (_temp, path) = init_repo_for_commits();
+        let names = [
+            "\"quoted\"",
+            "#hash",
+            "-dash",
+            ":(top)magic",
+            "trailing space ",
+            "back\\slash",
+            "new\nline",
+        ];
+        for name in names {
+            fs::write(path.join(name), "x\n").unwrap();
+        }
+        fs::write(path.join("line"), "not named\n").unwrap();
+
+        isolated()
+            .stage_files(&path, &names.map(PathBuf::from))
+            .unwrap();
+
+        let staged = git(&path, &["ls-files", "-z"]).unwrap();
+        let mut staged: Vec<&str> = staged.split_terminator('\0').collect();
+        staged.sort_unstable();
+        let mut expected = names;
+        expected.sort_unstable();
+        assert_eq!(staged, expected);
     }
 
     #[test]
