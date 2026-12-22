@@ -12,7 +12,6 @@ use std::collections::HashSet;
 
 use selfie::{
     fs::{DirectoryState, real::RealFileSystem},
-    namespace,
     package::{
         SpecOrigin,
         port::{PackageListError, PackageRepository},
@@ -68,8 +67,6 @@ pub(crate) async fn handle_track(
     }
 
     let repo = create_package_repository(config);
-
-    // The namespace check below uses the same repository.
     let dotfiles_repo = create_dotfiles_repository(config);
 
     // Check if this file is already tracked anywhere
@@ -134,11 +131,6 @@ pub(crate) async fn handle_track(
             common::handle_track_for_package(name, file, config, display, cancellation_token).await
         }
         TrackChoice::NewStandalone(ref name) => {
-            // Validate namespace before creating
-            if let Err(e) = namespace::validate_unique_name(name, &repo, Some(&dotfiles_repo)) {
-                display.print_error(common::name_check_message(name, &e));
-                return Exit::Failed;
-            }
             common::handle_track_standalone(name, file, config, display, cancellation_token).await
         }
         // Nothing was tracked, so the run did not do what it was asked.

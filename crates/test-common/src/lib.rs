@@ -26,6 +26,7 @@ pub mod tracing_capture;
 // Re-export the most commonly used items for convenience
 pub use config::{
     test_config, test_config_for_env, test_config_with_dir, test_config_with_dir_and_env,
+    test_config_with_sibling_dirs,
 };
 pub use constants::*;
 pub use deadline::{ReleaseFifo, within_deadline};

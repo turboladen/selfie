@@ -7,6 +7,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use crate::namespace::NamespaceValidationError;
 use crate::package::event::{DotfileSource, EventStream, Settle, SettleOutcome};
 use tokio_util::sync::CancellationToken;
 
@@ -215,11 +216,17 @@ pub trait DotfileService: Send + Sync {
     /// again. An unwritable deploy state is the one exception and the only partial
     /// outcome — the copy and the entry are correct, the failure names both, and an
     /// apply records the deployment. A second call is refused: the spec is there.
+    ///
+    /// # Errors
+    ///
+    /// [`NamespaceValidationError`] when a spec in the package directory or the
+    /// dotfiles directory claims `name`, or when selfie cannot read one of those
+    /// directories and so cannot tell. No event is sent and nothing is written.
     fn track_standalone(
         &self,
         name: &str,
         target_path: &str,
-    ) -> impl Future<Output = EventStream> + Send;
+    ) -> impl Future<Output = Result<EventStream, NamespaceValidationError>> + Send;
 
     /// Add a file to an existing package's dotfiles.
     ///

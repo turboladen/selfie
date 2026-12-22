@@ -137,8 +137,7 @@ async fn create_for_edit(
     }
 
     // The dotfiles directory as well: a standalone spec may hold the name.
-    let dotfiles_repo = common::create_dotfiles_repository(config);
-    if let Err(error) = namespace::validate_unique_name(package_name, repo, Some(&dotfiles_repo)) {
+    if let Err(error) = service.check_new_name(package_name) {
         // The user asked to edit that spec, so a different name is not the way
         // out: say which kind it is and where to edit it.
         display.print_error(match &error {
@@ -176,7 +175,7 @@ async fn create_for_edit(
     confirm_new_package(package_name, display)?;
     display.print_run_note(shown!("Creating new package '{}'", Name::new(package_name)));
 
-    write_spec(service, package, display)
+    write_spec(service, package_name, package, display)
         .await
         .map(|(_, path, created_exit)| (path, created_exit))
 }
@@ -288,7 +287,7 @@ mod tests {
         let packages = temp.path().join("packages");
         fs::create_dir_all(&packages).unwrap();
         fs::create_dir_all(temp.path().join("dotfiles")).unwrap();
-        let selfie_config = test_common::test_config_with_dir_and_env(&packages, environment);
+        let selfie_config = test_common::test_config_with_sibling_dirs(temp.path(), environment);
         let service = test_common::create_test_service_with_config(selfie_config.clone());
         (
             temp,

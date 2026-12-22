@@ -983,6 +983,66 @@ mod tests {
         assert!(unusable_copy_directory(spec, "python3.11").is_none());
     }
 
+    // A path can be taken by something no spec name matches, or that appeared after
+    // the service's name check. It is refused in its own words before the copy is
+    // written.
+    #[tokio::test]
+    async fn a_spec_path_the_name_check_did_not_see_is_refused_before_the_copy() {
+        use crate::package::event::{OperationContext, metadata::OperationType};
+        use crate::package::port::MockPackageRepository;
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let target = temp.path().join("cfg");
+        std::fs::write(&target, "x").unwrap();
+        let dotfiles = temp.path().join("dotfiles");
+        let config = crate::config::SelfieConfigBuilder::default()
+            .environment("test")
+            .package_directory(temp.path().join("packages"))
+            .dotfiles_directory(dotfiles.clone())
+            .state_directory(temp.path().join("state"))
+            .build();
+        let mut repo = MockPackageRepository::new();
+        repo.expect_find_package_files().returning(|_| Ok(vec![]));
+        repo.expect_path_is_occupied().return_const(true);
+        repo.expect_create_package().never();
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let sender = EventSender::new_with_context(
+            tx,
+            OperationType::DotfileTrack,
+            "fresh".to_string(),
+            "test".to_string(),
+            OperationContext::default(),
+        );
+
+        let result = handle_track_standalone(
+            "fresh",
+            target.to_str().unwrap(),
+            || Others {
+                packages: Vec::new(),
+                findings: Vec::new(),
+                unchecked: Vec::new(),
+            },
+            &repo,
+            &crate::fs::RealFileSystem,
+            &sender,
+            &config,
+        )
+        .await;
+
+        let OperationResult::Failure(failure) = result else {
+            panic!("an occupied path must refuse the track, got {result:?}");
+        };
+        assert_eq!(
+            failure.to_string(),
+            format!(
+                "Something is already at {}, where the spec for 'fresh' would be written. Remove \
+                 it first or choose a different name.",
+                dotfiles.join("fresh.yml").display()
+            )
+        );
+        assert!(!dotfiles.exists(), "the copy was written");
+    }
+
     // The copy is removed only when the path still holds what this call wrote.
     // The guard before the copy is advisory, so ownership has to be established
     // rather than inherited from it: without the comparison, a file another

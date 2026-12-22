@@ -54,7 +54,11 @@ use super::{
     port::PackageRepository,
 };
 
-use crate::{commands::runner::CommandRunner, config::SelfieConfig};
+use crate::{
+    commands::runner::CommandRunner,
+    config::SelfieConfig,
+    namespace::{NamespaceValidationError, validate_unique_name},
+};
 
 /// How to describe a package file that could not be loaded, so every command
 /// describes it the same way.
@@ -204,8 +208,27 @@ impl ProgressTracker {
 /// operations do not run commands or check installation status.
 #[cfg_attr(any(test, feature = "with_mocks"), mockall::automock)]
 pub trait SpecService: Send + Sync {
-    /// Create a new package definition file
-    fn create(&self, package: super::Package) -> impl Future<Output = EventStream> + Send;
+    /// Create a new package definition file, under a name no spec claims.
+    ///
+    /// # Errors
+    ///
+    /// Why the name cannot be used, as [`check_new_name`](Self::check_new_name)
+    /// answers it. No event is sent and nothing is written.
+    fn create(
+        &self,
+        package: super::Package,
+    ) -> impl Future<Output = Result<EventStream, NamespaceValidationError>> + Send;
+
+    /// Whether a spec could be created under `name`, for a caller that has to
+    /// know before it has the whole spec. [`create`](Self::create) asks again.
+    ///
+    /// # Errors
+    ///
+    /// [`NamespaceValidationError`] when a spec in the package directory or the
+    /// dotfiles directory claims `name`, or when selfie cannot read one of those
+    /// directories and so cannot tell. A directory that does not exist holds no
+    /// names.
+    fn check_new_name(&self, name: &str) -> Result<(), NamespaceValidationError>;
 
     /// Validate a package definition file
     fn validate(
@@ -445,7 +468,10 @@ where
     G: GitStatusProvider + Clone + std::fmt::Debug + Send + Sync + 'static,
 {
     #[instrument]
-    async fn create(&self, package: super::Package) -> EventStream {
+    async fn create(
+        &self,
+        package: super::Package,
+    ) -> Result<EventStream, NamespaceValidationError> {
         // Worked out once: the run is named the way the result names it, by the
         // file name, and a refused create, which has no such name, keeps the one it
         // was given.
@@ -453,8 +479,9 @@ where
         let package_name = identity
             .clone()
             .unwrap_or_else(|_| package.name().to_string());
+        self.check_new_name(&package_name)?;
         let dotfiles_repo = self.dotfiles_repository.clone();
-        self.execute_operation_with_deps(
+        Ok(self.execute_operation_with_deps(
             OperationType::PackageCreate,
             &package_name,
             OperationContext::default(),
@@ -471,7 +498,11 @@ where
                 )
                 .await
             },
-        )
+        ))
+    }
+
+    fn check_new_name(&self, name: &str) -> Result<(), NamespaceValidationError> {
+        validate_unique_name(name, &self.package_repository, &self.dotfiles_repository)
     }
 
     async fn validate(&self, package_name: &str, package_path: Option<PathBuf>) -> EventStream {

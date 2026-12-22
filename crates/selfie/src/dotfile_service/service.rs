@@ -11,6 +11,7 @@ use crate::{
     commands::CommandRunner,
     config::SelfieConfig,
     fs::filesystem::FileSystem,
+    namespace::{NamespaceValidationError, validate_unique_name},
     package::{
         Package,
         event::metadata::OperationType,
@@ -502,7 +503,13 @@ where
         })
     }
 
-    async fn track_standalone(&self, name: &str, target_path: &str) -> EventStream {
+    async fn track_standalone(
+        &self,
+        name: &str,
+        target_path: &str,
+    ) -> Result<EventStream, NamespaceValidationError> {
+        validate_unique_name(name, &self.package_repository, &self.dotfiles_repository)?;
+
         let refusal = self.sudo_refusal();
         // A directory configured as both is read as the package directory, so a
         // standalone spec written there declares no environment and apply
@@ -518,7 +525,7 @@ where
         let name = name.to_string();
         let target_path = target_path.to_string();
 
-        Self::create_event_stream(move |tx| async move {
+        Ok(Self::create_event_stream(move |tx| async move {
             let sender = EventSender::new_with_context(
                 tx,
                 OperationType::DotfileTrack,
@@ -552,7 +559,7 @@ where
             };
 
             sender.send_completed(result).await;
-        })
+        }))
     }
 
     async fn track_for_package(&self, package_name: &str, target_path: &str) -> EventStream {

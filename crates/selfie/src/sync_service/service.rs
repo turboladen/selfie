@@ -2794,7 +2794,11 @@ mod tests {
             }]))
         }
 
-        async fn track_standalone(&self, _: &str, _: &str) -> EventStream {
+        async fn track_standalone(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<EventStream, crate::namespace::NamespaceValidationError> {
             unreachable!("status() does not track dotfiles")
         }
 
@@ -2873,7 +2877,11 @@ mod tests {
             Box::pin(futures::stream::iter(events))
         }
 
-        async fn track_standalone(&self, _: &str, _: &str) -> EventStream {
+        async fn track_standalone(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<EventStream, crate::namespace::NamespaceValidationError> {
             unreachable!("status() does not track dotfiles")
         }
 
@@ -3107,7 +3115,11 @@ mod tests {
             Box::pin(futures::stream::iter(events))
         }
 
-        async fn track_standalone(&self, _: &str, _: &str) -> EventStream {
+        async fn track_standalone(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<EventStream, crate::namespace::NamespaceValidationError> {
             unreachable!("status() does not track dotfiles")
         }
 
@@ -3198,7 +3210,11 @@ mod tests {
             Box::pin(futures::stream::iter(events))
         }
 
-        async fn track_standalone(&self, _: &str, _: &str) -> EventStream {
+        async fn track_standalone(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<EventStream, crate::namespace::NamespaceValidationError> {
             unreachable!("status() does not track dotfiles")
         }
 
@@ -3247,7 +3263,11 @@ mod tests {
             Box::pin(futures::stream::iter(events))
         }
 
-        async fn track_standalone(&self, _: &str, _: &str) -> EventStream {
+        async fn track_standalone(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<EventStream, crate::namespace::NamespaceValidationError> {
             unreachable!("status() does not track dotfiles")
         }
 
@@ -3441,7 +3461,11 @@ mod tests {
             Box::pin(futures::stream::iter(events))
         }
 
-        async fn track_standalone(&self, _: &str, _: &str) -> EventStream {
+        async fn track_standalone(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<EventStream, crate::namespace::NamespaceValidationError> {
             unreachable!("status() does not track dotfiles")
         }
 
@@ -3975,7 +3999,11 @@ mod credential_egress_tests {
             unreachable!("only `status` checks drift")
         }
 
-        async fn track_standalone(&self, _: &str, _: &str) -> EventStream {
+        async fn track_standalone(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<EventStream, crate::namespace::NamespaceValidationError> {
             unreachable!("the push paths do not track dotfiles")
         }
 

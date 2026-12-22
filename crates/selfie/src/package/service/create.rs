@@ -10,13 +10,13 @@ use crate::{
             EventSender, OperationFailure, OperationResult, OperationSuccess, SpecWrite,
             Uncreatable, UnplacedWrite,
         },
-        port::{PackageRepoError, PackageRepository},
+        port::PackageRepository,
         service::{
             ProgressTracker,
             validate::{OnWrite, all_issues, collisions_with_other_specs, refuse_or_report},
         },
     },
-    parts::{Composed, Message, Parts},
+    parts::{Message, Parts},
 };
 
 /// `identity` is [`creatable_identity`]'s answer for `package`.
@@ -49,61 +49,15 @@ where
         .next(sender, "Checking if package already exists")
         .await;
 
-    // Only a package that is genuinely absent may be created. Any other answer
-    // means a file is there -- unparsable, refused, or ambiguous between two
-    // names. The write below refuses only its own path, so this lookup is what
-    // finds a sibling with the other extension and names the problem
-    // (selfie-3p8a).
-    match repo.get_package(&package_name) {
-        Ok(existing) => {
-            let error = crate::package::port::PackageError::PackageAlreadyExists {
-                name: package_name,
-                file_path: existing.file_path().to_path_buf(),
-            };
-            sender
-                .send_composed_warning(Message::from(
-                    Parts::new()
-                        .text("Package already exists: ")
-                        .append(error.parts()),
-                ))
-                .await;
-            return OperationResult::Failure(error.into());
-        }
-        Err(e) if e.means_no_such_package() => {}
-        // Not about a file at this name: the package directory cannot be listed, or
-        // something that is not a directory holds its path. The error's own sentence
-        // names the directory and what is there.
-        Err(e @ PackageRepoError::PackageListError(_)) => {
-            sender
-                .send_composed_warning(Message::from(
-                    refusing_to_create(&package_name).append(e.parts()),
-                ))
-                .await;
-            return OperationResult::Failure(e.into());
-        }
-        Err(e) => {
-            sender
-                .send_composed_warning(Message::from(
-                    refusing_to_create(&package_name)
-                        .text(
-                            "selfie could not use what already answers to that name, and \
-                             creates no new spec beside it. ",
-                        )
-                        .append(e.parts()),
-                ))
-                .await;
-            return OperationResult::Failure(e.into());
-        }
-    }
-
-    // The name said nothing was there; ask the file system about the path.
+    // The service refuses a name another spec claims before this runs, so only the
+    // path is asked about here.
     //
-    // Names fold case and extension, so `Neovim.yml` or `neovim.yaml` is caught
-    // above, and so is a directory named like a spec, which the read refuses. What
-    // reaches this is a path the file system matches and selfie's names do not: a
-    // different Unicode normalization on a normalization-insensitive file system,
-    // or something created after the lookup. Whatever it is, selfie must not write
-    // over it (selfie-6cg2).
+    // Names fold case and extension, so `Neovim.yml`, `neovim.yaml` and a directory
+    // named like a spec are all refused as the name. What reaches this is a path the
+    // file system matches and selfie's names do not: a different Unicode
+    // normalization on a normalization-insensitive file system, or something created
+    // after the name check. Whatever it is, selfie must not write over it
+    // (selfie-6cg2).
     if repo.path_is_occupied(package.path()) {
         let path = package.path().to_path_buf();
         sender
@@ -212,7 +166,7 @@ where
     ))
 }
 
-// The opening of each warning a create sends before it refuses.
+// The opening of the warning a create sends before it refuses.
 fn refusing_to_create(package_name: &str) -> Parts<'_> {
     Parts::new()
         .text("Refusing to create '")
@@ -275,10 +229,7 @@ mod tests {
                 OperationContext, OperationFailure, Outcome, PackageEvent, ValidationResultData,
                 metadata::OperationType,
             },
-            port::{
-                MockPackageRepository, PackageError, PackageListError, PackageParseError,
-                PackageRepoError,
-            },
+            port::{MockPackageRepository, PackageError},
         },
     };
     use std::path::PathBuf;
@@ -311,22 +262,6 @@ mod tests {
         (temp, config, package)
     }
 
-    // A real parse failure, not a synthesized one, so the fixture cannot drift
-    // from what the repository actually returns.
-    fn a_real_parse_error() -> PackageError {
-        let source = crate::yaml::parse::<Package>("name: [unclosed")
-            .expect_err("fixture must fail to parse");
-        PackageError::ParseError {
-            name: "myapp".to_string(),
-            packages_path: PathBuf::from("/packages"),
-            failed_file: PathBuf::from("/packages/myapp.yml"),
-            cause: PackageParseError::new(
-                PathBuf::from("/packages/myapp.yml"),
-                crate::package::port::PackageParseKind::Yaml { cause: source },
-            ),
-        }
-    }
-
     // `handle_create` as the service calls it, with the identity worked out first.
     async fn create(
         package: Package,
@@ -348,20 +283,10 @@ mod tests {
         .await
     }
 
-    // A repository where the name is free and the path is not taken, ready to
-    // save once if `saves` is 1, or to refuse any save if it is 0.
+    // A repository where the path is not taken, ready to save once if `saves` is 1,
+    // or to refuse any save if it is 0.
     fn a_free_name(saves: usize) -> MockPackageRepository {
         let mut repo = MockPackageRepository::new();
-        repo.expect_get_package().returning(|name| {
-            Err(PackageError::PackageNotFound {
-                name: name.to_string(),
-                packages_path: PathBuf::from("/packages"),
-                files_examined: 0,
-                search_patterns: vec![],
-                declared_by: Vec::new(),
-            }
-            .into())
-        });
         repo.expect_path_is_occupied().returning(|_| false);
         repo.expect_create_package()
             .times(saves)
@@ -622,17 +547,6 @@ mod tests {
         let mut progress = ProgressTracker::new(2);
 
         let mut repo = MockPackageRepository::new();
-        // The name is genuinely free -- this is the case the name check misses.
-        repo.expect_get_package().returning(|name| {
-            Err(PackageError::PackageNotFound {
-                name: name.to_string(),
-                packages_path: PathBuf::from("/packages"),
-                files_examined: 0,
-                search_patterns: vec![],
-                declared_by: Vec::new(),
-            }
-            .into())
-        });
         repo.expect_path_is_occupied().returning(|_| true);
         // The assertion that matters: nothing is written.
         repo.expect_create_package().times(0);
@@ -640,9 +554,8 @@ mod tests {
         let result = create(package, &repo, &config, &sender, &mut progress).await;
 
         // Which refusal it is matters as much as that it refused. Reporting
-        // that the package already exists would be false here -- the name check
-        // above found nothing -- and sends a reader looking for a spec that
-        // answers to the name. Matching the variant rather than its rendering
+        // that the package already exists would be false here, because the name
+        // is free, and would send a reader looking for a spec that answers to it. Matching the variant rather than its rendering
         // keeps that pinned when the wording changes.
         assert!(
             matches!(
@@ -655,7 +568,7 @@ mod tests {
         );
 
         // The words say what the guard catches. Capitalization never reaches it: the
-        // name lookup folds case and would have found the file.
+        // name check folds case and would have found the file.
         let mut warnings = Vec::new();
         while let Ok(event) = rx.try_recv() {
             warnings.extend(crate::package::event::warning_text(&event));
@@ -681,29 +594,6 @@ mod tests {
         }
     }
 
-    // A file that is present but will not parse is not an absent package. The
-    // lookup refuses it, before anything is written.
-    #[tokio::test]
-    async fn create_refuses_when_a_file_is_there_but_cannot_be_read() {
-        let (_temp, config, package) = fixture();
-        let (sender, _rx) = test_sender();
-        let mut progress = ProgressTracker::new(2);
-
-        let mut repo = MockPackageRepository::new();
-        repo.expect_path_is_occupied().returning(|_| false);
-        repo.expect_get_package()
-            .returning(|_| Err(a_real_parse_error().into()));
-        // The assertion that matters: nothing is written.
-        repo.expect_create_package().times(0);
-
-        let result = create(package, &repo, &config, &sender, &mut progress).await;
-
-        assert!(
-            matches!(result, OperationResult::Failure(_)),
-            "got: {result:?}"
-        );
-    }
-
     // The control. A genuinely absent package must still be creatable, or the
     // guard above has simply broken `spec create`.
     #[tokio::test]
@@ -714,16 +604,6 @@ mod tests {
 
         let mut repo = MockPackageRepository::new();
         repo.expect_path_is_occupied().returning(|_| false);
-        repo.expect_get_package().returning(|name| {
-            Err(PackageError::PackageNotFound {
-                name: name.to_string(),
-                packages_path: PathBuf::from("/packages"),
-                files_examined: 0,
-                search_patterns: vec![],
-                declared_by: Vec::new(),
-            }
-            .into())
-        });
         repo.expect_create_package()
             .times(1)
             .returning(|_, _| Ok(()));
@@ -856,59 +736,6 @@ mod tests {
         }
     }
 
-    // Every later command finds a spec by its file name, so that is the name the
-    // create looks up: `bar.yml` for a package called `myapp` collides with an
-    // existing `bar`, and writing it would leave two files claiming `bar`.
-    #[tokio::test]
-    async fn create_looks_up_the_file_name_not_the_name_field() {
-        let (temp, config, _) = fixture();
-        let (sender, _rx) = test_sender();
-        let mut progress = ProgressTracker::new(2);
-        let package = PackageBuilder::default()
-            .name("myapp")
-            .environment("test", |b| b.install("true"))
-            .path(temp.path().join("bar.yml"))
-            .build();
-        let existing = PackageBuilder::default()
-            .name("bar")
-            .environment("test", |b| b.install("true"))
-            .path(temp.path().join("bar.yaml"))
-            .build();
-
-        let mut repo = MockPackageRepository::new();
-        repo.expect_get_package().returning(move |name| {
-            if name == "bar" {
-                Ok(crate::package::GetPackage::from_existing(
-                    existing.clone(),
-                    existing.path().clone(),
-                ))
-            } else {
-                Err(PackageError::PackageNotFound {
-                    name: name.to_string(),
-                    packages_path: PathBuf::from("/packages"),
-                    files_examined: 0,
-                    search_patterns: vec![],
-                    declared_by: Vec::new(),
-                }
-                .into())
-            }
-        });
-        repo.expect_path_is_occupied().returning(|_| false);
-        repo.expect_create_package().times(0);
-
-        let result = create(package, &repo, &config, &sender, &mut progress).await;
-
-        assert!(
-            matches!(
-                result,
-                OperationResult::Failure(OperationFailure::Package(
-                    PackageError::PackageAlreadyExists { ref name, .. }
-                )) if name == "bar"
-            ),
-            "got: {result:?}"
-        );
-    }
-
     // The result names the package the way selfie will find it again: by its file
     // name, not by the `name:` field.
     #[tokio::test]
@@ -932,70 +759,6 @@ mod tests {
                     if package_name == "bar"
             ),
             "got: {result:?}"
-        );
-    }
-
-    // The second control. A package directory that does not exist yet holds
-    // nothing to overwrite, and the save creates it -- refusing here would mean
-    // no first package could be created on a fresh machine.
-    #[tokio::test]
-    async fn create_still_writes_when_the_package_directory_is_not_there() {
-        let (_temp, config, package) = fixture();
-        let (sender, _rx) = test_sender();
-        let mut progress = ProgressTracker::new(2);
-
-        let mut repo = MockPackageRepository::new();
-        repo.expect_path_is_occupied().returning(|_| false);
-        repo.expect_get_package().returning(|_| {
-            Err(PackageRepoError::PackageListError(PackageListError::new(
-                PathBuf::from("/packages"),
-                crate::fs::DirectoryState::Absent(crate::fs::AbsentReason::Empty),
-            )))
-        });
-        repo.expect_create_package()
-            .times(1)
-            .returning(|_, _| Ok(()));
-
-        let result = create(package, &repo, &config, &sender, &mut progress).await;
-
-        assert!(
-            matches!(result, OperationResult::Success(_)),
-            "a missing package directory is not a file to overwrite, got: {result:?}"
-        );
-    }
-
-    // A file at the package directory's path holds no spec, but the save's
-    // `create_dir_all` fails against it, so the create refuses before writing and
-    // says what is there.
-    #[tokio::test]
-    async fn create_refuses_when_a_file_holds_the_package_directory() {
-        let (_temp, config, package) = fixture();
-        let (sender, _rx) = test_sender();
-        let mut progress = ProgressTracker::new(2);
-
-        let mut repo = MockPackageRepository::new();
-        repo.expect_get_package().returning(|_| {
-            Err(PackageRepoError::PackageListError(PackageListError::new(
-                PathBuf::from("/packages"),
-                crate::fs::DirectoryState::Absent(crate::fs::AbsentReason::Occupied {
-                    kind: "regular file",
-                }),
-            )))
-        });
-        repo.expect_path_is_occupied().times(0);
-        // The assertion that matters: the write that would reach `create_dir_all`
-        // never happens.
-        repo.expect_create_package().times(0);
-
-        let result = create(package, &repo, &config, &sender, &mut progress).await;
-
-        let OperationResult::Failure(failure) = result else {
-            panic!("a file at the package directory must refuse, got: {result:?}");
-        };
-        let rendered = failure.to_string();
-        assert!(
-            rendered.contains("/packages is not a directory, it is a regular file"),
-            "the refusal must name the directory and what is there, got: {rendered}"
         );
     }
 
@@ -1037,82 +800,17 @@ mod tests {
         (path, values)
     }
 
-    // A repository answering every lookup with a spec of that name at
-    // `/p<U+200B>k/myapp.yml`.
-    fn existing() -> MockPackageRepository {
-        let mut repo = MockPackageRepository::new();
-        repo.expect_get_package().returning(|_| {
-            Ok(crate::package::GetPackage::from_existing(
-                PackageBuilder::default()
-                    .name("myapp")
-                    .environment("test", |b| b.install("true"))
-                    .path("/p\u{200B}k/myapp.yml")
-                    .build(),
-                PathBuf::from("/p\u{200B}k/myapp.yml"),
-            ))
-        });
-        repo
-    }
-
-    // A repository whose package directory, `/p<U+200B>k`, a regular file holds.
-    fn unlisted() -> MockPackageRepository {
-        let mut repo = MockPackageRepository::new();
-        repo.expect_get_package().returning(|_| {
-            Err(PackageRepoError::PackageListError(PackageListError::new(
-                PathBuf::from("/p\u{200B}k"),
-                crate::fs::DirectoryState::Absent(crate::fs::AbsentReason::Occupied {
-                    kind: "regular file",
-                }),
-            )))
-        });
-        repo
-    }
-
-    // A repository holding a file under the name that does not parse.
-    fn unparsable() -> MockPackageRepository {
-        let mut repo = MockPackageRepository::new();
-        repo.expect_get_package()
-            .returning(|_| Err(a_real_parse_error().into()));
-        repo
-    }
-
     // A repository with no spec of the name, whose path is still occupied.
     fn occupied() -> MockPackageRepository {
         let mut repo = MockPackageRepository::new();
-        repo.expect_get_package().returning(|name| {
-            Err(PackageError::PackageNotFound {
-                name: name.to_string(),
-                packages_path: PathBuf::from("/packages"),
-                files_examined: 0,
-                search_patterns: vec![],
-                declared_by: Vec::new(),
-            }
-            .into())
-        });
         repo.expect_path_is_occupied().returning(|_| true);
         repo
     }
 
-    // Each warning a create sends before it refuses, whole, so a change to how
-    // they are built cannot change their words.
+    // The warning a create sends before it refuses, whole, so a change to how it
+    // is built cannot change its words.
     #[tokio::test]
-    async fn the_create_warnings_are_worded_whole() {
-        assert_eq!(
-            create_warnings(existing()).await.1,
-            ["Package already exists: Package `myapp` already exists at /p\u{200B}k/myapp.yml"]
-        );
-        assert_eq!(
-            create_warnings(unlisted()).await.1,
-            ["Refusing to create 'myapp': /p\u{200B}k is not a directory, it is a regular file"]
-        );
-        let cause = PackageRepoError::from(a_real_parse_error()).to_string();
-        assert_eq!(
-            create_warnings(unparsable()).await.1,
-            [format!(
-                "Refusing to create 'myapp': selfie could not use what already answers to that \
-                 name, and creates no new spec beside it. {cause}"
-            )]
-        );
+    async fn the_create_warning_is_worded_whole() {
         let (path, warnings) = create_warnings(occupied()).await;
         assert_eq!(
             warnings,
@@ -1124,25 +822,10 @@ mod tests {
         );
     }
 
-    // Each warning a create sends before it refuses names the spec and every path
-    // as parts, so the CLI escapes them.
+    // The warning a create sends before it refuses names the spec and its path as
+    // parts, so the CLI escapes them.
     #[tokio::test]
-    async fn the_create_warnings_name_their_values_as_parts() {
-        assert_eq!(
-            create_warning_values(existing()).await.1,
-            [["myapp", "/p\u{200B}k/myapp.yml"]]
-        );
-        assert_eq!(
-            create_warning_values(unlisted()).await.1,
-            [["myapp", "/p\u{200B}k"]]
-        );
-        let (_, values) = create_warning_values(unparsable()).await;
-        assert_eq!(values.len(), 1, "{values:?}");
-        assert_eq!(values[0][0], "myapp", "{values:?}");
-        assert!(
-            values[0].contains(&"/packages/myapp.yml".to_string()),
-            "{values:?}"
-        );
+    async fn the_create_warning_names_its_values_as_parts() {
         let (path, values) = create_warning_values(occupied()).await;
         assert_eq!(values, [["myapp".to_string(), path.display().to_string()]]);
     }
