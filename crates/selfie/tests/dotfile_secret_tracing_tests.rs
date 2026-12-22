@@ -74,9 +74,11 @@ async fn no_tracing_record_contains_a_resolved_secret() {
         buffer: Arc::clone(&captured),
     };
 
-    // TRACE so that even the most verbose call site is captured. Installed
-    // globally because the apply runs on a spawned task, which a thread-local
-    // subscriber would not cover.
+    // TRACE so that even the most verbose call site is captured. This is not
+    // `test_common::capture_tracing`, which records one thread: a secret logged
+    // from any thread is a leak, one that a blocking task runs on included. The
+    // subscriber is installed before anything logs, so no call site can have
+    // cached that nobody listens.
     tracing_subscriber::fmt()
         .with_writer(writer)
         .with_max_level(tracing::Level::TRACE)

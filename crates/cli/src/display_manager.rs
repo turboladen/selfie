@@ -2475,6 +2475,11 @@ mod wakeup {
 mod tests {
     use super::*;
 
+    // The tests that log through `verbose_subscriber` install it themselves,
+    // because `test_common::capture_tracing` formats records with a layer of its
+    // own. Each logs only from call sites inside its own closure, which no other
+    // thread can reach first.
+
     // What each writer the subscriber made received, one entry per writer.
     #[derive(Clone, Default)]
     struct Records(Arc<Mutex<Vec<Vec<u8>>>>);
