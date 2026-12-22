@@ -4,7 +4,7 @@
 default:
     @just --list
 
-# CI calls these same recipes (`.github/workflows/ci.yml`), so a recipe
+# CI calls these same recipes (`.github/workflows/`), so a recipe
 # changed here changes CI with it. The typos job is the one exception: it
 # uses the crate-ci action, which pins the tool version.
 
