@@ -1,14 +1,15 @@
 //! Copies of the content a target held before an apply overwrote it.
 //!
-//! One copy per target, under `backups/` in the state directory, replacing any
-//! earlier copy of the same target.
+//! Copies go under `backups/` in the state directory. The copy of a target the
+//! deploy state had no record of is kept for good. Of any other, a target has one,
+//! which replaces the earlier one.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::dotfile_service::deploy::compute_checksum;
 use crate::fs::{
-    filesystem::{FileSystem, FileSystemError, IfPresent},
+    filesystem::{FileSystem, FileSystemError, IfPresent, TargetRead},
     target::repository_path,
 };
 use crate::package::event::{EntryOperation, FailedOperation};
@@ -19,6 +20,20 @@ const READABLE_LEN: usize = 40;
 
 /// How many hex characters of a fresh uuid follow the timestamp.
 const SUFFIX_LEN: usize = 6;
+
+/// How the name of a copy that is never pruned ends.
+// In the name, so a later run knows such a copy from the listing alone, whatever
+// has become of the deploy state since.
+const ORIGINAL_END: &str = ".original";
+
+/// What the deploy state knew of a target when its content was copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Former {
+    /// Nothing: the content is a file the user, or another program, put there.
+    Untracked,
+    /// The target was recorded, so the repository's history may hold the content.
+    Tracked,
+}
 
 /// A copy of a target's former content, on disk and not yet the only one.
 pub(super) struct Kept {
@@ -32,7 +47,8 @@ impl Kept {
         &self.path
     }
 
-    /// Remove every earlier copy of this target, leaving this one.
+    /// Remove every earlier copy of this target, leaving this one and each copy of
+    /// an [`Untracked`](Former::Untracked) target.
     ///
     /// Call it only once the overwrite this copy protects has actually landed.
     /// Returns a sentence to report when an earlier copy could not be removed,
@@ -60,7 +76,7 @@ impl Kept {
 
         let failed: Vec<(&PathBuf, FileSystemError)> = entries
             .iter()
-            .filter(|entry| *entry != &self.path)
+            .filter(|entry| *entry != &self.path && !is_original(entry))
             .filter_map(|entry| filesystem.remove_file(entry).err().map(|e| (entry, e)))
             .collect();
 
@@ -79,11 +95,18 @@ impl Kept {
     }
 }
 
+// Whether `copy` is one of a target the deploy state had no record of.
+fn is_original(copy: &Path) -> bool {
+    copy.file_name()
+        .is_some_and(|name| name.to_string_lossy().ends_with(ORIGINAL_END))
+}
+
 /// Copy `current` aside before `target`, keyed as `target_key`, is overwritten.
 ///
 /// `root` is the `backups` directory; it and the per-target directory beneath it
 /// are created as needed. Earlier copies of the same target survive until the
-/// caller calls [`Kept::prune_earlier`].
+/// caller calls [`Kept::prune_earlier`]. Under [`Former::Untracked`], a copy kept
+/// for good that already holds `current` is answered rather than made again.
 ///
 /// # Errors
 ///
@@ -95,12 +118,14 @@ pub(super) fn keep<F: FileSystem>(
     root: &Path,
     target_key: &str,
     current: &[u8],
+    former: Former,
 ) -> Result<Kept, FailedOperation> {
     keep_at(
         filesystem,
         root,
         target_key,
         current,
+        former,
         &stamp(jiff::Timestamp::now()),
     )
     .map_err(|error| failure(filesystem, root, &directory(root, target_key), &error))
@@ -113,14 +138,29 @@ fn keep_at<F: FileSystem>(
     root: &Path,
     target_key: &str,
     current: &[u8],
+    former: Former,
     stamp: &str,
 ) -> Result<Kept, FileSystemError> {
     let per_target = directory(root, target_key);
+    let end = match former {
+        Former::Tracked => "",
+        Former::Untracked => {
+            // Nothing prunes these, so a target whose overwrite fails on every apply
+            // would otherwise gain one each time.
+            if let Some(path) = original_holding(filesystem, &per_target, current) {
+                return Ok(Kept {
+                    path,
+                    directory: per_target,
+                });
+            }
+            ORIGINAL_END
+        }
+    };
     // The timestamp alone is not a name. Two applies inside one millisecond would
     // produce the same one, and the second `write_file_private` would replace the
     // first's copy -- before the second's target write had landed, so a failure
     // there would leave neither the older content nor a copy of it.
-    let path = per_target.join(format!("{stamp}-{}", suffix()));
+    let path = per_target.join(format!("{stamp}-{}{end}", suffix()));
 
     // `write_file_private`, so the copy is owner-only and lands atomically. It
     // holds whatever was at the target, which may be a credential even for a
@@ -139,6 +179,27 @@ fn keep_at<F: FileSystem>(
         path,
         directory: per_target,
     })
+}
+
+// The copy kept for good in `directory` that holds exactly `content`, if there is
+// one. A directory or a copy that cannot be read answers none, and a new copy is
+// made.
+fn original_holding<F: FileSystem>(
+    filesystem: &F,
+    directory: &Path,
+    content: &[u8],
+) -> Option<PathBuf> {
+    filesystem
+        .list_directory(directory)
+        .ok()?
+        .into_iter()
+        .filter(|copy| is_original(copy))
+        .find(|copy| {
+            matches!(
+                filesystem.read_file_no_follow(&repository_path(copy)),
+                Ok(TargetRead::Bytes { bytes, .. }) if bytes == content
+            )
+        })
 }
 
 // The failure of an entry whose target could not be copied before it was
@@ -410,7 +471,14 @@ mod tests {
         // No `list_directory` and no `remove_file` expectation, so reaching either
         // panics rather than passing quietly.
 
-        let kept = keep(&fs, Path::new("/state/backups"), "/home/u/.npmrc", b"old").expect("kept");
+        let kept = keep(
+            &fs,
+            Path::new("/state/backups"),
+            "/home/u/.npmrc",
+            b"old",
+            Former::Tracked,
+        )
+        .expect("kept");
 
         assert_eq!(
             kept.path().parent().expect("a per-target directory"),
@@ -436,7 +504,14 @@ mod tests {
             ))
         });
 
-        let kept = keep(&fs, Path::new("/state/backups"), "/home/u/.npmrc", b"old").expect("kept");
+        let kept = keep(
+            &fs,
+            Path::new("/state/backups"),
+            "/home/u/.npmrc",
+            b"old",
+            Former::Tracked,
+        )
+        .expect("kept");
         let stale = kept
             .prune_earlier(&fs)
             .expect("the failure must be reported")
@@ -463,7 +538,14 @@ mod tests {
             Ok(())
         });
 
-        let kept = keep(&fs, Path::new("/state/backups"), "/home/u/.npmrc", b"old").expect("kept");
+        let kept = keep(
+            &fs,
+            Path::new("/state/backups"),
+            "/home/u/.npmrc",
+            b"old",
+            Former::Tracked,
+        )
+        .expect("kept");
         let mine = kept.path().to_path_buf();
         let earlier = mine.parent().expect("a directory").join("earlier");
         let listing = vec![mine.clone(), earlier.clone()];
@@ -493,10 +575,24 @@ mod tests {
         });
 
         let root = Path::new("/state/backups");
-        let first = keep_at(&fs, root, "/home/u/.npmrc", b"one", "20260920T143005.117Z")
-            .expect("first copy");
-        let second = keep_at(&fs, root, "/home/u/.npmrc", b"two", "20260920T143005.117Z")
-            .expect("second copy");
+        let first = keep_at(
+            &fs,
+            root,
+            "/home/u/.npmrc",
+            b"one",
+            Former::Tracked,
+            "20260920T143005.117Z",
+        )
+        .expect("first copy");
+        let second = keep_at(
+            &fs,
+            root,
+            "/home/u/.npmrc",
+            b"two",
+            Former::Tracked,
+            "20260920T143005.117Z",
+        )
+        .expect("second copy");
 
         assert_ne!(
             first.path(),
@@ -527,6 +623,7 @@ mod tests {
             Path::new("/state/backups"),
             "/home/u/.npmrc",
             b"x",
+            Former::Tracked,
             stamp,
         )
         .expect("kept");
@@ -720,7 +817,7 @@ mod tests {
         fs.expect_write_file_private()
             .returning(|_, _, _| Err(write_error(ErrorKind::PermissionDenied)));
 
-        let failure = keep(&fs, Path::new(ROOT), KEY, b"old")
+        let failure = keep(&fs, Path::new(ROOT), KEY, b"old", Former::Tracked)
             .err()
             .expect("the copy failed")
             .of_entry("bat", KEY);

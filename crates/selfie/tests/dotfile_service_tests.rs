@@ -15242,6 +15242,96 @@ mod backups_before_overwrite {
         );
     }
 
+    // The contents of the copies under the backups tree, sorted.
+    fn copied(dirs: &TestDirs) -> Vec<String> {
+        let mut contents: Vec<String> = copies(&dirs.state_dir)
+            .into_iter()
+            .map(|(_, content)| content)
+            .collect();
+        contents.sort();
+        contents
+    }
+
+    // The file a user had before selfie took the target over is nowhere else, so its
+    // copy outlives every later overwrite. The copies those make still replace each
+    // other, one of a target the user edited by hand included.
+    #[tokio::test]
+    async fn the_copy_of_an_untracked_target_is_never_pruned() {
+        let dirs = TestDirs::new();
+        let target = dirs.target_dir.join("config.toml");
+        one_entry(&dirs, "myapp", "repo-1", &target, Some("USER-ORIGINAL"));
+        let source = dirs.package_dir.join("myapp/config.toml");
+        let service = dirs.service();
+
+        collect_events(service.apply_all(accepting()).await).await;
+        assert_eq!(copied(&dirs), ["USER-ORIGINAL"]);
+
+        std::fs::write(&source, "repo-2").unwrap();
+        collect_events(service.apply_all(accepting()).await).await;
+        assert_eq!(copied(&dirs), ["USER-ORIGINAL", "repo-1"]);
+
+        std::fs::write(&target, "hand-edited").unwrap();
+        std::fs::write(&source, "repo-3").unwrap();
+        collect_events(service.apply_all(accepting()).await).await;
+        assert_eq!(copied(&dirs), ["USER-ORIGINAL", "hand-edited"]);
+
+        std::fs::write(&source, "repo-4").unwrap();
+        collect_events(service.apply_all(accepting()).await).await;
+        assert_eq!(copied(&dirs), ["USER-ORIGINAL", "repo-3"]);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "repo-4");
+    }
+
+    // The name of the copy says it is kept for good, so a listing shows which one it
+    // is, and only that one.
+    #[tokio::test]
+    async fn only_the_copy_of_an_untracked_target_is_named_original() {
+        let dirs = TestDirs::new();
+        let target = dirs.target_dir.join("config.toml");
+        one_entry(&dirs, "myapp", "repo-1", &target, Some("USER-ORIGINAL"));
+        let service = dirs.service();
+        collect_events(service.apply_all(accepting()).await).await;
+        std::fs::write(dirs.package_dir.join("myapp/config.toml"), "repo-2").unwrap();
+        collect_events(service.apply_all(accepting()).await).await;
+
+        let named: Vec<(bool, String)> = copies(&dirs.state_dir)
+            .into_iter()
+            .map(|(path, content)| (path.to_str().unwrap().ends_with(".original"), content))
+            .collect();
+
+        assert_eq!(named.len(), 2, "{named:?}");
+        assert!(
+            named.contains(&(true, "USER-ORIGINAL".to_string())),
+            "{named:?}"
+        );
+        assert!(named.contains(&(false, "repo-1".to_string())), "{named:?}");
+    }
+
+    // Nothing prunes these copies, so content already kept is not copied again: with
+    // the deploy state gone, the target is untracked once more. Different content
+    // gets a copy of its own.
+    #[tokio::test]
+    async fn an_untracked_targets_content_is_kept_once() {
+        let dirs = TestDirs::new();
+        let target = dirs.target_dir.join("config.toml");
+        one_entry(&dirs, "myapp", "repo-1", &target, None);
+
+        for (found, expected) in [
+            ("first", vec!["first"]),
+            ("first", vec!["first"]),
+            ("second", vec!["first", "second"]),
+        ] {
+            std::fs::remove_file(dirs.state_dir.join("deploy-state.yml")).ok();
+            std::fs::write(&target, found).unwrap();
+
+            let events = collect_events(dirs.service().apply_all(accepting()).await).await;
+
+            assert_eq!(copied(&dirs), expected);
+            let named = reported(&events);
+            let named = named[0].as_ref().expect("the overwrite names a copy");
+            assert_eq!(std::fs::read_to_string(named).unwrap(), found);
+        }
+    }
+
     // Proceeding would overwrite the target with no way back, which is the one
     // outcome this whole module exists to prevent. A regular file where the
     // backups directory has to go is the failure: `create_dir_all` cannot pass
@@ -21984,12 +22074,22 @@ mod an_appearing_target_is_kept {
                 };
                 assert_eq!(held(&dirs), [OLD], "{at}");
 
-                // Accepted, the edit is copied aside, and that copy is the one left.
+                // Accepted, the edit is copied aside. That copy replaces the first one
+                // only where the target was tracked; content selfie had no record of
+                // is kept for good, and here that is both.
                 let events =
                     collect_events(dirs.service().apply_all(Overwrite::Yes.options()).await).await;
                 assert_eq!(deploy_counts(&events), (1, 0, 0, 0), "{at}: {events:?}");
                 assert_eq!(std::fs::read_to_string(&target).unwrap(), REPO, "{at}");
-                assert_eq!(held(&dirs), [edited], "{at}");
+                if before.is_some() {
+                    assert_eq!(held(&dirs), [edited], "{at}");
+                } else {
+                    let mut held = held(&dirs);
+                    held.sort();
+                    let mut both = [OLD, edited];
+                    both.sort_unstable();
+                    assert_eq!(held, both, "{at}");
+                }
             }
         }
     }

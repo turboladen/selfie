@@ -132,7 +132,12 @@ pub(super) async fn deploy_and_record<F: FileSystem>(
             return EntryOutcome::Unrecorded(DeployStateFailure::StoppedBeforeWriting(failure));
         }
     };
-    match perform_deploy(filesystem, sender, unit, decided, backed_up).await {
+    // Asked before the write, whose record would answer for itself.
+    let former = match loaded.state().get(unit.target_key) {
+        Some(_) => backup::Former::Tracked,
+        None => backup::Former::Untracked,
+    };
+    match perform_deploy(filesystem, sender, unit, decided, former, backed_up).await {
         Wrote::Written => {
             match record_and_save(filesystem, &mut loaded, sender, Recorded::Deployed, unit).await {
                 Some(reason) => EntryOutcome::Unrecorded(reason),
@@ -269,6 +274,7 @@ async fn perform_deploy<F: FileSystem>(
     sender: &EventSender,
     unit: &DeployUnit<'_>,
     decided: Decided<'_>,
+    former: backup::Former,
     backed_up: &mut HashMap<String, Option<PathBuf>>,
 ) -> Wrote {
     sender
@@ -300,7 +306,7 @@ async fn perform_deploy<F: FileSystem>(
         // Two entries can name one target -- an apply covers every package, and
         // the only same-target check anywhere looks inside a single package.
         Some(existing) => (existing.clone(), None),
-        None => match keep_current(filesystem, unit, current.as_deref()) {
+        None => match keep_current(filesystem, unit, current.as_deref(), former) {
             Ok(kept) => {
                 let path = kept.as_ref().map(|kept| kept.path().to_path_buf());
                 // Recorded before the write, not after: a copy that was made and a
@@ -372,8 +378,9 @@ async fn perform_deploy<F: FileSystem>(
     // this point either copy may be the only record of content the target no longer
     // holds: the earlier one always, and this run's when the target changed under the
     // write. Every return above therefore leaves both, and the next successful
-    // overwrite reduces them to one. Do not delete either on the way out: a delete
-    // path fails too, and losing a copy is worse than keeping a redundant one.
+    // overwrite removes all but the newest and the `.original` copies. Do not delete
+    // either on the way out: a delete path fails too, and losing a copy is worse than
+    // keeping a redundant one.
     if let Some(kept) = kept
         && let Some(stale) = kept.prune_earlier(filesystem)
     {
@@ -418,6 +425,7 @@ fn keep_current<F: FileSystem>(
     filesystem: &F,
     unit: &DeployUnit<'_>,
     current: Option<&[u8]>,
+    former: backup::Former,
 ) -> Result<Option<backup::Kept>, FailedOperation> {
     let Some(root) = unit.backups else {
         return Ok(None);
@@ -435,7 +443,7 @@ fn keep_current<F: FileSystem>(
         return Ok(None);
     }
 
-    backup::keep(filesystem, root, unit.target_key, current).map(Some)
+    backup::keep(filesystem, root, unit.target_key, current, former).map(Some)
 }
 
 /// What the target holds as its write is about to happen: `None` for nothing
@@ -619,7 +627,8 @@ mod tests {
             entry_target: "~/.config/app.toml",
             backups: Some(Path::new("/state/backups")),
         };
-        perform_deploy(fs, &sender(), &unit, Decided::Now(None), backed_up).await
+        let former = backup::Former::Untracked;
+        perform_deploy(fs, &sender(), &unit, Decided::Now(None), former, backed_up).await
     }
 
     // A target an earlier entry already settled is still written as the last read

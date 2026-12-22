@@ -1140,8 +1140,14 @@ a different reason. There _is_ something to keep — the credential the target a
 selfie deliberately refuses to keep it, because a plaintext copy of a credential on disk is worse
 than the checksum it already declines to store.
 
-**One copy survives per target.** An overwrite keeps its copy first and removes the previous one
-only once the write has landed, so the surviving copy always holds the content the most recent
+**The copy of a file selfie did not have on record is kept for good.** The first time an entry
+overwrites a file you already had, the copy's name ends in `.original`, and no later overwrite
+removes it. The same goes for any later overwrite of a target the deploy state has no entry for, as
+after that state is lost. Content that already has such a copy is not copied again, and the apply
+names the one it has.
+
+**One other copy survives per target.** An overwrite keeps its copy first and removes the previous
+one only once the write has landed, so the surviving copy always holds the content the most recent
 _successful_ overwrite displaced. An overwrite that fails, or that leaves an edited target alone,
 leaves both copies in place rather than consuming the older one, which may be the only record of
 content the target no longer holds; the next successful overwrite reduces them to one again. A
@@ -1150,7 +1156,8 @@ lines name that one copy.
 
 Copies are keyed by target path, so retargeting an entry leaves the old target's directory and its
 copy behind for good — nothing prunes a path selfie is no longer asked to deploy to. Over a long
-life the directory holds one copy per target _ever_ deployed, not per target currently deployed.
+life the directory holds copies for every target _ever_ deployed, not only for those currently
+deployed.
 
 If selfie cannot write the copy it **does not overwrite** the target rather than proceeding without
 it. The target is left exactly as it was, the entry counts as failed ("Failed to keep a copy of …"),
@@ -1167,12 +1174,13 @@ dir=~/.local/state/selfie/backups/<directory>
 cp "$dir/$(ls -t "$dir" | head -1)" ~/.config/starship.toml
 ```
 
-`ls -t | head -1` takes the newest, because an overwrite that did not land leaves two — and the
-newest is what the target held when that overwrite began.
+`ls -t | head -1` takes the newest, which is what the target held when the last overwrite began,
+unless that content already had an `.original` copy; the apply names the right one either way. For
+the file you had before selfie, take the one ending in `.original` instead.
 
-Deleting a copy by hand is safe, and there is no retention setting: selfie keeps the most recent per
-target and nothing else prunes them. See [`state_directory`](configuration.md#state_directory) for
-what that directory discloses and where not to put it.
+Deleting a copy by hand is safe, and there is no retention setting: beyond replacing the most recent
+one, selfie prunes nothing. See [`state_directory`](configuration.md#state_directory) for what that
+directory discloses and where not to put it.
 
 ### Symlinked targets
 
