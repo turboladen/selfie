@@ -54,18 +54,10 @@ name: ripgrep
 description: Fast text search tool
 homepage: https://github.com/BurntSushi/ripgrep
 
-dotfiles:
-  - source: ripgrep/ripgreprc
-    target: ~/.config/ripgrep/config
-
 environments:
   macos:
     install: brew install ripgrep
     check: which rg
-    audit: |
-      brew list ripgrep 2>/dev/null && echo "homebrew"
-    dependencies: [homebrew]
-    recommends: [bat] # nice companion tool
 
   arch-linux:
     install: sudo pacman -S ripgrep
@@ -76,10 +68,6 @@ environments:
     check: which rg
 ```
 
-The optional `audit` field lets you detect _how_ a package is installed — useful for finding
-conflicts when the same tool is available via multiple package managers. Run
-`selfie package audit ripgrep` to check, or `selfie package audit --all` to scan everything.
-
 Then simply:
 
 ```bash
@@ -88,6 +76,31 @@ selfie package install ripgrep
 
 Selfie knows your current environment and runs the right commands. No more remembering, no more
 inconsistency.
+
+A package can also carry its dotfiles, the packages it needs, the packages that go well with it, and
+a command that says how it was installed:
+
+```yaml
+dotfiles:
+  - source: ripgrep/ripgreprc # a file beside this spec, in ~/.selfie/packages/ripgrep/
+    target: ~/.config/ripgrep/config
+
+environments:
+  macos:
+    install: brew install ripgrep
+    check: which rg
+    audit: |
+      brew list ripgrep >/dev/null 2>&1 && echo homebrew
+      test -x ~/.cargo/bin/rg && echo cargo
+      true
+    dependencies: [homebrew] # installed first
+    recommends: [bat] # installed after, and allowed to fail
+```
+
+`homebrew` and `bat` are packages too, each with a spec of its own. The
+[example packages](docs/examples/) include `homebrew`. `selfie apply ripgrep` deploys the dotfile,
+and `selfie package audit ripgrep` reports a conflict when ripgrep was installed any other way than
+through Homebrew, one of its dependencies.
 
 ## Key Benefits
 
@@ -355,6 +368,7 @@ docs/
 │   └── polyglot-developer.md    # Individual developer workflow
 └── examples/                    # Example package definitions
     ├── README.md                # Guide to examples
+    ├── homebrew.yaml            # Dependency of the macOS examples
     ├── ripgrep.yaml             # Multi-platform text search tool
     ├── node.yaml                # Node.js with version management
     ├── docker.yaml              # Container platform setup

@@ -1,0 +1,18 @@
+name: homebrew
+description: Package manager for macOS
+homepage: https://brew.sh
+
+post_install_note: |
+  Homebrew is not on your PATH yet. Add one of these lines to your shell profile
+  and open a new terminal.
+  On Apple silicon:
+    eval "$(/opt/homebrew/bin/brew shellenv)"
+  On an Intel Mac:
+    eval "$(/usr/local/bin/brew shellenv)"
+
+environments:
+  macos:
+    # The installer does not ask for a password when nothing can type into it, so
+    # `sudo -v` asks for one first.
+    install: sudo -v && NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+    check: test -x /opt/homebrew/bin/brew || test -x /usr/local/bin/brew
