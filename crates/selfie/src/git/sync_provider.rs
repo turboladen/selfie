@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::message::GitMessage;
+use crate::commands::BoundedText;
 use crate::parts::{Composed, Parts};
 
 /// Errors from git sync operations.
@@ -43,15 +43,15 @@ pub enum GitSyncError {
     NothingToCommit,
 
     /// A git operation failed. `operation` names it in selfie's own words, and
-    /// `message` is git's text, redacted and bounded by its [`GitMessage`] type.
+    /// `message` is git's text, redacted and bounded by its [`BoundedText`] type.
     // `message` carries git's stderr, which a non-interactive git can fill with
-    // a remote URL carrying a credential, so only a `GitMessage` can hold it,
+    // a remote URL carrying a credential, so only a `BoundedText` can hold it,
     // and it enters the sentence only through `Parts::git`. `operation` is a
     // `&'static str`, so no argument list, which can hold a URL or a commit ID,
     // can become the label.
     OperationFailed {
         operation: &'static str,
-        message: GitMessage,
+        message: BoundedText,
     },
 }
 
@@ -439,7 +439,7 @@ mod tests {
             (
                 GitSyncError::OperationFailed {
                     operation: "git fetch",
-                    message: GitMessage::new("cannot read '/q\u{200B}r'"),
+                    message: BoundedText::of(&"cannot read '/q\u{200B}r'"),
                 },
                 "git fetch: cannot read '/q\u{200B}r'",
             ),
@@ -447,7 +447,8 @@ mod tests {
         for (error, sentence) in cases {
             assert_eq!(error.to_string(), sentence);
         }
-        let status = super::super::GitStatusError::StatusError(GitMessage::new("cannot read '/q'"));
+        let status =
+            super::super::GitStatusError::StatusError(BoundedText::of(&"cannot read '/q'"));
         assert_eq!(
             status.to_string(),
             "failed to query git status: cannot read '/q'"

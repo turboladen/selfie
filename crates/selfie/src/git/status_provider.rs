@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::message::GitMessage;
+use crate::commands::BoundedText;
 
 /// Git status of a single file.
 ///
@@ -63,14 +63,12 @@ impl GitDirectoryStatus {
 /// Errors that can occur when checking git status.
 #[derive(Debug, Clone)]
 pub enum GitStatusError {
-    /// Carries a [`GitMessage`] for symmetry with
-    /// [`GitSyncError`](super::GitSyncError), **not** because a leak has been
-    /// demonstrated through here. Every path that reaches this variant is a
-    /// local, read-only `gix` call — no network operation and no `run_git`
-    /// output — so there is no known exposure to close. It is typed because
-    /// leaving one of two git error enums untyped is the asymmetry the next
-    /// person copies.
-    StatusError(GitMessage),
+    /// Git could not read the status, for the reason carried.
+    // Every path that reaches this variant is a local, read-only `gix` call,
+    // with no network operation and no `run_git` output, so no leak through it
+    // is known. It carries a `BoundedText` anyway, as `GitSyncError` does, so
+    // that no git error is a pattern for forwarding raw text.
+    StatusError(BoundedText),
 }
 
 crate::parts::display_from_parts!(error GitStatusError);

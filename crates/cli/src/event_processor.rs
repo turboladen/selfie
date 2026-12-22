@@ -1999,6 +1999,62 @@ mod tests {
         assert_each_once(&texts, &lines);
     }
 
+    // A failure's stderr is redacted and the step's tail is not, so the two
+    // differ in length and in the lines naming a URL. The lines the tail showed
+    // are still left out, and the older ones print once, redacted.
+    #[tokio::test]
+    async fn a_redacted_stderr_prints_only_the_lines_its_tail_left_out() {
+        let mut lines: Vec<String> = (1..=15).map(|i| format!("err-{i}\n")).collect();
+        lines[1] = "old https://user:pass@host/a\n".to_string();
+        lines[13] = "new https://user:pass@host/b\n".to_string();
+        let texts = normal_texts(stderr_failure(&lines)).await;
+
+        assert_eq!(count_containing(&texts, "old "), 1, "{texts:?}");
+        assert_eq!(count_of(&texts, "old https://***@host/a"), 1, "{texts:?}");
+        assert_eq!(count_containing(&texts, "new "), 1, "{texts:?}");
+        for i in (1..=15).filter(|i| ![2, 14].contains(i)) {
+            assert_eq!(count_of(&texts, &format!("err-{i}")), 1, "{i}: {texts:?}");
+        }
+
+        // A relay that lost output proves nothing about what was shown, so all
+        // of the bound prints.
+        let mut events = stderr_failure(&lines);
+        events.insert(events.len() - 2, output_lost());
+        let texts = normal_texts(events).await;
+        assert_eq!(count_of(&texts, "new https://***@host/b"), 1, "{texts:?}");
+
+        // The step skips a line that shows as blank, so one between the lines it
+        // showed, or after them, does not make the failure repeat them. Ten
+        // lines or fewer were all shown, whatever ends or redraws them.
+        for blank in [
+            "\n",
+            "\n\n",
+            "  \n",
+            " \t\n",
+            "\r\n",
+            "\u{1b}[0m\n",
+            " \r \n",
+        ] {
+            for end in ["\n", "\r\n", "\rdone\n"] {
+                let lines = [
+                    format!("get https://user:pass@host/a{end}"),
+                    format!("Error: A{end}"),
+                    blank.to_string(),
+                    format!("Error: B{end}"),
+                    blank.to_string(),
+                ];
+                let texts = normal_texts(stderr_failure(&lines)).await;
+                let shown = texts
+                    .iter()
+                    .filter(|text| {
+                        text.starts_with("get ") || text.starts_with("Error: ") || *text == "done"
+                    })
+                    .count();
+                assert_eq!(shown, 3, "{blank:?}, {end:?}: {texts:?}");
+            }
+        }
+    }
+
     // A stderr the bound cut prints only the lines the step's tail did not
     // show, with no marker when the tail showed everything the bound elided,
     // whether its lines end in a newline or a carriage return and newline, and
@@ -2426,6 +2482,18 @@ mod tests {
         assert_eq!(count_containing(&texts, "bytes elided"), 0, "{texts:?}");
     }
 
+    // Builds the warning the library sends when its relay did not finish.
+    fn output_lost() -> PackageEvent {
+        PackageEvent::ComposedWarning {
+            operation_info: make_operation_info("bat"),
+            warning: ComposedWarning::OutputLost(
+                std::iter::once(selfie::parts::Part::Text("some output was lost".into()))
+                    .collect::<selfie::parts::Parts>()
+                    .into(),
+            ),
+        }
+    }
+
     // Under `--verbose` a stderr whose relay did not finish still prints with
     // the failure, since some of it never printed.
     #[tokio::test]
@@ -2433,14 +2501,7 @@ mod tests {
         let lines: Vec<String> = (1..=5).map(|i| format!("err-{i}\n")).collect();
         let mut events = vec![installing(1, "bat")];
         events.extend(lines[..3].iter().map(|line| info(1, err(line))));
-        events.push(PackageEvent::ComposedWarning {
-            operation_info: make_operation_info("bat"),
-            warning: ComposedWarning::OutputLost(
-                std::iter::once(selfie::parts::Part::Text("some output was lost".into()))
-                    .collect::<selfie::parts::Parts>()
-                    .into(),
-            ),
-        });
+        events.push(output_lost());
         events.push(ended(1, StepEnding::Failed));
         events.push(exited_with(1, lines.concat().as_bytes()));
         let texts = shown_texts(&printed_for(verbose(), events).await);

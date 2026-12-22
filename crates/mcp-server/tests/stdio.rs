@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use test_common::{FIXTURE_TOKEN, LEAKY_TEXT_REDACTED, assert_secret_free, leaky_text};
 
 // The protocol version the test asks for. rmcp shapes `tools/list` by the
 // version the client asks for, so the test pins one.
@@ -134,10 +135,32 @@ impl Server {
         }
     }
 
+    // Opens the session and returns the server's answer to `initialize`.
+    fn initialize(&mut self) -> Value {
+        let init = self.request(
+            "initialize",
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": { "name": "stdio-test", "version": "0.1" },
+            }),
+        );
+        self.notify("notifications/initialized");
+        init
+    }
+
     // Calls a tool and returns the JSON its one text block holds, with its
     // `isError` flag.
     fn call(&mut self, tool: &str) -> (Value, bool) {
-        let result = self.request("tools/call", json!({ "name": tool, "arguments": {} }));
+        self.call_with(tool, &json!({}))
+    }
+
+    // `call`, with the tool's `arguments`.
+    fn call_with(&mut self, tool: &str, arguments: &Value) -> (Value, bool) {
+        let result = self.request(
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        );
         let text = result["content"][0]["text"]
             .as_str()
             .unwrap_or_else(|| panic!("{tool}: no text block in {result}"));
@@ -194,14 +217,7 @@ fn a_client_lists_the_tools_and_calls_them_over_stdio() {
     let (_temp, home) = sandbox();
     let mut server = Server::spawn(&home);
 
-    let init = server.request(
-        "initialize",
-        json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": { "name": "stdio-test", "version": "0.1" },
-        }),
-    );
+    let init = server.initialize();
     assert_eq!(
         init["serverInfo"]["name"], "selfie-mcp",
         "initialize: {init}"
@@ -210,7 +226,6 @@ fn a_client_lists_the_tools_and_calls_them_over_stdio() {
         init["capabilities"]["tools"].is_object(),
         "initialize: {init}"
     );
-    server.notify("notifications/initialized");
 
     let listed = server.request("tools/list", json!({}));
     let mut names: Vec<&str> = listed["tools"]
@@ -284,6 +299,51 @@ fn a_client_lists_the_tools_and_calls_them_over_stdio() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(status.success(), "{status}; stderr:\n{}", server.stop());
+}
+
+// A command that fails while contacting a remote names its URL, and the URL can
+// carry a credential. No tool may hand that to the client.
+#[test]
+fn a_failing_command_sends_the_client_no_url_credential() {
+    // The text is in a file, so no command names the token.
+    let command = "cat leaky.txt; cat leaky.txt >&2; exit 3";
+    let (_temp, home) = sandbox();
+    let packages = home.join("packages");
+    std::fs::write(packages.join("leaky.txt"), leaky_text()).unwrap();
+    std::fs::write(
+        packages.join("leaky.yaml"),
+        format!(
+            "name: leaky\nenvironments:\n  sandbox:\n    install: \"{command}\"\n    \
+             audit: \"{command}\"\ndotfiles:\n  - command: \"{command}\"\n    \
+             target: \"~/deployed\"\n"
+        ),
+    )
+    .unwrap();
+    let mut server = Server::spawn(&home);
+    server.initialize();
+
+    let named = json!({ "package": "leaky" });
+    for (tool, arguments, copies) in [
+        // Both pipes of an install are forwarded.
+        ("selfie_package_install", &named, 2),
+        ("selfie_package_audit", &named, 1),
+        ("selfie_apply_dotfiles", &json!({}), 1),
+    ] {
+        let (body, failed) = server.call_with(tool, arguments);
+        let body = body.to_string();
+
+        assert!(failed, "{tool}: {body}");
+        assert_secret_free(&body, FIXTURE_TOKEN, tool);
+        // Positive control: the command ran and its output was forwarded.
+        for line in LEAKY_TEXT_REDACTED {
+            assert!(
+                body.matches(line).count() >= copies,
+                "{tool} does not carry {line:?}: {body}"
+            );
+        }
+    }
+    let logged = server.stop();
+    assert_secret_free(&logged, FIXTURE_TOKEN, "the server's log");
 }
 
 // A package directory that is not an absolute path would be read from the

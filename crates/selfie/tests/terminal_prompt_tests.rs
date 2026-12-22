@@ -10,6 +10,7 @@ use std::{
 use selfie::commands::{
     CommandError, CommandRunner, PromptHandler, ShellCommandRunner, TerminalAnswer,
 };
+use test_common::FIXTURE_TOKEN;
 use tokio_util::sync::CancellationToken;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -51,6 +52,39 @@ async fn a_question_on_the_terminal_is_answered_through_the_handler() {
 
     assert_eq!(output.stdout_str(), "got:hunter2-correct");
     assert_eq!(*asked.lock().unwrap(), vec!["Password:".to_string()]);
+}
+
+// Whoever answers sees the question as the command wrote it, a URL's credential
+// included. The failure that reports a question nobody answered redacts it. If
+// the first half now fails, update `TerminalPrompt`'s docs and the list of what
+// is not redacted in docs/package-files.md.
+#[tokio::test]
+async fn an_answered_question_keeps_its_url_credential_and_a_failure_does_not() {
+    let asks = ASKS.replace(
+        "Password: ",
+        &format!("Password for https://{FIXTURE_TOKEN}@host: "),
+    );
+    let (handler, asked) = answering("hunter2-correct");
+    let dir = dir();
+
+    runner()
+        .with_prompt_handler(handler)
+        .execute(&asks, dir.path(), &CancellationToken::new())
+        .await
+        .unwrap();
+    let error = runner()
+        .execute(&asks, dir.path(), &CancellationToken::new())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        *asked.lock().unwrap(),
+        vec![format!("Password for https://{FIXTURE_TOKEN}@host:")]
+    );
+    let CommandError::InputRequired { prompt, .. } = &error else {
+        panic!("expected InputRequired, got {error:?}");
+    };
+    assert_eq!(prompt.as_str(), "Password for https://***@host: ");
 }
 
 #[tokio::test]

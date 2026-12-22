@@ -1,5 +1,6 @@
 //! Command execution abstractions and implementations
 
+mod redact;
 pub mod runner;
 pub mod shell;
 mod terminal;

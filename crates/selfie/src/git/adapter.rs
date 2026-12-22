@@ -17,7 +17,6 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use super::message::GitMessage;
 use super::status_provider::{
     GitDirectoryStatus, GitFileStatus, GitStatusError, GitStatusProvider,
 };
@@ -25,6 +24,7 @@ use super::sync_provider::{
     ChangeType, ChangedFile, CommitId, FastForwardResult, GitSyncError, GitSyncProvider,
     InProgressOperation, PathChange, RepoInfo, RepoStatus,
 };
+use crate::commands::BoundedText;
 
 /// Git adapter backed by the `gix` crate (local ops) and `git` CLI (network ops).
 ///
@@ -152,7 +152,7 @@ fn open_repo(scope: ConfigScope, path: &Path) -> Result<gix::Repository, GitSync
         } else {
             GitSyncError::OperationFailed {
                 operation: "discover repository",
-                message: GitMessage::new(e),
+                message: BoundedText::of(&e),
             }
         }
     })
@@ -209,7 +209,7 @@ fn discover(scope: ConfigScope, path: &Path) -> Result<gix::Repository, gix::Err
 fn git_sync_err(operation: &'static str, e: impl std::fmt::Display) -> GitSyncError {
     GitSyncError::OperationFailed {
         operation,
-        message: GitMessage::new(e),
+        message: BoundedText::of(&e),
     }
 }
 
@@ -248,14 +248,14 @@ fn git_output(
         .output()
         .map_err(|e| GitSyncError::OperationFailed {
             operation,
-            message: GitMessage::new(e),
+            message: BoundedText::of(&e),
         })
 }
 
 // The error for a git run that exited non-zero.
 //
 // git's stderr is process output selfie does not control, and it reaches an AI
-// assistant's transcript through the sync MCP tools. `GitMessage::from_stderr`
+// assistant's transcript through the sync MCP tools. `BoundedText::bound`
 // is what redacts a credential out of it and bounds what is left; there is no
 // path here that hands the raw bytes on.
 //
@@ -271,7 +271,7 @@ fn failure(operation: &'static str, output: &Output, status_lines: &str) -> GitS
     }
     GitSyncError::OperationFailed {
         operation,
-        message: GitMessage::from_stderr(&text),
+        message: BoundedText::bound(&text),
     }
 }
 
@@ -771,17 +771,17 @@ impl GitStatusProvider for GixGitAdapter {
                 });
             }
             Err(other) => {
-                return Err(GitStatusError::StatusError(GitMessage::new(other)));
+                return Err(GitStatusError::StatusError(BoundedText::of(&other)));
             }
         };
 
         let workdir = repo
             .workdir()
-            .ok_or_else(|| GitStatusError::StatusError(GitMessage::new("bare repository")))?;
+            .ok_or_else(|| GitStatusError::StatusError(BoundedText::of(&"bare repository")))?;
         let workdir = dunce::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
 
         let raw = collect_raw_status(&repo)
-            .map_err(|e| GitStatusError::StatusError(GitMessage::new(e)))?;
+            .map_err(|e| GitStatusError::StatusError(BoundedText::of(&e)))?;
 
         let mut files = HashMap::new();
 
@@ -821,7 +821,7 @@ impl GitSyncProvider for GixGitAdapter {
             .workdir()
             .ok_or_else(|| GitSyncError::OperationFailed {
                 operation: "discover repository",
-                message: GitMessage::new("bare repository"),
+                message: BoundedText::of(&"bare repository"),
             })?
             .to_path_buf();
         let root = dunce::canonicalize(&root).unwrap_or(root);
@@ -1158,7 +1158,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
-    use test_common::assert_secret_free;
+    use test_common::{FIXTURE_TOKEN, assert_secret_free};
 
     // This returns this crate's own adapter, isolated.
     // `test_common::isolated_git_adapter` builds the adapter of the `selfie`
@@ -2405,13 +2405,7 @@ mod tests {
     //
     // These are the only tests that prove redaction fires on output a real
     // `git` actually produced. Everything else in this change exercises
-    // `GitMessage` on strings a test wrote.
-
-    // High-entropy and shaped like nothing else in a fixture, so it cannot
-    // collide with a path, a package name or an environment name. A fixture
-    // value, never a real credential: `assert_secret_free` prints an excerpt of
-    // whatever matched.
-    const FIXTURE_TOKEN: &str = "Zk9qP2mW7xR4tL6vB1nH3jD5";
+    // `BoundedText` on strings a test wrote.
 
     // A loopback server answering every request `401 Basic`, returning its port.
     //
@@ -2447,7 +2441,7 @@ mod tests {
         port
     }
 
-    // A repo whose `origin` carries [`FIXTURE_TOKEN`] as the URL's username —
+    // A repo whose `origin` carries `FIXTURE_TOKEN` as the URL's username —
     // the shape `gh auth setup-git` writes, and the one that leaks.
     fn repo_with_a_credential_bearing_remote(port: u16) -> (tempfile::TempDir, PathBuf) {
         let (temp, path) = init_repo_for_commits();

@@ -10,12 +10,10 @@ use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 
 use crate::{
+    commands::BoundedText,
     config::SelfieConfig,
     dotfile_service::port::DotfileService,
-    git::{
-        message::GitMessage,
-        sync_provider::{ChangeType, GitSyncError, GitSyncProvider, PathChange},
-    },
+    git::sync_provider::{ChangeType, GitSyncError, GitSyncProvider, PathChange},
     package::event::{
         EventSender, EventStream, OperationContext, OperationFailure, OperationResult,
         OperationSuccess, Outcome, PackageEvent, StepCount, StepEnding, StepKind,
@@ -109,7 +107,7 @@ where
         };
         GitSyncError::OperationFailed {
             operation: op,
-            message: GitMessage::new(message),
+            message: BoundedText::of(&message),
         }
     })?
 }
@@ -3861,7 +3859,7 @@ mod credential_egress_tests {
     //! Whether a credential in a git error survives the trip to the strings the
     //! CLI prints and the MCP server serializes.
     //!
-    //! These build their `GitSyncError` through [`GitMessage`], as `run_git`
+    //! These build their `GitSyncError` through [`BoundedText`], as `run_git`
     //! does, so what they prove is that **nothing downstream re-leaks** — not
     //! that redaction fires on real git output. The tests in `git::adapter` that
     //! run an actual `git` against a loopback 401 are the ones that prove that,
@@ -3871,14 +3869,11 @@ mod credential_egress_tests {
 
     use super::*;
     use crate::git::{
-        CommitId, FastForwardResult, GitMessage, GitSyncError, GitSyncProvider, RepoInfo,
-        RepoStatus,
+        CommitId, FastForwardResult, GitSyncError, GitSyncProvider, RepoInfo, RepoStatus,
     };
     use crate::privilege::Elevation;
     use crate::sync_service::port::PushOptions;
-    use test_common::assert_secret_free;
-
-    const FIXTURE_TOKEN: &str = "Zk9qP2mW7xR4tL6vB1nH3jD5";
+    use test_common::{FIXTURE_TOKEN, assert_secret_free};
 
     // git 2.50.1's own output for a non-interactive fetch whose remote URL
     // carries a token as its username.
@@ -3912,7 +3907,7 @@ mod credential_egress_tests {
         fn error(&self) -> GitSyncError {
             GitSyncError::OperationFailed {
                 operation: "git push",
-                message: GitMessage::from_stderr(leaky_git_stderr().as_bytes()),
+                message: BoundedText::bound(leaky_git_stderr().as_bytes()),
             }
         }
     }
@@ -5965,8 +5960,8 @@ mod git_failure_words {
     use super::credential_egress_tests::{RunningAs, UnusedDotfileService};
     use super::*;
     use crate::git::{
-        ChangedFile, CommitId, FastForwardResult, GitMessage, GitSyncError, GitSyncProvider,
-        RepoInfo, RepoStatus,
+        ChangedFile, CommitId, FastForwardResult, GitSyncError, GitSyncProvider, RepoInfo,
+        RepoStatus,
     };
     use crate::privilege::Elevation;
     use crate::sync_service::port::PushOptions;
@@ -6002,7 +5997,7 @@ mod git_failure_words {
         fn failed(&self, operation: &'static str) -> GitSyncError {
             GitSyncError::OperationFailed {
                 operation,
-                message: GitMessage::new(GIT_TEXT),
+                message: BoundedText::of(&GIT_TEXT),
             }
         }
     }

@@ -15,6 +15,32 @@
 //! test, so it is chosen here once: event `Debug`, tracing buffer, serialized
 //! JSON alike.
 
+/// A made-up credential for a leak test to look for, never a real one.
+///
+/// High-entropy, and shaped like nothing else in a fixture, so it cannot match a
+/// path, a package name or an environment name.
+pub const FIXTURE_TOKEN: &str = "Zk9qP2mW7xR4tL6vB1nH3jD5";
+
+/// Output holding [`FIXTURE_TOKEN`] in every shape of URL credential that
+/// selfie redacts, one to a line. [`LEAKY_TEXT_REDACTED`] is each line redacted.
+#[must_use]
+pub fn leaky_text() -> String {
+    format!(
+        "fatal: unable to access 'https://user:{FIXTURE_TOKEN}@host.example/r.git/'\n\
+         fatal: could not read Password for 'https://{FIXTURE_TOKEN}@host.example'\n\
+         denied: {FIXTURE_TOKEN}@host.example:org/repo.git\n\
+         GET https://host.example/?next={FIXTURE_TOKEN}@other.example:1\n"
+    )
+}
+
+/// The lines of [`leaky_text`] as selfie shows them.
+pub const LEAKY_TEXT_REDACTED: [&str; 4] = [
+    "fatal: unable to access 'https://***@host.example/r.git/'",
+    "fatal: could not read Password for 'https://***@host.example'",
+    "denied: ***@host.example:org/repo.git",
+    "GET https://host.example/?next=***@other.example:1",
+];
+
 /// How much of the secret a rendering has to reproduce to count as a leak.
 ///
 /// Also written as a number in [`assert_secret_free`]'s documentation, which is
