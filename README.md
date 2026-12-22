@@ -353,6 +353,7 @@ none. Each `validation_result` row carries its own spec's `outcome`, in the same
 - [**Getting Started Guide**](docs/getting-started.md) - Detailed setup and first steps
 - [**Configuration Guide**](docs/configuration.md) - Environment setup and options
 - [**Package Files Reference**](docs/package-files.md) - Complete package definition format
+- [**Git Sync Guide**](docs/sync.md) - Syncing specs across machines
 - [**Example Packages**](docs/examples/) - Ready-to-use package definitions
 
 ### Use Cases
@@ -367,6 +368,7 @@ docs/
 ├── getting-started.md           # Installation and first steps
 ├── configuration.md             # Setup and configuration options
 ├── package-files.md             # Package definition reference
+├── sync.md                      # Syncing specs and dotfiles with git
 ├── use-cases/                   # Real-world scenarios
 │   └── polyglot-developer.md    # Individual developer workflow
 └── examples/                    # Example package definitions
@@ -415,8 +417,7 @@ selfie --verbose package install package-name
 
 ### Community
 
-- **Issues**: Report bugs and request features in [GitHub Issues](../../issues)
-- **Discussions**: Share usage patterns and ask questions in [GitHub Discussions](../../discussions)
+- **Issues**: Ask questions, report bugs and request features in [GitHub Issues](../../issues)
 - **Contributing**: Open an issue before a large change so the approach can be agreed first
 
 ## Status

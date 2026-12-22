@@ -57,8 +57,9 @@ cd ~/my-dev-packages
 git init
 
 # Configure selfie
-cat > ~/.config/selfie/config.yml << EOF
-environment: macos-work
+mkdir -p ~/.config/selfie
+cat > ~/.config/selfie/config.yaml << EOF
+environment: macos
 package_directory: ~/my-dev-packages
 EOF
 ```
@@ -140,14 +141,8 @@ homepage: https://python.org
 
 environments:
   macos:
-    install: |
-      set -e
-
-      # Install Python 3.11 via uv
-      uv python install 3.11
-      # Set as default for projects
-      uv python pin 3.11
-    check: uv python list | grep -q "3.11" && uv python which python | grep -q "3.11"
+    install: uv python install 3.11
+    check: uv python find 3.11
     dependencies:
       - uv
 ```
@@ -367,7 +362,37 @@ environments:
 
 ### 5. Custom and Direct Install Tools
 
-For tools not available via
+Some tools come from an installer script or a direct download. The commands go in the spec like any
+others:
+
+```yaml
+# starship.yaml
+name: starship
+description: Cross-shell prompt
+homepage: https://starship.rs
+
+environments:
+  macos:
+    # The upstream installer, into a directory that needs no sudo
+    install: mkdir -p ~/.local/bin && curl -sS https://starship.rs/install.sh | sh -s -- --yes --bin-dir ~/.local/bin
+    check: ~/.local/bin/starship --version
+```
+
+### 6. Publish the Repository
+
+Alex creates an empty `my-dev-packages` repository on GitHub, then makes the first commit and pushes
+it with git:
+
+```bash
+cd ~/my-dev-packages
+git add .
+git commit -m "Initial package definitions"
+git remote add origin https://github.com/alex/my-dev-packages.git
+git push -u origin HEAD
+```
+
+The `-u` sets the branch's upstream, which `selfie sync` needs. From here on, `selfie sync push` can
+commit and push for Alex. See the [git sync guide](../sync.md).
 
 ## Daily Workflow
 
@@ -378,7 +403,8 @@ For tools not available via
 git clone https://github.com/alex/my-dev-packages.git ~/my-dev-packages
 
 # Configure selfie
-cat > ~/.config/selfie/config.yml << EOF
+mkdir -p ~/.config/selfie
+cat > ~/.config/selfie/config.yaml << EOF
 environment: macos
 package_directory: ~/my-dev-packages
 EOF
@@ -414,20 +440,15 @@ selfie spec edit new-tool
 # Test installation
 selfie package install new-tool
 
-# Commit to repository
-git add new-tool.yaml
-git commit -m "Add new-tool package"
-git push
+# Commit and push the new spec
+selfie sync push
 ```
 
 ### Checking Development Environment
 
 ```bash
-# Verify all tools are installed
-selfie package list | while read package; do
-  echo "Checking $package..."
-  selfie package check "$package"
-done
+# Run every package's check and show the results in one table
+selfie package list
 
 # Quick check of essential tools
 for tool in fnm node uv python rust docker jq; do
@@ -438,16 +459,15 @@ done
 ### Updating Tools
 
 ```bash
-# Check which tools need updates (manual process)
-selfie spec info typescript  # Check current version info
-npm outdated -g typescript      # Check if updates available
+# See whether an update is available
+npm outdated -g typescript
 
-# Update package definition if needed
-selfie spec edit typescript
-
-# Reinstall if necessary
-selfie package install typescript
+# Update it with the package manager that installed it
+npm update -g typescript
 ```
+
+selfie does not update packages. `selfie package install` skips one whose check says it is already
+installed.
 
 ## Benefits for Alex
 
@@ -474,13 +494,13 @@ my-dev-packages/
 ├── git-delta.yaml
 ├── jq.yaml
 ├── kubectl.yaml
-├── lazygit.yaml
 ├── node.yaml
 ├── pylsp.yaml
 ├── python.yaml
 ├── ripgrep.yaml
 ├── ruff.yaml
 ├── rust.yaml
+├── starship.yaml
 ├── terraform.yaml
 ├── typescript.yaml
 ├── typescript-language-server.yaml
@@ -488,8 +508,8 @@ my-dev-packages/
 └── yaml-language-server.yaml
 ```
 
-All package files are stored in the root directory since selfie flattens any directory structure
-when loading packages.
+All package files are in the root directory, because selfie does not look for specs in
+subdirectories. A subdirectory can hold a package's dotfiles or scripts.
 
 ## Tips for Polyglot Developers
 

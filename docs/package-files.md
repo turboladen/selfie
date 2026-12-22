@@ -496,6 +496,8 @@ install: |
 > script exits immediately if any command fails. This prevents subsequent commands from running
 > after a failure, which is critical for package installation integrity. Selfie will warn you if it
 > detects multi-line commands without error handling to help you write safer installation scripts.
+> fish has no equivalent: there `set -e` prints an error and the script carries on, so join commands
+> with `&&` on one line if your login shell is fish.
 
 ### `check`
 
@@ -1566,13 +1568,13 @@ Three cases remain, and they are not covered:
   deployed. 8 is chosen to be one nothing much wants — not 3 or 4, the conventional first free
   descriptors, and not 9, which `flock` uses — but if you have taken it, take it back. This is a
   known limit, not a defended boundary: a startup file you did not write can read the deployed
-  credential anyway. It is also narrower than the same hazard before this: the content used to
-  travel on stdout, where the far more common `exec >somewhere` collected it every time.
+  credential anyway. A startup file that redirects stdout, as `exec >somewhere` does, receives none
+  of the content.
 - **stderr is not separated at all.** A profile writing to stderr is mixed with the command's, which
   selfie forwards (truncated) only when the command fails.
 
 Keep login-shell output on stderr or guard it on the shell being interactive if you want a quiet
-run; you no longer have to in order to get a correct file.
+run. The deployed file is correct either way.
 
 Your command is passed through unchanged, and on every shell but `fish` it is the last thing the
 shell is given, so a trailing comment or line continuation is harmless. Under `fish` the command is
@@ -1585,9 +1587,9 @@ descriptor **is** the command's stdout, so writing to it is writing to stdout �
 there a command could not already reach.
 
 A command that `cd`s, or a profile that does, still changes the working directory the command ends
-up in — that has always been true. The same holds for install, check and audit commands: they start
-in the package directory, and a shell startup file that `cd`s (a login profile, fish's
-`config.fish`, zsh's `.zshenv`, or a file named by `BASH_ENV`) moves them before they run.
+up in. The same holds for install, check and audit commands: they start in the package directory,
+and a shell startup file that `cd`s (a login profile, fish's `config.fish`, zsh's `.zshenv`, or a
+file named by `BASH_ENV`) moves them before they run.
 
 Content is written byte for byte, including any trailing newline. `op read` commonly appends one; if
 your existing target lacks it you will get a conflict on first apply. Strip it in your own command
@@ -2411,7 +2413,7 @@ install: |
   source ./my-package/common.sh
   ./my-package/ubuntu_install.sh
 
-# Absolute paths work too of, course
+# Absolute paths work too, of course
 install: /absolute/path/to/packages/my-package/ubuntu_install.sh
 ```
 
@@ -2433,7 +2435,7 @@ verify_installation
 See `docs/examples/docker-scripted.yaml` and `docs/examples/docker-scripted/` for a complete
 example.
 
-### 4. Handle Different Architectures
+### 5. Handle Different Architectures
 
 Account for different CPU architectures:
 
@@ -2448,7 +2450,7 @@ install: |
   curl -Lo binary https://example.com/binary-linux-${ARCH}
 ```
 
-### 5. Cleanup After Installation
+### 6. Cleanup After Installation
 
 Remove temporary files:
 
@@ -2461,7 +2463,7 @@ install: |
   rm -rf installer.tar.gz install.sh
 ```
 
-### 6. Verify Installation
+### 7. Verify Installation
 
 Add verification steps to install commands:
 
@@ -2487,7 +2489,7 @@ Error: Package 'package-name' not found
 
 - Ensure the package file exists in your package directory
 - Check that the filename matches the package name
-- Verify the file has a `.yaml` extension
+- Verify the file has a `.yml` or `.yaml` extension, and is not in a subdirectory
 
 #### Validation Errors
 
@@ -2533,12 +2535,10 @@ Warning: Check command failed
 
 See the [examples directory](examples/) for complete package definitions covering:
 
-- Popular development tools
-- Language runtimes
-- Container platforms
-- Cloud CLI tools
-- Text editors and IDEs
-- System utilities
+- A package manager (Homebrew)
+- A command-line tool (ripgrep)
+- Language runtimes and their version managers (fnm, Node.js, uv)
+- A container platform (Docker), written inline and with external scripts
 
 ## Migration from Other Tools
 

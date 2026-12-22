@@ -113,6 +113,8 @@ selfie completion powershell > selfie.ps1
 
 Then source `selfie.ps1` from your PowerShell profile.
 
+`selfie completion elvish` prints a script for Elvish.
+
 ### 2. Create the Directories
 
 Selfie reads its configuration from `~/.config/selfie/`. Your package files can live anywhere; this
@@ -248,7 +250,7 @@ selfie spec create my-tool
 # Edit an existing package
 selfie spec edit my-tool
 
-# Remove a package definition
+# Remove a package definition (asks first; --yes skips the question)
 selfie spec remove my-tool
 ```
 

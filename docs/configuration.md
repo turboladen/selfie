@@ -70,6 +70,9 @@ export EDITOR=nano    # Use Nano
 selfie spec edit my-package
 ```
 
+The value is the name or path of one program. selfie does not split it, so a value with arguments,
+such as `code --wait`, fails to start; point `EDITOR` at a script that runs the command instead.
+
 If `EDITOR` is not set, the `selfie spec edit` command will fail with an error message instructing
 you to set this environment variable.
 
