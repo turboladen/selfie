@@ -249,7 +249,7 @@ Before ending one:
    git push
    git status  # shows "up to date with origin"
    ```
-5. Clear stashes and prune remote branches.
+5. Drop the stashes this session created, leaving any other, and prune remote branches.
 6. Confirm every change is committed and pushed.
 7. Hand off context for the next session.
 
