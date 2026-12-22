@@ -132,8 +132,7 @@ Selfie is a **meta-package manager** that orchestrates your existing package man
 preferences and environment. Unlike traditional package managers:
 
 - **Personal**: You control installation methods and preferences
-- **Simple**: Package definitions can be as simple as a name, version, environment, and install
-  command
+- **Simple**: Package definitions can be as simple as a name, an environment, and an install command
 - **Multi-platform**: Same package definition works anywhere you can run a shell script: macOS,
   Linux, CI, k8s, VMs, etc.
 - **Multi-manager**: Use homebrew, apt, npm, cargo, etc. in the same workflow
