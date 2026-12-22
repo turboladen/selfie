@@ -1,0 +1,13 @@
+error[E0603]: module `sealed` is private
+  --> tests/compile_fail/trusted_seal_is_private.rs:13:21
+   |
+13 | impl terminal_text::sealed::TerminalTextSeal for Raw {}
+   |                     ^^^^^^  ---------------- trait `TerminalTextSeal` is not publicly re-exported
+   |                     |
+   |                     private module
+   |
+note: the module `sealed` is defined here
+  --> tests/compile_fail/../../src/terminal_text.rs
+   |
+   | mod sealed {
+   | ^^^^^^^^^^

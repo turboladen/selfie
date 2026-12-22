@@ -644,6 +644,10 @@ pub(crate) fn noted(text: Shown, command: &Command) -> Shown {
 mod tests {
     use super::*;
 
+    // Trusted requires the seal, which is private to this module, so no other
+    // module can mark a type Trusted. This stops compiling once it does not.
+    static_assertions::assert_trait_sub_all!(Trusted: sealed::TerminalTextSeal);
+
     // Blank is what shows as no name at all: whitespace and the characters a
     // name's escape writes out. One visible character makes it not blank.
     #[test]
