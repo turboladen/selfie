@@ -1,0 +1,154 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and upload the archives without creating a release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# On a tag push `inputs.dry_run` is empty, so `!inputs.dry_run` is true. A run
+# started by hand on a tag with `dry_run` off releases that tag. On a branch it
+# fails in `notes`, because the branch's name is not the version's tag.
+#
+# Actions are pinned by commit and the container by digest, because a moved tag
+# could otherwise change what goes into binaries that users are asked to trust.
+# Dependabot updates the action pins. It does not read `container:`, so the
+# digest is updated by hand: `docker buildx imagetools inspect rust:bookworm`.
+#
+# No job restores a build cache: a cache written by another workflow run would
+# be an unattested input to the released binaries.
+jobs:
+  # Runs first so that a wrong tag or a missing changelog section fails before
+  # anything is built. A dry run reports the problem and carries on. It also
+  # resolves `stable` to a version once, so that every target is built by the
+  # same compiler even if Rust releases one while the run is going.
+  notes:
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.rust.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: stable
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: 1.60.0
+      - name: Check the tag and extract the release notes
+        continue-on-error: ${{ inputs.dry_run == true }}
+        env:
+          TAG: ${{ !inputs.dry_run && github.ref_name || '' }}
+        run: |
+          just release-notes "$TAG" > release-notes.md
+      - name: Resolve the Rust version and record it in the notes
+        id: rust
+        run: |
+          version="$(rustc +stable --version | cut -d ' ' -f 2)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          printf '\nThe binaries are built with Rust %s.\n' "$version" >> release-notes.md
+          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: release-notes.md
+
+  # A Linux binary needs a glibc at least as new as the symbols it links, and one
+  # built directly on ubuntu-24.04 needs 2.39, which Debian 12 does not have. The
+  # Debian 12 container brings that down to 2.34. musl would remove the
+  # requirement, but selfie-cli does not compile for it: `pthread_t` is a pointer
+  # there, so the prompt's watcher thread cannot take one. Each target builds on
+  # its own architecture because `just dist` runs what it built.
+  build:
+    needs: notes
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-26
+          - target: x86_64-apple-darwin
+            runner: macos-26-intel
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            container: rust:bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            container: rust:bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d
+    runs-on: ${{ matrix.runner }}
+    # Empty for macOS, which runs the job on the runner itself.
+    container: ${{ matrix.container }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: ${{ needs.notes.outputs.rust }}
+          targets: ${{ matrix.target }}
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: 1.60.0
+      - name: Build and package
+        # The action only warns when it cannot make its toolchain the default.
+        env:
+          RUSTUP_TOOLCHAIN: ${{ needs.notes.outputs.rust }}
+        run: just dist ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: selfie-${{ matrix.target }}
+          path: target/dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # creates the release
+      id-token: write # signs the attestation
+      attestations: write # stores the attestation
+      artifact-metadata: write # stores the attestation's artifact record
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: selfie-*
+          path: dist
+          merge-multiple: true
+      # `gh release create` publishes whatever is in `dist`, so a missing archive
+      # has to stop the run here. The count catches a target that the matrix has
+      # and this list does not.
+      - name: Check that every archive is present and intact
+        working-directory: dist
+        run: |
+          for binary in selfie selfie-mcp; do
+            for target in aarch64-apple-darwin x86_64-apple-darwin \
+              x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+              test -s "$binary-$target.tar.gz" || { echo "missing $binary-$target.tar.gz" >&2; exit 1; }
+              sha256sum -c "$binary-$target.tar.gz.sha256"
+            done
+          done
+          files="$(find . -type f | wc -l)"
+          test "$files" -eq 16 || { echo "expected 16 files, found $files" >&2; ls >&2; exit 1; }
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          # A version with a hyphen, such as v0.2.0-rc.1, must not become "latest".
+          PRERELEASE: ${{ contains(github.ref_name, '-') }}
+        run: |
+          gh release create "$TAG" dist/* --verify-tag --title "$TAG" \
+            --notes-file release-notes.md --prerelease="$PRERELEASE"

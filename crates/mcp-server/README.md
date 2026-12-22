@@ -5,7 +5,12 @@ AI assistants like Claude, Cursor, and other MCP-compatible clients.
 
 ## Setup
 
-### Build
+### Install
+
+Each release has a `selfie-mcp-<target>.tar.gz` archive per platform, which holds only this server.
+The `selfie` command is a separate download. The
+[main README](https://github.com/turboladen/selfie#release-binaries) shows how to download and
+verify either. To build the server from source instead:
 
 ```bash
 cargo install --path crates/mcp-server --locked
