@@ -1,0 +1,39 @@
+name: Dependencies
+
+# This check is a workflow of its own because it is the only one that also runs
+# on a schedule: a new advisory can fail it while the tree stays the same.
+on:
+  push:
+    branches: ["main"]
+    paths-ignore: [".beads/**"]
+  pull_request:
+    paths-ignore: [".beads/**"]
+  # Mondays at 06:17 UTC. GitHub delays or drops scheduled runs under high
+  # load, which includes the start of every hour.
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deps-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: 1.60.0
+      # Pinned so that a new release cannot change what deny.toml's settings
+      # mean. The advisories themselves are fetched on every run.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Check dependencies
+        run: just deps-check
