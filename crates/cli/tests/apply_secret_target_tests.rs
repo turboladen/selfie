@@ -5,7 +5,9 @@ pub mod common;
 
 use std::os::unix::fs::PermissionsExt as _;
 
-use common::{CLEAN, FAILED, FOUND, SELFIE_ENV, sandboxed_command, setup_default_test_config};
+use common::{
+    CLEAN, FAILED, FOUND, SELFIE_ENV, git, git_output, sandboxed_command, setup_default_test_config,
+};
 
 // `--yes` accepts conflicts, and never one over a target selfie could not read. A
 // credential there may be the only copy, and nothing about it is recorded, so an
@@ -427,5 +429,150 @@ fn a_secret_below_a_link_into_the_repository_is_refused_by_every_command() {
             "the control must run the command"
         );
         assert!(!stored.join("token").exists());
+    }
+}
+
+// A home directory that is the git repository holding the packages, pushed to a bare
+// remote, with `files` in it and a secret entry whose target is `~/etc/token`.
+fn home_repository(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let temp = setup_default_test_config();
+    let home = temp.path();
+    std::fs::create_dir_all(home.join("etc")).unwrap();
+    std::fs::write(
+        home.join("packages/foo.yaml"),
+        format!(
+            "name: foo\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\ndotfiles:\n  \
+             - command: \"touch ~/ran && echo inert-credential\"\n    target: ~/etc/token\n"
+        ),
+    )
+    .unwrap();
+    git(home, &["init", "-q", "-b", "main"]);
+    // Not in a `.gitignore`, so that each case says all that one holds.
+    std::fs::create_dir_all(home.join(".git/info")).unwrap();
+    std::fs::write(home.join(".git/info/exclude"), "/remote.git/\n/ran\n").unwrap();
+    for (file, text) in files {
+        let file = home.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    for (key, value) in [
+        ("user.email", "t@t.example"),
+        ("user.name", "t"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(home, &["config", key, value]);
+    }
+    git(home, &["add", "-A"]);
+    git(home, &["commit", "-q", "-m", "init"]);
+    git(home, &["init", "-q", "--bare", "remote.git"]);
+    let remote = home.join("remote.git");
+    git(home, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(home, &["push", "-q", "-u", "origin", "main"]);
+    temp
+}
+
+// Push a change to the spec, so that there is something to commit, and return every
+// path the remote then holds.
+fn push_a_change(temp: &tempfile::TempDir) -> String {
+    let spec = temp.path().join("packages/foo.yaml");
+    let text = std::fs::read_to_string(&spec).unwrap();
+    std::fs::write(&spec, format!("{text}description: changed\n")).unwrap();
+    let output = sandboxed_command(temp)
+        .args(["sync", "push", "--yes"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(CLEAN), "{output:?}");
+    let remote = temp.path().join("remote.git");
+    assert!(
+        git_output(&remote, &["show", "main:packages/foo.yaml"]).contains("changed"),
+        "the push must have published something"
+    );
+    git_output(&remote, &["ls-tree", "-r", "--name-only", "main"])
+}
+
+// Each place git reads ignore rules from. The last is the global excludes file at its
+// default path.
+#[test]
+fn a_secret_git_ignores_deploys_and_is_not_pushed() {
+    let info = "/remote.git/\n/ran\n/etc/token\n.selfie-*\n";
+    for (file, text) in [
+        (".gitignore", "/etc/token\n.selfie-*\n"),
+        ("etc/.gitignore", "*\n"),
+        (".git/info/exclude", info),
+        (".config/git/ignore", "token\n.selfie-*\n"),
+    ] {
+        let temp = home_repository(&[(file, text)]);
+        for args in [
+            &["spec", "validate", "foo"][..],
+            &["dotfiles", "drift"],
+            &["apply"],
+        ] {
+            let output = sandboxed_command(&temp).args(args).output().unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(CLEAN),
+                "{file} {args:?}: {output:?}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("etc/token")).unwrap(),
+            "inert-credential\n",
+            "{file}"
+        );
+
+        let published = push_a_change(&temp);
+        assert!(!published.contains("etc/token"), "{file}: {published}");
+    }
+}
+
+// The control has no rule at all. With only the target ignored, the temporary file it
+// is written through could be pushed. A later rule can take a path back out, and git
+// commits a file it tracks whatever the rules say.
+#[test]
+fn a_secret_git_could_commit_is_refused() {
+    for (files, tracked) in [
+        (&[][..], false),
+        (&[(".gitignore", "token\n")], false),
+        (&[(".gitignore", "token\n.selfie-*\n!/etc/token\n")], false),
+        (
+            &[
+                (".gitignore", "token\n.selfie-*\n"),
+                ("etc/.gitignore", "!token\n"),
+            ],
+            false,
+        ),
+        (&[(".gitignore", "token\n.selfie-*\n")], true),
+    ] {
+        let temp = home_repository(files);
+        let home = temp.path();
+        if tracked {
+            std::fs::write(home.join("etc/token"), "before\n").unwrap();
+            git(home, &["add", "--force", "etc/token"]);
+            git(home, &["commit", "-q", "-m", "track it"]);
+        }
+        for args in [
+            &["apply"][..],
+            &["apply", "--yes"],
+            &["dotfiles", "drift"],
+            &["spec", "validate", "foo"],
+        ] {
+            let output = sandboxed_command(&temp).args(args).output().unwrap();
+            let all = words(&output);
+            assert_eq!(
+                output.status.code(),
+                Some(FAILED),
+                "{files:?} {args:?}: {all}"
+            );
+            assert!(
+                all.contains(
+                    "have git ignore and not track both the target and '.selfie-*', the temporary \
+                     file selfie writes beside it, or move your packages"
+                ),
+                "{files:?} {args:?}: {all}"
+            );
+        }
+        assert!(!home.join("ran").exists(), "{files:?}");
+        let left = std::fs::read_to_string(home.join("etc/token")).ok();
+        assert_eq!(left.as_deref(), tracked.then_some("before\n"), "{files:?}");
     }
 }

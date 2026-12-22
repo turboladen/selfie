@@ -473,3 +473,83 @@ fn a_relative_package_directory_stops_the_server_starting() {
         "{stderr}"
     );
 }
+
+// Runs `git` in `dir`, reading no configuration but the repository's own, and returns
+// its stdout.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = test_common::isolated_git()
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+// The home directory is the repository that holds the packages. A secret target there
+// is refused until git ignores it, and then deploys and is left out of a push.
+#[test]
+fn a_secret_in_a_home_repository_deploys_only_once_git_ignores_it() {
+    let (_temp, home) = sandbox();
+    let spec = home.join("packages/foo.yaml");
+    std::fs::write(
+        &spec,
+        "name: foo\nenvironments:\n  sandbox:\n    install: \"true\"\ndotfiles:\n  - \
+         command: \"echo inert-credential\"\n    target: ~/etc/token\n",
+    )
+    .unwrap();
+    let remote = home.join("remote.git");
+    git(&home, &["init", "-q", "-b", "main"]);
+    git(&home, &["init", "-q", "--bare", "remote.git"]);
+    std::fs::write(home.join(".gitignore"), "/remote.git/\n").unwrap();
+    for (key, value) in [
+        ("user.email", "t@t.example"),
+        ("user.name", "t"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&home, &["config", key, value]);
+    }
+    git(&home, &["add", "-A"]);
+    git(&home, &["commit", "-q", "-m", "init"]);
+    git(
+        &home,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&home, &["push", "-q", "-u", "origin", "main"]);
+
+    let mut server = Server::spawn(&home);
+    server.initialize();
+    let (refused, failed) = server.call("selfie_apply_dotfiles");
+    assert!(failed, "{refused}");
+    let row = refused["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["type"] == "dotfile_refused")
+        .unwrap_or_else(|| panic!("no refusal in {refused}"));
+    assert_eq!(row["condition"], "in_repository", "{refused}");
+    assert!(!home.join("etc/token").exists());
+
+    std::fs::write(
+        home.join(".gitignore"),
+        "/remote.git/\n/etc/token\n.selfie-*\n",
+    )
+    .unwrap();
+    let (applied, failed) = server.call("selfie_apply_dotfiles");
+    assert!(!failed, "{applied}");
+    assert_eq!(
+        std::fs::read_to_string(home.join("etc/token")).unwrap(),
+        "inert-credential\n"
+    );
+
+    // Files outside the packages are pushed only when asked for, so without this the
+    // push would leave the token out whatever git ignores.
+    let (pushed, failed) =
+        server.call_with("selfie_sync_push", &json!({ "include_ungrouped": true }));
+    assert!(!failed, "{pushed}");
+    let ignore = git(&remote, &["show", "main:.gitignore"]);
+    assert!(ignore.contains("/etc/token"), "the push must have run");
+    let published = git(&remote, &["ls-tree", "-r", "--name-only", "main"]);
+    assert!(!published.contains("etc/token"), "{published}");
+}

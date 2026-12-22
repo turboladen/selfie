@@ -226,6 +226,52 @@ pub(crate) fn work_tree_around(directory: &Path) -> Result<Option<PathBuf>, Boun
     }
 }
 
+/// Whether a sync of `work_tree` could commit a file at `file`, which need not exist:
+/// the index has the path, or no ignore rule covers it in each spelling git may use.
+///
+/// # Errors
+///
+/// What went wrong when the repository, its index or its ignore rules could not be
+/// read.
+// A sync stages what gix's status lists, with a `git add` that is not forced, so an
+// ignored path reaches a commit only through the index. The rules are gix's own, as
+// that status applies them: `.gitignore` files, `info/exclude` and `core.excludesFile`.
+pub(crate) fn could_commit(work_tree: &Path, file: &Path) -> Result<bool, BoundedText> {
+    let relative = file
+        .strip_prefix(work_tree)
+        .map_err(|e| BoundedText::of(&e))?;
+    let path = gix::path::into_bstr(relative).map_err(|e| BoundedText::of(&e))?;
+    let repo = discover(ConfigScope::User, work_tree).map_err(|e| BoundedText::of(&e))?;
+    let index = repo.index_or_empty().map_err(|e| BoundedText::of(&e))?;
+    // Without regard to case or normalization, since a volume can take a tracked file
+    // for this one when its name differs only that way.
+    let name = path.to_string();
+    let tracked = index.entries().iter().any(|entry| {
+        caseless::canonical_caseless_match_str(&entry.path(&index).to_string(), &name)
+    });
+    if tracked {
+        return Ok(true);
+    }
+    let source = gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped;
+    let mut excludes = repo
+        .excludes(&index, None, source)
+        .map_err(|e| BoundedText::of(&e))?;
+    // Under `core.precomposeUnicode`, as git sets it on macOS, git matches the rules
+    // against the precomposed path, and otherwise against the path as it is. Both have
+    // to be ignored, so that the answer holds whichever git does.
+    let precomposed = gix::utils::str::precompose_path(relative.into());
+    for spelling in [relative, &precomposed] {
+        let ignored = excludes
+            .at_path(spelling, Some(gix::index::entry::Mode::FILE))
+            .map_err(|e| BoundedText::of(&e))?
+            .is_excluded();
+        if !ignored {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Shorthand for creating a [`GitSyncError::OperationFailed`] from any error.
 fn git_sync_err(operation: &'static str, e: impl std::fmt::Display) -> GitSyncError {
     GitSyncError::OperationFailed {

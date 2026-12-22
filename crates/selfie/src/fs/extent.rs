@@ -10,6 +10,7 @@ use crate::{
     fs::{
         FileIdentity,
         filesystem::{AbsentReason, DirectoryState, FileSystem, FileSystemError, IoFailure},
+        real::TEMPORARY_PREFIX,
         target::TargetPath,
     },
     parts::{Composed, Parts},
@@ -48,7 +49,8 @@ impl RepositoryPart {
 /// Where a deploy target is, relative to the repository.
 #[derive(Debug, Clone)]
 pub enum RepositoryPlace {
-    /// Not in the repository.
+    /// Not in the repository, or in its work tree where git ignores and does not track
+    /// both the target and the temporary file it is written through.
     Outside,
     /// In the repository, as the target spells it or through a link above it.
     Inside(InRepository),
@@ -112,9 +114,10 @@ impl InRepository {
                 "Point the entry's target outside it, or replace the symlink above the target with \
                  a real directory."
             }
-            Remedy::MovePackages => {
-                "Point the entry's target outside it, or move your packages into a git repository \
-                 of their own, such as '~/selfie-packages'."
+            Remedy::IgnoreOrMovePackages => {
+                "Point the entry's target outside it, have git ignore and not track both the \
+                 target and '.selfie-*', the temporary file selfie writes beside it, or move your \
+                 packages into a git repository of their own, such as '~/selfie-packages'."
             }
             Remedy::MoveTarget => "Point the entry's target outside it.",
         }
@@ -125,7 +128,7 @@ impl InRepository {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Remedy {
     ReplaceLink,
-    MovePackages,
+    IgnoreOrMovePackages,
     MoveTarget,
 }
 
@@ -192,15 +195,15 @@ impl Held {
 // two spellings of one directory on every case-insensitive volume, so a shared identity
 // can mean one directory. It can also be a coincidence, on a volume whose inode numbers
 // are not stable, so it is grounds to refuse and not to say where the target is.
-fn sharing_identity<F: FileSystem + ?Sized>(
+fn sharing_identity<'a, F: FileSystem + ?Sized>(
     fs: &F,
     path: &Path,
-    held: &[Held],
+    held: impl Iterator<Item = &'a Held> + Clone,
 ) -> Option<Unplaced> {
     path.ancestors().find_map(|dir| {
         let identity = fs.identity(dir).ok()?;
         let held = held
-            .iter()
+            .clone()
             .find(|held| held.identity == identity && held.holds_from(dir, path))?;
         Some(Unplaced::SameIdentity {
             above_target: dir.to_path_buf(),
@@ -210,7 +213,12 @@ fn sharing_identity<F: FileSystem + ?Sized>(
 }
 
 impl RepositoryDirectories {
-    /// Where a file written at `target` would land.
+    /// Where a file written at `target` would land, and whether a push could then
+    /// publish it.
+    ///
+    /// Anywhere in the package or dotfiles directory is inside. Elsewhere in the work
+    /// tree, a target is outside when git ignores and does not track both it and the
+    /// temporary file a write puts beside it.
     ///
     /// Follows every link above the target and not one at the target itself,
     /// which a secret write replaces. Directories that do not exist yet are taken
@@ -228,28 +236,57 @@ impl RepositoryDirectories {
             Ok(both) => both,
             Err(error) => return RepositoryPlace::Unknown(Unplaced::Unresolved(error)),
         };
+        let resolved = parent.join(name);
         let holding: Vec<&Held> = held.iter().filter(|held| held.holds(&parent)).collect();
         let Some(widest) = holding.first() else {
-            return sharing_identity(fs, &parent, &held)
+            return sharing_identity(fs, &parent, held.iter())
                 .map_or(RepositoryPlace::Outside, RepositoryPlace::Unknown);
         };
+        // Git's ignore rules do not excuse the package and dotfiles directories. What
+        // selfie finds there it reads back as a spec or a source, so a credential could
+        // replace its own template, or be copied to another target in the clear.
+        let only_in_tree = holding
+            .iter()
+            .all(|held| held.part == RepositoryPart::WorkTree);
+        if only_in_tree {
+            // A write holds the credential in a temporary file beside the target until
+            // the rename, and one that is killed leaves that file behind. A push or a
+            // `git add` that finds it would publish it, so it has to be ignored too. The
+            // `X`s stand for its random characters.
+            let temporary = parent.join(format!("{TEMPORARY_PREFIX}XXXXXX"));
+            let tree = &widest.at.base;
+            let could_commit = fs
+                .git_could_commit(tree, &resolved)
+                .and_then(|target| Ok(target || fs.git_could_commit(tree, &temporary)?));
+            match could_commit {
+                Ok(true) => {}
+                Ok(false) => {
+                    let directories = held
+                        .iter()
+                        .filter(|held| held.part != RepositoryPart::WorkTree);
+                    return sharing_identity(fs, &parent, directories)
+                        .map_or(RepositoryPlace::Outside, RepositoryPlace::Unknown);
+                }
+                Err(error) => return RepositoryPlace::Unknown(Unplaced::Unresolved(error)),
+            }
+        }
         let remedy = if self.enters_by_link(fs, spelled, widest) {
             Remedy::ReplaceLink
-        } else if holding
-            .iter()
-            .all(|held| held.part == RepositoryPart::WorkTree)
-        {
-            Remedy::MovePackages
+        } else if only_in_tree {
+            Remedy::IgnoreOrMovePackages
         } else {
             // Moving the packages would take this target along, or leave it in the
             // dotfiles directory.
             Remedy::MoveTarget
         };
+        // The narrowest is named, since for a target in the package or dotfiles
+        // directory that is the reason, whatever git ignores.
+        let named = holding.last().unwrap_or(widest);
         RepositoryPlace::Inside(InRepository {
             target: path.to_path_buf(),
-            resolved: parent.join(name),
-            part: widest.part,
-            directory: widest.at.path(),
+            resolved,
+            part: named.part,
+            directory: named.at.path(),
             remedy,
         })
     }
@@ -271,10 +308,9 @@ impl RepositoryDirectories {
             })
     }
 
-    // The scope of the refusal. The whole work tree counts because a push can commit
-    // a path anywhere in it. This may narrow to the two directories once sync commits
-    // nothing outside them, which would let a home directory that is itself a work
-    // tree have secrets.
+    // Where a target may be refused. The whole work tree counts because a push can
+    // commit a path anywhere in it that git does not ignore. This may narrow to the two
+    // directories once sync commits nothing outside them.
     fn held<F: FileSystem + ?Sized>(&self, fs: &F) -> Result<Vec<Held>, FileSystemError> {
         let packages = resolved(fs, &self.packages)?;
         let dotfiles = resolved(fs, &self.dotfiles)?;
@@ -286,8 +322,7 @@ impl RepositoryDirectories {
             let missing = PathBuf::new();
             (RepositoryPart::WorkTree, Resolved { base, missing })
         });
-        // The work tree first, so a refusal names the widest directory: moving the
-        // target elsewhere in the same repository would not help.
+        // The work tree first, which `locate` relies on: it holds the package directory.
         tree.into_iter()
             .chain([
                 (RepositoryPart::Packages, packages),
@@ -482,8 +517,8 @@ mod tests {
         assert_eq!(found.part, RepositoryPart::Dotfiles);
     }
 
-    // The rest of the work tree counts, and the refusal names the work tree even for
-    // a target in the package directory.
+    // The rest of the work tree counts. A target in the package or dotfiles directory
+    // is refused for being there, so the refusal names that directory.
     #[test]
     fn the_whole_work_tree_is_inside() {
         let fixture = Fixture::new();
@@ -491,14 +526,29 @@ mod tests {
 
         fixture.git_init("repo");
         // Moving the packages helps only a target in neither directory.
-        for (target, remedy) in [
-            ("repo/elsewhere/token", Remedy::MovePackages),
-            ("repo/packages/foo/token", Remedy::MoveTarget),
-            ("repo/dotfiles/token", Remedy::MoveTarget),
+        for (target, part, directory, remedy) in [
+            (
+                "repo/elsewhere/token",
+                RepositoryPart::WorkTree,
+                "repo",
+                Remedy::IgnoreOrMovePackages,
+            ),
+            (
+                "repo/packages/foo/token",
+                RepositoryPart::Packages,
+                "repo/packages",
+                Remedy::MoveTarget,
+            ),
+            (
+                "repo/dotfiles/token",
+                RepositoryPart::Dotfiles,
+                "repo/dotfiles",
+                Remedy::MoveTarget,
+            ),
         ] {
             let found = inside(fixture.locate(target));
-            assert_eq!(found.part, RepositoryPart::WorkTree, "{target}");
-            assert_eq!(found.directory, fixture.real("repo"), "{target}");
+            assert_eq!(found.part, part, "{target}");
+            assert_eq!(found.directory, fixture.real(directory), "{target}");
             assert_eq!(found.remedy, remedy, "{target}");
         }
         assert_outside(fixture.locate("home/.config/token"));
@@ -661,7 +711,157 @@ mod tests {
         );
         assert_eq!(
             inside(locate("home/selfie-packages/token")).part,
-            RepositoryPart::WorkTree
+            RepositoryPart::Packages
+        );
+    }
+
+    // Whether git would publish the path decides, whatever part of it exists yet.
+    #[test]
+    fn an_ignored_path_in_the_work_tree_is_outside() {
+        let git_says = |rules: &[(&str, &str)], target: &str| {
+            let fixture = Fixture::new();
+            fixture.git_init("repo");
+            fs::create_dir_all(fixture.path("repo/etc")).unwrap();
+            fs::create_dir_all(fixture.path("repo/.git/info")).unwrap();
+            for (file, text) in rules {
+                fs::write(fixture.path(file), text).unwrap();
+            }
+            fixture.locate(target)
+        };
+        let ignore = "repo/.gitignore";
+        for (rules, target) in [
+            (&[(ignore, "token\n.selfie-*\n")][..], "repo/etc/token"),
+            (&[(ignore, "/etc/new/\n")], "repo/etc/new/deep/token"),
+            (&[("repo/etc/.gitignore", "*\n")], "repo/etc/token"),
+            (
+                &[("repo/.git/info/exclude", "token\n.selfie-*\n")],
+                "repo/etc/token",
+            ),
+        ] {
+            let place = git_says(rules, target);
+            assert!(
+                matches!(place, RepositoryPlace::Outside),
+                "{rules:?}: {place:?}"
+            );
+        }
+        for (rules, target) in [
+            (&[][..], "repo/etc/token"),
+            // The temporary file a write puts beside the target is not ignored.
+            (&[(ignore, "token\n")], "repo/etc/token"),
+            (&[(ignore, "*\n!token\n")], "repo/token"),
+            (
+                &[
+                    (ignore, "token\n.selfie-*\n"),
+                    ("repo/etc/.gitignore", "!token\n"),
+                ],
+                "repo/etc/token",
+            ),
+            // A pattern for a directory does not match the file.
+            (&[(ignore, "token/\n.selfie-*\n")], "repo/etc/token"),
+        ] {
+            assert_eq!(
+                inside(git_says(rules, target)).part,
+                RepositoryPart::WorkTree,
+                "{rules:?}"
+            );
+        }
+    }
+
+    // Git matches its rules against the precomposed name or the name as it is,
+    // depending on its settings, so a rule has to cover both.
+    #[test]
+    fn a_target_is_ignored_only_in_every_spelling_git_may_use() {
+        let (composed, decomposed) = ("\u{e9}", "e\u{301}");
+        for (pattern, target, outside) in [
+            (composed.to_owned(), composed, true),
+            (format!("{composed}\n{decomposed}"), decomposed, true),
+            (decomposed.to_owned(), decomposed, false),
+            (composed.to_owned(), decomposed, false),
+            (decomposed.to_owned(), composed, false),
+        ] {
+            let fixture = Fixture::new();
+            fixture.git_init("repo");
+            let rules = format!("{pattern}\n.selfie-*\n");
+            fs::write(fixture.path("repo/.gitignore"), rules).unwrap();
+            let place = fixture.locate(&format!("repo/{target}"));
+            assert_eq!(
+                matches!(place, RepositoryPlace::Outside),
+                outside,
+                "{pattern:?} {target:?}: {place:?}"
+            );
+        }
+    }
+
+    // Selfie reads these two directories back, so ignoring them in git is not enough.
+    #[test]
+    fn an_ignored_path_in_the_configured_directories_is_inside() {
+        let fixture = Fixture::new();
+        fixture.git_init("repo");
+        fs::write(fixture.path("repo/.gitignore"), "token\n.selfie-*\n").unwrap();
+        assert_outside(fixture.locate("repo/token"));
+        for (target, part) in [
+            ("repo/packages/foo/token", RepositoryPart::Packages),
+            ("repo/dotfiles/token", RepositoryPart::Dotfiles),
+        ] {
+            assert_eq!(inside(fixture.locate(target)).part, part);
+        }
+    }
+
+    // The ignore rules cannot be read, or the index cannot.
+    #[test]
+    fn an_ignore_state_that_cannot_be_read_is_unknown() {
+        for (file, text) in [("repo/.gitignore", None), ("repo/.git/index", Some("junk"))] {
+            let fixture = Fixture::new();
+            fixture.git_init("repo");
+            match text {
+                Some(text) => fs::write(fixture.path(file), text).unwrap(),
+                None => {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    fs::write(fixture.path(file), "token\n").unwrap();
+                    let unreadable = fs::Permissions::from_mode(0o000);
+                    fs::set_permissions(fixture.path(file), unreadable).unwrap();
+                }
+            }
+            let place = fixture.locate("repo/token");
+            assert!(
+                matches!(place, RepositoryPlace::Unknown(Unplaced::Unresolved(_))),
+                "{file}: {place:?}"
+            );
+        }
+    }
+
+    // An ignored path is let through only once nothing says it may be in the package
+    // directory by another name.
+    #[test]
+    fn an_ignored_path_sharing_the_packages_identity_is_unknown() {
+        let fixture = Fixture::new();
+        fixture.git_init("repo");
+        fs::write(fixture.path("repo/.gitignore"), "alias/\n").unwrap();
+        fs::create_dir(fixture.path("repo/alias")).unwrap();
+        assert_outside(fixture.locate("repo/alias/token"));
+
+        let mut filesystem = MockFileSystem::new();
+        let shared = RealFileSystem
+            .identity(&fixture.path("repo/packages"))
+            .unwrap();
+        let alias = fixture.real("repo/alias");
+        filesystem
+            .expect_identity()
+            .withf(move |path| path == alias)
+            .returning(move |_| Ok(shared));
+        forward_the_rest(&mut filesystem);
+        let directories = RepositoryDirectories {
+            packages: fixture.path("repo/packages"),
+            dotfiles: fixture.path("repo/dotfiles"),
+        };
+        let target = repository_path(&fixture.path("repo/alias/token"));
+        let place = directories.locate(&filesystem, &target);
+        assert!(
+            matches!(
+                place,
+                RepositoryPlace::Unknown(Unplaced::SameIdentity { .. })
+            ),
+            "{place:?}"
         );
     }
 
@@ -800,6 +1000,8 @@ mod tests {
             .returning(|path| RealFileSystem.identity(path));
         mock.expect_git_work_tree()
             .returning(|path| RealFileSystem.git_work_tree(path));
+        mock.expect_git_could_commit()
+            .returning(|tree, file| RealFileSystem.git_could_commit(tree, file));
         mock.expect_canonicalize()
             .returning(|path| RealFileSystem.canonicalize(path));
         mock.expect_is_symlink()

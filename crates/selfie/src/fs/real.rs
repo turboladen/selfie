@@ -35,6 +35,18 @@ fn symlink_refusal(path: &Path) -> Option<FileSystemError> {
         })
 }
 
+/// How the name of the temporary file a write goes through starts. The file is beside
+/// the target and holds the same content.
+pub(super) const TEMPORARY_PREFIX: &str = ".selfie-";
+
+// The error for a question about `directory` that git could not answer.
+fn git_failure(directory: &Path, error: &impl std::fmt::Display) -> FileSystemError {
+    FileSystemError::IoError(IoFailure::at(
+        directory,
+        io::Error::other(error.to_string()),
+    ))
+}
+
 /// What `path` is, if it is something selfie must not read from or write to.
 ///
 /// `fs::metadata` **follows**, unlike `symlink_refusal`'s `symlink_metadata`, and
@@ -222,7 +234,7 @@ fn write_by_rename_with(
     // create and `Write` add the temporary file's path to the error. A failed
     // create names the target and the directory that refused the file.
     let mut tmp = tempfile::Builder::new()
-        .prefix(".selfie-")
+        .prefix(TEMPORARY_PREFIX)
         .make_in(parent, |name| create_temp(name, mode))
         .map_err(|e| {
             FileSystemError::IoError(IoFailure::creating_temporary(
@@ -1256,12 +1268,13 @@ impl FileSystem for RealFileSystem {
     // The git adapter's own discovery, so what counts as the repository here is what
     // sync commits to.
     fn git_work_tree(&self, directory: &Path) -> Result<Option<PathBuf>, FileSystemError> {
-        crate::git::adapter::work_tree_around(directory).map_err(|error| {
-            FileSystemError::IoError(IoFailure::at(
-                directory,
-                io::Error::other(error.to_string()),
-            ))
-        })
+        crate::git::adapter::work_tree_around(directory)
+            .map_err(|error| git_failure(directory, &error))
+    }
+
+    fn git_could_commit(&self, work_tree: &Path, file: &Path) -> Result<bool, FileSystemError> {
+        crate::git::adapter::could_commit(work_tree, file)
+            .map_err(|error| git_failure(work_tree, &error))
     }
 
     fn config_dir(&self) -> Result<PathBuf, FileSystemError> {

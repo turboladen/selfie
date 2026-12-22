@@ -794,6 +794,13 @@ impl selfie::fs::FileSystem for CancelOnReadOf {
     ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
         self.0.git_work_tree(directory)
     }
+    fn git_could_commit(
+        &self,
+        work_tree: &std::path::Path,
+        file: &std::path::Path,
+    ) -> Result<bool, selfie::fs::FileSystemError> {
+        self.0.git_could_commit(work_tree, file)
+    }
 
     fn config_dir(&self) -> Result<PathBuf, selfie::fs::FileSystemError> {
         self.0.config_dir()
@@ -1168,6 +1175,13 @@ impl selfie::fs::FileSystem for RecordsTargetReads {
     ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
         self.inner.git_work_tree(directory)
     }
+    fn git_could_commit(
+        &self,
+        work_tree: &std::path::Path,
+        file: &std::path::Path,
+    ) -> Result<bool, selfie::fs::FileSystemError> {
+        self.inner.git_could_commit(work_tree, file)
+    }
 
     fn config_dir(&self) -> Result<PathBuf, selfie::fs::FileSystemError> {
         self.inner.config_dir()
@@ -1302,6 +1316,13 @@ impl selfie::fs::FileSystem for HomeAt {
         directory: &std::path::Path,
     ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
         self.0.git_work_tree(directory)
+    }
+    fn git_could_commit(
+        &self,
+        work_tree: &std::path::Path,
+        file: &std::path::Path,
+    ) -> Result<bool, selfie::fs::FileSystemError> {
+        self.0.git_could_commit(work_tree, file)
     }
     fn config_dir(&self) -> Result<PathBuf, selfie::fs::FileSystemError> {
         self.0.config_dir()
@@ -1458,6 +1479,13 @@ impl selfie::fs::FileSystem for SymlinkAppearsAfterFirstLook {
     ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
         self.inner.git_work_tree(directory)
     }
+    fn git_could_commit(
+        &self,
+        work_tree: &std::path::Path,
+        file: &std::path::Path,
+    ) -> Result<bool, selfie::fs::FileSystemError> {
+        self.inner.git_could_commit(work_tree, file)
+    }
 
     fn config_dir(&self) -> Result<PathBuf, selfie::fs::FileSystemError> {
         self.inner.config_dir()
@@ -1610,6 +1638,13 @@ impl selfie::fs::FileSystem for FollowingStatPanicsAt {
         directory: &std::path::Path,
     ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
         self.inner.git_work_tree(directory)
+    }
+    fn git_could_commit(
+        &self,
+        work_tree: &std::path::Path,
+        file: &std::path::Path,
+    ) -> Result<bool, selfie::fs::FileSystemError> {
+        self.inner.git_could_commit(work_tree, file)
     }
 
     fn config_dir(&self) -> Result<PathBuf, selfie::fs::FileSystemError> {
@@ -1765,6 +1800,13 @@ impl selfie::fs::FileSystem for SecondLookIsAnUnknownRefusal {
     ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
         self.inner.git_work_tree(directory)
     }
+    fn git_could_commit(
+        &self,
+        work_tree: &std::path::Path,
+        file: &std::path::Path,
+    ) -> Result<bool, selfie::fs::FileSystemError> {
+        self.inner.git_could_commit(work_tree, file)
+    }
 
     fn config_dir(&self) -> Result<PathBuf, selfie::fs::FileSystemError> {
         self.inner.config_dir()
@@ -1910,6 +1952,13 @@ impl selfie::fs::FileSystem for StateWritesFailAfter {
         directory: &std::path::Path,
     ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
         self.inner.git_work_tree(directory)
+    }
+    fn git_could_commit(
+        &self,
+        work_tree: &std::path::Path,
+        file: &std::path::Path,
+    ) -> Result<bool, selfie::fs::FileSystemError> {
+        self.inner.git_could_commit(work_tree, file)
     }
     fn config_dir(&self) -> Result<PathBuf, selfie::fs::FileSystemError> {
         self.inner.config_dir()
@@ -9268,6 +9317,13 @@ mod symlinked_targets {
                 directory: &std::path::Path,
             ) -> Result<Option<PathBuf>, selfie::fs::FileSystemError> {
                 self.0.git_work_tree(directory)
+            }
+            fn git_could_commit(
+                &self,
+                work_tree: &std::path::Path,
+                file: &std::path::Path,
+            ) -> Result<bool, selfie::fs::FileSystemError> {
+                self.0.git_could_commit(work_tree, file)
             }
             fn config_dir(&self) -> Result<PathBuf, FileSystemError> {
                 self.0.config_dir()
@@ -25403,8 +25459,10 @@ mod secrets_in_the_repository {
             [format!(
                 "Skipping '~/.config/foo/token': the target '{0}/.config/foo/token' is in the git \
                  repository '{0}', so selfie will not write a credential there. No command was \
-                 run. Point the entry's target outside it, or move your packages into a git \
-                 repository of their own, such as '~/selfie-packages'.",
+                 run. Point the entry's target outside it, have git ignore and not \
+                 track both the target and '.selfie-*', the temporary file selfie writes beside \
+                 it, or move your packages into a git repository of their own, such as \
+                 '~/selfie-packages'.",
                 home.display()
             )]
         );

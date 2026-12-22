@@ -900,6 +900,17 @@ pub trait FileSystem: Send + Sync {
     /// [`FileSystemError`] if a repository was found and could not be opened.
     fn git_work_tree(&self, directory: &Path) -> Result<Option<PathBuf>, FileSystemError>;
 
+    /// Whether a sync of `work_tree` could commit a file at `file`, which need not
+    /// exist: git tracks that path, or does not ignore it.
+    ///
+    /// `work_tree` is a root [`git_work_tree`](Self::git_work_tree) gave, and `file` a
+    /// path below it with every link above it resolved.
+    ///
+    /// # Errors
+    ///
+    /// [`FileSystemError`] if git's index or ignore rules could not be read.
+    fn git_could_commit(&self, work_tree: &Path, file: &Path) -> Result<bool, FileSystemError>;
+
     /// The current user's configuration directory, by platform convention —
     /// `~/.config` on Unix-like systems.
     ///

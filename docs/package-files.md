@@ -1744,13 +1744,13 @@ With `stop_on_error` set, any of these refusals stops the rest of the run.
 #### A credential is never written into the repository
 
 `selfie sync push` publishes what is in your repository, so selfie refuses a secret-bearing entry
-whose target is really in there. That can happen without the target looking like it: GNU Stow links
-whole directories by default, so with `~/.config/foo` linked to `~/selfie/packages/foo`, a target of
-`~/.config/foo/token` is a file of the package directory. A template can even be its own target that
-way.
+whose target is really in there, unless git ignores it. That can happen without the target looking
+like it: GNU Stow links whole directories by default, so with `~/.config/foo` linked to
+`~/selfie/packages/foo`, a target of `~/.config/foo/token` is a file of the package directory. A
+template can even be its own target that way.
 
 ```
-⚠ Skipping '~/.config/foo/token': the target '/home/you/.config/foo/token' is really '/home/you/selfie/packages/foo/token', in the git repository '/home/you/selfie', so selfie will not write a credential there. No command was run. Point the entry's target outside it, or replace the symlink above the target with a real directory.
+⚠ Skipping '~/.config/foo/token': the target '/home/you/.config/foo/token' is really '/home/you/selfie/packages/foo/token', in the package directory '/home/you/selfie/packages', so selfie will not write a credential there. No command was run. Point the entry's target outside it, or replace the symlink above the target with a real directory.
 ```
 
 The repository is the package directory, the dotfiles directory, and the whole git work tree around
@@ -1759,18 +1759,28 @@ above the target to find out where the file would land, and does so for director
 exist yet, since the write would create them. It asks before running any command and again just
 before writing.
 
+A target in the work tree is allowed when git ignores and does not track both the target and
+`.selfie-*`, since no push publishes them then. selfie writes the content to a file named `.selfie-`
+and random characters beside the target, then renames it, and a write that is killed leaves that
+file behind. Ignoring the target's whole directory covers both. `.gitignore` files,
+`.git/info/exclude` and your global excludes file all count, and a file git already tracks is
+refused whatever they say. Inside the package and dotfiles directories a target is refused even when
+git ignores it, because selfie reads what is there back as specs and sources. Ignoring the target is
+up to you to keep: a rule removed later, or a `git add --force`, lets the next push publish the
+credential.
+
 `selfie apply`, `selfie apply --dry-run` and `selfie dotfiles drift` all refuse such an entry, and
 `selfie spec validate` reports it as an error. `--yes` does not lift the refusal. When selfie cannot
-find out where the target would land, cannot resolve one of those directories or open the git
+find out where the target would land, cannot resolve one of those directories or read the git
 repository, or cannot tell two directories apart because the volume gives both one inode number,
 `apply` and `drift` refuse the entry and validation reports a warning. Validation looks at the
 entries this machine's environment uses, since where a target lands depends on the machine.
 `selfie sync push` does not make this check on the specs it pushes.
 
 If your home directory is itself the git repository that holds your packages, every target under it
-is in the repository, so every secret-bearing entry there is refused, including one git ignores.
-Move the packages into a repository of their own, such as `~/selfie-packages`, to use secret-bearing
-entries.
+is in the repository, so a secret-bearing entry there is refused until git ignores its target. Add
+the target and `.selfie-*` to `.gitignore`, or move the packages into a repository of their own,
+such as `~/selfie-packages`.
 
 A repository-file entry holds no credential, and still deploys below a linked directory.
 

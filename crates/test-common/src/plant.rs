@@ -403,6 +403,9 @@ impl FileSystem for PlantsBeforeWrite {
     fn git_work_tree(&self, directory: &Path) -> Result<Option<PathBuf>, FileSystemError> {
         RealFileSystem.git_work_tree(directory)
     }
+    fn git_could_commit(&self, work_tree: &Path, file: &Path) -> Result<bool, FileSystemError> {
+        RealFileSystem.git_could_commit(work_tree, file)
+    }
     fn config_dir(&self) -> Result<PathBuf, FileSystemError> {
         RealFileSystem.config_dir()
     }
