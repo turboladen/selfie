@@ -411,8 +411,9 @@ fn collapse_home(home: &Path, expanded: &Path) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatePathError {
     /// No `state_directory` is configured and the home directory cannot be
-    /// determined, so neither route to a path is open.
-    NoHome,
+    /// determined, for the reason held, so neither route to a path is open.
+    // A `Message` for the reason `TargetRejection::NoHome` holds one.
+    NoHome(Message),
     /// The configured `state_directory` is not an absolute path.
     NotAbsolute(PathBuf),
 }
@@ -423,10 +424,12 @@ impl crate::parts::Composed for StatePathError {
     fn parts(&self) -> crate::parts::Parts<'_> {
         let parts = crate::parts::Parts::new();
         match self {
-            Self::NoHome => parts.text(
-                "no state_directory is configured and the home directory cannot be determined. \
-                 Set state_directory in the config, or fix HOME",
-            ),
+            Self::NoHome(cause) => parts
+                .text(
+                    "no state_directory is configured and the home directory cannot be determined: ",
+                )
+                .append(cause.parts())
+                .text(". Set state_directory in the config, or fix HOME"),
             Self::NotAbsolute(path) => not_absolute_parts("state_directory", path),
         }
     }
@@ -489,7 +492,9 @@ pub fn state_directory<H: HomeDir + ?Sized>(
     // `home()` expands `~` alone rather than the whole path, because
     // `expand_path` canonicalizes and a canonicalized state path lets
     // `write_file_private` replace what a planted symlink points at.
-    let home = home.home().map_err(|_| StatePathError::NoHome)?;
+    let home = home
+        .home()
+        .map_err(|error| StatePathError::NoHome(error.parts().into()))?;
     Ok(home.join(".local").join("state").join("selfie"))
 }
 
@@ -880,6 +885,17 @@ mod tests {
                 "{message}"
             );
         }
+    }
+
+    #[test]
+    fn a_state_path_with_no_home_directory_says_why() {
+        assert_eq!(
+            state_file_path(&no_home(), None, "deploy-state.yml")
+                .unwrap_err()
+                .to_string(),
+            "no state_directory is configured and the home directory cannot be determined: \
+             IO error: no home. Set state_directory in the config, or fix HOME"
+        );
     }
 
     #[test]

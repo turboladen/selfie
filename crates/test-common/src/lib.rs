@@ -30,7 +30,9 @@ pub use config::{
 };
 pub use constants::*;
 pub use deadline::{ReleaseFifo, within_deadline};
-pub use deploy_state::{StateValue, every_cause, every_state_value, permission_denied};
+pub use deploy_state::{
+    StateValue, every_cause, every_state_path_error, every_state_value, permission_denied,
+};
 pub use events::{
     assert_failed_answer, assert_failed_operation, assert_successful_operation, collect_events,
     create_test_operation_info, get_operation_result, relays_output_containing, warning_text,

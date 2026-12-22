@@ -5,7 +5,6 @@
 
 use std::path::{Path, PathBuf};
 
-use selfie::fs::target::StatePathError;
 use selfie::fs::{AbsentReason, IoFailure};
 use selfie::parts::{Composed, Part, Parts};
 
@@ -99,9 +98,10 @@ fn every_value_a_deploy_state_sentence_names_is_its_kind() {
     for cause in test_common::every_cause(&|leaf| PathBuf::from(format!("{ROOT}/{leaf}"))) {
         kinds.count(&cause.parts(), &[], &[], &cause);
     }
+    for error in test_common::every_state_path_error(&|leaf| format!("{ROOT}/{leaf}").into()) {
+        kinds.count(&error.parts(), &[], &[], &error);
+    }
     let io = test_common::permission_denied;
-    let state_path = StatePathError::NotAbsolute(PathBuf::from(format!("{ROOT}/state")));
-    kinds.count(&state_path.parts(), &[], &[], &state_path);
     let dangling = AbsentReason::DanglingSymlink {
         points_to: Some(PathBuf::from(format!("{ROOT}/gone"))),
     };
@@ -120,7 +120,7 @@ fn every_value_a_deploy_state_sentence_names_is_its_kind() {
     // offers the one command.
     assert_eq!(
         (kinds.names, kinds.paths, kinds.commands),
-        (0, 100, 1),
+        (0, 102, 1),
         "names, paths and commands"
     );
 }

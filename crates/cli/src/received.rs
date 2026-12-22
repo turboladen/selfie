@@ -971,10 +971,7 @@ mod tests {
         let at = |leaf: &str| std::path::PathBuf::from(format!("{root}/{leaf}"));
         (
             test_common::every_cause(&at),
-            vec![
-                StatePathError::NotAbsolute(at("state")),
-                StatePathError::NoHome,
-            ],
+            test_common::every_state_path_error(&at),
             vec![
                 AbsentReason::Empty,
                 AbsentReason::DanglingSymlink {
