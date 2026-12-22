@@ -24616,6 +24616,127 @@ mod execute_bits_follow_the_file {
         assert_eq!(track_while_chmodded(&dirs, 0o755, 0o644).await, expected);
     }
 
+    // How many warnings say the copy of an owner-only file will be committed.
+    fn committed_warnings(events: &[PackageEvent]) -> usize {
+        warning_messages(events)
+            .iter()
+            .filter(|message| message.contains("will be committed with the repository"))
+            .count()
+    }
+
+    // The copy of a file only its owner can access is owner-only, with the owner's
+    // execute bit and no other, and the user is told once that it will be committed.
+    // Any group or other bit makes it an ordinary file, copied without a word.
+    #[tokio::test]
+    async fn track_copies_an_owner_only_target_as_owner_only_and_warns() {
+        for (mode, copied, warned) in [
+            (0o600, 0o600, 1),
+            (0o700, 0o700, 1),
+            (0o400, 0o600, 1),
+            (0o640, created_at(0o666), 0),
+            (0o644, created_at(0o666), 0),
+        ] {
+            let dirs = TestDirs::new();
+            let target = dirs.target_dir.join("creds");
+            std::fs::write(&target, "token\n").unwrap();
+            chmod(&target, mode);
+
+            let events = track_events(
+                &dirs.service_with_dotfiles(),
+                "creds",
+                target.to_str().unwrap(),
+            )
+            .await;
+
+            assert!(
+                matches!(
+                    get_operation_result(&events),
+                    Some(OperationResult::Success(
+                        OperationSuccess::DotfileTracked { .. }
+                    ))
+                ),
+                "{mode:o}: {events:?}"
+            );
+            let copy = dirs.dotfiles_dir.join("creds").join("creds");
+            assert_eq!(std::fs::read_to_string(&copy).unwrap(), "token\n");
+            assert_eq!(mode_of(&copy), copied, "{mode:o}");
+            assert_eq!(committed_warnings(&events), warned, "{mode:o}: {events:?}");
+        }
+    }
+
+    // A failed track that leaves its copy behind says the copy would be committed,
+    // and one that removed it does not. The spec cannot be saved, since its directory
+    // is not writable; the copy's directory is.
+    #[tokio::test]
+    async fn a_failed_track_warns_about_an_owner_only_copy_it_left() {
+        use test_common::{PlantsBeforeWrite, Rewrite};
+
+        for (mode, rewritten, warned) in [(0o600, true, 1), (0o600, false, 0), (0o644, true, 0)] {
+            let dirs = TestDirs::new();
+            let target = dirs.target_dir.join("creds");
+            std::fs::write(&target, "token\n").unwrap();
+            chmod(&target, mode);
+            let copy = dirs.dotfiles_dir.join("creds").join("creds");
+            std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            let fs = if rewritten {
+                PlantsBeforeWrite::rewritten_before_remove(&copy, Rewrite::File("mine\n"))
+            } else {
+                PlantsBeforeWrite::rewritten_before_remove(
+                    &dirs.target_dir.join("unrelated"),
+                    Rewrite::Removed,
+                )
+            };
+            let locked = test_common::LockedDir::create(&dirs.dotfiles_dir, 0o500);
+            if !locked.refuses_new_files() {
+                eprintln!("SKIP: this user can write to a 0o500 directory");
+                return;
+            }
+
+            let events = track_events(
+                &dirs.service_with_fs(fs, FakeCommandRunner::new()),
+                "creds",
+                target.to_str().unwrap(),
+            )
+            .await;
+
+            let failure = failure_message(&events);
+            assert!(failure.contains("Cannot save the spec"), "{failure}");
+            assert_eq!(copy.exists(), rewritten, "{failure}");
+            assert_eq!(committed_warnings(&events), warned, "{mode:o}: {events:?}");
+        }
+    }
+
+    // Tracking into a package takes the same path.
+    #[tokio::test]
+    async fn track_for_a_package_copies_an_owner_only_target_as_owner_only_and_warns() {
+        let dirs = TestDirs::new();
+        create_package_with_dotfiles(&dirs.package_dir, "npm", &[]);
+        let target = dirs.target_dir.join(".npmrc");
+        std::fs::write(&target, "token\n").unwrap();
+        chmod(&target, 0o600);
+
+        let stream = dirs
+            .service()
+            .track_for_package("npm", target.to_str().unwrap())
+            .await;
+        let events = collect_events(stream).await;
+
+        assert_eq!(
+            mode_of(&dirs.package_dir.join("npm").join(".npmrc")),
+            0o600,
+            "{events:?}"
+        );
+        assert_eq!(committed_warnings(&events), 1, "{events:?}");
+    }
+
+    // The mode is the one the content was read at, so a chmod after the read does
+    // not widen the copy.
+    #[tokio::test]
+    async fn track_keeps_a_copy_owner_only_when_the_target_is_widened_after_the_read() {
+        let dirs = TestDirs::new();
+        assert_eq!(track_while_chmodded(&dirs, 0o600, 0o644).await, 0o600);
+    }
+
     // The other direction: execute bits added after the read are not carried.
     #[tokio::test]
     async fn track_ignores_execute_bits_set_after_the_read() {

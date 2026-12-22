@@ -1075,12 +1075,13 @@ plus the source file's execute bits, so an executable script in the repository d
 executable; your umask applies to both. Only a newly created target takes them: an existing target
 keeps its own mode, and `selfie dotfiles drift` compares content only, so a mode difference alone is
 not drift; to make one executable, `chmod` it in place. The track commands carry the target's
-execute bits into a new copy in the same way. The directory, not the file, decides whether a name
-can be replaced: a read-only target (mode `0444`) is replaced like any other once selfie decides to
-write it, and a write to a target inside a directory you cannot write to fails with a permission
-error even when the file itself is writable. In a directory with the sticky bit set, such as a
-shared drop directory, a target owned by someone else fails the same way, because replacing a name
-there requires owning the file.
+execute bits into a new copy in the same way, except that the copy of a file only you can access is
+[owner-only too](#tracking-new-files). The directory, not the file, decides whether a name can be
+replaced: a read-only target (mode `0444`) is replaced like any other once selfie decides to write
+it, and a write to a target inside a directory you cannot write to fails with a permission error
+even when the file itself is writable. In a directory with the sticky bit set, such as a shared drop
+directory, a target owned by someone else fails the same way, because replacing a name there
+requires owning the file.
 
 Because the target is replaced rather than rewritten, any other hard link to it keeps the old
 content, and the new file does not carry over the old one's extended attributes, ACLs, or ownership:
@@ -1773,6 +1774,12 @@ selfie package track-dotfile starship ~/.config/starship.toml
 
 The track commands copy the file into the repo, create or update the YAML spec with the
 source→target mapping, and record initial deploy state for drift detection.
+
+When only you can access the file (mode `0600`, for example), the copy is created owner-only as
+well, with your execute bit if the file has it, and a warning says that the copy's content will be
+committed with the repository. Git does not record who may read a file, so a clone has the copy at
+your usual permissions. If the file holds a secret, delete the copy and its entry before you commit,
+and use an entry with [`command` or `vars`](#provider-sourced-and-templated-dotfiles) instead.
 
 The file has to be UTF-8 text. [A source has to be UTF-8 text](#a-source-has-to-be-utf-8-text) shows
 the refusal and how to deploy a binary file instead.
