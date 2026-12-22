@@ -385,9 +385,16 @@ fn failed_ref_lines(porcelain_stdout: &str) -> String {
 // for the same reason: a staged rename is the removal of one path and the
 // addition of another, and its new path alone leaves the old one in the tree.
 fn status_items(repo: &gix::Repository) -> Result<Vec<gix::status::Item>, String> {
+    // The directory walk is set here, because gix leaves it out when the user's
+    // `status.showUntrackedFiles` is `no`, and `untracked_files` then has no
+    // walk to change. That setting is about what `git status` displays: `git
+    // add` stages new files under it, and leaving them out here would report
+    // nothing to push.
+    let walk = repo.dirwalk_options().map_err(|e| e.to_string())?;
     let mut iter = repo
         .status(gix::progress::Discard)
         .map_err(|e| e.to_string())?
+        .index_worktree_options_mut(|options| options.dirwalk_options = Some(walk))
         .untracked_files(gix::status::UntrackedFiles::Files)
         .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
         .into_iter(std::iter::empty::<gix::bstr::BString>())

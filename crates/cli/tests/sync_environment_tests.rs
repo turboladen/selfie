@@ -173,3 +173,78 @@ fn a_commit_falls_back_on_the_email_variable() {
         "t|fallback@example.invalid"
     );
 }
+
+// `status.showUntrackedFiles=no` only changes what `git status` displays, and
+// `git add` still adds new files, so `sync status` counts a new spec under it.
+#[test]
+fn a_new_spec_is_counted_when_git_status_hides_untracked_files() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    git(&packages, &["config", "status.showUntrackedFiles", "no"]);
+    fs::write(packages.join("jq.yml"), valid_spec("jq")).unwrap();
+
+    let status = run_sandboxed_from(&temp_dir, &packages, &["sync", "status"], &[]);
+    assert_eq!(status.code, Some(CLEAN), "{}", shown(&status));
+    assert!(status.stdout.contains("1 added"), "{}", shown(&status));
+}
+
+// What each kind of push commits is the same whether or not `git status` hides
+// new files: the setting decides nothing for selfie. The files cover each way
+// a push treats a new one: a spec, a dotfile source, YAML outside the spec
+// directory, files of no package, and an ignored file no push may take.
+#[test]
+fn hiding_untracked_files_does_not_change_what_a_push_commits() {
+    // The commits a push with `flags` adds to the remote, oldest first, each
+    // as its subject and the paths it changes.
+    let pushed = |hidden: bool, flags: &[&str]| -> String {
+        let temp_dir = pushed_repo();
+        let packages = temp_dir.path().join("packages");
+        fs::create_dir_all(packages.join(".git/info")).unwrap();
+        fs::write(packages.join(".git/info/exclude"), "secret.txt\n").unwrap();
+        for (file, content) in [
+            ("jq.yml", valid_spec("jq").as_str()),
+            ("bat/config", "x\n"),
+            ("work/ci.yml", "x: 1\n"),
+            ("work/deep/notes.md", "x\n"),
+            ("loose.txt", "x\n"),
+            ("secret.txt", "x\n"),
+        ] {
+            let path = packages.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        if hidden {
+            git(&packages, &["config", "status.showUntrackedFiles", "no"]);
+        }
+        // The setting is in force exactly when git lists none of them.
+        let listed = git_output(&packages, &["status", "--porcelain"]);
+        assert_eq!(listed.is_empty(), hidden, "{listed}");
+
+        let args = [&["sync", "push", "--yes"], flags].concat();
+        let out = run_sandboxed_from(&temp_dir, &packages, &args, &[]);
+        assert_eq!(out.code, Some(CLEAN), "{flags:?}: {}", shown(&out));
+        let log = ["log", "--reverse", "--format=* %s", "--name-status"];
+        git_output(
+            &temp_dir.path().join("remote.git"),
+            &[&log[..], &["main", "--not", ":/^init"]].concat(),
+        )
+        .replace("\n\n", "\n")
+    };
+
+    let packages = "* chore(bat): update dotfile\nA\tbat/config\n\
+                    * feat(ci): add package spec\nA\twork/ci.yml\n\
+                    * feat(jq): add package spec\nA\tjq.yml";
+    let ungrouped = "* chore: update miscellaneous files\n\
+                     A\tloose.txt\nA\twork/deep/notes.md";
+    let batch = "* chore: update 5 files\nA\tbat/config\nA\tjq.yml\nA\tloose.txt\n\
+                 A\twork/ci.yml\nA\twork/deep/notes.md";
+    for (flags, expected) in [
+        (&[][..], packages.to_owned()),
+        (&["--include-ungrouped"], format!("{packages}\n{ungrouped}")),
+        (&["--batch"], batch.to_owned()),
+        (&["--batch", "--include-ungrouped"], batch.to_owned()),
+    ] {
+        assert_eq!(pushed(false, flags), expected, "{flags:?}, shown");
+        assert_eq!(pushed(true, flags), expected, "{flags:?}, hidden");
+    }
+}

@@ -48,7 +48,8 @@ When changes exist:
 
 The changes line counts each changed path once, by what a push would record for it: added (on disk
 and not in the last commit), modified, or deleted (gone from disk). The count in parentheses says
-how many of those paths are staged.
+how many of those paths are staged. New files are counted, and pushed, even when your git
+configuration hides them from `git status` with `status.showUntrackedFiles=no`.
 
 The summary reports counts and target paths. Above it, in the order the drift check reported them,
 `sync status` prints everything that check warned about, such as a package it would refuse, and
