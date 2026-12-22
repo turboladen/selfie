@@ -115,10 +115,16 @@ pub fn parse_reporting_ignored<T: DeserializeOwned>(
     // `ParseFailure` is what keeps the file's text out of the answer; suppressing
     // the snippet means the parser never builds the quoted window in the first
     // place. Set here rather than at each call site so a new caller cannot omit it.
+    //
+    // `PassThrough` hands `.inf`, `.nan` or `1e999` to a reader that takes any
+    // value, as the package's top-level key check does. The default refuses the
+    // whole file for one, though a text field reads the same value as text.
+    // `AsString` would rewrite `1e999` as `.inf` for a reader that keeps it.
     let parsed = serde_saphyr::with_deserializer_from_str_with_options(
         content,
         serde_saphyr::options! {
-            with_snippet: false
+            with_snippet: false,
+            non_finite_float_policy: serde_saphyr::options::NonFiniteFloatPolicy::PassThrough
         },
         |deserializer| serde_ignored::deserialize(deserializer, |path| ignored(&path)),
     );
