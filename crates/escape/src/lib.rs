@@ -86,14 +86,12 @@ pub enum Sgr {
 // styles it or joins it into a line, so a block reaching the CLI's printer
 // holds only the sequences selfie's styling wrote. This check stands behind
 // that one.
-//
-// It keeps what the `console` crate writes for the styles the CLI's `Paint`
-// uses, one parameter per
-// sequence: reset, bold, dim, italic, underline, and red through cyan. Black,
-// white and the bright colors could hide text on one background or another, so
-// they are escaped. Dim is selfie's own too, so only provenance stops a
-// repository's.
 fn is_own_sgr_parameter(parameter: u16) -> bool {
+    // These are what the `console` crate writes for the styles the CLI's `Paint`
+    // uses, one parameter per sequence: reset, bold, dim, italic, underline, and
+    // red through cyan. Black, white and the bright colors could hide text on one
+    // background or another, so they are escaped. Dim is one of selfie's own, so
+    // only provenance stops a repository's dim.
     matches!(parameter, 0..=4 | 31..=36)
 }
 
