@@ -4777,7 +4777,7 @@ mod name_collision_tests {
     // shadowing key reaches push as a validation error on its own, so a fixture
     // built on one exercises the validator and reports nothing about this
     // consult -- which is what the first version of this test did.
-    const UNREADABLE_TOP_LEVEL: &str = "extra:\n  ? [a, b]\n  : v\n";
+    const UNREADABLE_TOP_LEVEL: &str = "description: !!timestamp zz\n";
 
     fn push_result(spec: &str) -> Result<(), super::SyncError> {
         use super::{ChangeType, gate};

@@ -275,7 +275,7 @@ fn unknown_keys_at_two_levels_are_named_together() {
 #[test]
 fn an_unchecked_top_level_exits_found() {
     assert_refusal_exits_found(
-        &[("odd.yaml", spec_with("extra:\n  ? [a, b]\n  : v\n", ""))],
+        &[("odd.yaml", spec_with("description: !!timestamp zz\n", ""))],
         "odd",
         "its top-level keys could not be checked",
     );

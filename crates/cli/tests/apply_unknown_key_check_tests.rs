@@ -13,11 +13,11 @@ pub mod common;
 use common::{FAILED, SELFIE_ENV, sandboxed_command, setup_default_test_config};
 
 // The construct that fails the re-read while the package itself still parses:
-// `serde_json::Value` has no key for a mapping keyed by a sequence.
+// serde-saphyr refuses a `!!timestamp` tag when it is given no type to read.
 //
 // Written once, because every test here depends on it failing that read, and two
 // copies drifting apart would leave one test silently exercising nothing.
-const UNREADABLE_TOP_LEVEL: &str = "extra:\n  ? [a, b]\n  : v\n";
+const UNREADABLE_TOP_LEVEL: &str = "description: !!timestamp zz\n";
 
 // A package that parses, deploys one dotfile, and cannot be read back into the
 // key map.

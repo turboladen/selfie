@@ -3049,13 +3049,11 @@ environments:
     // key here is how validate comes to pass a package apply declines (selfie-5j5j).
     #[test]
     fn an_environment_key_is_still_reported_when_the_top_level_cannot_be_re_read() {
-        // A mapping keyed by a sequence: parses as a package, and not into the
-        // `serde_json::Value` map the top-level check reads.
+        // A `!!timestamp` value parses as a package's text, and not on the
+        // top-level check's read, which names no type for it.
         let package = package_with_raw_yaml(
             r#"name: myapp
-extra:
-  ? [a, b]
-  : v
+description: !!timestamp zz
 environments:
   work:
     install: "echo i"
@@ -3133,15 +3131,12 @@ environments:
     // clean while nothing had looked at it.
     #[test]
     fn a_package_whose_yaml_cannot_be_re_read_says_so() {
-        // A real file, not a hand-set field: the explicit-key mapping under a key
-        // `Package` ignores deserializes fine into the struct and not at all into
-        // `serde_json::Value`, which has no key for it. `package_with_raw_yaml`
+        // A real file, not a hand-set field: `Package` reads the tagged value as text, and
+        // the second read refuses it for want of a type. `package_with_raw_yaml`
         // parses first, so this fixture proves the two views can disagree.
         let package = package_with_raw_yaml(
             r#"name: myapp
-extra:
-  ? [a, b]
-  : v
+description: !!timestamp zz
 environments:
   work:
     install: "echo i"

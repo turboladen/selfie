@@ -29,6 +29,8 @@ Each setting is read as its own type:
 
 - `stop_on_error` takes `true` or `false`. `1` and `0` are refused.
 - `command_timeout` and `max_concurrency` take whole numbers, so `60.0` is refused.
+- A quoted value is text, so `"60"` and `"true"` are refused where a number or `true`/`false`
+  belongs. This holds for `verbose` and `use_colors` under `cli:` too.
 - `environment` is text exactly as written, so `environment: 010` names the environment `010`.
 
 A YAML merge key (`<<: *anchor`) is merged into the mapping it sits in. A key spelled with a dot,
