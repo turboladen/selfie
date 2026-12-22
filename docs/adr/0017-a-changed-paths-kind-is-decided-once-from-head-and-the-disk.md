@@ -1,4 +1,4 @@
-# 0017. A changed path's kind is decided once, from HEAD and the disk
+# 0017. A changed path's kind is decided once, from HEAD and what git would stage
 
 Date: 2026-12-07
 
@@ -6,9 +6,16 @@ Date: 2026-12-07
 
 Accepted 2026-12-07.
 
-Refines [0016](0016-sync-stages-with-git-and-commits-only-the-paths-it-names-natively.md): staging
-and the commit are unchanged, and this record decides which paths they are handed and what each one
-is.
+Amended 2026-12-22: a path's kind is read from git's own staging into a private index. That replaces
+a rule that predicted the staging from an `lstat` and a directory listing, and predicted wrongly for
+a directory whose case changed, a `git mv` undone with `mv`, and a file or directory replaced by a
+symlink or a directory. The amended rules are decided here and not implemented yet.
+
+Refines [0016](0016-sync-stages-with-git-and-commits-only-the-paths-it-names-natively.md), which
+says how a commit is built from the paths this record hands it.
+[0018](0018-sync-covers-the-spec-directories-and-a-files-place-below-one-names-its-package.md)
+decides which directories are asked about, which package a path belongs to, and which paths are left
+out of every commit.
 
 Refined by
 [0018](0018-sync-covers-the-spec-directories-and-a-files-place-below-one-names-its-package.md),
@@ -17,169 +24,181 @@ and the disk have and the index lacks.
 
 ## Context
 
-`GitSyncProvider::repo_status` describes the repository's changes as four lists: `modified`,
-`staged`, `untracked` and `deleted`. Each list is filled by a different source. `modified` holds
-every path gix's index-to-worktree status names, `staged` every path its HEAD-to-index status names
-except staged deletions, `untracked` the files its directory walk finds, and `deleted` the output of
-`git ls-files --deleted` plus the staged deletions. One path can sit in two lists, and every
-consumer decides for itself what that means.
+Sync has to say, for each path that changed, whether a push would add, modify or delete it. Status
+counts, validation, grouping, commit messages and the commit itself all depend on the answer. Two
+ways of getting it fail.
 
-- **`sync push` refuses a spec deleted with `rm`.** gix reports a file missing from the worktree as
-  a modification, so the path is both `modified` and `deleted`. `collect_changed_files` turns that
-  into two entries, and validation reads the `Modified` one. Deleting `alpha.yml` and running
-  `selfie sync push --yes` fails with `alpha.yml: failed to read: No such file or directory`.
-- **Dropping the duplicate is not a fix.** After `git rm alpha.yml` and writing a new `alpha.yml`,
-  the path is a staged deletion and an untracked file. Only the untracked entry makes validation
-  read the new file. A rule that "a deleted path is only deleted" commits a broken spec under a
-  "remove package spec" message.
-- **A non-ASCII path is reported under a second name.** `git ls-files --deleted` runs without `-z`,
-  so git quotes `alpha/café.conf` as `"alpha/caf\303\251.conf"`. The quoted spelling matches
-  nothing. `sync push` warns that one file belongs to no package, and with `--include-ungrouped` it
-  announces one deleted file as "2 files".
-- **`sync status` counts one file twice.** `SyncRepoStatus` carries the four lists' lengths, so a
-  deleted file shows as `1 modified, 1 deleted`, and a file removed with `git rm --cached` as
-  `1 untracked, 1 deleted`. The MCP server's `sync_repo_status` row carries the same counts.
-- **`sync pull` does not see a staged deletion.** Its guard refuses when `staged` is non-empty, and
-  staged deletions are kept out of `staged`. After `git rm beta.yml`, `sync pull` fetches and
-  fast-forwards. A staged modification is refused with "Staged changes detected".
-- **One file's validation failures arrive as two groups.** Failures merge when their display strings
-  are equal. A name collision is reported at the file the spec table lists, spelled as the directory
-  lists it, and a changed spec at the path git names, spelled as the index has it. After a case-only
-  rename on a case-insensitive volume, `Foo.yml`'s collision and `foo.yml`'s parse error are two
-  groups, and the summary says two packages failed.
+**Collecting it from several lists.** git and gix report modified, staged, untracked and deleted
+paths separately, and one path can be in two of them. If each consumer combines the lists for
+itself, they disagree.
 
-The bug is the shape. A path's state is a set of facts spread over four lists, and each consumer
-reassembles them differently.
+- A spec deleted with `rm` is both modified and deleted. Validation tries to read it, and the push
+  fails with `No such file or directory`.
+- One deleted file is counted as `1 modified, 1 deleted`.
+- A staged deletion is in a list the pull guard does not read, so `sync pull` goes ahead over it.
 
-These options were considered.
+**Predicting it from HEAD and the disk.** What a push commits is what `git add` records, so a rule
+that looks at the disk is a prediction of `git add`. It is wrong wherever git knows something the
+rule does not.
 
-- **Patch each consumer.** Deduplicate in `collect_changed_files`, add `-z` to `ls-files`, and
-  subtract one list from another in the status counts. Each patch is a new copy of the rule, and the
-  second bullet above shows one patch breaking a case another relied on.
-- **One kind per path that names where the change lives:** `Added`, `Modified`, `DeletedInWorktree`,
-  `DeletedInIndex`, and `Recreated` for a path removed from the index but present on disk. This
-  answers the double count, but crosses two questions in one enum. No consumer treats `Recreated`
-  differently from `Modified`, or `DeletedInIndex` differently from `DeletedInWorktree`, except to
-  ask whether anything is staged. A new file staged and then deleted from disk would need a sixth
-  variant.
-- **Two facts read directly, plus whether the index differs.** What a push commits for a path is the
-  path's state on disk measured against HEAD, because staging runs `git add --all` over it. So the
-  kind is decided from two facts: whether HEAD has the path, and whether the disk has it. Whether
-  the change is staged is a separate yes or no, which only the pull guard and the status count read.
-  Chosen.
+- A new file in a directory whose case changed on disk is recorded under the index's spelling of the
+  directory. Looked up under the disk's spelling, it is never committed. It stays staged, and
+  `sync pull` then refuses.
+- `git mv bat.yml Bat.yml` followed by a plain `mv` back is a rename to git, and is counted and
+  titled as something else.
+- A tracked file below a directory that is now a symlink is recorded as deleted. Called modified, it
+  stops the push with "beyond a symbolic link". A spec replaced by a directory stops it with "Is a
+  directory".
 
-gix can tell a worktree deletion from a content change on its own. Its index-to-worktree status
-yields `EntryStatus::Change(Change::Removed)` for an index entry whose file is gone, distinct from
-`Change::Modification` and `Change::Type` (gix-status 0.37, `src/index_as_worktree/types.rs`), and
-it never yields `NeedsUpdate` entries to the caller (gix 0.90, `src/status/iter/mod.rs`). So
-`git ls-files --deleted` is not needed. It is still not the test used here. A path removed from the
-index has no index entry, so gix says nothing about its file, and the directory walk leaves out a
-file that `.gitignore` matches. Reading the disk answers both cases, and it is the test staging
-already uses to decide that a path is gone.
+Considered: a special case for each of these. Each is another prediction, and the next one is found
+by a user.
+
+Considered: a kind that also says where the change lives, such as deleted in the index or deleted in
+the working tree. No consumer treats those differently, except to ask whether anything is staged,
+and that is a question of its own.
 
 ## Decision
 
-### `repo_status` returns one entry per changed path
+### 1. git stages into a private index, and selfie writes neither the user's index nor their objects
 
-`RepoStatus` holds `changes`, a list of `PathChange { path, kind, staged }` sorted by path with no
-path twice, beside `ahead` and `behind`. `kind` is the existing `ChangeType` (`Added`, `Modified`,
-`Deleted`), which pull's diff already uses. The four lists, `FileChangeKind` in the sync service,
-and `git ls-files --deleted` are removed.
+To classify, selfie copies the index into a temporary directory outside the repository, with mode
+`0700`. `git add --all` runs against that copy and an empty object directory beside it, and reads
+the repository's own objects as an alternate. The directory is deleted when classification ends. A
+killed process leaves it for the system to clear. A clean filter the repository configures still
+runs, and what it writes of its own, as LFS does, is outside this promise.
 
-The paths are those gix's status names, merged by their exact bytes: every HEAD-to-index change,
-every index-to-worktree item, and every untracked file. Renames stay untracked, as 0016 requires, so
-a rename is two paths.
+- **The copy keeps the index's modification time.** git compares that time with each file's to
+  decide what to read again. A copy with a newer time makes git miss an edit that kept a file's
+  size.
+- **git is given the directories sync covers, never the changed paths.** `git add` refuses a named
+  path that is below a symlink, and records it as removed when it is given the directory. It also
+  ignores `status.showUntrackedFiles=no`, so without a scope it would read everything in a
+  repository that is the user's home directory.
+- **Nested repositories are excluded by pathspec**, as 0018 leaves them out. `git add` would record
+  one as a gitlink, or fail if it has no commit.
+- **gix's status walk still runs, as a completeness check.** `git add` skips a directory it cannot
+  read and exits 0. An unread directory, or a `git add` that fails, is an error, and nothing is
+  classified.
 
-### The kind is decided from HEAD and the disk
+`sync status` and `sync push` classify the same way, so the counts are what a push would commit.
 
-| HEAD has the path | the disk has the path | kind       |
-| ----------------- | --------------------- | ---------- |
-| yes               | yes                   | `Modified` |
-| no                | yes                   | `Added`    |
-| either            | no                    | `Deleted`  |
+Considered: gix's status alone for `sync status`. It is faster, but it miscounts the cases above and
+keeps a second model of the same fact.
 
-- **HEAD has the path** when HEAD's tree holds a non-directory entry at it. An unborn branch has
-  none. A path below a submodule, file or link in HEAD's tree is not in HEAD, since HEAD records
-  nothing below it and the submodule's commit is not in this repository.
-- **The disk has the path** exactly when staging it would record content. That is when `lstat` on it
-  succeeds and either the index has an entry at exactly that path, which git reads
-  case-insensitively under `core.ignoreCase`, or each directory on the way lists each of its
-  components under that exact name. So on a case-insensitive volume, a plain `mv bat.yml Bat.yml`
-  leaves `bat.yml` present, since git records `Bat.yml`'s content under it, and `git mv` leaves it
-  absent, since nothing would be recorded under it. Names are compared after Unicode precomposition,
-  as git on macOS reads them. A directory at the path counts as present. `lstat` failing with
-  not-found or not-a-directory means absent. Any other failure, to stat or to list, counts as
-  present, so a path selfie cannot prove absent is never treated as deleted. gix's status meets an
-  unreadable directory first and fails, so `sync status` and `sync push` stop with that error before
-  any path is classified. Staging decides that a path is gone by the same test.
-- **`staged`** is true when the HEAD-to-index status names the path, so a staged deletion is staged.
+Considered: staging into the user's own index and restoring it afterwards. A process that is killed
+in between leaves the user's staged work changed.
 
-A path that is absent from both HEAD and the disk is a new file staged and then removed. It is
-`Deleted`. Its commit has nothing to record, and 0016 already reports such a package as having
-nothing to commit.
+### 2. A path's kind is its entry in the diff from HEAD to that index
 
-### Any path present on disk is validated
+An addition is `Added`, a deletion is `Deleted`, and a change of content, mode or type is
+`Modified`. On an unborn branch, the diff is from the empty tree. Renames stay untracked, so a
+rename is two paths. A path the diff does not name is not a change.
 
-`sync push` validates every changed spec whose kind is not `Deleted`, and only `Deleted` means
-absent. A file rewritten after `git rm`, a conflicted file and a file whose type changed are all
-validated, because each is on disk.
+A path is spelled as the diff spells it. That spelling is the one shown, staged and committed. Each
+entry also carries the mode and blob the index recorded.
 
-### Every consumer reads the same entries
+### 3. What the user staged is a separate fact
 
-- **Push grouping and commit messages** read `kind` per path.
-- **A batch commit** takes every entry's path, and its message counts entries, so one file is one
-  file.
-- **`sync status`** counts entries by kind, so `added`, `modified` and `deleted` sum to the number
-  of changed paths. It counts `staged` entries separately and does not add them to that total.
-  `SyncRepoStatus` and the MCP `sync_repo_status` row carry `added_count`, `modified_count`,
-  `deleted_count` and `staged_count`. `untracked_count` is gone: a new file is `added` whether or
-  not it is staged, since a push commits it either way.
-- **`sync pull`** refuses when any entry is staged, staged deletions included.
+The staged paths are the difference from HEAD to the user's own index, as a list of their own.
+`sync pull` refuses when it is not empty, staged deletions included, and reads nothing else.
 
-### Two spellings of one file meet only in validation
+A path the user's index removes, and the private staging puts back, is one the disk still has and
+git does not ignore. 0018 leaves such a path out of every commit and names it. `git rm --cached`
+produces it, and so does `git rm` followed by writing the file again. When git ignores the file, the
+private staging leaves it removed. It is then `Deleted`, and the push commits the removal.
 
-An entry's path is spelled as git names it. Staging and the commit look the path up in the index, so
-selfie never respells it. git itself has one known limit here: under `core.ignoreCase`, a new file
-in a directory whose case changed on disk is recorded under the index's spelling of the directory.
-Classifying each path from what staging would record, rather than from the disk, is left to a
-follow-up.
+### 4. Only what was checked and shown is committed
 
-Validation is where git's spelling meets the spec table's. A changed spec is reported under the
-table's listed file in the same directory that is the same file: the one spelled as git spells it,
-else the one `FileSystem::identity` shows is the same file, else, when identity cannot be read, the
-name's only listed file. With no such file, it is reported under git's path. The cross-spec
-collision check reads the same listed file, and a file two changes name is validated once. A name
-collision is reported under the table's file as well. `PackageValidationFailure.path` becomes a
-`PathBuf`, and failures merge by equal paths, never by display text. On a case-sensitive volume, two
-spellings are two files with two identities, so they stay two groups.
+Push validates the changed specs, shows the commits and waits for the user. A file can change during
+that time. When a group is staged for its commit, each of its paths must have the kind, mode and
+blob recorded when it was classified. If one does not, selfie refuses, names the file, and asks for
+the push to be run again. Nothing is pushed. The groups committed before it stay committed locally.
+
+Considered: committing what is on disk at that moment. An unchecked spec could reach other machines.
+
+Considered: committing the checked content. Selfie would have to keep file contents while it waits,
+and would commit something no longer on disk.
+
+### 5. An addition is committed with the deletions it replaces
+
+git cannot record a file beside a directory of the same name. So when an added path is a parent of a
+deleted one, or is below it, both go in the deletion's group, whichever package the added path would
+otherwise belong to.
+
+When a package's directory is replaced by a symlink, the link is therefore in that package's commit,
+even without `--include-ungrouped`. The commit then matches the disk. Committing only the removals
+would delete the files on other machines and put nothing in their place. The push preview shows it
+before anything is committed: the package's commit lists the link as an added path, marked as a
+symlink, beside each file it removes. The commit records where the link points, not what is there.
+
+Considered: committing only the removals, or refusing the push until `--include-ungrouped` is given.
+The first loses the files on other machines, and the second stops every package for one link.
+
+### 6. A temporary index is named to git in one place
+
+Selfie's git commands run without the caller's `GIT_INDEX_FILE` and the other variables that name a
+repository, and gix ignores them. A command on a temporary index clears them first, then sets
+`GIT_INDEX_FILE` and the object directory variables to absolute paths selfie made. One function
+builds such a command, from a type only selfie can create, so no inherited value can reach git. gix
+is given the index's path as an argument.
+
+### 7. Every changed spec that is not deleted is validated
+
+`sync push` validates every changed spec it would commit whose kind is `Added` or `Modified`, a
+conflicted file and a file whose type changed included. A spec replaced by a directory is `Deleted`,
+and there is nothing to validate.
+
+Validation is where git's spelling of a path meets the spec table's. A changed spec is reported
+under the table's listed file in the same directory that is the same file: the one spelled as git
+spells it, else the one `FileSystem::identity` shows is the same file, else, when identity cannot be
+read, the name's only listed file. With no such file, it is reported under git's path. The
+cross-spec collision check reads the same listed file, and a name collision is reported under it.
+Two changes are validated as one file only when `identity` shows they are one. Failures merge by
+equal paths, never by display text.
+
+### 8. Status counts entries
+
+`sync status` counts the changed paths by kind, so `added`, `modified` and `deleted` sum to the
+number of changed paths a push may commit. The paths 0018 leaves out have their own count. `staged`
+counts the list in rule 3 apart from that sum. A staged path need not be a changed one: an edit
+staged and then reverted on disk is staged, and a push has nothing to commit for it.
+
+### The cases
+
+| Case                                                  | Entries                                       | Outcome                                                                                                          |
+| ----------------------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| New file in a directory whose case changed on disk    | `Added`, in the index's spelling              | Committed under that spelling                                                                                    |
+| `git mv bat.yml Bat.yml`, then a plain `mv` back      | `bat.yml` `Deleted`, `Bat.yml` `Added`        | Committed as a rename; the file on disk keeps its old case                                                       |
+| A plain `mv bat.yml Bat.yml`, case-insensitive volume | `bat.yml` `Modified` if edited, else none     | An edit under the old spelling, or no change                                                                     |
+| Tracked `bat/conf`, where `bat` is now a symlink      | `bat/conf` `Deleted`, `bat` `Added`           | One commit with both                                                                                             |
+| `bat.yml` replaced by a directory                     | `bat.yml` `Deleted`, `bat.yml/inner` `Added`  | One commit with both. An empty directory gives the deletion alone                                                |
+| `git rm --cached`, file ignored                       | `Deleted`                                     | The removal is committed; the file stays on disk                                                                 |
+| `git rm --cached`, file not ignored                   | None, or `Modified` if it was edited as well  | Left out and named; the staged removal stays                                                                     |
+| `git rm`, then the file written again, not ignored    | None, or `Modified` if its content is changed | Left out and named; the staged removal stays                                                                     |
+| New file staged, then deleted from disk               | None                                          | Counted as staged; nothing to commit                                                                             |
+| Untracked nested repository                           | None                                          | Left out and named, as 0018 says                                                                                 |
+| File in conflict                                      | `Modified`, or `Deleted` if it is gone        | The commit is refused, as [0016](0016-sync-stages-with-git-and-commits-only-the-paths-it-names-natively.md) says |
 
 ### Out of scope
 
 - A case-insensitive volume with `core.ignoreCase` false. git then treats two spellings as two
   paths, and so does selfie.
-- `GitStatusProvider::status_for_directory`, which badges files in listings. It reads the same gix
-  status and keeps its own four states.
-- What `sync push` does with a file removed from the index with `git rm --cached` and left on disk.
-  Under this record it is `Modified` and staged, so a push stages it again and reports nothing to
-  commit, and when `.gitignore` matches it, staging fails. 0018 decides what sync does instead.
-- Submodules. A submodule's path is classified like any other, and nothing here inspects its
-  contents. Files written where HEAD has a submodule are `Added`.
+- `GitStatusProvider::status_for_directory`, which badges files in listings. It reads gix's status
+  and keeps its own four states.
+- What is inside a submodule. A submodule HEAD records is classified by its own entry.
 
 ## Consequences
 
-- The status counts are `added`, `modified`, `deleted` and `staged`. An MCP client that reads
-  `untracked_count` breaks, and no compatibility field is kept.
-- A deleted spec pushes as a deletion, and a file recreated after `git rm` is validated, by one
-  rule.
-- `repo_status` makes one `lstat` and one tree lookup per changed path, and lists each directory on
-  the way to a changed path at most once per call. A repository with thousands of changed files pays
-  for that once per status.
+- Selfie has no rule of its own about case, Unicode spelling, symlinks or directories when it
+  decides a path's kind. It gives git's answer.
+- `sync status` reads and compresses every new or edited file it covers. 3,000 small files and one
+  of 100 MB took 4.5 seconds and 124 MB of temporary space, and a clean tree took 0.02 seconds.
+- `sync status` runs the repository's clean filters on changed files, so in a locked git-crypt
+  repository it can fail. A filter that stores files of its own, as LFS does, still stores them.
+- One file git cannot read, anywhere sync covers, fails status and push.
+- An editor that saves a file while a push waits at a prompt costs the user a second run.
+- Deleting a spec with `git rm` and writing it again needs a `git add` before a push.
 - A case-only rename made with `git mv` is a `Deleted` path and an `Added` one, and `sync push`
-  titles the commit as a rename of the spec. One made outside git on a case-insensitive volume is a
-  `Modified` path under the old spelling, as git records it.
-- Presence is read after gix's status, so a file created or deleted between the two reads is
-  classified by the later read. The commit stages from disk too, so the later read is the one the
-  commit agrees with.
-- `sync pull` refuses when the only staged change is a deletion.
-- Validation calls `identity` on each changed spec that has a fold-equal file listed beside it, so a
-  validation failure costs a `stat` or two more.
+  titles the commit as a rename. One made outside git on a case-insensitive volume is not a rename
+  to git, so sync does not record it.
+- A repository with a sparse index is refused, since gix does not diff one.
