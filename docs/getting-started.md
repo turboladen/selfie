@@ -333,10 +333,11 @@ selfie spec create kubectl
 git add .
 git commit -m "Initial package definitions"
 git remote add origin https://github.com/your-username/my-selfie.git
-git push -u origin main
+git push -u origin HEAD
 ```
 
-Now your packages are versioned and can be used across multiple machines or backed up safely.
+Now your packages are versioned and can be used across multiple machines or backed up safely. From
+here on, [`selfie sync`](sync.md) can commit, push and pull them for you.
 
 ## Next Steps
 

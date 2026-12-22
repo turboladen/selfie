@@ -17,10 +17,17 @@ from another repository's hook. Git sets `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL` a
 for its commit hooks, so a push from one records the author and date of the commit that triggered
 it.
 
+The branch also needs an upstream, because push, pull and status compare it with the branch it
+tracks. A clone has one already. For a new repository, make the first commit and push it with git,
+which sets the upstream:
+
 ```bash
 cd ~/selfie-packages
 git init
+git add .
+git commit -m "Initial package definitions"
 git remote add origin git@github.com:you/selfie-packages.git
+git push -u origin HEAD
 ```
 
 If `dotfiles_directory` is a sibling inside the same repo (the recommended layout), it gets synced
