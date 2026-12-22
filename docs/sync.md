@@ -5,6 +5,8 @@ commands are thin wrappers around git that generate useful per-package commits a
 
 ## Prerequisites
 
+Sync needs git 2.25 or later.
+
 Your package directory must be inside a git repository with a configured remote. Selfie discovers
 the repo by walking up from `package_directory`, and by nothing else: it ignores `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the other variables that point git at a repository, so a sync
