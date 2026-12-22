@@ -8,8 +8,10 @@ default:
 # changed here changes CI with it. The typos job is the one exception: it
 # uses the crate-ci action, which pins the tool version.
 
-# Run every gate CI runs except `hack`, in order, stopping at the first failure. selfie has one
-# feature, and CI's hack job covers compiling it both ways.
+# `hack` and `test-no-mocks` are left out because each builds selfie again in a
+# configuration no other gate shares.
+
+# Run every gate CI runs except `hack` and `test-no-mocks`, in order, stopping at the first failure
 check: fmt typos clippy build test docs-check
     @echo "All checks passed."
 
@@ -74,6 +76,47 @@ test-mcp *args:
 hack:
     @command -v cargo-hack >/dev/null || { echo "cargo-hack is not installed; run: cargo install cargo-hack" >&2; exit 1; }
     cargo hack --each-feature check -p selfie --no-dev-deps
+
+# cargo cannot turn `with_mocks` off in a test build: `test-common` requests it,
+# and cargo gives every user of `selfie` in one build the same features. So this
+# works on a copy of the workspace where `test-common` depends on a second copy of
+# `selfie` under another name, which leaves the `selfie` under test without the
+# feature. `--lib` alone, because the integration tests call functions that exist
+# only with it. The copy comes from the working tree, and `tar -m` stamps it with
+# the current time so that cargo rebuilds it. Its target directory is kept, so
+# only the first run compiles the dependencies.
+
+# Run the library's unit tests with the `with_mocks` feature off
+[positional-arguments]
+test-no-mocks *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{ find_target }}
+    copy="$target_directory/no-mocks/src"
+    rm -rf "$copy"
+    mkdir -p "$copy"
+    tar -cf - Cargo.toml Cargo.lock crates | tar -xmf - -C "$copy"
+    cd "$copy"
+    cp -R crates/selfie crates/selfie-shadow
+    perl -pi -e 's/^name = "selfie"$/name = "selfie-shadow"/' crates/selfie-shadow/Cargo.toml
+    perl -pi -e 's|^selfie = \{ path = "../selfie/"|selfie = { package = "selfie-shadow", path = "../selfie-shadow/"|' \
+        crates/test-common/Cargo.toml
+
+    export CARGO_TARGET_DIR="$target_directory/no-mocks/target" CARGO_BUILD_BUILD_DIR="$target_directory/no-mocks/target"
+    artifacts="$target_directory/no-mocks/artifacts.json"
+    cargo test -p selfie --lib --no-run --message-format=json-render-diagnostics > "$artifacts"
+    # If either edit above stops matching, the feature comes back on and the
+    # tests pass for the wrong reason, so read the features cargo built with.
+    built="$(grep '"reason":"compiler-artifact".*/crates/selfie#' "$artifacts" || true)"
+    if [ -z "$built" ]; then
+        echo "the build reported no artifact for selfie, so its features could not be checked" >&2
+        exit 1
+    fi
+    if grep -q '"features":\[[^]]*"with_mocks"' <<< "$built"; then
+        echo "selfie was built with with_mocks, so this run would not test it without the feature" >&2
+        exit 1
+    fi
+    cargo test -p selfie --lib "$@"
 
 # `cargo build` selects `default-members`, which leave out `test-common` so that
 # its `selfie[with_mocks]` dependency does not reach the binaries. The build's
