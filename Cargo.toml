@@ -10,7 +10,6 @@ resolver = "3"
 
 [workspace.dependencies]
 anyhow = "1.0"
-chrono = { version = "0.4", features = ["serde"] }
 console = "0.16"
 dunce = "1.0"
 etcetera = "0.11"
@@ -21,6 +20,8 @@ indexmap = { version = "2", features = ["serde"] }
 icu_properties = "2.2"
 gix = { version = "0.91", default-features = false, features = ["sha1", "status", "index", "revision", "command"] }
 indicatif = "0.18"
+# "std" is enough for UTC; the default features add a time zone database.
+jiff = { version = "1.1", default-features = false, features = ["std"] }
 mockall = "0.15.0"
 nix = "0.32"
 rustix = "1.1"
