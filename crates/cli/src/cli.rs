@@ -609,6 +609,16 @@ pub(crate) struct ApplyArgs {
     /// about, and skipped when no terminal is attached.
     #[arg(long, short)]
     pub(crate) yes: bool,
+
+    /// Show a conflict's diff even when only you can access one of its files
+    ///
+    /// Such a file, at mode 0600 for example, may hold a credential, so its
+    /// conflict shows how many lines each side has instead. The diff then stays in
+    /// your terminal's scrollback, and in the log of a run that is captured. Has no
+    /// effect on secret-bearing entries, whose values are shown only on request at
+    /// the prompt.
+    #[arg(long)]
+    pub(crate) show_private_diffs: bool,
 }
 
 #[cfg(test)]

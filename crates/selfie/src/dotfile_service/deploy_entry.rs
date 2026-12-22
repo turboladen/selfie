@@ -254,12 +254,7 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
             .send_dotfile_conflict(
                 self.unit.event_source,
                 self.unit.target_path.display(),
-                conflict_report(
-                    conflict_diff(current, self.unit),
-                    current,
-                    self.access,
-                    self.unit,
-                ),
+                conflict_report(current, self.access, self.unit),
                 false,
             )
             .await;
@@ -490,14 +485,14 @@ fn read_again<F: FileSystem>(
 }
 
 /// The report of a conflict between `unit`'s source and `current`, the target's
-/// bytes, whose diff is `diff`. `access` is who could reach the target when
-/// `current` was read, `None` for not known, which hides the content.
+/// bytes. `access` is who could reach the target when `current` was read, `None`
+/// for not known, which hides the content.
 pub(super) fn conflict_report(
-    diff: String,
     current: &[u8],
     access: Option<TargetAccess>,
     unit: &DeployUnit<'_>,
 ) -> ConflictReport {
+    let diff = conflict_diff(current, unit);
     // The diff holds lines of both files, so either one being owner-only hides it.
     let owner_only = match (access, unit.source_access) {
         (Some(TargetAccess::Shared), TargetAccess::Shared) => {
@@ -516,7 +511,7 @@ pub(super) fn conflict_report(
 
 /// The diff a conflict between `current`, the target's bytes, and `unit`'s
 /// source shows.
-pub(super) fn conflict_diff(current: &[u8], unit: &DeployUnit<'_>) -> String {
+fn conflict_diff(current: &[u8], unit: &DeployUnit<'_>) -> String {
     // Lossy only for display: the decision compared the raw bytes.
     unified_diff(
         &String::from_utf8_lossy(current),

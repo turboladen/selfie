@@ -8,7 +8,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use crate::namespace::NamespaceValidationError;
-use crate::package::event::{DotfileSource, EventStream, Settle, SettleOutcome};
+use crate::package::event::{ConflictReport, DotfileSource, EventStream, Settle, SettleOutcome};
 use tokio_util::sync::CancellationToken;
 
 /// The user's chosen resolution for a dotfile conflict.
@@ -22,7 +22,7 @@ pub enum ConflictResolution {
 
 /// What a conflict resolver is given to decide with.
 ///
-/// Ordinary files carry a rendered diff. Secret-bearing files carry the two
+/// Ordinary files carry the report of the conflict. Secret-bearing files carry the two
 /// values plus a summary that describes their shape without revealing either.
 ///
 /// The values reach the resolver and nothing else. The resolver is an optional
@@ -31,14 +31,13 @@ pub enum ConflictResolution {
 /// what makes an opt-in reveal safe to offer without it becoming a leak into
 /// structured output.
 pub enum ConflictDetail<'a> {
-    /// A rendered unified diff, and the repository path it came from.
-    ///
-    /// Empty when the two sides decode to the same text, which two different
-    /// binary files can.
-    Diff {
+    /// A repository file's conflict, and the repository path it came from.
+    File {
         /// Where the content comes from.
         source: &'a DotfileSource,
-        diff: &'a str,
+        /// The report the conflict's event carries when it is not accepted. It says
+        /// whether only the target's owner can reach the content.
+        report: &'a ConflictReport,
     },
     /// The two candidate contents, plus a non-revealing structural summary.
     ///

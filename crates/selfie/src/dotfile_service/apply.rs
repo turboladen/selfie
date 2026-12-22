@@ -23,8 +23,8 @@ use crate::{
     package::{
         Package,
         event::{
-            Condition, DriftType, EventSender, Location, OperationFailure, OperationResult,
-            OperationSuccess, Refusal, Settle, StepCount,
+            Condition, ConflictReport, DriftType, EventSender, Location, OperationFailure,
+            OperationResult, OperationSuccess, Refusal, Settle, StepCount,
         },
         refusal::refuse_up_front,
     },
@@ -36,7 +36,7 @@ use super::classify::{
     planned_entries, read_repo_file,
 };
 use super::deploy_entry::{
-    Decided, DeployUnit, Ledger, conflict_diff, conflict_report, deploy_and_record, record_and_save,
+    Decided, DeployUnit, Ledger, conflict_report, deploy_and_record, record_and_save,
 };
 use super::orphan::{self, Catalog};
 use super::port::ApplyOptions;
@@ -708,12 +708,13 @@ where
                         //
                         // An absent target decides `Deploy`, so a conflict always has
                         // bytes; the default is never reached.
-                        let render =
-                            || conflict_diff(current.as_deref().unwrap_or_default(), &unit);
+                        let render = || {
+                            conflict_report(current.as_deref().unwrap_or_default(), access, &unit)
+                        };
                         // Rendered at most once. A declined conflict reaches the
                         // resolver branch and then the reported-conflict branch, and
-                        // both read the diff.
-                        let mut rendered: Option<String> = None;
+                        // both read the report.
+                        let mut rendered: Option<ConflictReport> = None;
 
                         // Determine whether to accept: --yes flag, interactive
                         // resolver, or neither (report the conflict).
@@ -746,13 +747,13 @@ where
                             decided = Decided::BeforePrompt;
                             let src = event_source.clone();
                             let tgt = target_path.display().to_string();
-                            let d = rendered.get_or_insert_with(&render).clone();
+                            let report = rendered.get_or_insert_with(&render).clone();
                             let answer = put_to_resolver(resolver, settle, token, move |r| {
                                 r.resolve(
                                     &tgt,
-                                    ConflictDetail::Diff {
+                                    ConflictDetail::File {
                                         source: &src,
-                                        diff: &d,
+                                        report: &report,
                                     },
                                 )
                             })
@@ -775,12 +776,7 @@ where
                                 .send_dotfile_conflict(
                                     &event_source,
                                     target_path.display(),
-                                    conflict_report(
-                                        rendered.take().unwrap_or_else(render),
-                                        current.as_deref().unwrap_or_default(),
-                                        access,
-                                        &unit,
-                                    ),
+                                    rendered.take().unwrap_or_else(render),
                                     declined,
                                 )
                                 .await;

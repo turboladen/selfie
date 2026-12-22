@@ -112,6 +112,34 @@ pub struct EventProcessingResult {
     pub exit: Exit,
 }
 
+/// Whether the conflict diff of a target only its owner can access is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrivateDiffs {
+    Shown,
+    Hidden,
+}
+
+impl PrivateDiffs {
+    /// Print on `display` what goes under the row of the conflict `report` describes.
+    pub(crate) fn print_under_row(self, report: &ConflictReport, display: &DisplayManager) {
+        let diff = match report {
+            // The user's own terminal, so the diff is whole: neither masked nor cut.
+            ConflictReport::Diff(diff) => Diff::new(diff.as_str()),
+            ConflictReport::OwnerOnly { diff, .. } => match self {
+                Self::Shown => Diff::new(diff.as_str()),
+                Self::Hidden => {
+                    // Not as a diff, which would indent the summary a second time.
+                    display.println(Shown::from(Prose::new(&report.to_string())));
+                    display.println(lit!("  pass --show-private-diffs to show the diff"));
+                    return;
+                }
+            },
+            ConflictReport::Hidden { .. } => Diff::new(&report.to_string()),
+        };
+        display.print_diff(diff);
+    }
+}
+
 /// A reusable event processor for handling package operation events
 ///
 /// This processor standardizes how events from the selfie library are handled
@@ -120,6 +148,7 @@ pub struct EventProcessingResult {
 pub struct EventProcessor {
     display: DisplayManager,
     partial: PartialLines,
+    private_diffs: PrivateDiffs,
 }
 
 impl EventProcessor {
@@ -128,6 +157,16 @@ impl EventProcessor {
         Self {
             display,
             partial: PartialLines::default(),
+            private_diffs: PrivateDiffs::Hidden,
+        }
+    }
+
+    /// Show or hide the conflict diffs of targets only their owner can access.
+    /// They are hidden unless this says otherwise.
+    pub(crate) fn with_private_diffs(self, private_diffs: PrivateDiffs) -> Self {
+        Self {
+            private_diffs,
+            ..self
         }
     }
 
@@ -628,14 +667,7 @@ impl EventProcessor {
                 // part of the row above.
                 self.display.println(lit!(""));
                 self.print_entry_row(EntryOutcome::Conflict, &source, &target, None);
-                // The user's own terminal, so the whole diff is asked for, whoever can
-                // reach the target.
-                let shown = match &detail {
-                    ConflictReport::Diff(diff) => Diff::new(diff.as_str()),
-                    ConflictReport::OwnerOnly { diff, .. } => Diff::new(diff.as_str()),
-                    ConflictReport::Hidden { .. } => Diff::new(&detail.to_string()),
-                };
-                self.display.print_diff(shown);
+                self.private_diffs.print_under_row(&detail, &self.display);
             }
 
             // Drift is what `dotfiles drift` was asked to find: its answer.
@@ -3758,36 +3790,67 @@ mod tests {
         assert_eq!(lines[3], "conflict    b → /h/.b", "{lines:?}");
     }
 
-    // The terminal shows a repository file's diff whole and unmasked, whoever can
-    // reach the target. A report's own rendering would mask it or leave it out.
-    #[test]
-    fn a_conflict_shows_the_whole_diff_whoever_can_reach_the_target() {
+    // What a conflict of a file whose diff is `diff` shows, for a target others can
+    // reach, or for one only its owner can.
+    fn conflict_shown(owner_only: bool, private_diffs: PrivateDiffs, diff: &str) -> String {
         use selfie::package::event::{ConflictDiff, OwnerOnlyDiff, OwnerOnlySide};
 
-        let diff = format!("@@ -1 +1 @@\n-git@old\n+{}\n", "x".repeat(3000));
-        for detail in [
-            ConflictReport::Diff(ConflictDiff::new(diff.clone())),
+        let detail = if owner_only {
             ConflictReport::OwnerOnly {
                 owner_only: OwnerOnlySide::Target,
-                diff: OwnerOnlyDiff::new(diff.clone()),
+                diff: OwnerOnlyDiff::new(diff.to_string()),
                 resolved_lines: 1,
-                current_lines: 1,
-            },
-        ] {
-            let display = DisplayManager::new(false);
-            let mut processor = EventProcessor::new(display.clone());
-            processor.handle_event(PackageEvent::DotfileConflict {
-                operation_info: make_operation_info("p"),
-                source: package_file("b"),
-                target: "/h/.b".to_string(),
-                detail,
-                declined: false,
-            });
+                current_lines: 2,
+            }
+        } else {
+            ConflictReport::Diff(ConflictDiff::new(diff.to_string()))
+        };
+        let display = DisplayManager::new(false);
+        let mut processor = EventProcessor::new(display.clone()).with_private_diffs(private_diffs);
+        processor.handle_event(PackageEvent::DotfileConflict {
+            operation_info: make_operation_info("p"),
+            source: package_file("b"),
+            target: "/h/.b".to_string(),
+            detail,
+            declined: false,
+        });
+        lines(&display).join("\n")
+    }
 
-            let shown = lines(&display).join("\n");
+    // A diff the terminal shows is whole and unmasked, where the report's own
+    // rendering would be neither.
+    #[test]
+    fn a_conflict_diff_is_shown_whole() {
+        let long = "x".repeat(3000);
+        let diff = format!("@@ -1 +1 @@\n-git@old\n+{long}\n");
+        for (owner_only, private_diffs) in [
+            (false, PrivateDiffs::Hidden),
+            (false, PrivateDiffs::Shown),
+            (true, PrivateDiffs::Shown),
+        ] {
+            let shown = conflict_shown(owner_only, private_diffs, &diff);
             assert!(shown.contains("-git@old"), "{shown}");
-            assert!(shown.contains(&"x".repeat(3000)), "{shown}");
+            assert!(shown.contains(&long), "{shown}");
+            assert!(!shown.contains("--show-private-diffs"), "{shown}");
         }
+    }
+
+    // A target only its owner can access shows line counts, why, and the flag that
+    // shows the diff.
+    #[test]
+    fn an_owner_only_targets_conflict_names_the_flag_instead_of_its_content() {
+        let shown = conflict_shown(true, PrivateDiffs::Hidden, "@@ -1 +1 @@\n-token\n+x\n");
+
+        assert!(!shown.contains("token"), "{shown}");
+        assert!(
+            shown.ends_with(
+                "  target exists and differs from the repository file\n\n  \
+                 repository file : 1 line\n  current target  : 2 lines\n  \
+                 (content hidden, since only the target's owner can access it)\n  \
+                 pass --show-private-diffs to show the diff"
+            ),
+            "{shown}"
+        );
     }
 
     // With no announcement, columns have no width and a row reads single-spaced.

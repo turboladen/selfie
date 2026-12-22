@@ -991,12 +991,29 @@ Without `--yes`, conflicts are reported but the target file is left untouched. W
 are reported the same way, diff included, and you are not asked to resolve them: nothing would be
 written either way.
 
-The MCP server's `selfie_apply_dotfiles` returns the diff to an AI assistant, with whatever stands
-before an `@` in a URL or an address shown as `***` and the middle of a long diff cut out. When only
-its owner can access the target or the repository file (mode `0600`, for example), that file may
-hold a credential, so the server returns the number of lines on each side and the reason instead of
-the diff. Its `auto_accept` still replaces the target, which nobody has then been shown. Run
-`selfie apply` in a terminal to see that diff.
+When only its owner can access the target or the repository file (mode `0600`, for example), that
+file may hold a credential, so the conflict shows how many lines each side has instead of the diff:
+
+```
+conflict    npm/npmrc → ~/.npmrc
+  target exists and differs from the repository file
+
+  repository file : 1 line
+  current target  : 2 lines
+  (content hidden, since only the target's owner can access it)
+  pass --show-private-diffs to show the diff
+```
+
+`selfie apply --show-private-diffs`, with or without `--dry-run`, shows such a diff like any
+other. At a prompt you can also pick "Show the hidden diff, then choose", which asks once
+more before printing it, and is offered only when stdout is a terminal too. Either way the content
+stays in your scrollback and in any recording of the session.
+
+The MCP server's `selfie_apply_dotfiles` returns the same line counts and the reason for such a
+conflict, and has no parameter that returns the diff. Its `auto_accept` still replaces the target,
+which nobody has then been shown. For any other conflict it returns the diff, with
+whatever stands before an `@` in a URL or an address shown as `***` and the middle of a long diff
+cut out.
 
 A repository-file target that selfie cannot read is not a conflict, and it is not empty. That
 includes a target behind a parent directory selfie is not allowed to search, or below a symlink
