@@ -1070,6 +1070,15 @@ That covers an accepted conflict — at the prompt, with `--yes`, or through the
 covers the quieter case as well: when a repository file changes and you have not touched the target,
 selfie refreshes it with no prompt at all, and the copy is the only record of what was there.
 
+An edit saved after that read, while selfie is writing, is in no copy, so selfie does not overwrite
+it, not even with `--yes`. The write swaps its file in, compares what it swapped out, and puts that
+back if it differs. The target keeps the edit, the entry is reported as a conflict with a warning
+that the target changed while selfie was writing it, and the next apply asks about it. The copy
+already made stays as well, and holds what the target held before the edit. A target that was
+removed in that moment is not created again: the entry counts as failed, and the next apply creates
+it. A program that already had the old file open and writes into it after the swap is not seen, and
+on a volume that cannot swap files selfie only looks once more just before an ordinary rename.
+
 Two things are **not** copied because there is nothing to keep: a target that did not exist, and a
 target that already holds what is being written.
 
@@ -1080,10 +1089,11 @@ than the checksum it already declines to store.
 
 **One copy survives per target.** An overwrite keeps its copy first and removes the previous one
 only once the write has landed, so the surviving copy always holds the content the most recent
-_successful_ overwrite displaced. An overwrite that fails leaves both copies in place rather than
-consuming the older one, which may be the only record of content the target no longer holds; the
-next successful overwrite reduces them to one again. A target that two entries deploy to in the same
-run is copied once, before the first write, and both lines name that one copy.
+_successful_ overwrite displaced. An overwrite that fails, or that leaves an edited target alone,
+leaves both copies in place rather than consuming the older one, which may be the only record of
+content the target no longer holds; the next successful overwrite reduces them to one again. A
+target that two entries deploy to in the same run is copied once, before the first write, and both
+lines name that one copy.
 
 Copies are keyed by target path, so retargeting an entry leaves the old target's directory and its
 copy behind for good — nothing prunes a path selfie is no longer asked to deploy to. Over a long
@@ -1104,8 +1114,8 @@ dir=~/.local/state/selfie/backups/<directory>
 cp "$dir/$(ls -t "$dir" | head -1)" ~/.config/starship.toml
 ```
 
-`ls -t | head -1` takes the newest, because a failed overwrite leaves two — and the newest is the
-one that failed overwrite would have displaced.
+`ls -t | head -1` takes the newest, because an overwrite that did not land leaves two — and the
+newest is what the target held when that overwrite began.
 
 Deleting a copy by hand is safe, and there is no retention setting: selfie keeps the most recent per
 target and nothing else prunes them. See [`state_directory`](configuration.md#state_directory) for

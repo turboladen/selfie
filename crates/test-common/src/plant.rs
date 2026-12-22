@@ -43,6 +43,14 @@ pub enum Rewrite {
     Removed,
     /// The file is removed, and a named pipe is made in its place.
     Fifo,
+    /// The file is removed, and an empty directory is made in its place.
+    Directory,
+    /// The file is moved beside the target, with the extension `moved`, and a
+    /// symlink to it takes its place.
+    Link,
+    /// The file keeps its inode, and this text is appended to it, as an editor that
+    /// saves in place writes.
+    Appended(&'static str),
 }
 
 /// A file's inode and modification time, which a [`Rewrite::File`] changes.
@@ -229,6 +237,20 @@ impl PlantsBeforeWrite {
             Rewrite::Fifo => {
                 std::fs::remove_file(path).unwrap();
                 nix::unistd::mkfifo(path, nix::sys::stat::Mode::S_IRWXU).unwrap();
+            }
+            Rewrite::Directory => {
+                std::fs::remove_file(path).unwrap();
+                std::fs::create_dir(path).unwrap();
+            }
+            Rewrite::Link => {
+                let moved = path.with_extension("moved");
+                std::fs::rename(path, &moved).unwrap();
+                std::os::unix::fs::symlink(moved, path).unwrap();
+            }
+            Rewrite::Appended(text) => {
+                use std::io::Write as _;
+                let mut file = std::fs::File::options().append(true).open(path).unwrap();
+                file.write_all(text.as_bytes()).unwrap();
             }
         }
         self.rewritten.store(true, SeqCst);

@@ -134,12 +134,13 @@ pub(super) async fn deploy_and_record<F: FileSystem>(
         }
         Wrote::Refused => EntryOutcome::Refused,
         Wrote::Failed => EntryOutcome::Failed,
-        Wrote::Kept => {
+        Wrote::Kept(during) => {
             appeared::settle(&mut RepoAppeared {
                 filesystem,
                 sender,
                 loaded: &mut loaded,
                 unit,
+                during,
             })
             .await
         }
@@ -153,17 +154,19 @@ enum Wrote {
     Refused,
     /// The copy or the write failed, and was already reported.
     Failed,
-    /// Something appeared at a target last read as absent, and the write left it
-    /// in place. Nothing is reported yet.
-    Kept,
+    /// The target no longer held what it was last read as holding, and the write
+    /// left it as it was. Nothing is reported yet.
+    Kept(appeared::During),
 }
 
-/// A repository-file entry whose write left in place what appeared at its target.
+/// A repository-file entry whose write left in place what it found at its target.
 struct RepoAppeared<'a, 'w, F> {
     filesystem: &'a F,
     sender: &'a EventSender,
     loaded: &'a mut WritableState<'w>,
     unit: &'a DeployUnit<'a>,
+    // The window in which the target changed, which a warning names.
+    during: appeared::During,
 }
 
 impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
@@ -177,10 +180,8 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
         self.unit.target_path
     }
 
-    // A repository-file write only ever keeps what appeared at a target it last
-    // found absent.
     fn during(&self) -> appeared::During {
-        appeared::During::Write
+        self.during
     }
 
     fn sender(&self) -> &EventSender {
@@ -256,10 +257,21 @@ async fn perform_deploy<F: FileSystem>(
         .send_dotfile_deploying(unit.event_source, unit.target_path.display())
         .await;
 
+    let current = match last_read(filesystem, unit, decided) {
+        Ok(current) => current,
+        Err(refusal) => {
+            sender
+                .send_dotfile_refused(unit.package_name, unit.entry_target, refusal)
+                .await;
+            return Wrote::Refused;
+        }
+    };
+    let (if_present, during) = if_present(current.as_deref());
+
     // `kept` is `Some` only for the entry that actually made the copy, so only it
     // prunes, and only once the write below has landed.
     let mut inserted = false;
-    let (backup, kept, if_present) = match backed_up.get(unit.target_key) {
+    let (backup, kept) = match backed_up.get(unit.target_key) {
         // This run has already settled this target. Report the copy it made --
         // which holds what the target held before the run touched it -- and make
         // no second one. `None` means the run found nothing there to keep.
@@ -269,42 +281,26 @@ async fn perform_deploy<F: FileSystem>(
         // first entry's output, copies that, and the prune deletes the user's.
         // Two entries can name one target -- an apply covers every package, and
         // the only same-target check anywhere looks inside a single package.
-        Some(existing) => (
-            existing.clone(),
-            None,
-            // Not read again, so a decision that found the target absent decides.
-            if_present(matches!(decided, Decided::Now(None))),
-        ),
-        None => {
-            let current = match last_read(filesystem, unit, decided) {
-                Ok(current) => current,
-                Err(refusal) => {
-                    sender
-                        .send_dotfile_refused(unit.package_name, unit.entry_target, refusal)
-                        .await;
-                    return Wrote::Refused;
-                }
-            };
-            match keep_current(filesystem, unit, current.as_deref()) {
-                Ok(kept) => {
-                    let path = kept.as_ref().map(|kept| kept.path().to_path_buf());
-                    // Recorded before the write, not after: a copy that was made and a
-                    // target write that then failed still holds what the target held,
-                    // so a later entry for this target must report it.
-                    backed_up.insert(unit.target_key.to_string(), path.clone());
-                    inserted = true;
-                    (path, kept, if_present(current.is_none()))
-                }
-                // Left out of `backed_up`, so an entry that kept no copy does not mark
-                // the target as settled for a later one.
-                Err(failure) => {
-                    sender
-                        .send_dotfile_failed(unit.package_name, unit.entry_target, failure)
-                        .await;
-                    return Wrote::Failed;
-                }
+        Some(existing) => (existing.clone(), None),
+        None => match keep_current(filesystem, unit, current.as_deref()) {
+            Ok(kept) => {
+                let path = kept.as_ref().map(|kept| kept.path().to_path_buf());
+                // Recorded before the write, not after: a copy that was made and a
+                // target write that then failed still holds what the target held,
+                // so a later entry for this target must report it.
+                backed_up.insert(unit.target_key.to_string(), path.clone());
+                inserted = true;
+                (path, kept)
             }
-        }
+            // Left out of `backed_up`, so an entry that kept no copy does not mark
+            // the target as settled for a later one.
+            Err(failure) => {
+                sender
+                    .send_dotfile_failed(unit.package_name, unit.entry_target, failure)
+                    .await;
+                return Wrote::Failed;
+            }
+        },
     };
 
     // Refuses a symlinked target rather than writing through it: the content would
@@ -319,20 +315,22 @@ async fn perform_deploy<F: FileSystem>(
         unit.source_execute,
     );
     if let Ok(Placed::Kept) = written {
-        // The `None` this entry recorded says the run found nothing to keep at a
-        // target that now holds a file, so it goes.
+        // What this entry recorded does not cover what the target holds now, so it
+        // goes, and a later entry for the target makes a copy of its own. The copy
+        // itself stays on disk with any earlier one, as after a failed write: it may
+        // be the only record of what the target held before it changed.
         if inserted {
             backed_up.remove(unit.target_key);
         }
-        return Wrote::Kept;
+        return Wrote::Kept(during);
     }
     if let Err(e) = written {
-        // Either way nothing is recorded as deployed that was not. An entry already
-        // in the state keeps its previous checksum and is stale rather than
-        // untracked, which is the honest record: a refusal writes nothing, and a
-        // failed write leaves the target as it was, so the previous checksum still
-        // describes it. The error names the target in both arms, so neither
-        // repeats it.
+        // Neither arm records a deployment. A refusal, and all but one failure, leaves
+        // the target as it was, so an earlier record still describes it. The exception
+        // is a changed file that could not be put back: the target then holds the new
+        // content, and the error names the file holding the old. An earlier record is
+        // stale then, so the next run reports a conflict, whichever content it finds.
+        // The error names its path in both arms, so neither repeats it.
         return match classify_write(unit.source, unit.target_path, &e) {
             // A refusal is not a failure: "Failed to write" would read as something
             // going wrong rather than as selfie declining. Reaching this arm means
@@ -353,10 +351,9 @@ async fn perform_deploy<F: FileSystem>(
     }
 
     // Only now that the overwrite has landed is an earlier copy redundant. Before
-    // this point it may be the only record of content the target no longer holds,
-    // while this run's copy holds what is still at the target -- so pruning on the
-    // way to a write that then fails trades the irreplaceable for a duplicate.
-    // Both returns above therefore leave two copies, and the next successful
+    // this point either copy may be the only record of content the target no longer
+    // holds: the earlier one always, and this run's when the target changed under the
+    // write. Every return above therefore leaves both, and the next successful
     // overwrite reduces them to one. Do not delete either on the way out: a delete
     // path fails too, and losing a copy is worse than keeping a redundant one.
     if let Some(kept) = kept
@@ -375,15 +372,18 @@ async fn perform_deploy<F: FileSystem>(
     Wrote::Written
 }
 
-/// How a write treats anything at its target when it lands: kept when the last
-/// read found the target `absent`, replaced otherwise.
-// Replaces nothing when the last read found nothing, so a file that appeared
-// since is kept rather than destroyed without a copy.
-fn if_present(absent: bool) -> IfPresent {
-    if absent {
-        IfPresent::Keep
-    } else {
-        IfPresent::Replace
+/// How a write treats what is at its target when it lands, given what the last
+/// read found there, and the window a target it keeps has changed in.
+// Never `Replace`: the decision, and any copy made, came from the bytes last read.
+// Anything else at the target when the write lands has been neither judged nor
+// copied, so it is kept rather than destroyed.
+fn if_present(current: Option<&[u8]>) -> (IfPresent, appeared::During) {
+    match current {
+        None => (IfPresent::Keep, appeared::During::Write),
+        Some(bytes) => (
+            IfPresent::ReplaceIfHolding(bytes.into()),
+            appeared::During::Rewrite,
+        ),
     }
 }
 
@@ -581,9 +581,8 @@ mod tests {
         perform_deploy(fs, &sender(), &unit, Decided::Now(None), backed_up).await
     }
 
-    // A target an earlier entry already settled is written without reading it
-    // again, so its mode comes from the decision: one that found it absent keeps
-    // what is there. Two entries reach this arm only when they share a
+    // A target an earlier entry already settled is still written as the last read
+    // found it, here the decision's own: one that found it absent keeps what is there. Two entries reach this arm only when they share a
     // deploy-state key, which apply refuses as a collision first, so it is held
     // here rather than through apply.
     #[tokio::test]
@@ -612,7 +611,7 @@ mod tests {
 
         let wrote = deploy_absent(&fs, &mut backed_up).await;
 
-        assert!(matches!(wrote, Wrote::Kept));
+        assert!(matches!(wrote, Wrote::Kept(appeared::During::Write)));
         assert!(!backed_up.contains_key(KEY), "{backed_up:?}");
     }
 
@@ -629,7 +628,7 @@ mod tests {
 
         let wrote = deploy_absent(&fs, &mut backed_up).await;
 
-        assert!(matches!(wrote, Wrote::Kept));
+        assert!(matches!(wrote, Wrote::Kept(appeared::During::Write)));
         assert_eq!(backed_up.get(KEY), Some(&Some(copy)), "{backed_up:?}");
     }
 }

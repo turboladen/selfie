@@ -1,8 +1,9 @@
-//! Settling a target that holds bytes nobody has seen: something that appeared
-//! while the target was being written, which the write left in place, or a secret
-//! target that changed while its conflict prompt was open. One policy for both
-//! content classes: this run writes nothing over it, and leaves any prompt or copy
-//! to the next run.
+//! Settling a target that holds bytes nobody has seen: something that appeared, or
+//! replaced the bytes last read, while the target was being written, which the
+//! write left in place, or a secret target that changed while its conflict prompt
+//! was open. One policy for both content classes: this run writes nothing over it
+//! and asks nothing about it, and the next run decides afresh. A copy made ahead of
+//! the write is left where it is.
 
 use std::future::Future;
 
@@ -58,10 +59,11 @@ pub(super) trait Appeared {
     fn conflict(&mut self, current: &[u8]) -> impl Future<Output = Self::Outcome> + Send;
 }
 
-/// Settle `entry`, whose write left in place something that appeared at its
-/// target during [`Appeared::during`]: in sync when it holds the content, a conflict when it
-/// differs, and a failure when it is gone. Never puts the conflict to a resolver or to
-/// `--yes`, since nobody has seen what appeared.
+/// Settle `entry`, whose write found its target changed during
+/// [`Appeared::during`], by something appearing there or by the bytes last read
+/// being replaced or removed, and left it as it was: in sync when it holds the
+/// content, a conflict when it differs, and a failure when it is gone. Never puts
+/// the conflict to a resolver or to `--yes`, since nobody has seen what is there.
 // What appeared is treated as untracked, whatever the deploy state says about the
 // target: the same bytes are in sync and anything else is a conflict, which is
 // `deploy_decision`'s answer for an untracked target, reported here, not resolved.
