@@ -158,5 +158,3 @@ server lets a running call finish for up to five seconds before it stops the cal
 
 selfie-mcp uses stdio transport (stdin/stdout for the MCP JSON-RPC protocol). Diagnostic logs go to
 stderr at WARN level. Set `RUST_LOG=selfie_mcp=debug` for verbose logging.
-
-Saved package files are automatically formatted with `dprint fmt` if dprint is installed.
