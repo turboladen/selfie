@@ -10,10 +10,9 @@ behavioral settings.
 
 ## Configuration File Location
 
-Selfie looks for configuration files in this order:
-
-1. `~/.config/selfie/config.yaml` (primary format)
-2. `~/.config/selfie/config.yml` (alternative format)
+Selfie reads `~/.config/selfie/config.yaml`. The name `config.yml` works too, but keep only one of
+them: when both exist, selfie refuses to choose, and every command that needs the configuration
+fails with "Multiple configuration files found".
 
 You can also override the configuration directory using the `SELFIE_CONFIG_DIR` environment
 variable.
@@ -88,7 +87,7 @@ The simplest configuration requires only two settings:
 
 ```yaml
 environment: macos
-package_directory: ~/.config/selfie/packages
+package_directory: ~/.selfie/packages
 ```
 
 ### Full Configuration Example
@@ -98,10 +97,10 @@ package_directory: ~/.config/selfie/packages
 environment: macos
 
 # Directory containing package definition files
-package_directory: ~/.config/selfie/packages
+package_directory: ~/.selfie/packages
 
 # Directory for standalone dotfile definitions (default: sibling of package_directory)
-dotfiles_directory: ~/.config/selfie/dotfiles
+dotfiles_directory: ~/.selfie/dotfiles
 
 # Directory for deploy state tracking (default: ~/.local/state/selfie).
 # selfie creates it on its first write, whether you name it here or take the default.
@@ -154,7 +153,7 @@ Path to the directory containing your package definition files: an absolute path
 with `~/` for your home directory.
 
 ```yaml
-package_directory: ~/.config/selfie/packages
+package_directory: ~/.selfie/packages
 ```
 
 **Examples:**
@@ -187,7 +186,7 @@ source files for dotfiles not tied to any package. If not set, selfie looks for 
 directory as a sibling of `package_directory`.
 
 ```yaml
-dotfiles_directory: ~/.config/selfie/dotfiles
+dotfiles_directory: ~/.selfie/dotfiles
 ```
 
 **Default behavior without this setting:**

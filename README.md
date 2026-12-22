@@ -154,6 +154,9 @@ selfie had been verified on it.
 
 ### From Source
 
+Building selfie needs [Rust](https://rustup.rs) 1.95 or later and a C linker, such as the one in
+Xcode's command line tools or Debian's `build-essential`. `selfie sync` needs git 2.25 or later.
+
 ```bash
 git clone https://github.com/turboladen/selfie.git
 cd selfie

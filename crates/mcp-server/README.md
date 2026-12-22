@@ -74,7 +74,7 @@ Add to Cursor's MCP settings:
 
 ## Requirements
 
-selfie-mcp reads the same config file as the CLI (`~/.config/selfie/config.yml`). Make sure selfie
+selfie-mcp reads the same config file as the CLI (`~/.config/selfie/config.yaml`). Make sure selfie
 is configured before starting the MCP server. See the main [README](../../README.md) for setup
 instructions.
 

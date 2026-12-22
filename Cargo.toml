@@ -10,6 +10,8 @@ resolver = "3"
 
 [workspace.package]
 license = "MIT"
+# The newest Rust version a locked dependency requires.
+rust-version = "1.95"
 
 [workspace.dependencies]
 anyhow = "1.0"
