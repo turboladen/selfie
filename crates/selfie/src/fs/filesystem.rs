@@ -48,6 +48,8 @@ pub enum TargetRead {
         bytes: Vec<u8>,
         /// The execute bits of the same file, at the same moment, as `bytes`.
         execute: ExecuteBits,
+        /// Who can reach the same file, at the same moment, as `bytes`.
+        access: TargetAccess,
     },
     /// Nothing is at the path.
     Absent,
@@ -270,6 +272,28 @@ impl ExecuteBits {
     }
 }
 
+/// Who a file's mode gives access to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetAccess {
+    /// Its owner, and nobody else: no group or other permission bit is set.
+    OwnerOnly,
+    /// Its group or others as well.
+    Shared,
+}
+
+impl TargetAccess {
+    /// Who `mode` gives access to.
+    #[must_use]
+    pub fn of_mode(mode: u32) -> Self {
+        // Any group or other bit set means someone else can reach it.
+        if mode & 0o077 == 0 {
+            Self::OwnerOnly
+        } else {
+            Self::Shared
+        }
+    }
+}
+
 /// Whether an owner-only file is executable by its owner. An owner-only file
 /// never carries a group or other execute bit, so this cannot name one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -414,12 +438,13 @@ pub trait FileSystem: Send + Sync {
     fn read_file(&self, path: &Path) -> Result<String, FileSystemError>;
 
     /// Read a file from the user's repository as UTF-8: a dotfile's source or
-    /// template. Follows symlinks, as a repository file may be one.
+    /// template. Follows symlinks, as a repository file may be one. The access it
+    /// answers with is that of the file the text was read from.
     ///
     /// # Errors
     ///
     /// [`RepositoryRead`], saying what the failed read found at the path.
-    fn read_repository_file(&self, path: &Path) -> Result<String, RepositoryRead>;
+    fn read_repository_file(&self, path: &Path) -> Result<RepositoryText, RepositoryRead>;
 
     /// Read a target without following a symlink at its final component and
     /// without blocking on a fifo. The reader for deploy targets.
@@ -1155,6 +1180,24 @@ fn io_parts<'a>(path: Option<&'a Path>, error: &io::Error) -> Parts<'a> {
         None => Parts::new(),
     };
     parts.cause(error)
+}
+
+/// A repository file's text, and who could access the file it was read from.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RepositoryText {
+    /// The file's content.
+    pub text: String,
+    /// Who the file's mode gives access to, as of the read.
+    pub access: TargetAccess,
+}
+
+// Names the access and not the text, which may hold a credential.
+impl std::fmt::Debug for RepositoryText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RepositoryText")
+            .field("access", &self.access)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a failed read of a repository file found at the path.

@@ -31,9 +31,9 @@ use crate::{
 };
 
 use super::refusal::{
-    Link, TargetGuard, Unrun, guard_refusal, guard_target, guarded, link_at, located,
-    path_state_refusal, readable_target, refusal_for, repository_condition, skipping, skipping_in,
-    target_refusal, unreadable_target_refusal,
+    Link, TargetContent, TargetGuard, Unrun, guard_refusal, guard_target, guarded, link_at,
+    located, path_state_refusal, readable_target, refusal_for, repository_condition, skipping,
+    skipping_in, target_refusal, unreadable_target_refusal,
 };
 
 /// An entry that passed every check decidable before its content is read or
@@ -579,10 +579,12 @@ fn pre_command_refusal<F: FileSystem>(
 pub(super) struct RepoRead {
     /// The source file's content.
     pub(super) source_content: String,
+    /// Who could access the source file when its content was read.
+    pub(super) source_access: crate::fs::TargetAccess,
     /// The source file's execute bits. A target that apply creates gets them.
     pub(super) source_execute: crate::fs::ExecuteBits,
-    /// The target's bytes, or `None` for nothing there.
-    pub(super) current: Option<Vec<u8>>,
+    /// The target's content, or `None` for nothing there.
+    pub(super) current: Option<TargetContent>,
 }
 
 /// Read a classified repository-file entry's source and target, or refuse the
@@ -609,7 +611,7 @@ pub(super) fn read_repo_file<F: FileSystem>(
         ));
     }
 
-    let source_content = filesystem.read_repository_file(source_path).map_err(|e| {
+    let source_read = filesystem.read_repository_file(source_path).map_err(|e| {
         // The read's error names no path, so its own words enter as one text.
         Refusal::found(
             (repository_condition(&e), Location::Source),
@@ -628,7 +630,8 @@ pub(super) fn read_repo_file<F: FileSystem>(
     let current = readable_target(filesystem, source, target)?;
 
     Ok(RepoRead {
-        source_content,
+        source_content: source_read.text,
+        source_access: source_read.access,
         source_execute: filesystem.execute_bits(source_path),
         current,
     })

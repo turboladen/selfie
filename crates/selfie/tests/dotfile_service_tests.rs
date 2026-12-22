@@ -688,7 +688,7 @@ impl selfie::fs::FileSystem for CancelOnReadOf {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<String, selfie::fs::RepositoryRead> {
+    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
         if path == self.1 {
             self.2.cancel();
         }
@@ -985,7 +985,7 @@ impl selfie::fs::FileSystem for RecordsTargetReads {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<String, selfie::fs::RepositoryRead> {
+    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
         if let Some((gone, reads)) = &self.repository_gone_after
             && gone == path
             && reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0
@@ -1186,7 +1186,7 @@ impl selfie::fs::FileSystem for HomeAt {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<String, selfie::fs::RepositoryRead> {
+    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
         self.0.read_repository_file(path)
     }
     fn read_file_no_follow(
@@ -1320,7 +1320,7 @@ impl selfie::fs::FileSystem for SymlinkAppearsAfterFirstLook {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<String, selfie::fs::RepositoryRead> {
+    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
         self.inner.read_repository_file(path)
     }
 
@@ -1462,7 +1462,7 @@ impl selfie::fs::FileSystem for FollowingStatPanicsAt {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<String, selfie::fs::RepositoryRead> {
+    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
         self.inner.read_repository_file(path)
     }
 
@@ -1615,7 +1615,7 @@ impl selfie::fs::FileSystem for SecondLookIsAnUnknownRefusal {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<String, selfie::fs::RepositoryRead> {
+    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
         self.inner.read_repository_file(path)
     }
 
@@ -1780,7 +1780,7 @@ impl selfie::fs::FileSystem for StateWritesFailAfter {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<String, selfie::fs::RepositoryRead> {
+    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
         self.inner.read_repository_file(path)
     }
     fn read_file_no_follow(
@@ -2144,6 +2144,157 @@ async fn test_apply_all_skips_when_up_to_date() {
     }
 }
 
+// A target only its owner can reach may hold a credential the repository copy
+// does not, so its conflict is told apart from an ordinary one, in a real run and
+// in a dry one. Rendered, it is line counts: only asking for the diff by name gives
+// the content, and `Debug`, which a log could carry, holds none of it.
+#[tokio::test]
+async fn an_owner_only_targets_conflict_is_reported_as_owner_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use test_common::secrets::{FIXTURE_TOKEN, assert_secret_free};
+
+    for dry_run in [false, true] {
+        let dirs = TestDirs::new();
+        std::fs::write(dirs.package_dir.join("npmrc"), "registry=r\n").unwrap();
+        let target = dirs.target_dir.join(".npmrc");
+        std::fs::write(&target, format!("registry=r\n_authToken={FIXTURE_TOKEN}\n")).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        create_package_with_dotfiles(
+            &dirs.package_dir,
+            "npm",
+            &[("npmrc", target.to_str().unwrap())],
+        );
+
+        let options = ApplyOptions {
+            dry_run,
+            ..Default::default()
+        };
+        let events = collect_events(dirs.service().apply_all(options).await).await;
+
+        let details: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                PackageEvent::DotfileConflict { detail, .. } => Some(detail),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(
+                details[..],
+                [ConflictReport::OwnerOnly {
+                    resolved_lines: 1,
+                    current_lines: 2,
+                    ..
+                }]
+            ),
+            "dry run {dry_run}: {details:?}"
+        );
+        let ConflictReport::OwnerOnly { diff, .. } = details[0] else {
+            unreachable!("matched above");
+        };
+        assert!(
+            diff.as_str().contains(FIXTURE_TOKEN),
+            "control: the diff itself holds the target's content"
+        );
+        assert_eq!(
+            details[0].to_string(),
+            "  target exists and differs from the repository file\n\n  repository file : 1 line\n  \
+             current target  : 2 lines\n  (content hidden, since only the target's owner can \
+             access it)"
+        );
+        assert_secret_free(&format!("{events:?}"), FIXTURE_TOKEN, "the events' Debug");
+    }
+}
+
+// The diff holds the repository file's lines as well, so an owner-only repository
+// file hides it where anyone can read the target.
+#[tokio::test]
+async fn an_owner_only_sources_conflict_is_reported_as_owner_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use test_common::secrets::{FIXTURE_TOKEN, assert_secret_free};
+
+    let dirs = TestDirs::new();
+    let source = dirs.package_dir.join("netrc");
+    std::fs::write(&source, format!("machine m\npassword {FIXTURE_TOKEN}\n")).unwrap();
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let target = dirs.target_dir.join(".netrc");
+    std::fs::write(&target, "machine m\n").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    create_package_with_dotfiles(
+        &dirs.package_dir,
+        "net",
+        &[("netrc", target.to_str().unwrap())],
+    );
+
+    let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+
+    let details: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            PackageEvent::DotfileConflict { detail, .. } => Some(detail),
+            _ => None,
+        })
+        .collect();
+    let [report @ ConflictReport::OwnerOnly { diff, .. }] = details[..] else {
+        panic!("{details:?}");
+    };
+    assert!(diff.as_str().contains(FIXTURE_TOKEN), "control");
+    assert!(
+        report
+            .to_string()
+            .ends_with("(content hidden, since only the repository file's owner can access it)"),
+        "{report}"
+    );
+    assert_secret_free(&format!("{events:?}"), FIXTURE_TOKEN, "the events' Debug");
+}
+
+// Deleting `vars:` turns a deployed secret into an ordinary repository file, whose
+// conflict shows a diff. The credential is still in the target, which was written
+// owner-only, and that keeps it apart.
+#[tokio::test]
+async fn an_entry_that_was_secret_bearing_conflicts_as_owner_only() {
+    use test_common::secrets::{FIXTURE_TOKEN, assert_secret_free};
+
+    let dirs = TestDirs::new();
+    std::fs::write(dirs.package_dir.join("creds.tmpl"), "token={{ token }}\n").unwrap();
+    let target = dirs.target_dir.join("creds");
+    let spec = dirs.package_dir.join("creds.yml");
+    let plain = format!(
+        "name: creds\nenvironments:\n  test:\n    install: \"true\"\ndotfiles:\n  \
+         - source: creds.tmpl\n    target: \"{}\"\n",
+        target.display()
+    );
+    std::fs::write(
+        &spec,
+        format!("{plain}    vars:\n      token: \"op read x\"\n"),
+    )
+    .unwrap();
+    let runner = FakeCommandRunner::new().succeeding("op read x", FIXTURE_TOKEN.as_bytes());
+    let service = dirs.service_with_runner(runner);
+    collect_events(service.apply_all(ApplyOptions::default()).await).await;
+    assert!(
+        std::fs::read_to_string(&target)
+            .unwrap()
+            .contains(FIXTURE_TOKEN),
+        "control: the credential was deployed"
+    );
+
+    std::fs::write(&spec, plain).unwrap();
+    let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            PackageEvent::DotfileConflict {
+                detail: ConflictReport::OwnerOnly { .. },
+                ..
+            }
+        )),
+        "{events:?}"
+    );
+    assert_secret_free(&format!("{events:?}"), FIXTURE_TOKEN, "the events' Debug");
+}
+
 // selfie-gr8z.3. A dry run accepts nothing, so `--yes` cannot turn a conflict into
 // a skip. An accept would carry the entry to `perform_deploy`'s dry-run skip and
 // report it as skipped, with no conflict event and no diff, leaving the summary at
@@ -2183,7 +2334,7 @@ async fn a_dry_run_reports_a_conflict_even_when_yes_would_accept_it() {
             PackageEvent::DotfileConflict {
                 detail: ConflictReport::Diff(diff),
                 ..
-            } => Some(diff.clone()),
+            } => Some(diff.as_str().to_string()),
             _ => None,
         })
         .unwrap_or_else(|| panic!("no conflict was reported: {events:?}"));
@@ -8905,7 +9056,7 @@ mod symlinked_targets {
             fn read_repository_file(
                 &self,
                 path: &Path,
-            ) -> Result<String, selfie::fs::RepositoryRead> {
+            ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
                 self.0.read_repository_file(path)
             }
             // Follows, as a link planted between the read and the write is never
@@ -8925,6 +9076,7 @@ mod symlinked_targets {
                     Ok(selfie::fs::TargetRead::Bytes {
                         bytes,
                         execute: selfie::fs::ExecuteBits::of_mode(mode),
+                        access: selfie::fs::TargetAccess::of_mode(mode),
                     })
                 };
                 read().map_err(|e| FileSystemError::IoError(e.into()))
@@ -21478,7 +21630,7 @@ mod an_appearing_target_is_kept {
         let reports = conflicts(&events);
         assert_eq!(reports.len(), 1, "{events:?}");
         assert!(
-            matches!(reports[0], ConflictReport::Diff(diff) if diff.contains("-WRITTEN BY AN APP")),
+            matches!(reports[0], ConflictReport::Diff(diff) if diff.as_str().contains("-WRITTEN BY AN APP")),
             "{reports:?}"
         );
         assert_eq!(appeared_warnings(&events, &target), 1, "{events:?}");
@@ -21489,6 +21641,31 @@ mod an_appearing_target_is_kept {
         assert!(
             !dirs.state_dir.join("backups").exists(),
             "nothing was overwritten to copy"
+        );
+    }
+
+    // One only its owner can reach is reported as such, by the mode the second
+    // read found: the first read found nothing, so there was no mode to keep.
+    #[tokio::test]
+    async fn an_owner_only_file_appearing_at_a_repository_target_is_reported_as_owner_only() {
+        let dirs = TestDirs::new();
+        let target = dirs.target_dir.join("config.toml");
+        package_targeting(&dirs, "FROM REPO\n", &target);
+        let fs = PlantsBeforeWrite::new(&target, Plant::File("one\ntwo\n", 0o600));
+
+        let events = apply(&dirs, &fs, ApplyOptions::default()).await;
+
+        let reports = conflicts(&events);
+        assert!(
+            matches!(
+                reports[..],
+                [ConflictReport::OwnerOnly {
+                    resolved_lines: 1,
+                    current_lines: 2,
+                    ..
+                }]
+            ),
+            "{reports:?}"
         );
     }
 
@@ -21789,7 +21966,7 @@ mod an_appearing_target_is_kept {
                 assert_eq!(rewrite_warnings(&events, &target), 1, "{at}: {events:?}");
                 let reports = conflicts(&events);
                 assert!(
-                    matches!(&reports[..], [ConflictReport::Diff(diff)] if diff.contains("-EDITED")),
+                    matches!(&reports[..], [ConflictReport::Diff(diff)] if diff.as_str().contains("-EDITED")),
                     "{at}: {reports:?}"
                 );
                 if before.is_some() {

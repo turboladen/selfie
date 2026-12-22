@@ -10,8 +10,9 @@ use crate::terminal_text::{Command, DisplayPath, Name, Output, Prose, Shown, lit
 use futures::StreamExt;
 use selfie::package::{
     event::{
-        ComposedWarning, ConsoleOutput, DotfileSource, EventStream, OperationInfo, OperationResult,
-        OperationType, Outcome, PackageEvent, RefusedPackage, Settled, StepId, StepKind,
+        ComposedWarning, ConflictReport, ConsoleOutput, DotfileSource, EventStream, OperationInfo,
+        OperationResult, OperationType, Outcome, PackageEvent, RefusedPackage, Settled, StepId,
+        StepKind,
     },
     port::{PackageError, PackageParseKind},
 };
@@ -627,7 +628,14 @@ impl EventProcessor {
                 // part of the row above.
                 self.display.println(lit!(""));
                 self.print_entry_row(EntryOutcome::Conflict, &source, &target, None);
-                self.display.print_diff(Diff::new(&detail.to_string()));
+                // The user's own terminal, so the whole diff is asked for, whoever can
+                // reach the target.
+                let shown = match &detail {
+                    ConflictReport::Diff(diff) => Diff::new(diff.as_str()),
+                    ConflictReport::OwnerOnly { diff, .. } => Diff::new(diff.as_str()),
+                    ConflictReport::Hidden { .. } => Diff::new(&detail.to_string()),
+                };
+                self.display.print_diff(shown);
             }
 
             // Drift is what `dotfiles drift` was asked to find: its answer.
@@ -3740,7 +3748,7 @@ mod tests {
             operation_info: make_operation_info("p"),
             source: package_file("b"),
             target: "/h/.b".to_string(),
-            detail: selfie::package::event::ConflictReport::Diff(String::new()),
+            detail: ConflictReport::Diff(selfie::package::event::ConflictDiff::new(String::new())),
             declined: false,
         });
 
@@ -3748,6 +3756,38 @@ mod tests {
         assert_eq!(lines[1], "skipped     a → /h/.a  already up to date");
         assert_eq!(lines[2], "", "{lines:?}");
         assert_eq!(lines[3], "conflict    b → /h/.b", "{lines:?}");
+    }
+
+    // The terminal shows a repository file's diff whole and unmasked, whoever can
+    // reach the target. A report's own rendering would mask it or leave it out.
+    #[test]
+    fn a_conflict_shows_the_whole_diff_whoever_can_reach_the_target() {
+        use selfie::package::event::{ConflictDiff, OwnerOnlyDiff, OwnerOnlySide};
+
+        let diff = format!("@@ -1 +1 @@\n-git@old\n+{}\n", "x".repeat(3000));
+        for detail in [
+            ConflictReport::Diff(ConflictDiff::new(diff.clone())),
+            ConflictReport::OwnerOnly {
+                owner_only: OwnerOnlySide::Target,
+                diff: OwnerOnlyDiff::new(diff.clone()),
+                resolved_lines: 1,
+                current_lines: 1,
+            },
+        ] {
+            let display = DisplayManager::new(false);
+            let mut processor = EventProcessor::new(display.clone());
+            processor.handle_event(PackageEvent::DotfileConflict {
+                operation_info: make_operation_info("p"),
+                source: package_file("b"),
+                target: "/h/.b".to_string(),
+                detail,
+                declined: false,
+            });
+
+            let shown = lines(&display).join("\n");
+            assert!(shown.contains("-git@old"), "{shown}");
+            assert!(shown.contains(&"x".repeat(3000)), "{shown}");
+        }
     }
 
     // With no announcement, columns have no width and a row reads single-spaced.

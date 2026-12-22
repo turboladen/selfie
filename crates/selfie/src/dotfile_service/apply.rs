@@ -36,7 +36,7 @@ use super::classify::{
     planned_entries, read_repo_file,
 };
 use super::deploy_entry::{
-    Decided, DeployUnit, Ledger, conflict_diff, deploy_and_record, record_and_save,
+    Decided, DeployUnit, Ledger, conflict_diff, conflict_report, deploy_and_record, record_and_save,
 };
 use super::orphan::{self, Catalog};
 use super::port::ApplyOptions;
@@ -586,6 +586,7 @@ where
 
                 let RepoRead {
                     source_content,
+                    source_access,
                     source_execute,
                     current,
                 } = match read_repo_file(filesystem, &repo) {
@@ -605,6 +606,8 @@ where
                 } = repo;
                 let source_checksum = compute_checksum(source_content.as_bytes());
 
+                let access = current.as_ref().map(|current| current.access);
+                let current = current.map(|current| current.bytes);
                 let target_exists = current.is_some();
                 let target_checksum = current.as_deref().map(compute_checksum).unwrap_or_default();
 
@@ -616,6 +619,7 @@ where
                     target_path: &target_path,
                     target_key: &target_key,
                     source_content: &source_content,
+                    source_access,
                     source_checksum: &source_checksum,
                     source_execute,
                     source,
@@ -771,8 +775,11 @@ where
                                 .send_dotfile_conflict(
                                     &event_source,
                                     target_path.display(),
-                                    crate::package::event::ConflictReport::Diff(
+                                    conflict_report(
                                         rendered.take().unwrap_or_else(render),
+                                        current.as_deref().unwrap_or_default(),
+                                        access,
+                                        &unit,
                                     ),
                                     declined,
                                 )

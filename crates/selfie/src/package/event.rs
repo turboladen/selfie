@@ -4719,13 +4719,28 @@ pub struct PlannedEntry {
 
 /// How a dotfile's target differs from what selfie would write.
 ///
-/// [`Display`](fmt::Display) renders it for a person: the diff, or the
-/// summary of a secret-bearing conflict.
+/// [`Display`](fmt::Display) renders it for any reader: the diff, masked and
+/// bounded, or how many lines each side holds where the content may be a
+/// credential.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConflictReport {
     /// A unified diff from the target to the repository file. Empty when the
     /// two sides decode to the same text, which two different binary files can.
-    Diff(String),
+    Diff(ConflictDiff),
+    /// A repository file's conflict where only its owner can reach the target or the
+    /// repository file, whose content may therefore be a credential. A consumer
+    /// whose output goes beyond the user's own terminal should show the counts and
+    /// not the diff.
+    OwnerOnly {
+        /// Which of the two files only its owner can reach.
+        owner_only: OwnerOnlySide,
+        /// The diff [`Diff`](Self::Diff) would hold.
+        diff: OwnerOnlyDiff,
+        /// Lines in the repository file.
+        resolved_lines: usize,
+        /// Lines in the target as it is.
+        current_lines: usize,
+    },
     /// A secret-bearing entry's conflict, which shows no content: only how many
     /// lines each side holds.
     Hidden {
@@ -4736,10 +4751,94 @@ pub enum ConflictReport {
     },
 }
 
+/// Which file of a conflict only its owner can reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnerOnlySide {
+    /// The target. The repository file may be owner-only as well.
+    Target,
+    /// The repository file, and not the target.
+    RepositoryFile,
+}
+
+/// The diff of two files that others than their owner can reach.
+///
+/// [`Display`](fmt::Display) masks what stands before an `@`, which may be a
+/// credential, and cuts out the middle of a long diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictDiff(String);
+
+impl ConflictDiff {
+    /// Hold `diff`, a unified diff.
+    #[must_use]
+    pub fn new(diff: String) -> Self {
+        Self(diff)
+    }
+
+    /// The whole diff, nothing masked or cut, for the user's own terminal.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ConflictDiff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&crate::commands::BoundedText::of_diff(&self.0), f)
+    }
+}
+
+/// A diff holding the content of a file only its owner can reach.
+///
+/// [`Debug`] leaves the content out, and there is no `Display`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OwnerOnlyDiff(String);
+
+impl OwnerOnlyDiff {
+    /// Mark `diff` as holding such a file's content.
+    #[must_use]
+    pub fn new(diff: String) -> Self {
+        Self(diff)
+    }
+
+    /// The whole diff, content included, for the user's own terminal.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for OwnerOnlyDiff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OwnerOnlyDiff(<hidden>)")
+    }
+}
+
 impl fmt::Display for ConflictReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // One closure for every side, so they cannot pluralize differently. It can be
+        // the only information a user gets before deciding whether to overwrite a
+        // credential nothing recorded, so it should not read as though selfie cannot
+        // count.
+        let count = |n: usize| format!("{n} {}", crate::pluralize(n, "line", "lines"));
         match self {
-            Self::Diff(diff) => f.write_str(diff),
+            Self::Diff(diff) => fmt::Display::fmt(diff, f),
+            Self::OwnerOnly {
+                owner_only,
+                diff: _,
+                resolved_lines,
+                current_lines,
+            } => write!(
+                f,
+                "  target exists and differs from the repository file\n\n  \
+                 repository file : {}\n  current target  : {}\n  \
+                 (content hidden, since only {} owner can access it)",
+                count(*resolved_lines),
+                count(*current_lines),
+                match owner_only {
+                    OwnerOnlySide::Target => "the target's",
+                    OwnerOnlySide::RepositoryFile => "the repository file's",
+                },
+            ),
             // Says that nothing is kept, because every other overwrite selfie
             // performs does keep a copy. A user who has seen that line elsewhere
             // would otherwise assume this overwrite is recoverable too, and
@@ -4748,21 +4847,14 @@ impl fmt::Display for ConflictReport {
             Self::Hidden {
                 resolved_lines,
                 current_lines,
-            } => {
-                // One closure for both sides, so they cannot pluralize differently.
-                // It is the only information a user gets before deciding whether to
-                // overwrite a credential nothing recorded, so it should not read as
-                // though selfie cannot count.
-                let count = |n: usize| format!("{n} {}", crate::pluralize(n, "line", "lines"));
-                write!(
-                    f,
-                    "  target exists and differs from resolved output\n\n  \
-                     resolved output : {}\n  current target  : {}\n  (content hidden)\n  \
-                     no copy of the current target is kept",
-                    count(*resolved_lines),
-                    count(*current_lines),
-                )
-            }
+            } => write!(
+                f,
+                "  target exists and differs from resolved output\n\n  \
+                 resolved output : {}\n  current target  : {}\n  (content hidden)\n  \
+                 no copy of the current target is kept",
+                count(*resolved_lines),
+                count(*current_lines),
+            ),
         }
     }
 }

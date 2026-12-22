@@ -3,7 +3,7 @@ use selfie::package::SpecOrigin;
 use selfie::package::event::{
     AuditResult, CheckFailure, CommandFailure, ConflictReport, Coverage, DotfileSource,
     EnvironmentStatus, EventStream, Gap, LinkAtTarget, NoSuchPackageReason, OperationFailure,
-    OperationInfo, OperationResult, Outcome, PackageEvent, SkipReason,
+    OperationInfo, OperationResult, Outcome, OwnerOnlySide, PackageEvent, SkipReason,
 };
 use selfie::parts::SuggestedCommand;
 use selfie::validation::ValidationErrorCategory;
@@ -12,6 +12,23 @@ use serde_json::Value;
 pub struct EventCollectorResult {
     pub success: bool,
     pub data: Value,
+}
+
+/// What a conflict row carries instead of a diff: how many lines each side
+/// holds, `reason`, a label for why no content is shown, and `message`, what
+/// `auto_accept` does to the target.
+fn hidden_content(
+    reason: &str,
+    message: &str,
+    resolved_lines: usize,
+    current_lines: usize,
+) -> Value {
+    serde_json::json!({
+        "reason": reason,
+        "message": message,
+        "resolved_lines": resolved_lines,
+        "current_lines": current_lines,
+    })
 }
 
 /// The result payload for a failed operation.
@@ -835,8 +852,10 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
             ),
             source,
         )),
-        // A repository file's conflict carries its diff; a secret-bearing one
-        // carries only its line counts, in `hidden`. Each is null in the other.
+        // A conflict carries its diff, or its line counts in `hidden` and why its
+        // content is left out. Each is null in the other. An assistant's
+        // transcript leaves this machine, so a target only its owner can reach
+        // sends no content.
         PackageEvent::DotfileConflict {
             source,
             target,
@@ -845,16 +864,37 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
             ..
         } => {
             let (diff, hidden) = match detail {
-                ConflictReport::Diff(diff) => (Value::from(diff.as_str()), Value::Null),
+                ConflictReport::Diff(diff) => (Value::from(diff.to_string()), Value::Null),
+                ConflictReport::OwnerOnly {
+                    owner_only,
+                    diff: _,
+                    resolved_lines,
+                    current_lines,
+                } => (
+                    Value::Null,
+                    hidden_content(
+                        match owner_only {
+                            OwnerOnlySide::Target => "owner_only_target",
+                            OwnerOnlySide::RepositoryFile => "owner_only_source",
+                        },
+                        "auto_accept=true replaces this target without its content having been \
+                         shown. Ask the user first.",
+                        *resolved_lines,
+                        *current_lines,
+                    ),
+                ),
                 ConflictReport::Hidden {
                     resolved_lines,
                     current_lines,
                 } => (
                     Value::Null,
-                    serde_json::json!({
-                        "resolved_lines": resolved_lines,
-                        "current_lines": current_lines,
-                    }),
+                    hidden_content(
+                        "secret_bearing_entry",
+                        "auto_accept has no effect on this entry. Only the user can accept it, in \
+                         a terminal.",
+                        *resolved_lines,
+                        *current_lines,
+                    ),
                 ),
             };
             Some(with_source(
@@ -1286,6 +1326,7 @@ mod tests {
         OperationFailure, OperationInfo, OperationSuccess, RefusalKind, RepoPath, StepCount,
         metadata::OperationType,
     };
+    use selfie::package::event::{ConflictDiff, OwnerOnlyDiff};
     use std::time::Instant;
     use uuid::Uuid;
 
@@ -1981,8 +2022,9 @@ mod tests {
         }
     }
 
-    // A secret-bearing conflict carries its line counts and no diff; a
-    // repository file's carries its diff and no counts.
+    // A secret-bearing conflict, and one whose target only its owner can reach,
+    // carry line counts and the reason, and no diff; any other repository file's
+    // carries its diff and no counts.
     #[tokio::test]
     async fn a_conflict_row_carries_a_diff_or_hidden_counts() {
         let conflict = |detail: ConflictReport| PackageEvent::DotfileConflict {
@@ -1993,10 +2035,18 @@ mod tests {
             declined: false,
         };
         let events = vec![
-            conflict(ConflictReport::Diff("-old\n+new\n".to_string())),
+            conflict(ConflictReport::Diff(ConflictDiff::new(
+                "-old\n+new\n".to_string(),
+            ))),
             conflict(ConflictReport::Hidden {
                 resolved_lines: 1,
                 current_lines: 12,
+            }),
+            conflict(ConflictReport::OwnerOnly {
+                owner_only: OwnerOnlySide::Target,
+                diff: OwnerOnlyDiff::new("-token\n".to_string()),
+                resolved_lines: 3,
+                current_lines: 4,
             }),
         ];
 
@@ -2008,8 +2058,57 @@ mod tests {
         assert_eq!(rows[1]["diff"], Value::Null);
         assert_eq!(
             rows[1]["hidden"],
-            serde_json::json!({ "resolved_lines": 1, "current_lines": 12 })
+            serde_json::json!({
+                "reason": "secret_bearing_entry",
+                "message": "auto_accept has no effect on this entry. Only the user can accept \
+                            it, in a terminal.",
+                "resolved_lines": 1,
+                "current_lines": 12
+            })
         );
+        assert_eq!(rows[2]["diff"], Value::Null);
+        assert_eq!(
+            rows[2]["hidden"],
+            serde_json::json!({
+                "reason": "owner_only_target",
+                "message": "auto_accept=true replaces this target without its content having \
+                            been shown. Ask the user first.",
+                "resolved_lines": 3,
+                "current_lines": 4
+            })
+        );
+    }
+
+    // A diff an assistant is sent is cut to a bound, and a URL's credential is
+    // masked before the cut, which would otherwise leave part of one behind where
+    // it falls inside a URL. The padding sweeps the cut across the whole URL.
+    #[tokio::test]
+    async fn a_conflict_rows_diff_is_redacted_and_then_bounded() {
+        use test_common::secrets::{FIXTURE_TOKEN, assert_secret_free};
+
+        let url = format!("https://user:{FIXTURE_TOKEN}@host.example/r");
+        for before in 900..=1000 {
+            let diff = format!(
+                "@@ -1 +1 @@\n {}\n-{url}\n {}END",
+                "a".repeat(before),
+                "b".repeat(9000)
+            );
+            let event = PackageEvent::DotfileConflict {
+                operation_info: test_op_info(),
+                source: package_file("bat/config"),
+                target: "/home/u/.batrc".to_string(),
+                detail: ConflictReport::Diff(ConflictDiff::new(diff)),
+                declined: false,
+            };
+
+            let result = collect_events(Box::pin(stream::iter([event]))).await;
+
+            let shown = result.data["data"][0]["diff"].as_str().unwrap();
+            assert!(shown.starts_with("@@ -1 +1 @@\n a"), "{shown}");
+            assert!(shown.ends_with("END"), "{shown}");
+            assert!(shown.len() < 2200, "{} bytes", shown.len());
+            assert_secret_free(shown, FIXTURE_TOKEN, "the diff");
+        }
     }
 
     // An issue's location reaches an assistant as two numbers, as a skipped

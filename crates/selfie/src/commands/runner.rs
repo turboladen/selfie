@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::redact::{Redactor, Sink, redact};
+use crate::dotfile_service::diff::diff_lines;
 
 /// A chunk of output from a running command
 ///
@@ -1175,6 +1176,29 @@ impl BoundedText {
         Self::redacted_ends(text.as_bytes(), share / 2)
     }
 
+    /// Redact the content of a unified `diff` and bound it, as
+    /// [`bound`](Self::bound) does its bytes. Hunk headers and the marker that
+    /// opens each line are kept.
+    // Redacted as plain text, a hunk header's `@@` reads as a userinfo and an `@`,
+    // and so does a content line's marker with what follows it: `-git@host` would
+    // become `***@host`, which no longer says which side the line is from.
+    #[must_use]
+    pub fn of_diff(diff: &str) -> Self {
+        let mut text = Vec::with_capacity(diff.len());
+        let mut redacted = false;
+        // The two split `diff` into the same lines. The raw one has the line break.
+        for (raw, line) in diff.split_inclusive('\n').zip(diff_lines(diff)) {
+            let (marker, content) = line.split_marker();
+            let line_break = &raw[marker.len() + content.len()..];
+            let content = redact(content.as_bytes());
+            redacted |= matches!(content, Cow::Owned(_));
+            text.extend_from_slice(marker.as_bytes());
+            text.extend_from_slice(&content);
+            text.extend_from_slice(line_break.as_bytes());
+        }
+        Self::from_redacted(CutText::keeping_ends(&text, BOUNDED_END_BYTES), redacted)
+    }
+
     // Redacts `bytes`, then keeps `end` bytes at each end.
     fn redacted_ends(bytes: &[u8], end: usize) -> Self {
         // Redact first, then bound. The bound keeps both ends and elides the
@@ -1566,7 +1590,54 @@ impl StreamedTail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use test_common::FIXTURE_TOKEN;
+
+    // The diff's own lines survive the redaction of what they hold: hunk headers,
+    // and the marker of a line whose content is masked from its first character.
+    #[test]
+    fn a_diffs_structure_survives_its_redaction() {
+        let diff = "--- /h/.gitconfig\n+++ gitconfig\n@@ -1,2 +1 @@\n-tok@host.example:r\n\
+                    +https://u:tok@host.example/r\n plain\n";
+
+        let bounded = BoundedText::of_diff(diff);
+
+        assert_eq!(
+            bounded.as_str(),
+            "--- /h/.gitconfig\n+++ gitconfig\n@@ -1,2 +1 @@\n-***@host.example:r\n\
+             +https://***@host.example/r\n plain\n"
+        );
+        assert!(bounded.is_redacted());
+        assert!(!BoundedText::of_diff("@@ -1 +1 @@\n-a\n+b\n").is_redacted());
+    }
+
+    // The text `unified_diff` renders is what this is given: labels, a change in the
+    // middle of each file, a CRLF line and a last line with no line break. Whatever
+    // it masks, no line loses its marker or its break.
+    #[test]
+    fn a_rendered_diff_keeps_every_line_and_marker() {
+        let old = format!("a\r\nu:{FIXTURE_TOKEN}@old\nb\nc\nd\ne\nf\ng\nh\ni\nlast@old");
+        let new = "a\r\ngit@new\nb\nc\nd\ne\nf\ng\nh\ni\nlast@new";
+        let diff = crate::dotfile_service::diff::unified_diff(&old, new, "/h/u@x/.a", "a");
+
+        let shown = BoundedText::of_diff(&diff);
+
+        assert_eq!(
+            shown.as_str(),
+            "--- /h/u@x/.a\n+++ a\n@@ -1,5 +1,5 @@\n a\r\n-***@old\n+***@new\n b\n c\n d\n\
+             @@ -8,4 +8,4 @@\n g\n h\n i\n-***@old\n\\ No newline at end of file\n\
+             +***@new\n\\ No newline at end of file\n"
+        );
+    }
+
+    // Only line numbers make a header, so a line dressed as one is redacted.
+    #[test]
+    fn a_line_that_only_starts_like_a_hunk_header_is_redacted() {
+        assert_eq!(
+            BoundedText::of_diff("@@ -1 +1 @@ u:tok@host\n").as_str(),
+            "***@ -1 +1 ***@ ***@host\n"
+        );
+    }
 
     // Rendering then bounding is the same bound as on the bytes.
     #[test]

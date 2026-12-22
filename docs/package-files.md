@@ -991,6 +991,13 @@ Without `--yes`, conflicts are reported but the target file is left untouched. W
 are reported the same way, diff included, and you are not asked to resolve them: nothing would be
 written either way.
 
+The MCP server's `selfie_apply_dotfiles` returns the diff to an AI assistant, with whatever stands
+before an `@` in a URL or an address shown as `***` and the middle of a long diff cut out. When only
+its owner can access the target or the repository file (mode `0600`, for example), that file may
+hold a credential, so the server returns the number of lines on each side and the reason instead of
+the diff. Its `auto_accept` still replaces the target, which nobody has then been shown. Run
+`selfie apply` in a terminal to see that diff.
+
 A repository-file target that selfie cannot read is not a conflict, and it is not empty. That
 includes a target behind a parent directory selfie is not allowed to search, or below a symlink
 loop: selfie cannot tell what is there, so it does not write there. selfie refuses the entry with a

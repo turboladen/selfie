@@ -332,6 +332,7 @@ pub(crate) fn read_template<F: FileSystem>(
     }
     filesystem
         .read_repository_file(path)
+        .map(|read| read.text)
         .map_err(|e| UnreadableTemplate {
             template: PathBuf::from(source),
             // The read's error names no path, so its own words enter as one text.
@@ -629,8 +630,12 @@ mod tests {
         // because a mock with no expectation panics instead of answering, and
         // because these tests are about resolution rather than about the guard.
         fs.mock_no_irregular_files();
-        fs.expect_read_repository_file()
-            .returning(move |_| Ok(body.to_string()));
+        fs.expect_read_repository_file().returning(move |_| {
+            Ok(crate::fs::RepositoryText {
+                text: body.to_string(),
+                access: crate::fs::TargetAccess::of_mode(mode),
+            })
+        });
         fs.expect_execute_bits()
             .returning(move |_| ExecuteBits::of_mode(mode));
         fs

@@ -31,6 +31,7 @@ use crate::{
 use super::appeared;
 use super::classify::{SecretEntry, secret_target_link};
 use super::deploy_entry::write_failure;
+use super::diff::line_count;
 use super::port::ApplyOptions;
 use super::refusal::{
     Link, TargetState, classify_link, classify_write, read_target_state, readable_or_refusal,
@@ -77,14 +78,9 @@ pub(super) fn programs_of(entry: &DotfileEntry) -> Vec<String> {
 /// choose between overwrite and skip. They are the most this can say: anything
 /// derived from the bytes themselves is content.
 fn secret_conflict_report(incoming: &[u8], current: &[u8]) -> ConflictReport {
-    // Each piece `split_inclusive` yields is one line with its newline, so a
-    // trailing newline ends a line rather than starting one, as `wc -l` counts. An
-    // unterminated last line is a piece too, which `wc -l` would drop: "0 lines" for
-    // content that is not empty would read as an empty file.
-    let count = |b: &[u8]| b.split_inclusive(|&c| c == b'\n').count();
     ConflictReport::Hidden {
-        resolved_lines: count(incoming),
-        current_lines: count(current),
+        resolved_lines: line_count(incoming),
+        current_lines: line_count(current),
     }
 }
 
@@ -332,7 +328,7 @@ where
         // A link here is one again where the look just found none, and a target that
         // changes under every look is refused rather than chased.
         match readable_or_refusal(source, &target.path, state) {
-            Ok(current) => Ok(Found::Current(current)),
+            Ok(current) => Ok(Found::Current(current.map(|current| current.bytes))),
             Err(refusal) => Err(self.refuse(source, refusal).await),
         }
     }

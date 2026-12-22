@@ -33,6 +33,85 @@ pub fn unified_diff(old: &str, new: &str, old_label: &str, new_label: &str) -> S
     output
 }
 
+/// One line of a unified diff, without its line break.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DiffLine<'a> {
+    /// The old file's name, without the `--- ` before it.
+    OldFile(&'a str),
+    /// The new file's name, without the `+++ ` before it.
+    NewFile(&'a str),
+    /// A hunk header, whole.
+    Hunk(&'a str),
+    /// A removed line, its `-` included.
+    Removed(&'a str),
+    /// An added line, its `+` included.
+    Added(&'a str),
+    /// Any other line, whole.
+    Context(&'a str),
+}
+
+impl<'a> DiffLine<'a> {
+    /// The line as the text it marks and what the diff itself wrote before that.
+    /// A hunk header is all the diff's own.
+    pub(crate) fn split_marker(&self) -> (&'a str, &'a str) {
+        match *self {
+            Self::OldFile(name) => ("--- ", name),
+            Self::NewFile(name) => ("+++ ", name),
+            Self::Hunk(line) => (line, ""),
+            Self::Removed(line) | Self::Added(line) => line.split_at(1),
+            Self::Context(line) => line.split_at(usize::from(line.starts_with(' '))),
+        }
+    }
+}
+
+/// The lines of `diff`, a unified diff, classified.
+// Classified by where a line stands as well as by how it starts. Only lines before
+// the first hunk can name a file: after it, a removed line whose content starts
+// `-- ` reads `--- `, and an added one starting `++ ` reads `+++ `, and both are
+// content.
+pub fn diff_lines(diff: &str) -> impl Iterator<Item = DiffLine<'_>> {
+    let mut in_hunks = false;
+    diff.lines().map(move |line| {
+        if is_hunk_header(line) {
+            in_hunks = true;
+            return DiffLine::Hunk(line);
+        }
+        if !in_hunks {
+            if let Some(rest) = line.strip_prefix("--- ") {
+                return DiffLine::OldFile(rest);
+            }
+            if let Some(rest) = line.strip_prefix("+++ ") {
+                return DiffLine::NewFile(rest);
+            }
+        }
+        if line.starts_with('-') {
+            DiffLine::Removed(line)
+        } else if line.starts_with('+') {
+            DiffLine::Added(line)
+        } else {
+            DiffLine::Context(line)
+        }
+    })
+}
+
+// Nothing but line numbers after the `@@`. The redaction of a diff leaves a header
+// alone, so a line that only starts like one must not pass for one.
+fn is_hunk_header(line: &str) -> bool {
+    line.starts_with("@@ ")
+        && line
+            .chars()
+            .all(|c| c.is_ascii_digit() || " @+-,".contains(c))
+}
+
+/// How many lines `content` holds, for a conflict whose content is not shown.
+pub(super) fn line_count(content: &[u8]) -> usize {
+    // Each piece `split_inclusive` yields is one line with its newline, so a
+    // trailing newline ends a line rather than starting one, as `wc -l` counts. An
+    // unterminated last line is a piece too, which `wc -l` would drop: "0 lines" for
+    // content that is not empty would read as an empty file.
+    content.split_inclusive(|&byte| byte == b'\n').count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,6 +138,27 @@ mod tests {
         assert_eq!(lines[0], "--- ~/.a\\n@@ -9 +9 @@");
         assert_eq!(lines[1], "+++ src\\r\\nx");
         assert_eq!(lines[2], "@@ -1 +1 @@");
+    }
+
+    // A content line that starts like a file header is content once the first
+    // hunk has begun.
+    #[test]
+    fn a_diff_names_files_only_before_its_first_hunk() {
+        let diff = "--- a\n+++ b\n@@ -1 +1 @@\n--- gone\n+++ added\n x\n";
+
+        let lines: Vec<DiffLine<'_>> = diff_lines(diff).collect();
+
+        assert_eq!(
+            lines,
+            [
+                DiffLine::OldFile("a"),
+                DiffLine::NewFile("b"),
+                DiffLine::Hunk("@@ -1 +1 @@"),
+                DiffLine::Removed("--- gone"),
+                DiffLine::Added("+++ added"),
+                DiffLine::Context(" x"),
+            ]
+        );
     }
 
     #[test]

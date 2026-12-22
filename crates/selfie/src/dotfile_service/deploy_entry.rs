@@ -9,21 +9,25 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::{
-    dotfile_service::{appeared, backup, diff::unified_diff},
+    dotfile_service::{
+        appeared, backup,
+        diff::{line_count, unified_diff},
+    },
     fs::{
-        filesystem::{FileSystem, FileSystemError, IfPresent, Placed},
+        filesystem::{FileSystem, FileSystemError, IfPresent, Placed, TargetAccess},
         target::TargetPath,
     },
     package::event::{
-        ConflictReport, DotfileSource, EntryOperation, EventSender, FailedOperation, Refusal,
-        RepoPath,
+        ConflictDiff, ConflictReport, DotfileSource, EntryOperation, EventSender, FailedOperation,
+        OwnerOnlyDiff, OwnerOnlySide, Refusal, RepoPath,
     },
     parts::Composed as _,
 };
 
 use super::apply::EntryOutcome;
 use super::refusal::{
-    classify_write, guard_refusal, read_target_state, readable_or_refusal, refusal_for,
+    TargetContent, classify_write, guard_refusal, read_target_state, readable_or_refusal,
+    refusal_for,
 };
 use super::state_file::{
     DeployStateFailure, DeployStateWarning, LoadedState, Recorded, Recorder, WritableState,
@@ -38,6 +42,8 @@ pub(super) struct DeployUnit<'a> {
     /// `target_path` as the deploy state keys it.
     pub(super) target_key: &'a str,
     pub(super) source_content: &'a str,
+    /// Who could access the source file when its content was read.
+    pub(super) source_access: TargetAccess,
     pub(super) source_checksum: &'a str,
     /// The source file's execute bits. A target this unit creates gets them.
     pub(super) source_execute: crate::fs::ExecuteBits,
@@ -142,6 +148,7 @@ pub(super) async fn deploy_and_record<F: FileSystem>(
                 loaded: &mut loaded,
                 unit,
                 during,
+                access: None,
             })
             .await
         }
@@ -168,6 +175,8 @@ struct RepoAppeared<'a, 'w, F> {
     unit: &'a DeployUnit<'a>,
     // The window in which the target changed, which a warning names.
     during: appeared::During,
+    // Who could reach the target when `reread` read it, `None` before that.
+    access: Option<TargetAccess>,
 }
 
 impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
@@ -190,8 +199,11 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
     }
 
     async fn reread(&mut self) -> Result<Option<Vec<u8>>, EntryOutcome> {
-        match last_read(self.filesystem, self.unit, Decided::BeforePrompt) {
-            Ok(current) => Ok(current.map(Cow::into_owned)),
+        match read_again(self.filesystem, self.unit) {
+            Ok(current) => Ok(current.map(|current| {
+                self.access = Some(current.access);
+                current.bytes
+            })),
             Err(refusal) => {
                 self.sender
                     .send_dotfile_refused(self.unit.package_name, self.unit.entry_target, refusal)
@@ -237,7 +249,12 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
             .send_dotfile_conflict(
                 self.unit.event_source,
                 self.unit.target_path.display(),
-                ConflictReport::Diff(conflict_diff(current, self.unit)),
+                conflict_report(
+                    conflict_diff(current, self.unit),
+                    current,
+                    self.access,
+                    self.unit,
+                ),
                 false,
             )
             .await;
@@ -438,19 +455,54 @@ fn last_read<'d, F: FileSystem>(
         // earlier read is what the user was shown, and this one is what the write
         // is about to destroy. Copying the first would keep bytes that are still
         // reachable and lose the ones that are not.
-        Decided::BeforePrompt => {
-            // The guard first, as before every read of a target: a fifo or device
-            // node put in place during the prompt must not be opened at all.
-            if let Some(refusal) = guard_refusal(filesystem, unit.target_path) {
-                return Err(refusal_for(unit.source, &refusal));
-            }
-            readable_or_refusal(
-                unit.source,
-                unit.target_path,
-                read_target_state(filesystem, unit.target_path),
-            )
-            .map(|current| current.map(Cow::Owned))
+        Decided::BeforePrompt => read_again(filesystem, unit)
+            .map(|current| current.map(|current| Cow::Owned(current.bytes))),
+    }
+}
+
+/// What the target holds now: `None` for nothing there.
+///
+/// # Errors
+///
+/// The refusal of the entry for what the read found instead of a file.
+fn read_again<F: FileSystem>(
+    filesystem: &F,
+    unit: &DeployUnit<'_>,
+) -> Result<Option<TargetContent>, Refusal> {
+    // The guard first, as before every read of a target: a fifo or device
+    // node put in place during a prompt must not be opened at all.
+    if let Some(refusal) = guard_refusal(filesystem, unit.target_path) {
+        return Err(refusal_for(unit.source, &refusal));
+    }
+    readable_or_refusal(
+        unit.source,
+        unit.target_path,
+        read_target_state(filesystem, unit.target_path),
+    )
+}
+
+/// The report of a conflict between `unit`'s source and `current`, the target's
+/// bytes, whose diff is `diff`. `access` is who could reach the target when
+/// `current` was read, `None` for not known, which hides the content.
+pub(super) fn conflict_report(
+    diff: String,
+    current: &[u8],
+    access: Option<TargetAccess>,
+    unit: &DeployUnit<'_>,
+) -> ConflictReport {
+    // The diff holds lines of both files, so either one being owner-only hides it.
+    let owner_only = match (access, unit.source_access) {
+        (Some(TargetAccess::Shared), TargetAccess::Shared) => {
+            return ConflictReport::Diff(ConflictDiff::new(diff));
         }
+        (Some(TargetAccess::Shared), TargetAccess::OwnerOnly) => OwnerOnlySide::RepositoryFile,
+        (Some(TargetAccess::OwnerOnly) | None, _) => OwnerOnlySide::Target,
+    };
+    ConflictReport::OwnerOnly {
+        owner_only,
+        diff: OwnerOnlyDiff::new(diff),
+        resolved_lines: line_count(unit.source_content.as_bytes()),
+        current_lines: line_count(current),
     }
 }
 
@@ -558,6 +610,7 @@ mod tests {
             target_path: &target,
             target_key: KEY,
             source_content: "content",
+            source_access: TargetAccess::Shared,
             source_checksum: "checksum",
             source_execute: crate::fs::ExecuteBits::NONE,
             source: "app.toml",

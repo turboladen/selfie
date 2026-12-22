@@ -675,7 +675,7 @@ where
     // Text, as apply reads the repository copy back: a file that is not UTF-8 would
     // track and then never deploy.
     let (content, execute) = match read_target_state(filesystem, &expanded_target) {
-        TargetState::Readable { bytes, execute } => match String::from_utf8(bytes) {
+        TargetState::Readable { bytes, execute, .. } => match String::from_utf8(bytes) {
             Ok(content) => (content, execute),
             Err(e) => {
                 return track_failed(Parts::new().text(format!(
