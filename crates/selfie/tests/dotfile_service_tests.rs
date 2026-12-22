@@ -24593,6 +24593,53 @@ mod execute_bits_follow_the_file {
         assert_eq!(mode_of(&target), created_at(0o666));
     }
 
+    // A source only its owner can access may hold a credential, so the target it
+    // creates is owner-only as well, with the owner's execute bit and no other.
+    #[tokio::test]
+    async fn apply_creates_an_owner_only_source_as_owner_only() {
+        for (mode, created) in [
+            (0o600, 0o600),
+            (0o400, 0o600),
+            (0o700, 0o700),
+            (0o640, created_at(0o666)),
+        ] {
+            let dirs = TestDirs::new();
+            let (source, target) = script_package(&dirs);
+            chmod(&source, mode);
+
+            let events =
+                collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+
+            assert_eq!(
+                std::fs::read_to_string(&target).unwrap(),
+                "#!/bin/sh\necho hello\n",
+                "{events:?}"
+            );
+            assert_eq!(mode_of(&target), created, "{mode:o}");
+        }
+    }
+
+    // An existing target keeps its mode, an owner-only source or not.
+    #[tokio::test]
+    async fn an_owner_only_source_leaves_an_existing_targets_mode_alone() {
+        let dirs = TestDirs::new();
+        let (source, target) = script_package(&dirs);
+        chmod(&source, 0o644);
+        collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        chmod(&target, 0o640);
+
+        std::fs::write(&source, "changed\n").unwrap();
+        chmod(&source, 0o600);
+        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "changed\n",
+            "{events:?}"
+        );
+        assert_eq!(mode_of(&target), 0o640);
+    }
+
     #[tokio::test]
     async fn apply_leaves_an_existing_targets_mode_alone() {
         let dirs = TestDirs::new();

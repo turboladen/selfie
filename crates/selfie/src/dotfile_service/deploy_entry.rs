@@ -14,7 +14,7 @@ use crate::{
         diff::{line_count, unified_diff},
     },
     fs::{
-        filesystem::{FileSystem, FileSystemError, IfPresent, Placed, TargetAccess},
+        filesystem::{FileSystem, FileSystemError, IfPresent, OwnerExecute, Placed, TargetAccess},
         target::TargetPath,
     },
     package::event::{
@@ -327,12 +327,24 @@ async fn perform_deploy<F: FileSystem>(
     // whoever planted it.
     // A target created here takes the source's execute bits, so a script in the
     // repository deploys runnable. An existing target keeps its own mode.
-    let written = filesystem.write_file_no_follow_executable(
-        unit.target_path,
-        unit.source_content.as_bytes(),
-        if_present,
-        unit.source_execute,
-    );
+    //
+    // One created from an owner-only source is owner-only, since the source may hold
+    // a credential. That writer replaces a link rather than refusing it, but only a
+    // target read as absent takes it, whose write keeps whatever has appeared.
+    let written = match (&if_present, unit.source_access) {
+        (IfPresent::Keep, TargetAccess::OwnerOnly) => filesystem.write_file_private_executable(
+            unit.target_path,
+            unit.source_content.as_bytes(),
+            if_present,
+            OwnerExecute::of(unit.source_execute),
+        ),
+        _ => filesystem.write_file_no_follow_executable(
+            unit.target_path,
+            unit.source_content.as_bytes(),
+            if_present,
+            unit.source_execute,
+        ),
+    };
     if let Ok(Placed::Kept) = written {
         // What this entry recorded does not cover what the target holds now, so it
         // goes, and a later entry for the target makes a copy of its own. The copy

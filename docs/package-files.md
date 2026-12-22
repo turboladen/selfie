@@ -1004,16 +1004,15 @@ conflict    npm/npmrc → ~/.npmrc
   pass --show-private-diffs to show the diff
 ```
 
-`selfie apply --show-private-diffs`, with or without `--dry-run`, shows such a diff like any
-other. At a prompt you can also pick "Show the hidden diff, then choose", which asks once
-more before printing it, and is offered only when stdout is a terminal too. Either way the content
-stays in your scrollback and in any recording of the session.
+`selfie apply --show-private-diffs`, with or without `--dry-run`, shows such a diff like any other.
+At a prompt you can also pick "Show the hidden diff, then choose", which asks once more before
+printing it, and is offered only when stdout is a terminal too. Either way the content stays in your
+scrollback and in any recording of the session.
 
 The MCP server's `selfie_apply_dotfiles` returns the same line counts and the reason for such a
 conflict, and has no parameter that returns the diff. Its `auto_accept` still replaces the target,
-which nobody has then been shown. For any other conflict it returns the diff, with
-whatever stands before an `@` in a URL or an address shown as `***` and the middle of a long diff
-cut out.
+which nobody has then been shown. For any other conflict it returns the diff, with whatever stands
+before an `@` in a URL or an address shown as `***` and the middle of a long diff cut out.
 
 A repository-file target that selfie cannot read is not a conflict, and it is not empty. That
 includes a target behind a parent directory selfie is not allowed to search, or below a symlink
@@ -1089,16 +1088,17 @@ file itself, a `.selfie-*` name beside the target holding whatever had been writ
 only by you when it holds a secret); nothing sweeps those up. A repository-file target keeps its
 permission bits across the rewrite. A new one is created the way an ordinary write would create it,
 plus the source file's execute bits, so an executable script in the repository deploys as an
-executable; your umask applies to both. Only a newly created target takes them: an existing target
-keeps its own mode, and `selfie dotfiles drift` compares content only, so a mode difference alone is
-not drift; to make one executable, `chmod` it in place. The track commands carry the target's
-execute bits into a new copy in the same way, except that the copy of a file only you can access is
-[owner-only too](#tracking-new-files). The directory, not the file, decides whether a name can be
-replaced: a read-only target (mode `0444`) is replaced like any other once selfie decides to write
-it, and a write to a target inside a directory you cannot write to fails with a permission error
-even when the file itself is writable. In a directory with the sticky bit set, such as a shared drop
-directory, a target owned by someone else fails the same way, because replacing a name there
-requires owning the file.
+executable; your umask applies to both. When only you can access the source file (mode `0600`, for
+example), the new target is owner-only too. Only a newly created target takes any of this: an
+existing target keeps its own mode, and `selfie dotfiles drift` compares content only, so a mode
+difference alone is not drift; to make one executable, `chmod` it in place. The track commands carry
+the target's execute bits into a new copy in the same way, except that the copy of a file only you
+can access is [owner-only too](#tracking-new-files). The directory, not the file, decides whether a
+name can be replaced: a read-only target (mode `0444`) is replaced like any other once selfie
+decides to write it, and a write to a target inside a directory you cannot write to fails with a
+permission error even when the file itself is writable. In a directory with the sticky bit set, such
+as a shared drop directory, a target owned by someone else fails the same way, because replacing a
+name there requires owning the file.
 
 Because the target is replaced rather than rewritten, any other hard link to it keeps the old
 content, and the new file does not carry over the old one's extended attributes, ACLs, or ownership:
