@@ -293,3 +293,54 @@ fn a_package_removed_whole_is_one_removal_commit() {
     assert_eq!(remote_files(&temp_dir), "fd.yml");
     assert_eq!(git_output(&packages, &["status", "--porcelain"]), "");
 }
+
+// A push names the files only their owner can access, whether it groups them by
+// package or not, and says nothing of the others. The deleted one has no content to
+// push, and a link is committed as a link.
+#[test]
+fn a_push_names_the_files_only_their_owner_can_access() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for batch in [&[][..], &["--batch"]] {
+        let temp_dir = pushed_repo();
+        let sources = temp_dir.path().join("packages/bat");
+        fs::create_dir_all(&sources).unwrap();
+        for (name, mode) in [("netrc", 0o600), ("config", 0o644)] {
+            fs::write(sources.join(name), "x\n").unwrap();
+            fs::set_permissions(sources.join(name), fs::Permissions::from_mode(mode)).unwrap();
+        }
+        std::os::unix::fs::symlink("netrc", sources.join("link")).unwrap();
+        fs::remove_file(temp_dir.path().join("packages/fd.yml")).unwrap();
+
+        let out = run_sandboxed(&temp_dir, &[&["sync", "push", "--yes"], batch].concat());
+
+        assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+        let named: Vec<&str> = out
+            .stderr
+            .lines()
+            .filter(|line| line.contains("only you can access"))
+            .collect();
+        assert_eq!(named.len(), 1, "{}", shown(&out));
+        assert!(
+            named[0].contains("commits a file only you can access: 'bat/netrc'."),
+            "{}",
+            shown(&out)
+        );
+    }
+}
+
+// A push with no such file says nothing about access.
+#[test]
+fn a_push_of_shared_files_does_not_mention_access() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp_dir = pushed_repo();
+    let spec = temp_dir.path().join("packages/bat.yml");
+    fs::write(&spec, format!("{}description: x\n", valid_spec("bat"))).unwrap();
+    fs::set_permissions(&spec, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    assert!(!out.stderr.contains("only you"), "{}", shown(&out));
+}

@@ -342,14 +342,17 @@ where
                 .message
                 .clone()
                 .unwrap_or_else(|| generate_batch_message(&all_changed));
+            let commits = vec![PendingCommit {
+                name: "all".to_string(),
+                message,
+                files,
+            }];
+            let warnings =
+                owner_only_warning(&crate::fs::RealFileSystem, &repo_info.root, &commits);
             return Ok(PrepareResult {
-                pending_commits: vec![PendingCommit {
-                    name: "all".to_string(),
-                    message,
-                    files,
-                }],
+                pending_commits: commits,
                 ahead,
-                warnings: vec![],
+                warnings: warnings.into_iter().collect(),
             });
         }
 
@@ -360,7 +363,12 @@ where
         // subdirectory, and every dotfile source is reported ungrouped instead of
         // committed with its package.
         let spec_names = specs.spec_names_with(&all_changed);
-        let (commits, warnings) = group_changes_by_package(all_changed, options, &spec_names);
+        let (commits, mut warnings) = group_changes_by_package(all_changed, options, &spec_names);
+        warnings.extend(owner_only_warning(
+            &crate::fs::RealFileSystem,
+            &repo_info.root,
+            &commits,
+        ));
 
         Ok(PrepareResult {
             pending_commits: commits,
@@ -1056,6 +1064,35 @@ fn group_changes_by_package(
     }
 
     (commits, warnings)
+}
+
+/// The warning naming the files of `commits` that only their owner can access, if
+/// there are any.
+// A symlink is not one: git commits where it points and not the content there. Nor
+// is a file that cannot be stat'd, such as a deleted one, which has no content to
+// commit.
+fn owner_only_warning<F: crate::fs::FileSystem>(
+    fs: &F,
+    repo_root: &Path,
+    commits: &[PendingCommit],
+) -> Option<String> {
+    let files: Vec<String> = commits
+        .iter()
+        .flat_map(|commit| &commit.files)
+        .filter(|file| {
+            let path = crate::fs::target::repository_path(&repo_root.join(file));
+            matches!(fs.is_owner_only(&path), Ok(true))
+        })
+        .map(|file| format!("'{}'", file.display()))
+        .collect();
+    (!files.is_empty()).then(|| {
+        format!(
+            "This push commits {} only you can access: {}. Anyone who can read the remote can \
+             read what it pushes, so keep a file that holds a secret out of the repository.",
+            crate::pluralize(files.len(), "a file", "files"),
+            files.join(", ")
+        )
+    })
 }
 
 /// Check whether any changed file is a dotfile source — a file inside a

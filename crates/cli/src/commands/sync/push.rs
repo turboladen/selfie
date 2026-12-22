@@ -117,6 +117,14 @@ pub(crate) async fn handle_push(
     // Phase 1.5: Preview and confirm commit messages
     show_pending_commits(&pending_commits, display);
 
+    // The prompts edit a message and take "n" as part of it, so someone the warnings
+    // made think again has to be told how to stop.
+    if !args.yes && !warnings.is_empty() {
+        display.print_suggestion(lit!(
+            "Press Ctrl+C at any message prompt to stop without committing or pushing anything."
+        ));
+    }
+
     let confirmed_commits = match confirm_commits(pending_commits, args.yes, display) {
         Ok(commits) => commits,
         Err(failure) => {

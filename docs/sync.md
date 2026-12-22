@@ -134,6 +134,15 @@ committed locally, and the next `sync push` pushes them. A package whose files m
 once staged, as an edit you staged and then reverted leaves them, gets no commit and a warning
 naming it, and the push goes on with the rest.
 
+**Files only you can access.** Git does not record who may read a file, so a file at mode `0600`
+goes to the remote like any other. Before it proposes commits, push prints a warning naming every
+such file it would commit. When one holds a secret, press Ctrl+C at any of the message prompts:
+nothing is committed or pushed until you have answered them all. The prompt edits the message and
+asks nothing else, so an `n` typed there becomes part of it and the commit is made. Once you have
+stopped the push, deploy that file with a
+[`command` or `vars` entry](package-files.md#provider-sourced-and-templated-dotfiles) instead. `-y`
+prints the warning and pushes.
+
 **Signing and hooks.** A commit is signed when your git configuration sets `commit.gpgSign`, using
 the same `gpg.format`, `gpg.ssh.program` and `user.signingKey` settings `git commit` reads. If
 signing fails, for example because your SSH agent is locked, no commit is made and the branch does
