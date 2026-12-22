@@ -13,7 +13,8 @@ use std::time::{Duration, SystemTime};
 
 use selfie::fs::{
     DirectoryState, ExecuteBits, FileIdentity, FileSystem, FileSystemError, IfPresent, OpenRefusal,
-    OwnerExecute, Placed, RealFileSystem, Removal, RepositoryRead, TargetPath, TargetRead,
+    OwnerExecute, Placed, RealFileSystem, Removal, RepositoryRead, RepositoryText, TargetPath,
+    TargetRead,
 };
 
 /// A high-entropy value standing in for another tool's own credential, written at
@@ -300,7 +301,7 @@ impl FileSystem for PlantsBeforeWrite {
     fn read_file(&self, path: &Path) -> Result<String, FileSystemError> {
         RealFileSystem.read_file(path)
     }
-    fn read_repository_file(&self, path: &Path) -> Result<String, RepositoryRead> {
+    fn read_repository_file(&self, path: &Path) -> Result<RepositoryText, RepositoryRead> {
         RealFileSystem.read_repository_file(path)
     }
     fn read_file_no_follow(&self, path: &TargetPath) -> Result<TargetRead, FileSystemError> {

@@ -984,12 +984,42 @@ conflict    starship/starship.toml → ~/.config/starship.toml
 ```
 
 The prompt appears only in a terminal; a run without one skips the conflict, reports it, and ends by
-saying what would settle it: `--yes` for a repository file, a terminal for a secret-bearing entry,
-which `--yes` never overwrites.
+saying what would settle it: `--yes` for a repository file; a terminal for a secret-bearing entry or
+where only you can access the source or the target, which `--yes` never overwrites.
 
 Without `--yes`, conflicts are reported but the target file is left untouched. With `--dry-run` they
 are reported the same way, diff included, and you are not asked to resolve them: nothing would be
 written either way.
+
+When only its owner can access the target or the repository file (mode `0600`, for example), that
+file may hold a credential, so the conflict shows how many lines each side has instead of the diff:
+
+```
+conflict    npm/npmrc → ~/.npmrc
+  target exists and differs from the repository file
+
+  repository file : 1 line
+  current target  : 2 lines
+  (content hidden, since only the target's owner can access it)
+  pass --show-private-diffs to show the diff
+```
+
+`selfie apply --show-private-diffs`, with or without `--dry-run`, shows such a diff like any other.
+At a prompt you can also pick "Show the hidden diff, then choose", which asks once more before
+printing it, and is offered only when stdout is a terminal too. Either way the content stays in your
+scrollback and in any recording of the session.
+
+The MCP server's `selfie_apply_dotfiles` returns the same line counts and the reason for such a
+conflict, and has no parameter that returns the diff. Its `auto_accept`, like `--yes`, leaves such a
+conflict alone; to accept it, run `selfie apply` in a terminal. For any other conflict it returns
+the diff, with whatever stands before an `@` in a URL or an address shown as `***` and the middle of
+a long diff cut out.
+
+**Limits.** selfie judges "only you can access" by the file's own permission bits, here and wherever
+these docs say it. With a umask of `077` every file you create counts, secret or not. A `0644` file
+inside a `0700` directory does not count, though nobody else can reach it. Git does not record mode
+`0600`, so a file that a clone or a pull writes has your usual permissions: on that machine it
+deploys as an ordinary file, its diffs are shown, and `selfie sync push` does not warn about it.
 
 A repository-file target that selfie cannot read is not a conflict, and it is not empty. That
 includes a target behind a parent directory selfie is not allowed to search, or below a symlink
@@ -1066,14 +1096,17 @@ only by you when it holds a secret); nothing sweeps those up. A repository-file 
 permission bits across the rewrite. A new one is created the way an ordinary write would create it,
 plus the source file's execute bits, so an executable script in the repository deploys as an
 executable; your umask applies to both. Only a newly created target takes them: an existing target
-keeps its own mode, and `selfie dotfiles drift` compares content only, so a mode difference alone is
-not drift; to make one executable, `chmod` it in place. The track commands carry the target's
-execute bits into a new copy in the same way. The directory, not the file, decides whether a name
-can be replaced: a read-only target (mode `0444`) is replaced like any other once selfie decides to
-write it, and a write to a target inside a directory you cannot write to fails with a permission
-error even when the file itself is writable. In a directory with the sticky bit set, such as a
-shared drop directory, a target owned by someone else fails the same way, because replacing a name
-there requires owning the file.
+keeps its own mode. When only you can access the source file (mode `0600`, for example), the new
+target is owner-only too, and an existing target that others can access is made owner-only when
+apply writes it, with a warning. Apply never widens a mode, and `selfie dotfiles drift` compares
+content only, so a mode difference alone is not drift; to make one executable, `chmod` it in place.
+The track commands carry the target's execute bits into a new copy in the same way, except that the
+copy of a file only you can access is [owner-only too](#tracking-new-files). The directory, not the
+file, decides whether a name can be replaced: a read-only target (mode `0444`) is replaced like any
+other once selfie decides to write it, and a write to a target inside a directory you cannot write
+to fails with a permission error even when the file itself is writable. In a directory with the
+sticky bit set, such as a shared drop directory, a target owned by someone else fails the same way,
+because replacing a name there requires owning the file.
 
 Because the target is replaced rather than rewritten, any other hard link to it keeps the old
 content, and the new file does not carry over the old one's extended attributes, ACLs, or ownership:
@@ -1132,8 +1165,14 @@ a different reason. There _is_ something to keep — the credential the target a
 selfie deliberately refuses to keep it, because a plaintext copy of a credential on disk is worse
 than the checksum it already declines to store.
 
-**One copy survives per target.** An overwrite keeps its copy first and removes the previous one
-only once the write has landed, so the surviving copy always holds the content the most recent
+**The copy of a file selfie did not have on record is kept for good.** The first time an entry
+overwrites a file you already had, the copy's name ends in `.original`, and no later overwrite
+removes it. The same goes for any later overwrite of a target the deploy state has no entry for, as
+after that state is lost. Content that already has such a copy is not copied again, and the apply
+names the one it has.
+
+**One other copy survives per target.** An overwrite keeps its copy first and removes the previous
+one only once the write has landed, so the surviving copy always holds the content the most recent
 _successful_ overwrite displaced. An overwrite that fails, or that leaves an edited target alone,
 leaves both copies in place rather than consuming the older one, which may be the only record of
 content the target no longer holds; the next successful overwrite reduces them to one again. A
@@ -1142,7 +1181,8 @@ lines name that one copy.
 
 Copies are keyed by target path, so retargeting an entry leaves the old target's directory and its
 copy behind for good — nothing prunes a path selfie is no longer asked to deploy to. Over a long
-life the directory holds one copy per target _ever_ deployed, not per target currently deployed.
+life the directory holds copies for every target _ever_ deployed, not only for those currently
+deployed.
 
 If selfie cannot write the copy it **does not overwrite** the target rather than proceeding without
 it. The target is left exactly as it was, the entry counts as failed ("Failed to keep a copy of …"),
@@ -1159,12 +1199,13 @@ dir=~/.local/state/selfie/backups/<directory>
 cp "$dir/$(ls -t "$dir" | head -1)" ~/.config/starship.toml
 ```
 
-`ls -t | head -1` takes the newest, because an overwrite that did not land leaves two — and the
-newest is what the target held when that overwrite began.
+`ls -t | head -1` takes the newest, which is what the target held when the last overwrite began,
+unless that content already had an `.original` copy; the apply names the right one either way. For
+the file you had before selfie, take the one ending in `.original` instead.
 
-Deleting a copy by hand is safe, and there is no retention setting: selfie keeps the most recent per
-target and nothing else prunes them. See [`state_directory`](configuration.md#state_directory) for
-what that directory discloses and where not to put it.
+Deleting a copy by hand is safe, and there is no retention setting: beyond replacing the most recent
+one, selfie prunes nothing. See [`state_directory`](configuration.md#state_directory) for what that
+directory discloses and where not to put it.
 
 ### Symlinked targets
 
@@ -1678,12 +1719,13 @@ its own keypress. It is never the default and is never reachable by accepting on
 provides no interactive resolver at all, so it cannot reach that path.
 
 `--yes` / `auto_accept` does **not** apply to these entries. For an ordinary dotfile it forces the
-overwrite of a conflicting target, never of a target that is a symlink, which apply refuses; for a
-secret-bearing one the conflict is always reported and skipped, and only an interactive answer can
-overwrite. The reason is asymmetric risk: an ordinary target that gets overwritten wrongly can be
-recovered from the repository, whereas a credential can not, because selfie recorded nothing about
-it. This matters most for non-interactive callers such as the MCP server, which can set the flag but
-has no human behind it.
+overwrite of a conflicting target, never of a target that is a symlink, which apply refuses, or
+[where only you can access the source or the target](#conflict-detection); for a secret-bearing one
+the conflict is always reported and skipped, and only an interactive answer can overwrite. The
+reason is asymmetric risk: an ordinary target that gets overwritten wrongly can be recovered from
+the repository, whereas a credential can not, because selfie recorded nothing about it. This matters
+most for non-interactive callers such as the MCP server, which can set the flag but has no human
+behind it.
 
 `--dry-run` does not run any provider or `vars` command. That means it usually cannot tell you
 whether a secret-bearing entry would change — knowing that needs the content, and the content needs
@@ -1766,6 +1808,12 @@ selfie package track-dotfile starship ~/.config/starship.toml
 
 The track commands copy the file into the repo, create or update the YAML spec with the
 source→target mapping, and record initial deploy state for drift detection.
+
+When only you can access the file (mode `0600`, for example), the copy is created owner-only as
+well, with your execute bit if the file has it, and a warning says that the copy's content will be
+committed with the repository. Git does not record who may read a file, so a clone has the copy at
+your usual permissions. If the file holds a secret, delete the copy and its entry before you commit,
+and use an entry with [`command` or `vars`](#provider-sourced-and-templated-dotfiles) instead.
 
 The file has to be UTF-8 text. [A source has to be UTF-8 text](#a-source-has-to-be-utf-8-text) shows
 the refusal and how to deploy a binary file instead.

@@ -7,7 +7,7 @@
 use crate::terminal_text::{Literal, Prose, Shown, lit, shown};
 use std::sync::{Arc, Mutex};
 
-use selfie::package::event::{DotfileSource, PlannedEntry};
+use selfie::package::event::{ConflictReport, DotfileSource, PlannedEntry};
 
 use selfie::dotfile_service::diff::unified_diff;
 use selfie::dotfile_service::port::{
@@ -22,7 +22,7 @@ use crate::{
     config::CliConfig,
     display_manager::{Channel, Choice, Diff, DisplayManager, PromptFailure, shorten_path},
     entry_rows::{EntryOutcome, EntryRow},
-    event_processor::{EventProcessor, Exit},
+    event_processor::{EventProcessor, Exit, PrivateDiffs},
     source_paths::{force_heading, relative_text},
 };
 
@@ -66,10 +66,12 @@ fn reveal_body(incoming: &[u8], current: &[u8], target: &str) -> RevealBody {
 /// Interactive conflict resolver that prompts the user via the terminal.
 ///
 /// For an ordinary file this shows the diff and asks whether to overwrite the
-/// target. For a secret-bearing file there is no diff to show — only a summary of
-/// each side's shape — so it additionally offers to reveal the two values.
+/// target. For a secret-bearing file, or a target only its owner can access, it
+/// shows a summary of each side's shape and additionally offers to reveal the
+/// content.
 struct InteractiveConflictResolver {
     display: DisplayManager,
+    private_diffs: PrivateDiffs,
     // The conflicts skipped because there was no terminal to ask on.
     unasked: Arc<Mutex<Unasked>>,
 }
@@ -80,6 +82,9 @@ struct InteractiveConflictResolver {
 struct Unasked {
     /// Repository-file conflicts, which `--yes` overwrites.
     files: usize,
+    /// Conflicts over a file only its owner can access, which only a terminal can
+    /// accept.
+    owner_only: usize,
     /// Secret-bearing conflicts, which only a terminal can accept.
     secrets: usize,
 }
@@ -87,7 +92,11 @@ struct Unasked {
 impl Unasked {
     /// Tell the user what settles each kind left unasked.
     fn report(&self, display: &DisplayManager) {
-        let Self { files, secrets } = *self;
+        let Self {
+            files,
+            owner_only,
+            secrets,
+        } = *self;
         if files > 0 {
             display.print_suggestion(shown!(
                 "{} {} left as {} with no terminal to ask on. Pass --yes to overwrite {}.",
@@ -95,6 +104,19 @@ impl Unasked {
                 crate::formatters::plural(files, lit!("conflict was"), lit!("conflicts were")),
                 crate::formatters::plural(files, lit!("it is"), lit!("they are")),
                 crate::formatters::plural(files, lit!("it"), lit!("them"))
+            ));
+        }
+        if owner_only > 0 {
+            display.print_suggestion(shown!(
+                "{} {} a file only you can access and {} left with no terminal to ask on. \
+                 Only a terminal can accept one; --yes does not.",
+                owner_only,
+                crate::formatters::plural(
+                    owner_only,
+                    lit!("conflict involves"),
+                    lit!("conflicts involve")
+                ),
+                crate::formatters::plural(owner_only, lit!("was"), lit!("were"))
             ));
         }
         if secrets > 0 {
@@ -116,6 +138,12 @@ impl Unasked {
 enum Prompt {
     /// A repository file. Content the write would destroy is copied aside first.
     RepositoryFile,
+    /// A repository file where only its owner can access the source or the target.
+    /// The write copies aside what it would destroy, as for any other.
+    OwnerOnlyFile {
+        /// Whether to offer showing the diff, which is hidden.
+        reveal: bool,
+    },
     /// A secret-bearing entry. Nothing is copied aside, ever.
     Secret {
         /// Whether to offer showing the two values.
@@ -130,7 +158,7 @@ impl Prompt {
             // "anything it would destroy" rather than "the current content":
             // `BothChanged` is a conflict even when both sides hold the same
             // content, and then there is nothing to copy.
-            Self::RepositoryFile => {
+            Self::RepositoryFile | Self::OwnerOnlyFile { .. } => {
                 lit!("Accept (overwrite target; anything it would destroy is copied aside first)")
             }
             Self::Secret { .. } => {
@@ -149,8 +177,7 @@ enum Answer {
 }
 
 impl InteractiveConflictResolver {
-    /// Ask how to resolve, offering reveal only for a secret conflict that asked
-    /// for it.
+    /// Ask how to resolve, offering reveal only for a conflict that asked for it.
     ///
     /// Accept is never the default, and reveal is never reachable by accepting a
     /// default: both require a deliberate selection.
@@ -159,11 +186,15 @@ impl InteractiveConflictResolver {
             Choice::labeled(lit!("Skip (keep target as-is)"), Answer::Skip),
             Choice::labeled(kind.accept_label(), Answer::Accept),
         ];
-        if matches!(kind, Prompt::Secret { reveal: true }) {
-            choices.push(Choice::labeled(
-                lit!("Reveal the two values, then choose"),
-                Answer::Reveal,
-            ));
+        let reveal = match kind {
+            Prompt::RepositoryFile => None,
+            Prompt::OwnerOnlyFile { reveal } => {
+                reveal.then(|| lit!("Show the hidden diff, then choose"))
+            }
+            Prompt::Secret { reveal } => reveal.then(|| lit!("Reveal the two values, then choose")),
+        };
+        if let Some(label) = reveal {
+            choices.push(Choice::labeled(label, Answer::Reveal));
         }
 
         self.answered(
@@ -171,6 +202,7 @@ impl InteractiveConflictResolver {
                 .select(lit!("How should this conflict be resolved?"), &choices),
             |unasked| match kind {
                 Prompt::RepositoryFile => unasked.files += 1,
+                Prompt::OwnerOnlyFile { .. } => unasked.owner_only += 1,
                 Prompt::Secret { .. } => unasked.secrets += 1,
             },
         )
@@ -203,27 +235,31 @@ impl InteractiveConflictResolver {
         }
     }
 
+    /// Whether the user confirms a reveal, after `warning`, which names what stays
+    /// behind once the content is shown.
+    // Each warning names scrollback and session capture specifically: those persist
+    // beyond selfie's control and are the actual residual risk of showing a
+    // credential at all.
+    fn confirms_reveal(&self, warning: Literal, question: Literal) -> bool {
+        self.display.print_warning(warning);
+        // Reveal is offered only on a terminal, so this prompt is never unasked.
+        self.answered(self.display.confirm(question, false), |_| {})
+            .unwrap_or(false)
+    }
+
     /// Show the difference between the two values, after an explicit confirmation.
-    ///
-    /// The warning names scrollback and session capture specifically: those
-    /// persist beyond selfie's control and are the actual residual risk of
-    /// showing a credential at all.
     ///
     /// Output goes through `DisplayManager`, which writes straight to the
     /// terminal. It must not be routed through `tracing`, which would put the
     /// values in the log file.
     fn reveal(&self, incoming: &[u8], current: &[u8], target: &str) {
-        self.display.print_warning(lit!(
-            "This prints secret values to your terminal. They will remain in scrollback and \
-             in any session recording or shared screen."
-        ));
-
-        // Reveal is offered only on a terminal, so this prompt is never unasked.
-        let confirmed = self
-            .answered(self.display.confirm(lit!("Show values?"), false), |_| {})
-            .unwrap_or(false);
-
-        if !confirmed {
+        if !self.confirms_reveal(
+            lit!(
+                "This prints secret values to your terminal. They will remain in scrollback and \
+                 in any session recording or shared screen."
+            ),
+            lit!("Show values?"),
+        ) {
             return;
         }
 
@@ -235,6 +271,31 @@ impl InteractiveConflictResolver {
                 incoming,
                 current
             )),
+        }
+    }
+
+    /// Ask about a conflict whose content is hidden, letting the user see it with
+    /// `reveal` and then asking again. `prompt` is the question, with or without the
+    /// offer to reveal.
+    fn ask_hidden(
+        &self,
+        prompt: impl Fn(bool) -> Prompt,
+        reveal: impl FnOnce(),
+    ) -> ConflictResolution {
+        // Reveal is offered only when stdout is a terminal as well as stderr: the
+        // content prints on stdout, and a redirected stdout would put it in a file.
+        let mut answer = self.prompt(prompt(self.display.is_tty()));
+        if answer == Some(Answer::Reveal) {
+            reveal();
+            if self.display.is_canceled() {
+                return ConflictResolution::Skip;
+            }
+            // Ask again, without offering reveal a second time.
+            answer = self.prompt(prompt(false));
+        }
+        match answer {
+            Some(Answer::Accept) => ConflictResolution::Accept,
+            _ => ConflictResolution::Skip,
         }
     }
 }
@@ -277,13 +338,42 @@ impl ConflictResolver for InteractiveConflictResolver {
 
     fn resolve(&self, target: &str, detail: ConflictDetail<'_>) -> ConflictResolution {
         match detail {
-            ConflictDetail::Diff { source, diff } => {
+            ConflictDetail::File { source, report } => {
                 self.print_conflict_row(source, target);
-                self.display.print_diff(Diff::new(diff));
+                self.private_diffs.print_under_row(report, &self.display);
 
-                match self.prompt(Prompt::RepositoryFile) {
-                    Some(Answer::Accept) => ConflictResolution::Accept,
-                    _ => ConflictResolution::Skip,
+                match report {
+                    ConflictReport::OwnerOnly { diff, .. }
+                        if self.private_diffs == PrivateDiffs::Hidden =>
+                    {
+                        self.ask_hidden(
+                            |reveal| Prompt::OwnerOnlyFile { reveal },
+                            || {
+                                if self.confirms_reveal(
+                                    lit!(
+                                        "This prints a file only you can access to your terminal. \
+                                         It will remain in scrollback and in any session \
+                                         recording or shared screen."
+                                    ),
+                                    lit!("Show the diff?"),
+                                ) {
+                                    self.display.print_diff(Diff::new(diff.as_str()));
+                                }
+                            },
+                        )
+                    }
+                    _ => {
+                        let prompt = match report {
+                            ConflictReport::OwnerOnly { .. } => {
+                                Prompt::OwnerOnlyFile { reveal: false }
+                            }
+                            _ => Prompt::RepositoryFile,
+                        };
+                        match self.prompt(prompt) {
+                            Some(Answer::Accept) => ConflictResolution::Accept,
+                            _ => ConflictResolution::Skip,
+                        }
+                    }
                 }
             }
 
@@ -296,26 +386,10 @@ impl ConflictResolver for InteractiveConflictResolver {
                 self.print_conflict_row(source, target);
                 self.display.println(Shown::from(Prose::new(summary)));
 
-                // Reveal is offered only when stdout is a terminal as well as
-                // stderr: the values print on stdout, and a redirected stdout
-                // would put them in a file.
-                let can_reveal = self.display.is_tty();
-
-                match self.prompt(Prompt::Secret { reveal: can_reveal }) {
-                    Some(Answer::Accept) => ConflictResolution::Accept,
-                    Some(Answer::Reveal) => {
-                        self.reveal(incoming, current, target);
-                        if self.display.is_canceled() {
-                            return ConflictResolution::Skip;
-                        }
-                        // Ask again, without offering reveal a second time.
-                        match self.prompt(Prompt::Secret { reveal: false }) {
-                            Some(Answer::Accept) => ConflictResolution::Accept,
-                            _ => ConflictResolution::Skip,
-                        }
-                    }
-                    _ => ConflictResolution::Skip,
-                }
+                self.ask_hidden(
+                    |reveal| Prompt::Secret { reveal },
+                    || self.reveal(incoming, current, target),
+                )
             }
         }
     }
@@ -352,11 +426,17 @@ pub(crate) async fn handle_apply(
     cancellation_token: CancellationToken,
 ) -> Exit {
     let unasked = Arc::new(Mutex::new(Unasked::default()));
+    let private_diffs = if args.show_private_diffs {
+        PrivateDiffs::Shown
+    } else {
+        PrivateDiffs::Hidden
+    };
     let options = ApplyOptions {
         dry_run: args.dry_run,
         auto_accept: args.yes,
         conflict_resolver: Some(Arc::new(InteractiveConflictResolver {
             display: display.clone(),
+            private_diffs,
             unasked: Arc::clone(&unasked),
         })),
     };
@@ -374,7 +454,7 @@ pub(crate) async fn handle_apply(
     };
 
     let display_for_handler = display.clone();
-    let processor = EventProcessor::new(display.clone());
+    let processor = EventProcessor::new(display.clone()).with_private_diffs(private_diffs);
     let result = processor
         .process_events(event_stream, |event| match event {
             // The prompt already showed a conflict the resolver declined.
@@ -405,6 +485,7 @@ pub(crate) async fn handle_apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use selfie::package::event::{ConflictDiff, OwnerOnlyDiff, OwnerOnlySide};
 
     // Each label must say its own half and not the other's: accepting a
     // repository-file conflict is recoverable and accepting a secret one is not,
@@ -445,6 +526,7 @@ mod tests {
         let display = DisplayManager::new(false);
         let resolver = InteractiveConflictResolver {
             display: display.clone(),
+            private_diffs: PrivateDiffs::Hidden,
             unasked: Arc::default(),
         };
         let source = DotfileSource::File(RepoPath {
@@ -524,6 +606,7 @@ mod tests {
         let display = DisplayManager::new(false);
         let resolver = InteractiveConflictResolver {
             display: display.clone(),
+            private_diffs: PrivateDiffs::Hidden,
             unasked: Arc::default(),
         };
         let source = DotfileSource::File(RepoPath {
@@ -554,6 +637,7 @@ mod tests {
     fn resolver(display: &DisplayManager) -> InteractiveConflictResolver {
         InteractiveConflictResolver {
             display: display.clone(),
+            private_diffs: PrivateDiffs::Hidden,
             unasked: Arc::default(),
         }
     }
@@ -648,9 +732,9 @@ mod tests {
 
         let resolution = resolver.resolve(
             "~/.creds",
-            ConflictDetail::Diff {
+            ConflictDetail::File {
                 source: &source,
-                diff: "",
+                report: &ConflictReport::Diff(ConflictDiff::new(String::new())),
             },
         );
 
@@ -671,9 +755,9 @@ mod tests {
 
         let resolution = resolver.resolve(
             "~/.creds",
-            ConflictDetail::Diff {
+            ConflictDetail::File {
                 source: &source,
-                diff: "",
+                report: &ConflictReport::Diff(ConflictDiff::new(String::new())),
             },
         );
 
@@ -687,6 +771,82 @@ mod tests {
             "{:?}",
             display.printed()
         );
+    }
+
+    // Asks about a conflict with a target only its owner can access, on a terminal
+    // that gives `answers`, and returns the answer and everything printed.
+    fn resolve_owner_only(
+        private_diffs: PrivateDiffs,
+        display: DisplayManager,
+    ) -> (ConflictResolution, String) {
+        let resolver = InteractiveConflictResolver {
+            private_diffs,
+            ..resolver(&display)
+        };
+        let report = ConflictReport::OwnerOnly {
+            owner_only: OwnerOnlySide::Target,
+            diff: OwnerOnlyDiff::new("@@ -1 +1 @@\n-token\n+x\n".to_string()),
+            resolved_lines: 1,
+            current_lines: 1,
+        };
+        let resolution = resolver.resolve(
+            "~/.npmrc",
+            ConflictDetail::File {
+                source: &source(),
+                report: &report,
+            },
+        );
+        let printed: Vec<String> = display.printed().into_iter().map(|(_, l)| l).collect();
+        (resolution, printed.join("\n"))
+    }
+
+    // The content is printed only once the user picked the third choice and
+    // confirmed it. The question is then asked again.
+    #[test]
+    fn a_hidden_diff_is_shown_only_when_asked_for_and_confirmed() {
+        use crate::display_manager::answer;
+
+        let terminal = || DisplayManager::new(false).drawing_as_a_terminal();
+        for (answers, accepted, shown) in [
+            (vec![answer(1_usize)], true, false),
+            (
+                vec![answer(2_usize), answer(false), answer(0_usize)],
+                false,
+                false,
+            ),
+            (
+                vec![answer(2_usize), answer(true), answer(1_usize)],
+                true,
+                true,
+            ),
+        ] {
+            let (resolution, printed) =
+                resolve_owner_only(PrivateDiffs::Hidden, terminal().answering(answers));
+
+            assert_eq!(
+                resolution == ConflictResolution::Accept,
+                accepted,
+                "{printed}"
+            );
+            assert_eq!(printed.contains("-token"), shown, "{printed}");
+            assert!(printed.contains("--show-private-diffs"), "{printed}");
+        }
+    }
+
+    // With the flag, the diff is there before the question, and nothing is left to
+    // reveal.
+    #[test]
+    fn a_shown_private_diff_is_asked_about_like_any_other() {
+        use crate::display_manager::answer;
+
+        let display = DisplayManager::new(false)
+            .drawing_as_a_terminal()
+            .answering(vec![answer(1_usize)]);
+        let (resolution, printed) = resolve_owner_only(PrivateDiffs::Shown, display);
+
+        assert_eq!(resolution, ConflictResolution::Accept);
+        assert!(printed.contains("-token"), "{printed}");
+        assert!(!printed.contains("--show-private-diffs"), "{printed}");
     }
 
     // Ctrl+C at "Show values?" cancels the run; it is not a "No".

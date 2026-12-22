@@ -333,9 +333,9 @@ what selfie manages — see
 
 ##### What else lives there
 
-Alongside `deploy-state.yml`, selfie keeps a `backups/` directory holding one copy per target of the
-content [an overwrite displaced](package-files.md#what-an-overwrite-keeps). Four things are worth
-knowing before you point `state_directory` somewhere:
+Alongside `deploy-state.yml`, selfie keeps a `backups/` directory holding copies of the content
+[an overwrite displaced](package-files.md#what-an-overwrite-keeps). Four things are worth knowing
+before you point `state_directory` somewhere:
 
 - **The copies are mode `0600`; the directories holding them are not.** Only files go through the
   owner-only writer, and a created directory gets the usual `0o777 & !umask`. Each directory is
@@ -344,7 +344,9 @@ knowing before you point `state_directory` somewhere:
   `deploy-state.yml` makes, one level up.
 - **A copy is a verbatim copy of whatever was at the target.** Selfie knows where an entry writes,
   not what you had there first, so pointing an ordinary `source` entry at a path that currently
-  holds a credential leaves that credential in plaintext under this directory. Provider-sourced and
+  holds a credential leaves that credential in plaintext under this directory. When selfie had no
+  record of that path, the copy stays until you delete it. A provider-sourced or templated entry
+  leaves no record, so that includes one you turned into an ordinary entry. Provider-sourced and
   templated _entries_ are never copied; that is a statement about the entry, not about what its
   target happened to contain.
 - **Do not put `state_directory` inside `dotfiles_directory`.** `selfie sync push` would commit
@@ -353,9 +355,10 @@ knowing before you point `state_directory` somewhere:
   run removes copies of a target it did not just write, including the other run's.
 
 Deleting a copy by hand is safe. Nothing reads them, no command manages them, and there is no
-retention setting — selfie keeps the most recent per target and nothing else prunes them. Copies are
-keyed by target path, so retargeting an entry orphans the old target's copy for good: over time the
-directory holds one copy per target _ever_ deployed here.
+retention setting. For each target selfie keeps the most recent copy, and for good the copy of any
+file it had no record of, which is what the target held before selfie managed it. Copies are keyed
+by target path, so retargeting an entry orphans the old target's copies for good: over time the
+directory holds copies for every target _ever_ deployed here.
 
 ### Global Behavior
 

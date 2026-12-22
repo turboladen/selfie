@@ -12,6 +12,11 @@ the repo by walking up from `package_directory`, and by nothing else: it ignores
 `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the other variables that point git at a repository, so a sync
 run from another repository's git hook still syncs your packages.
 
+`selfie sync push` honors `GIT_AUTHOR_*` and `GIT_COMMITTER_*` as git does, including when it runs
+from another repository's hook. Git sets `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL` and `GIT_AUTHOR_DATE`
+for its commit hooks, so a push from one records the author and date of the commit that triggered
+it.
+
 ```bash
 cd ~/selfie-packages
 git init
@@ -49,6 +54,10 @@ When changes exist:
 The changes line counts each changed path once, by what a push would record for it: added (on disk
 and not in the last commit), modified, or deleted (gone from disk). The count in parentheses says
 how many of those paths are staged.
+
+A changed file that only you can access (mode `0600`, for example) may hold a secret, so a warning
+names each one under the repository's lines. The MCP server's `selfie_sync_status` lists them as
+`owner_only_files`. See [Files only you can access](#selfie-sync-push).
 
 The summary reports counts and target paths. Above it, in the order the drift check reported them,
 `sync status` prints everything that check warned about, such as a package it would refuse, and
@@ -128,6 +137,15 @@ staging, for example on a signing error, leaves that group's files staged. The g
 committed locally, and the next `sync push` pushes them. A package whose files match the last commit
 once staged, as an edit you staged and then reverted leaves them, gets no commit and a warning
 naming it, and the push goes on with the rest.
+
+**Files only you can access.** Git does not record who may read a file, so a file at mode `0600`
+goes to the remote like any other. Before it proposes commits, push prints a warning naming every
+such file it would commit. When one holds a secret, press Ctrl+C at any of the message prompts:
+nothing is committed or pushed until you have answered them all. The prompt edits the message and
+asks nothing else, so an `n` typed there becomes part of it and the commit is made. Once you have
+stopped the push, deploy that file with a
+[`command` or `vars` entry](package-files.md#provider-sourced-and-templated-dotfiles) instead. `-y`
+prints the warning and pushes.
 
 **Signing and hooks.** A commit is signed when your git configuration sets `commit.gpgSign`, using
 the same `gpg.format`, `gpg.ssh.program` and `user.signingKey` settings `git commit` reads. If

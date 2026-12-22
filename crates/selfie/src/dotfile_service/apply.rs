@@ -23,8 +23,8 @@ use crate::{
     package::{
         Package,
         event::{
-            Condition, DriftType, EventSender, Location, OperationFailure, OperationResult,
-            OperationSuccess, Refusal, Settle, StepCount,
+            Condition, ConflictReport, DriftType, EventSender, Location, OperationFailure,
+            OperationResult, OperationSuccess, Refusal, Settle, StepCount,
         },
         refusal::refuse_up_front,
     },
@@ -36,7 +36,8 @@ use super::classify::{
     planned_entries, read_repo_file,
 };
 use super::deploy_entry::{
-    Decided, DeployUnit, Ledger, conflict_diff, deploy_and_record, record_and_save,
+    Decided, DeployUnit, Ledger, conflict_report, deploy_and_record, owner_only_side,
+    record_and_save,
 };
 use super::orphan::{self, Catalog};
 use super::port::ApplyOptions;
@@ -586,6 +587,7 @@ where
 
                 let RepoRead {
                     source_content,
+                    source_access,
                     source_execute,
                     current,
                 } = match read_repo_file(filesystem, &repo) {
@@ -605,8 +607,10 @@ where
                 } = repo;
                 let source_checksum = compute_checksum(source_content.as_bytes());
 
+                let access = current.as_ref().map(|current| current.access);
+                let bytes = current.as_ref().map(|current| current.bytes.as_slice());
                 let target_exists = current.is_some();
-                let target_checksum = current.as_deref().map(compute_checksum).unwrap_or_default();
+                let target_checksum = bytes.map(compute_checksum).unwrap_or_default();
 
                 // State is keyed by the expanded target, the one path that has one
                 // file and one checksum however many sources name it.
@@ -616,6 +620,7 @@ where
                     target_path: &target_path,
                     target_key: &target_key,
                     source_content: &source_content,
+                    source_access,
                     source_checksum: &source_checksum,
                     source_execute,
                     source,
@@ -640,7 +645,7 @@ where
                 // the one write below carries it out, so the two ways to reach a write
                 // cannot count or record it differently.
                 let decided = match decision {
-                    DeployDecision::Deploy => Decided::Now(current.as_deref()),
+                    DeployDecision::Deploy => Decided::Now(current.as_ref()),
                     DeployDecision::Skip(reason) => {
                         // Record an untracked but in-sync entry so future runs see no
                         // drift. A symlinked target never reaches here: the
@@ -704,12 +709,11 @@ where
                         //
                         // An absent target decides `Deploy`, so a conflict always has
                         // bytes; the default is never reached.
-                        let render =
-                            || conflict_diff(current.as_deref().unwrap_or_default(), &unit);
+                        let render = || conflict_report(bytes.unwrap_or_default(), access, &unit);
                         // Rendered at most once. A declined conflict reaches the
                         // resolver branch and then the reported-conflict branch, and
-                        // both read the diff.
-                        let mut rendered: Option<String> = None;
+                        // both read the report.
+                        let mut rendered: Option<ConflictReport> = None;
 
                         // Determine whether to accept: --yes flag, interactive
                         // resolver, or neither (report the conflict).
@@ -721,11 +725,14 @@ where
                         // skipped -- leaving the summary at zero conflicts. The preview
                         // someone runs to see what `--yes` would overwrite is the one
                         // place that count has to be right.
-                        let mut decided = Decided::Now(current.as_deref());
+                        let mut decided = Decided::Now(current.as_ref());
                         let mut declined = false;
                         let accept = if options.dry_run {
                             false
-                        } else if options.auto_accept {
+                        } else if options.auto_accept && owner_only_side(access, &unit).is_none() {
+                            // A conflict whose content is hidden is not accepted unseen:
+                            // whoever asked for this may never have been told what the
+                            // target holds, so only the resolver can accept it.
                             true
                         } else if let Some(resolver) = &options.conflict_resolver {
                             // Written back before the prompt, so no answer is asked for
@@ -742,13 +749,13 @@ where
                             decided = Decided::BeforePrompt;
                             let src = event_source.clone();
                             let tgt = target_path.display().to_string();
-                            let d = rendered.get_or_insert_with(&render).clone();
+                            let report = rendered.get_or_insert_with(&render).clone();
                             let answer = put_to_resolver(resolver, settle, token, move |r| {
                                 r.resolve(
                                     &tgt,
-                                    ConflictDetail::Diff {
+                                    ConflictDetail::File {
                                         source: &src,
-                                        diff: &d,
+                                        report: &report,
                                     },
                                 )
                             })
@@ -771,9 +778,7 @@ where
                                 .send_dotfile_conflict(
                                     &event_source,
                                     target_path.display(),
-                                    crate::package::event::ConflictReport::Diff(
-                                        rendered.take().unwrap_or_else(render),
-                                    ),
+                                    rendered.take().unwrap_or_else(render),
                                     declined,
                                 )
                                 .await;

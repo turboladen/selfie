@@ -206,7 +206,9 @@ where
                 }
             };
             let source_checksum = compute_checksum(source_content.as_bytes());
-            let target_checksum = current.as_deref().map(compute_checksum).unwrap_or_default();
+            let target_checksum = current
+                .map(|current| compute_checksum(&current.bytes))
+                .unwrap_or_default();
 
             tally.compared += 1;
             let drift = deploy_state.detect_drift(

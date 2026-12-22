@@ -18,8 +18,8 @@ use std::{
 };
 
 use common::{
-    CANCELED, CLEAN, FAILED, SELFIE_ENV, sandboxed_std_command, setup_default_test_config,
-    setup_test_config_with_state_directory, write_package,
+    CANCELED, CLEAN, FAILED, SELFIE_ENV, git_output, pushed_repo, sandboxed_std_command,
+    setup_default_test_config, setup_test_config_with_state_directory, write_package,
 };
 use nix::{
     fcntl::{FcntlArg, OFlag, fcntl},
@@ -771,4 +771,74 @@ fn ctrl_c_typed_at_a_conflict_prompt_ends_apply_as_canceled() {
         "{}",
         finished.output
     );
+}
+
+// A pushed repository with two packages changed since, one of them by a file only
+// its owner can access, and `sync push` waiting at its first message prompt.
+fn push_two_changes() -> (TempDir, PtyRun) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp = pushed_repo();
+    let packages = temp.path().join("packages");
+    for (name, mode) in [("bat", 0o600), ("fd", 0o644)] {
+        let source = packages.join(name).join("rc");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, "x\n").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let mut run = PtyRun::spawn(&temp, &["sync", "push"]);
+    run.wait_for_text("Commit message (1/2)");
+    (temp, run)
+}
+
+// The subjects of the commits `dir` has on `main`, newest first.
+fn subjects(dir: &Path) -> Vec<String> {
+    git_output(dir, &["log", "--format=%s", "main"])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+// Ctrl+C at a later prompt drops the commits already answered too, as the line
+// printed under the warning says.
+#[test]
+fn ctrl_c_typed_at_a_push_prompt_commits_and_pushes_nothing() {
+    let (temp, mut run) = push_two_changes();
+    let before = subjects(&temp.path().join("packages"));
+
+    run.type_keys(b"first\r");
+    run.wait_for_text("Commit message (2/2)");
+    run.type_keys(b"\x03");
+    let finished = run.finish();
+
+    assert_eq!(finished.code, Some(CANCELED), "{}", finished.output);
+    assert!(finished.cooked, "{}", finished.output);
+    let unwrapped = finished.output.replace("\r\n", " ");
+    assert!(
+        unwrapped.contains(
+            "Press Ctrl+C at any message prompt to stop without committing or pushing anything."
+        ),
+        "{}",
+        finished.output
+    );
+    assert_eq!(subjects(&temp.path().join("packages")), before);
+    assert_eq!(subjects(&temp.path().join("remote.git")), before);
+}
+
+// A push prompt edits the suggested message and asks nothing else, so an `n` is
+// added to it and declines nothing.
+#[test]
+fn an_n_typed_at_a_push_prompt_joins_the_commit_message() {
+    let (temp, mut run) = push_two_changes();
+    let before = subjects(&temp.path().join("packages")).len();
+
+    run.type_keys(b"n\r");
+    run.wait_for_text("Commit message (2/2)");
+    run.type_keys(b"\r");
+    let finished = run.finish();
+
+    assert_eq!(finished.code, Some(CLEAN), "{}", finished.output);
+    let pushed = subjects(&temp.path().join("remote.git"));
+    assert_eq!(pushed.len(), before + 2, "{pushed:?}");
+    assert_eq!(pushed[1], "chore(bat): update dotfilen", "{pushed:?}");
 }

@@ -142,3 +142,72 @@ fn a_skipped_dotfile_names_its_target() {
         "the skip line must name the target:\n{stdout}"
     );
 }
+
+// Neither a run nor a preview prints a file only its owner can access, on either
+// stream. The flag shows it, and a target others can read needs no flag. The run has
+// no terminal, so its conflict comes from the prompt's side and the preview's from
+// the event.
+#[test]
+fn an_owner_only_targets_diff_needs_the_flag() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use test_common::secrets::{FIXTURE_TOKEN, assert_secret_free};
+
+    let run = |mode: u32, args: &[&str]| {
+        let (temp, target) = one_dotfile("registry=r\n", Some(FIXTURE_TOKEN));
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+        let output = sandboxed_command(&temp)
+            .arg("apply")
+            .args(args)
+            .assert()
+            .code(CLEAN);
+        let output = output.get_output();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    };
+
+    for preview in [&[][..], &["--dry-run"]] {
+        let hidden = run(0o600, preview);
+        assert_secret_free(&hidden, FIXTURE_TOKEN, "the run's output");
+        assert!(
+            hidden.contains("current target  : 1 line")
+                && hidden.contains("pass --show-private-diffs to show the diff"),
+            "{hidden}"
+        );
+
+        let flagged = run(0o600, &[preview, &["--show-private-diffs"]].concat());
+        assert!(flagged.contains(FIXTURE_TOKEN), "{flagged}");
+
+        let shared = run(0o644, preview);
+        assert!(shared.contains(FIXTURE_TOKEN), "{shared}");
+        assert!(!shared.contains("--show-private-diffs"), "{shared}");
+    }
+}
+
+// `--yes` leaves a conflict over an owner-only file, and the run names what would
+// settle it, which is not `--yes`.
+#[test]
+fn yes_leaves_a_conflict_over_an_owner_only_target() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (temp, target) = one_dotfile("from-repo\n", Some("mine\n"));
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let output = sandboxed_command(&temp)
+        .args(["apply", "--yes"])
+        .assert()
+        .code(CLEAN);
+    let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
+
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine\n");
+    assert!(
+        stderr.contains(
+            "1 conflict involves a file only you can access and was left with no terminal to ask \
+             on. Only a terminal can accept one; --yes does not."
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Pass --yes"), "{stderr}");
+}

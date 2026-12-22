@@ -1,6 +1,6 @@
 //! Handler for `selfie sync status`.
 
-use crate::terminal_text::{Name, Shown, lit, shown};
+use crate::terminal_text::{DisplayPath, Name, Shown, lit, shown};
 use tokio_util::sync::CancellationToken;
 
 use selfie::{
@@ -46,6 +46,7 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
             staged_count,
             ahead,
             behind,
+            owner_only,
             ..
         } => {
             let short_root = shorten_path(&repo_root.to_string_lossy());
@@ -100,6 +101,13 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
                 } else {
                     display.println(shown!("{}Up to date with remote", INDENT));
                 }
+            }
+            for file in owner_only {
+                display.print_warning(shown!(
+                    "Only you can access '{}', which has changed. A push would send its content \
+                     to the remote.",
+                    DisplayPath::of(file)
+                ));
             }
             true
         }
@@ -287,6 +295,7 @@ mod tests {
             staged_count: 0,
             ahead: 0,
             behind: 0,
+            owner_only: Vec::new(),
         };
 
         assert!(handle_status_event(&event, &display));
@@ -305,6 +314,7 @@ mod tests {
             staged_count: 1,
             ahead: 2,
             behind: 0,
+            owner_only: Vec::new(),
         };
 
         assert!(handle_status_event(&event, &display));

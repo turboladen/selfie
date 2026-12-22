@@ -12,7 +12,7 @@ use etcetera::{AppStrategy, AppStrategyArgs, choose_app_strategy};
 use super::filesystem::{
     AbsentReason, DirectoryState, EnvironmentDirectory, ExecuteBits, FileIdentity, FileSystem,
     FileSystemError, IfPresent, IoFailure, IrregularKind, OpenRefusal, OwnerExecute, Placed,
-    Removal, RepositoryRead, TargetRead, parent_dir,
+    Removal, RepositoryRead, RepositoryText, TargetAccess, TargetRead, parent_dir,
 };
 use super::target::TargetPath;
 
@@ -813,6 +813,7 @@ fn read_target(path: &Path, links: Links) -> Result<TargetRead, FileSystemError>
         Ok(_) => Ok(TargetRead::Bytes {
             bytes,
             execute: ExecuteBits::of_mode(metadata.permissions().mode()),
+            access: TargetAccess::of_mode(metadata.permissions().mode()),
         }),
         Err(e) => failure(e),
     }
@@ -966,8 +967,19 @@ impl FileSystem for RealFileSystem {
     // From the errno, with a following stat only where the errno cannot tell:
     // `EACCES` comes from the file itself or from a directory above it that may not
     // be searched, and only the second leaves what is there unknown.
-    fn read_repository_file(&self, path: &Path) -> Result<String, RepositoryRead> {
-        fs::read_to_string(path).map_err(|e| {
+    fn read_repository_file(&self, path: &Path) -> Result<RepositoryText, RepositoryRead> {
+        // The mode is the fstat of the descriptor the text came from, so a chmod or a
+        // rename after the open cannot pair one file's text with another's access.
+        let read = || {
+            use std::io::Read as _;
+
+            let mut file = fs::File::open(path)?;
+            let access = TargetAccess::of_mode(file.metadata()?.permissions().mode());
+            let mut text = String::new();
+            file.read_to_string(&mut text)?;
+            Ok(RepositoryText { text, access })
+        };
+        read().map_err(|e: io::Error| {
             let kind = e.kind();
             let e = Arc::new(e);
             match kind {
@@ -1100,8 +1112,7 @@ impl FileSystem for RealFileSystem {
             });
         }
 
-        // Any group or other bit set means someone else can reach it.
-        Ok(metadata.permissions().mode() & 0o077 == 0)
+        Ok(TargetAccess::of_mode(metadata.permissions().mode()) == TargetAccess::OwnerOnly)
     }
 
     fn remove_file(&self, path: &Path) -> Result<(), FileSystemError> {
@@ -2896,7 +2907,7 @@ mod no_follow_read_tests {
         assert!(
             matches!(
                 read_target(&to_file, Links::Followed),
-                Ok(TargetRead::Bytes { ref bytes, execute })
+                Ok(TargetRead::Bytes { ref bytes, execute, .. })
                     if bytes == b"bytes" && execute == ExecuteBits::of_mode(0o751)
             ),
             "{:?}",
@@ -2919,6 +2930,33 @@ mod no_follow_read_tests {
             read(&file).unwrap(),
             TargetRead::Bytes { bytes, .. } if bytes == b"\xffbytes"
         ));
+    }
+
+    // Each group and other bit on its own makes the file shared, and no owner bit
+    // does.
+    #[test]
+    fn a_regular_files_access_comes_with_its_bytes() {
+        for (mode, expected) in [
+            (0o600, TargetAccess::OwnerOnly),
+            (0o700, TargetAccess::OwnerOnly),
+            (0o640, TargetAccess::Shared),
+            (0o620, TargetAccess::Shared),
+            (0o610, TargetAccess::Shared),
+            (0o604, TargetAccess::Shared),
+            (0o602, TargetAccess::Shared),
+            (0o601, TargetAccess::Shared),
+        ] {
+            let dir = tempdir().unwrap();
+            let file = dir.path().join("target");
+            fs::write(&file, b"x").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+
+            let read = read(&file).unwrap();
+            assert!(
+                matches!(read, TargetRead::Bytes { access, .. } if access == expected),
+                "{mode:o}: {read:?}"
+            );
+        }
     }
 
     // The bits come from the file read, for each of owner, group and other on its
@@ -3951,7 +3989,15 @@ mod typed_failure_tests {
             read(&not_utf8),
             Err(RepositoryRead::Unreadable(_))
         ));
-        assert_eq!(read(&file).unwrap(), "PLAIN");
+        for (mode, access) in [
+            (0o600, TargetAccess::OwnerOnly),
+            (0o644, TargetAccess::Shared),
+        ] {
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            let read = read(&file).unwrap();
+            assert_eq!(read.text, "PLAIN");
+            assert_eq!(read.access, access, "{mode:o}");
+        }
 
         if !root() {
             let denied = dir.path().join("denied");

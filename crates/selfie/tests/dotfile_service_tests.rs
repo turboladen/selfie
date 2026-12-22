@@ -688,7 +688,7 @@ impl selfie::fs::FileSystem for CancelOnReadOf {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<String, selfie::fs::RepositoryRead> {
+    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
         if path == self.1 {
             self.2.cancel();
         }
@@ -985,7 +985,7 @@ impl selfie::fs::FileSystem for RecordsTargetReads {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<String, selfie::fs::RepositoryRead> {
+    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
         if let Some((gone, reads)) = &self.repository_gone_after
             && gone == path
             && reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0
@@ -1186,7 +1186,7 @@ impl selfie::fs::FileSystem for HomeAt {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<String, selfie::fs::RepositoryRead> {
+    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
         self.0.read_repository_file(path)
     }
     fn read_file_no_follow(
@@ -1320,7 +1320,7 @@ impl selfie::fs::FileSystem for SymlinkAppearsAfterFirstLook {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<String, selfie::fs::RepositoryRead> {
+    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
         self.inner.read_repository_file(path)
     }
 
@@ -1462,7 +1462,7 @@ impl selfie::fs::FileSystem for FollowingStatPanicsAt {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<String, selfie::fs::RepositoryRead> {
+    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
         self.inner.read_repository_file(path)
     }
 
@@ -1615,7 +1615,7 @@ impl selfie::fs::FileSystem for SecondLookIsAnUnknownRefusal {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<String, selfie::fs::RepositoryRead> {
+    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
         self.inner.read_repository_file(path)
     }
 
@@ -1780,7 +1780,7 @@ impl selfie::fs::FileSystem for StateWritesFailAfter {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<String, selfie::fs::RepositoryRead> {
+    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
         self.inner.read_repository_file(path)
     }
     fn read_file_no_follow(
@@ -2144,6 +2144,215 @@ async fn test_apply_all_skips_when_up_to_date() {
     }
 }
 
+// A target only its owner can reach may hold a credential the repository copy
+// does not, so its conflict is told apart from an ordinary one, in a real run and
+// in a dry one. Rendered, it is line counts: only asking for the diff by name gives
+// the content, and `Debug`, which a log could carry, holds none of it.
+#[tokio::test]
+async fn an_owner_only_targets_conflict_is_reported_as_owner_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use test_common::secrets::{FIXTURE_TOKEN, assert_secret_free};
+
+    for dry_run in [false, true] {
+        let dirs = TestDirs::new();
+        std::fs::write(dirs.package_dir.join("npmrc"), "registry=r\n").unwrap();
+        let target = dirs.target_dir.join(".npmrc");
+        std::fs::write(&target, format!("registry=r\n_authToken={FIXTURE_TOKEN}\n")).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        create_package_with_dotfiles(
+            &dirs.package_dir,
+            "npm",
+            &[("npmrc", target.to_str().unwrap())],
+        );
+
+        let options = ApplyOptions {
+            dry_run,
+            ..Default::default()
+        };
+        let events = collect_events(dirs.service().apply_all(options).await).await;
+
+        let details: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                PackageEvent::DotfileConflict { detail, .. } => Some(detail),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(
+                details[..],
+                [ConflictReport::OwnerOnly {
+                    resolved_lines: 1,
+                    current_lines: 2,
+                    ..
+                }]
+            ),
+            "dry run {dry_run}: {details:?}"
+        );
+        let ConflictReport::OwnerOnly { diff, .. } = details[0] else {
+            unreachable!("matched above");
+        };
+        assert!(
+            diff.as_str().contains(FIXTURE_TOKEN),
+            "control: the diff itself holds the target's content"
+        );
+        assert_eq!(
+            details[0].to_string(),
+            "  target exists and differs from the repository file\n\n  repository file : 1 line\n  \
+             current target  : 2 lines\n  (content hidden, since only the target's owner can \
+             access it)"
+        );
+        assert_secret_free(&format!("{events:?}"), FIXTURE_TOKEN, "the events' Debug");
+    }
+}
+
+// The diff holds the repository file's lines as well, so an owner-only repository
+// file hides it where anyone can read the target.
+#[tokio::test]
+async fn an_owner_only_sources_conflict_is_reported_as_owner_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use test_common::secrets::{FIXTURE_TOKEN, assert_secret_free};
+
+    let dirs = TestDirs::new();
+    let source = dirs.package_dir.join("netrc");
+    std::fs::write(&source, format!("machine m\npassword {FIXTURE_TOKEN}\n")).unwrap();
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let target = dirs.target_dir.join(".netrc");
+    std::fs::write(&target, "machine m\n").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    create_package_with_dotfiles(
+        &dirs.package_dir,
+        "net",
+        &[("netrc", target.to_str().unwrap())],
+    );
+
+    let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+
+    let details: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            PackageEvent::DotfileConflict { detail, .. } => Some(detail),
+            _ => None,
+        })
+        .collect();
+    let [report @ ConflictReport::OwnerOnly { diff, .. }] = details[..] else {
+        panic!("{details:?}");
+    };
+    assert!(diff.as_str().contains(FIXTURE_TOKEN), "control");
+    assert!(
+        report
+            .to_string()
+            .ends_with("(content hidden, since only the repository file's owner can access it)"),
+        "{report}"
+    );
+    assert_secret_free(&format!("{events:?}"), FIXTURE_TOKEN, "the events' Debug");
+}
+
+// `auto_accept` does not overwrite what it was not shown: a conflict where either
+// file is owner-only is left, and only a resolver can accept it.
+#[tokio::test]
+async fn auto_accept_leaves_a_conflict_over_an_owner_only_file() {
+    use selfie::dotfile_service::port::{ConflictDetail, ConflictResolution, ConflictResolver};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+
+    struct FixedAnswer(ConflictResolution);
+
+    impl ConflictResolver for FixedAnswer {
+        fn resolve(&self, _: &str, _: ConflictDetail<'_>) -> ConflictResolution {
+            self.0
+        }
+    }
+
+    for (source_mode, target_mode, resolver, overwritten) in [
+        (0o644, 0o600, None, false),
+        (0o600, 0o644, None, false),
+        (0o644, 0o600, Some(ConflictResolution::Skip), false),
+        (0o644, 0o600, Some(ConflictResolution::Accept), true),
+        (0o644, 0o644, None, true),
+    ] {
+        let dirs = TestDirs::new();
+        let source = dirs.package_dir.join("npmrc");
+        std::fs::write(&source, "from-repo\n").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(source_mode)).unwrap();
+        let target = dirs.target_dir.join(".npmrc");
+        std::fs::write(&target, "mine\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(target_mode)).unwrap();
+        create_package_with_dotfiles(
+            &dirs.package_dir,
+            "npm",
+            &[("npmrc", target.to_str().unwrap())],
+        );
+
+        let options = ApplyOptions {
+            auto_accept: true,
+            conflict_resolver: resolver
+                .map(|answer| Arc::new(FixedAnswer(answer)) as Arc<dyn ConflictResolver>),
+            ..Default::default()
+        };
+        let events = collect_events(dirs.service().apply_all(options).await).await;
+
+        let held = std::fs::read_to_string(&target).unwrap();
+        assert_eq!(
+            held == "from-repo\n",
+            overwritten,
+            "{source_mode:o} over {target_mode:o}, {resolver:?}: {events:?}"
+        );
+        let conflicts = events
+            .iter()
+            .filter(|event| matches!(event, PackageEvent::DotfileConflict { .. }))
+            .count();
+        assert_eq!(conflicts, usize::from(!overwritten), "{events:?}");
+    }
+}
+
+// Deleting `vars:` turns a deployed secret into an ordinary repository file, whose
+// conflict shows a diff. The credential is still in the target, which was written
+// owner-only, and that keeps it apart.
+#[tokio::test]
+async fn an_entry_that_was_secret_bearing_conflicts_as_owner_only() {
+    use test_common::secrets::{FIXTURE_TOKEN, assert_secret_free};
+
+    let dirs = TestDirs::new();
+    std::fs::write(dirs.package_dir.join("creds.tmpl"), "token={{ token }}\n").unwrap();
+    let target = dirs.target_dir.join("creds");
+    let spec = dirs.package_dir.join("creds.yml");
+    let plain = format!(
+        "name: creds\nenvironments:\n  test:\n    install: \"true\"\ndotfiles:\n  \
+         - source: creds.tmpl\n    target: \"{}\"\n",
+        target.display()
+    );
+    std::fs::write(
+        &spec,
+        format!("{plain}    vars:\n      token: \"op read x\"\n"),
+    )
+    .unwrap();
+    let runner = FakeCommandRunner::new().succeeding("op read x", FIXTURE_TOKEN.as_bytes());
+    let service = dirs.service_with_runner(runner);
+    collect_events(service.apply_all(ApplyOptions::default()).await).await;
+    assert!(
+        std::fs::read_to_string(&target)
+            .unwrap()
+            .contains(FIXTURE_TOKEN),
+        "control: the credential was deployed"
+    );
+
+    std::fs::write(&spec, plain).unwrap();
+    let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            PackageEvent::DotfileConflict {
+                detail: ConflictReport::OwnerOnly { .. },
+                ..
+            }
+        )),
+        "{events:?}"
+    );
+    assert_secret_free(&format!("{events:?}"), FIXTURE_TOKEN, "the events' Debug");
+}
+
 // selfie-gr8z.3. A dry run accepts nothing, so `--yes` cannot turn a conflict into
 // a skip. An accept would carry the entry to `perform_deploy`'s dry-run skip and
 // report it as skipped, with no conflict event and no diff, leaving the summary at
@@ -2183,7 +2392,7 @@ async fn a_dry_run_reports_a_conflict_even_when_yes_would_accept_it() {
             PackageEvent::DotfileConflict {
                 detail: ConflictReport::Diff(diff),
                 ..
-            } => Some(diff.clone()),
+            } => Some(diff.as_str().to_string()),
             _ => None,
         })
         .unwrap_or_else(|| panic!("no conflict was reported: {events:?}"));
@@ -8905,7 +9114,7 @@ mod symlinked_targets {
             fn read_repository_file(
                 &self,
                 path: &Path,
-            ) -> Result<String, selfie::fs::RepositoryRead> {
+            ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
                 self.0.read_repository_file(path)
             }
             // Follows, as a link planted between the read and the write is never
@@ -8925,6 +9134,7 @@ mod symlinked_targets {
                     Ok(selfie::fs::TargetRead::Bytes {
                         bytes,
                         execute: selfie::fs::ExecuteBits::of_mode(mode),
+                        access: selfie::fs::TargetAccess::of_mode(mode),
                     })
                 };
                 read().map_err(|e| FileSystemError::IoError(e.into()))
@@ -15088,6 +15298,96 @@ mod backups_before_overwrite {
             kept[0].1, "version-two",
             "the surviving copy is the one the last overwrite displaced"
         );
+    }
+
+    // The contents of the copies under the backups tree, sorted.
+    fn copied(dirs: &TestDirs) -> Vec<String> {
+        let mut contents: Vec<String> = copies(&dirs.state_dir)
+            .into_iter()
+            .map(|(_, content)| content)
+            .collect();
+        contents.sort();
+        contents
+    }
+
+    // The file a user had before selfie took the target over is nowhere else, so its
+    // copy outlives every later overwrite. The copies those make still replace each
+    // other, one of a target the user edited by hand included.
+    #[tokio::test]
+    async fn the_copy_of_an_untracked_target_is_never_pruned() {
+        let dirs = TestDirs::new();
+        let target = dirs.target_dir.join("config.toml");
+        one_entry(&dirs, "myapp", "repo-1", &target, Some("USER-ORIGINAL"));
+        let source = dirs.package_dir.join("myapp/config.toml");
+        let service = dirs.service();
+
+        collect_events(service.apply_all(accepting()).await).await;
+        assert_eq!(copied(&dirs), ["USER-ORIGINAL"]);
+
+        std::fs::write(&source, "repo-2").unwrap();
+        collect_events(service.apply_all(accepting()).await).await;
+        assert_eq!(copied(&dirs), ["USER-ORIGINAL", "repo-1"]);
+
+        std::fs::write(&target, "hand-edited").unwrap();
+        std::fs::write(&source, "repo-3").unwrap();
+        collect_events(service.apply_all(accepting()).await).await;
+        assert_eq!(copied(&dirs), ["USER-ORIGINAL", "hand-edited"]);
+
+        std::fs::write(&source, "repo-4").unwrap();
+        collect_events(service.apply_all(accepting()).await).await;
+        assert_eq!(copied(&dirs), ["USER-ORIGINAL", "repo-3"]);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "repo-4");
+    }
+
+    // The name of the copy says it is kept for good, so a listing shows which one it
+    // is, and only that one.
+    #[tokio::test]
+    async fn only_the_copy_of_an_untracked_target_is_named_original() {
+        let dirs = TestDirs::new();
+        let target = dirs.target_dir.join("config.toml");
+        one_entry(&dirs, "myapp", "repo-1", &target, Some("USER-ORIGINAL"));
+        let service = dirs.service();
+        collect_events(service.apply_all(accepting()).await).await;
+        std::fs::write(dirs.package_dir.join("myapp/config.toml"), "repo-2").unwrap();
+        collect_events(service.apply_all(accepting()).await).await;
+
+        let named: Vec<(bool, String)> = copies(&dirs.state_dir)
+            .into_iter()
+            .map(|(path, content)| (path.to_str().unwrap().ends_with(".original"), content))
+            .collect();
+
+        assert_eq!(named.len(), 2, "{named:?}");
+        assert!(
+            named.contains(&(true, "USER-ORIGINAL".to_string())),
+            "{named:?}"
+        );
+        assert!(named.contains(&(false, "repo-1".to_string())), "{named:?}");
+    }
+
+    // Nothing prunes these copies, so content already kept is not copied again: with
+    // the deploy state gone, the target is untracked once more. Different content
+    // gets a copy of its own.
+    #[tokio::test]
+    async fn an_untracked_targets_content_is_kept_once() {
+        let dirs = TestDirs::new();
+        let target = dirs.target_dir.join("config.toml");
+        one_entry(&dirs, "myapp", "repo-1", &target, None);
+
+        for (found, expected) in [
+            ("first", vec!["first"]),
+            ("first", vec!["first"]),
+            ("second", vec!["first", "second"]),
+        ] {
+            std::fs::remove_file(dirs.state_dir.join("deploy-state.yml")).ok();
+            std::fs::write(&target, found).unwrap();
+
+            let events = collect_events(dirs.service().apply_all(accepting()).await).await;
+
+            assert_eq!(copied(&dirs), expected);
+            let named = reported(&events);
+            let named = named[0].as_ref().expect("the overwrite names a copy");
+            assert_eq!(std::fs::read_to_string(named).unwrap(), found);
+        }
     }
 
     // Proceeding would overwrite the target with no way back, which is the one
@@ -21478,7 +21778,7 @@ mod an_appearing_target_is_kept {
         let reports = conflicts(&events);
         assert_eq!(reports.len(), 1, "{events:?}");
         assert!(
-            matches!(reports[0], ConflictReport::Diff(diff) if diff.contains("-WRITTEN BY AN APP")),
+            matches!(reports[0], ConflictReport::Diff(diff) if diff.as_str().contains("-WRITTEN BY AN APP")),
             "{reports:?}"
         );
         assert_eq!(appeared_warnings(&events, &target), 1, "{events:?}");
@@ -21489,6 +21789,31 @@ mod an_appearing_target_is_kept {
         assert!(
             !dirs.state_dir.join("backups").exists(),
             "nothing was overwritten to copy"
+        );
+    }
+
+    // One only its owner can reach is reported as such, by the mode the second
+    // read found: the first read found nothing, so there was no mode to keep.
+    #[tokio::test]
+    async fn an_owner_only_file_appearing_at_a_repository_target_is_reported_as_owner_only() {
+        let dirs = TestDirs::new();
+        let target = dirs.target_dir.join("config.toml");
+        package_targeting(&dirs, "FROM REPO\n", &target);
+        let fs = PlantsBeforeWrite::new(&target, Plant::File("one\ntwo\n", 0o600));
+
+        let events = apply(&dirs, &fs, ApplyOptions::default()).await;
+
+        let reports = conflicts(&events);
+        assert!(
+            matches!(
+                reports[..],
+                [ConflictReport::OwnerOnly {
+                    resolved_lines: 1,
+                    current_lines: 2,
+                    ..
+                }]
+            ),
+            "{reports:?}"
         );
     }
 
@@ -21789,7 +22114,7 @@ mod an_appearing_target_is_kept {
                 assert_eq!(rewrite_warnings(&events, &target), 1, "{at}: {events:?}");
                 let reports = conflicts(&events);
                 assert!(
-                    matches!(&reports[..], [ConflictReport::Diff(diff)] if diff.contains("-EDITED")),
+                    matches!(&reports[..], [ConflictReport::Diff(diff)] if diff.as_str().contains("-EDITED")),
                     "{at}: {reports:?}"
                 );
                 if before.is_some() {
@@ -21807,12 +22132,22 @@ mod an_appearing_target_is_kept {
                 };
                 assert_eq!(held(&dirs), [OLD], "{at}");
 
-                // Accepted, the edit is copied aside, and that copy is the one left.
+                // Accepted, the edit is copied aside. That copy replaces the first one
+                // only where the target was tracked; content selfie had no record of
+                // is kept for good, and here that is both.
                 let events =
                     collect_events(dirs.service().apply_all(Overwrite::Yes.options()).await).await;
                 assert_eq!(deploy_counts(&events), (1, 0, 0, 0), "{at}: {events:?}");
                 assert_eq!(std::fs::read_to_string(&target).unwrap(), REPO, "{at}");
-                assert_eq!(held(&dirs), [edited], "{at}");
+                if before.is_some() {
+                    assert_eq!(held(&dirs), [edited], "{at}");
+                } else {
+                    let mut held = held(&dirs);
+                    held.sort();
+                    let mut both = [OLD, edited];
+                    both.sort_unstable();
+                    assert_eq!(held, both, "{at}");
+                }
             }
         }
     }
@@ -24316,6 +24651,92 @@ mod execute_bits_follow_the_file {
         assert_eq!(mode_of(&target), created_at(0o666));
     }
 
+    // A source only its owner can access may hold a credential, so the target it
+    // creates is owner-only as well, with the owner's execute bit and no other.
+    #[tokio::test]
+    async fn apply_creates_an_owner_only_source_as_owner_only() {
+        for (mode, created) in [
+            (0o600, 0o600),
+            (0o400, 0o600),
+            (0o700, 0o700),
+            (0o640, created_at(0o666)),
+        ] {
+            let dirs = TestDirs::new();
+            let (source, target) = script_package(&dirs);
+            chmod(&source, mode);
+
+            let events =
+                collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+
+            assert_eq!(
+                std::fs::read_to_string(&target).unwrap(),
+                "#!/bin/sh\necho hello\n",
+                "{events:?}"
+            );
+            assert_eq!(mode_of(&target), created, "{mode:o}");
+        }
+    }
+
+    // Writing an owner-only source to a target others can reach makes it owner-only,
+    // keeping its own owner's execute bit, and says so once. A target that is
+    // owner-only already keeps its mode, and a shared source changes nothing.
+    #[tokio::test]
+    async fn an_owner_only_source_tightens_an_existing_shared_target() {
+        for (source_mode, mode, left, said) in [
+            (0o600, 0o644, 0o600, 1),
+            (0o600, 0o755, 0o700, 1),
+            (0o700, 0o640, 0o600, 1),
+            (0o600, 0o400, 0o400, 0),
+            (0o600, 0o700, 0o700, 0),
+            (0o644, 0o644, 0o644, 0),
+        ] {
+            let dirs = TestDirs::new();
+            let (source, target) = script_package(&dirs);
+            chmod(&source, 0o644);
+            collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+            chmod(&target, mode);
+
+            std::fs::write(&source, "changed\n").unwrap();
+            chmod(&source, source_mode);
+            let events =
+                collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+
+            assert_eq!(
+                std::fs::read_to_string(&target).unwrap(),
+                "changed\n",
+                "{events:?}"
+            );
+            assert_eq!(mode_of(&target), left, "{source_mode:o} over {mode:o}");
+            let warned = warning_messages(&events)
+                .iter()
+                .filter(|message| {
+                    **message
+                        == format!(
+                            "Only you can access '{}' now, as only you can access its source. \
+                             Others could before.",
+                            target.display()
+                        )
+                })
+                .count();
+            assert_eq!(warned, said, "{source_mode:o} over {mode:o}: {events:?}");
+        }
+    }
+
+    // A target that already matches is not written, so its mode stays.
+    #[tokio::test]
+    async fn an_owner_only_source_leaves_a_matching_target_alone() {
+        let dirs = TestDirs::new();
+        let (source, target) = script_package(&dirs);
+        chmod(&source, 0o644);
+        collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        chmod(&target, 0o644);
+        chmod(&source, 0o600);
+
+        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+
+        assert_eq!(mode_of(&target), 0o644, "{events:?}");
+    }
+
     #[tokio::test]
     async fn apply_leaves_an_existing_targets_mode_alone() {
         let dirs = TestDirs::new();
@@ -24437,6 +24858,127 @@ mod execute_bits_follow_the_file {
 
         let dirs = TestDirs::new();
         assert_eq!(track_while_chmodded(&dirs, 0o755, 0o644).await, expected);
+    }
+
+    // How many warnings say the copy of an owner-only file will be committed.
+    fn committed_warnings(events: &[PackageEvent]) -> usize {
+        warning_messages(events)
+            .iter()
+            .filter(|message| message.contains("will be committed with the repository"))
+            .count()
+    }
+
+    // The copy of a file only its owner can access is owner-only, with the owner's
+    // execute bit and no other, and the user is told once that it will be committed.
+    // Any group or other bit makes it an ordinary file, copied without a word.
+    #[tokio::test]
+    async fn track_copies_an_owner_only_target_as_owner_only_and_warns() {
+        for (mode, copied, warned) in [
+            (0o600, 0o600, 1),
+            (0o700, 0o700, 1),
+            (0o400, 0o600, 1),
+            (0o640, created_at(0o666), 0),
+            (0o644, created_at(0o666), 0),
+        ] {
+            let dirs = TestDirs::new();
+            let target = dirs.target_dir.join("creds");
+            std::fs::write(&target, "token\n").unwrap();
+            chmod(&target, mode);
+
+            let events = track_events(
+                &dirs.service_with_dotfiles(),
+                "creds",
+                target.to_str().unwrap(),
+            )
+            .await;
+
+            assert!(
+                matches!(
+                    get_operation_result(&events),
+                    Some(OperationResult::Success(
+                        OperationSuccess::DotfileTracked { .. }
+                    ))
+                ),
+                "{mode:o}: {events:?}"
+            );
+            let copy = dirs.dotfiles_dir.join("creds").join("creds");
+            assert_eq!(std::fs::read_to_string(&copy).unwrap(), "token\n");
+            assert_eq!(mode_of(&copy), copied, "{mode:o}");
+            assert_eq!(committed_warnings(&events), warned, "{mode:o}: {events:?}");
+        }
+    }
+
+    // A failed track that leaves its copy behind says the copy would be committed,
+    // and one that removed it does not. The spec cannot be saved, since its directory
+    // is not writable; the copy's directory is.
+    #[tokio::test]
+    async fn a_failed_track_warns_about_an_owner_only_copy_it_left() {
+        use test_common::{PlantsBeforeWrite, Rewrite};
+
+        for (mode, rewritten, warned) in [(0o600, true, 1), (0o600, false, 0), (0o644, true, 0)] {
+            let dirs = TestDirs::new();
+            let target = dirs.target_dir.join("creds");
+            std::fs::write(&target, "token\n").unwrap();
+            chmod(&target, mode);
+            let copy = dirs.dotfiles_dir.join("creds").join("creds");
+            std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            let fs = if rewritten {
+                PlantsBeforeWrite::rewritten_before_remove(&copy, Rewrite::File("mine\n"))
+            } else {
+                PlantsBeforeWrite::rewritten_before_remove(
+                    &dirs.target_dir.join("unrelated"),
+                    Rewrite::Removed,
+                )
+            };
+            let locked = test_common::LockedDir::create(&dirs.dotfiles_dir, 0o500);
+            if !locked.refuses_new_files() {
+                eprintln!("SKIP: this user can write to a 0o500 directory");
+                return;
+            }
+
+            let events = track_events(
+                &dirs.service_with_fs(fs, FakeCommandRunner::new()),
+                "creds",
+                target.to_str().unwrap(),
+            )
+            .await;
+
+            let failure = failure_message(&events);
+            assert!(failure.contains("Cannot save the spec"), "{failure}");
+            assert_eq!(copy.exists(), rewritten, "{failure}");
+            assert_eq!(committed_warnings(&events), warned, "{mode:o}: {events:?}");
+        }
+    }
+
+    // Tracking into a package takes the same path.
+    #[tokio::test]
+    async fn track_for_a_package_copies_an_owner_only_target_as_owner_only_and_warns() {
+        let dirs = TestDirs::new();
+        create_package_with_dotfiles(&dirs.package_dir, "npm", &[]);
+        let target = dirs.target_dir.join(".npmrc");
+        std::fs::write(&target, "token\n").unwrap();
+        chmod(&target, 0o600);
+
+        let stream = dirs
+            .service()
+            .track_for_package("npm", target.to_str().unwrap())
+            .await;
+        let events = collect_events(stream).await;
+
+        assert_eq!(
+            mode_of(&dirs.package_dir.join("npm").join(".npmrc")),
+            0o600,
+            "{events:?}"
+        );
+        assert_eq!(committed_warnings(&events), 1, "{events:?}");
+    }
+
+    // The mode is the one the content was read at, so a chmod after the read does
+    // not widen the copy.
+    #[tokio::test]
+    async fn track_keeps_a_copy_owner_only_when_the_target_is_widened_after_the_read() {
+        let dirs = TestDirs::new();
+        assert_eq!(track_while_chmodded(&dirs, 0o600, 0o644).await, 0o600);
     }
 
     // The other direction: execute bits added after the read are not carried.

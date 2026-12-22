@@ -10,7 +10,9 @@ use crate::{
     config::SelfieConfig,
     dotfile_service::deploy::compute_checksum,
     fs::{
-        filesystem::{FileSystem, FileSystemError, IfPresent, Placed, Removal},
+        filesystem::{
+            FileSystem, FileSystemError, IfPresent, OwnerExecute, Placed, Removal, TargetAccess,
+        },
         target::{
             HomeDir, TargetPath, TargetRejection, deploy_target, expand_target_path,
             portable_target, repository_path,
@@ -302,6 +304,39 @@ fn tracked_copy_path(spec_path: &Path, entry: &DotfileEntry) -> PathBuf {
         Some(source) => spec_dir.join(source),
         None => spec_path.to_path_buf(),
     }
+}
+
+/// The warning that the target only its owner could access was copied to where it
+/// will be committed.
+fn owner_only_copy_warning(target: &TargetPath, copy: &Path) -> Message {
+    // Git records no read permission, so the copy's mode protects it on this
+    // machine only.
+    Parts::new()
+        .text("Only you can access '")
+        .path(target.path())
+        .text("'. Its copy at '")
+        .path(copy)
+        .text(
+            "' is owner-only too, but the copy's content will be committed with the repository. \
+             If it holds a secret, delete the copy and its entry before you commit, and use an \
+             entry with `command` or `vars` instead.",
+        )
+        .into()
+}
+
+/// The warning that a failed track may have left behind its copy of a target only
+/// its owner could access.
+fn surviving_copy_warning(target: &TargetPath, copy: &Path) -> Message {
+    Parts::new()
+        .text("Only you can access '")
+        .path(target.path())
+        .text("'. If its copy is still at '")
+        .path(copy)
+        .text(
+            "', the copy's content will be committed with the repository. If it holds a secret, \
+             delete the copy before you commit.",
+        )
+        .into()
 }
 
 /// What became of a copy a track had written, once a later step failed.
@@ -674,9 +709,13 @@ where
     //
     // Text, as apply reads the repository copy back: a file that is not UTF-8 would
     // track and then never deploy.
-    let (content, execute) = match read_target_state(filesystem, &expanded_target) {
-        TargetState::Readable { bytes, execute } => match String::from_utf8(bytes) {
-            Ok(content) => (content, execute),
+    let (content, execute, access) = match read_target_state(filesystem, &expanded_target) {
+        TargetState::Readable {
+            bytes,
+            execute,
+            access,
+        } => match String::from_utf8(bytes) {
+            Ok(content) => (content, execute, access),
             Err(e) => {
                 return track_failed(Parts::new().text(format!(
                     "Cannot read target file: it is not UTF-8 text ({e})"
@@ -829,13 +868,25 @@ where
     // Replaces nothing: a file that appeared since the check above is the user's,
     // and is refused as one the check found. The copy takes the target's execute
     // bits from the same read as its content, so a tracked script is committed
-    // runnable and deploys runnable, and a chmod after the read reaches neither.
-    match filesystem.write_file_no_follow_executable(
-        &repository_path(&source_path),
-        content.as_bytes(),
-        IfPresent::Keep,
-        execute,
-    ) {
+    // runnable and deploys runnable, and a chmod after the read reaches neither. The
+    // same read says whether only the target's owner could reach it, and the copy of
+    // such a file is owner-only too.
+    let copy = repository_path(&source_path);
+    let written = match access {
+        TargetAccess::OwnerOnly => filesystem.write_file_private_executable(
+            &copy,
+            content.as_bytes(),
+            IfPresent::Keep,
+            OwnerExecute::of(execute),
+        ),
+        TargetAccess::Shared => filesystem.write_file_no_follow_executable(
+            &copy,
+            content.as_bytes(),
+            IfPresent::Keep,
+            execute,
+        ),
+    };
+    match written {
         Ok(Placed::Written) => {}
         Ok(Placed::Kept) => return already_exists(),
         Err(e) => {
@@ -862,7 +913,20 @@ where
         // cannot tell one it created from one that was already there and an empty
         // directory refuses nothing on a retry.
         let removal = remove_own_copy(filesystem, &source_path, &content);
+        if access == TargetAccess::OwnerOnly && !matches!(removal, CopyRemoval::Removed) {
+            sender
+                .send_composed_warning(surviving_copy_warning(&expanded_target, &source_path))
+                .await;
+        }
         return track_failed(spec_save_failure(&e, &source_path, &removal));
+    }
+
+    // Once the copy is there to stay, and ahead of the record: a record that fails
+    // leaves the copy in place.
+    if access == TargetAccess::OwnerOnly {
+        sender
+            .send_composed_warning(owner_only_copy_warning(&expanded_target, &source_path))
+            .await;
     }
 
     let checksum = compute_checksum(content.as_bytes());
@@ -1640,6 +1704,27 @@ mod tests {
                  to it. The entry stays as it is, and this command wrote nothing."
                     .to_string()
             )
+        );
+    }
+
+    // The warning about an owner-only file is worded whole, and its paths are parts.
+    #[test]
+    fn an_owner_only_copy_is_warned_about_in_these_words() {
+        let warning = owner_only_copy_warning(
+            &repository_path(Path::new("/home/u/.npmrc")),
+            Path::new("/repo/npm/.npmrc"),
+        );
+
+        assert_eq!(
+            warning.to_string(),
+            "Only you can access '/home/u/.npmrc'. Its copy at '/repo/npm/.npmrc' is owner-only \
+             too, but the copy's content will be committed with the repository. If it holds a \
+             secret, delete the copy and its entry before you commit, and use an entry with \
+             `command` or `vars` instead."
+        );
+        assert_eq!(
+            crate::parts::values_of(&warning),
+            ["/home/u/.npmrc", "/repo/npm/.npmrc"]
         );
     }
 

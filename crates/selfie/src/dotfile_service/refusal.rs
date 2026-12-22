@@ -14,7 +14,7 @@ use crate::{
     fs::{
         filesystem::{
             AbsentReason, DirectoryState, ExecuteBits, FileSystem, FileSystemError, OpenRefusal,
-            RepositoryRead, TargetRead,
+            RepositoryRead, TargetAccess, TargetRead,
         },
         target::{TargetPath, TargetRejection},
     },
@@ -150,10 +150,12 @@ pub(super) enum TargetState {
     /// A component above the target is not a directory, so nothing is there and
     /// nothing can be written there. `parent` is the first such component.
     BelowNonDirectory { parent: Option<PathBuf> },
-    /// A regular file: its bytes, and the execute bits of the file they came from.
+    /// A regular file: its bytes, and the execute bits of the file they came from
+    /// and who can reach it.
     Readable {
         bytes: Vec<u8>,
         execute: ExecuteBits,
+        access: TargetAccess,
     },
     /// A directory, which a file cannot replace.
     Directory,
@@ -182,7 +184,15 @@ pub(super) enum TargetState {
 // never written over: apply refuses it on both paths, and drift refuses it too.
 pub(super) fn read_target_state<F: FileSystem>(filesystem: &F, target: &TargetPath) -> TargetState {
     match filesystem.read_file_no_follow(target) {
-        Ok(TargetRead::Bytes { bytes, execute }) => TargetState::Readable { bytes, execute },
+        Ok(TargetRead::Bytes {
+            bytes,
+            execute,
+            access,
+        }) => TargetState::Readable {
+            bytes,
+            execute,
+            access,
+        },
         Ok(TargetRead::Absent) => TargetState::Absent,
         Ok(TargetRead::BelowNonDirectory { parent }) => TargetState::BelowNonDirectory { parent },
         Ok(TargetRead::Directory) => TargetState::Directory,
@@ -308,7 +318,17 @@ pub(super) fn classify_write(
     }
 }
 
-/// The bytes at a target an entry may go on to compare (`None` for nothing there),
+/// What a target holds, from one read of it.
+#[derive(Clone)]
+pub(super) struct TargetContent {
+    pub(super) bytes: Vec<u8>,
+    /// Who could reach the file the bytes came from.
+    pub(super) access: TargetAccess,
+    /// That file's execute bits.
+    pub(super) execute: ExecuteBits,
+}
+
+/// The content of a target an entry may go on to compare (`None` for nothing there),
 /// or the refusal of the entry for what the read found instead.
 ///
 /// A link or fifo the read found is worded as the guard words one, since the
@@ -317,10 +337,20 @@ pub(super) fn readable_or_refusal(
     source: &str,
     target: &TargetPath,
     state: TargetState,
-) -> Result<Option<Vec<u8>>, Refusal> {
+) -> Result<Option<TargetContent>, Refusal> {
     Err(match state {
         TargetState::Absent => return Ok(None),
-        TargetState::Readable { bytes, .. } => return Ok(Some(bytes)),
+        TargetState::Readable {
+            bytes,
+            access,
+            execute,
+        } => {
+            return Ok(Some(TargetContent {
+                bytes,
+                access,
+                execute,
+            }));
+        }
         TargetState::BelowNonDirectory { parent } => {
             below_non_directory_refusal(source, target, parent.as_deref())
         }
@@ -530,14 +560,14 @@ fn then_unrun<'a>(parts: Parts<'a>, unrun: &'static str) -> Parts<'a> {
     parts.text(".").text(unrun)
 }
 
-// The target's bytes if the entry can go on to a decision: `None` for an absent
+// The target's content if the entry can go on to a decision: `None` for an absent
 // target, `Err(refusal)` for anything else. Apply and drift both classify through
 // here, so they cannot answer differently about one file.
 pub(super) fn readable_target<F: FileSystem>(
     filesystem: &F,
     source: &str,
     target: &TargetPath,
-) -> Result<Option<Vec<u8>>, Refusal> {
+) -> Result<Option<TargetContent>, Refusal> {
     readable_or_refusal(source, target, read_target_state(filesystem, target))
 }
 
@@ -764,7 +794,8 @@ mod tests {
     fn a_refused_read_is_worded_whole() {
         let message = |state: TargetState| {
             readable_or_refusal(SOURCE, &pinned_target(), state)
-                .expect_err("refused")
+                .err()
+                .expect("refused")
                 .message
                 .to_string()
         };
@@ -952,7 +983,8 @@ mod tests {
         };
         let read = |state: TargetState| {
             readable_or_refusal(SRC, &target, state)
-                .expect_err("refused")
+                .err()
+                .expect("refused")
                 .message
         };
         let in_the_way = |state: DirectoryState| {

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use selfie::commands::{BoundedText, Elision, Ends};
+use selfie::dotfile_service::diff::{DiffLine, diff_lines};
 use selfie::package::event::{BaseKind, PlannedEntry, StepEnding, StepId};
 use tokio_util::sync::CancellationToken;
 
@@ -2241,47 +2242,6 @@ fn led(lead: &Shown, text: impl Into<Shown>) -> Shown {
     )
 }
 
-// Each line of a unified diff is classified by where it stands as well as by
-// how it starts.
-#[derive(Debug, PartialEq, Eq)]
-enum DiffLine<'a> {
-    // These two carry the file names, with their `--- ` and `+++ ` stripped.
-    OldFile(&'a str),
-    NewFile(&'a str),
-    Hunk(&'a str),
-    Removed(&'a str),
-    Added(&'a str),
-    Context(&'a str),
-}
-
-// The lines of `diff`, classified. Only lines before the first hunk can name a
-// file: after it, a removed line whose content starts `-- ` reads `--- `, and
-// an added one starting `++ ` reads `+++ `, and both are content.
-fn diff_lines(diff: &str) -> impl Iterator<Item = DiffLine<'_>> {
-    let mut in_hunks = false;
-    diff.lines().map(move |line| {
-        if line.starts_with("@@") {
-            in_hunks = true;
-            return DiffLine::Hunk(line);
-        }
-        if !in_hunks {
-            if let Some(rest) = line.strip_prefix("--- ") {
-                return DiffLine::OldFile(rest);
-            }
-            if let Some(rest) = line.strip_prefix("+++ ") {
-                return DiffLine::NewFile(rest);
-            }
-        }
-        if line.starts_with('-') {
-            DiffLine::Removed(line)
-        } else if line.starts_with('+') {
-            DiffLine::Added(line)
-        } else {
-            DiffLine::Context(line)
-        }
-    })
-}
-
 // `line` cut to fit beside the spinner on the terminal, measured in columns.
 fn fit_to_terminal(line: &str) -> String {
     let (_, columns) = console::Term::stderr().size();
@@ -2888,27 +2848,6 @@ mod tests {
 
         assert_eq!(display.draws.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert_eq!(display.printed().len(), 7, "{:?}", display.printed());
-    }
-
-    // A content line that starts like a file header is content once the first
-    // hunk has begun.
-    #[test]
-    fn a_diff_names_files_only_before_its_first_hunk() {
-        let diff = "--- a\n+++ b\n@@ -1 +1 @@\n--- gone\n+++ added\n x\n";
-
-        let lines: Vec<DiffLine<'_>> = diff_lines(diff).collect();
-
-        assert_eq!(
-            lines,
-            [
-                DiffLine::OldFile("a"),
-                DiffLine::NewFile("b"),
-                DiffLine::Hunk("@@ -1 +1 @@"),
-                DiffLine::Removed("--- gone"),
-                DiffLine::Added("+++ added"),
-                DiffLine::Context(" x"),
-            ]
-        );
     }
 
     // Command output loses its colors, shows a bidi override as an escape, and

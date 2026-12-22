@@ -8,7 +8,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use crate::namespace::NamespaceValidationError;
-use crate::package::event::{DotfileSource, EventStream, Settle, SettleOutcome};
+use crate::package::event::{ConflictReport, DotfileSource, EventStream, Settle, SettleOutcome};
 use tokio_util::sync::CancellationToken;
 
 /// The user's chosen resolution for a dotfile conflict.
@@ -22,7 +22,7 @@ pub enum ConflictResolution {
 
 /// What a conflict resolver is given to decide with.
 ///
-/// Ordinary files carry a rendered diff. Secret-bearing files carry the two
+/// Ordinary files carry the report of the conflict. Secret-bearing files carry the two
 /// values plus a summary that describes their shape without revealing either.
 ///
 /// The values reach the resolver and nothing else. The resolver is an optional
@@ -31,14 +31,13 @@ pub enum ConflictResolution {
 /// what makes an opt-in reveal safe to offer without it becoming a leak into
 /// structured output.
 pub enum ConflictDetail<'a> {
-    /// A rendered unified diff, and the repository path it came from.
-    ///
-    /// Empty when the two sides decode to the same text, which two different
-    /// binary files can.
-    Diff {
+    /// A repository file's conflict, and the repository path it came from.
+    File {
         /// Where the content comes from.
         source: &'a DotfileSource,
-        diff: &'a str,
+        /// The report the conflict's event carries when it is not accepted. It says
+        /// whether only the target's owner can reach the content.
+        report: &'a ConflictReport,
     },
     /// The two candidate contents, plus a non-revealing structural summary.
     ///
@@ -140,7 +139,8 @@ where
 pub struct ApplyOptions {
     /// Show what would change without writing
     pub dry_run: bool,
-    /// Auto-accept overwrite for conflicts (--yes flag)
+    /// Auto-accept overwrite for conflicts (--yes flag), except one whose content
+    /// may be a credential; see `conflict_resolver`.
     pub auto_accept: bool,
     /// Interactive conflict resolver. When set, a conflict is put to it first.
     /// A conflict it answers Skip for is reported as a `DotfileConflict` event
@@ -149,9 +149,10 @@ pub struct ApplyOptions {
     /// undeclined, and skipped.
     ///
     /// For an ordinary repository-file conflict this is ignored when
-    /// `auto_accept` is true. For a secret-bearing entry it is the **only** way
-    /// to accept an overwrite: `auto_accept` is not consulted there at all, so a
-    /// caller that supplies no resolver always gets the conflict reported and
+    /// `auto_accept` is true. For a secret-bearing entry, and for a repository file
+    /// where only its owner can access the source or the target, it is the **only**
+    /// way to accept an overwrite: `auto_accept` is not consulted there at all, so
+    /// a caller that supplies no resolver always gets the conflict reported and
     /// skipped.
     ///
     /// With a resolver, the run waits at each conflict until the stream's

@@ -9,21 +9,25 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::{
-    dotfile_service::{appeared, backup, diff::unified_diff},
+    dotfile_service::{
+        appeared, backup,
+        diff::{line_count, unified_diff},
+    },
     fs::{
-        filesystem::{FileSystem, FileSystemError, IfPresent, Placed},
+        filesystem::{FileSystem, FileSystemError, IfPresent, OwnerExecute, Placed, TargetAccess},
         target::TargetPath,
     },
     package::event::{
-        ConflictReport, DotfileSource, EntryOperation, EventSender, FailedOperation, Refusal,
-        RepoPath,
+        ConflictDiff, ConflictReport, DotfileSource, EntryOperation, EventSender, FailedOperation,
+        OwnerOnlyDiff, OwnerOnlySide, Refusal, RepoPath,
     },
-    parts::Composed as _,
+    parts::{Composed as _, Message, Parts},
 };
 
 use super::apply::EntryOutcome;
 use super::refusal::{
-    classify_write, guard_refusal, read_target_state, readable_or_refusal, refusal_for,
+    TargetContent, classify_write, guard_refusal, read_target_state, readable_or_refusal,
+    refusal_for,
 };
 use super::state_file::{
     DeployStateFailure, DeployStateWarning, LoadedState, Recorded, Recorder, WritableState,
@@ -38,6 +42,8 @@ pub(super) struct DeployUnit<'a> {
     /// `target_path` as the deploy state keys it.
     pub(super) target_key: &'a str,
     pub(super) source_content: &'a str,
+    /// Who could access the source file when its content was read.
+    pub(super) source_access: TargetAccess,
     pub(super) source_checksum: &'a str,
     /// The source file's execute bits. A target this unit creates gets them.
     pub(super) source_execute: crate::fs::ExecuteBits,
@@ -61,9 +67,9 @@ pub(super) struct DeployUnit<'a> {
 /// answer is still current when the write comes.
 #[derive(Clone, Copy)]
 pub(super) enum Decided<'a> {
-    /// Nothing waited between the decision and the write: these are the bytes
-    /// the write replaces, `None` for a target that was absent.
-    Now(Option<&'a [u8]>),
+    /// Nothing waited between the decision and the write: this is what the write
+    /// replaces, `None` for a target that was absent.
+    Now(Option<&'a TargetContent>),
     /// An interactive resolver's prompt ran in between, for as long as the user
     /// took, so the target is looked at and read again before the write.
     BeforePrompt,
@@ -126,7 +132,12 @@ pub(super) async fn deploy_and_record<F: FileSystem>(
             return EntryOutcome::Unrecorded(DeployStateFailure::StoppedBeforeWriting(failure));
         }
     };
-    match perform_deploy(filesystem, sender, unit, decided, backed_up).await {
+    // Asked before the write, whose record would answer for itself.
+    let former = match loaded.state().get(unit.target_key) {
+        Some(_) => backup::Former::Tracked,
+        None => backup::Former::Untracked,
+    };
+    match perform_deploy(filesystem, sender, unit, decided, former, backed_up).await {
         Wrote::Written => {
             match record_and_save(filesystem, &mut loaded, sender, Recorded::Deployed, unit).await {
                 Some(reason) => EntryOutcome::Unrecorded(reason),
@@ -142,6 +153,7 @@ pub(super) async fn deploy_and_record<F: FileSystem>(
                 loaded: &mut loaded,
                 unit,
                 during,
+                access: None,
             })
             .await
         }
@@ -168,6 +180,8 @@ struct RepoAppeared<'a, 'w, F> {
     unit: &'a DeployUnit<'a>,
     // The window in which the target changed, which a warning names.
     during: appeared::During,
+    // Who could reach the target when `reread` read it, `None` before that.
+    access: Option<TargetAccess>,
 }
 
 impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
@@ -190,8 +204,11 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
     }
 
     async fn reread(&mut self) -> Result<Option<Vec<u8>>, EntryOutcome> {
-        match last_read(self.filesystem, self.unit, Decided::BeforePrompt) {
-            Ok(current) => Ok(current.map(Cow::into_owned)),
+        match read_again(self.filesystem, self.unit) {
+            Ok(current) => Ok(current.map(|current| {
+                self.access = Some(current.access);
+                current.bytes
+            })),
             Err(refusal) => {
                 self.sender
                     .send_dotfile_refused(self.unit.package_name, self.unit.entry_target, refusal)
@@ -237,7 +254,7 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
             .send_dotfile_conflict(
                 self.unit.event_source,
                 self.unit.target_path.display(),
-                ConflictReport::Diff(conflict_diff(current, self.unit)),
+                conflict_report(current, self.access, self.unit),
                 false,
             )
             .await;
@@ -252,6 +269,7 @@ async fn perform_deploy<F: FileSystem>(
     sender: &EventSender,
     unit: &DeployUnit<'_>,
     decided: Decided<'_>,
+    former: backup::Former,
     backed_up: &mut HashMap<String, Option<PathBuf>>,
 ) -> Wrote {
     sender
@@ -267,7 +285,8 @@ async fn perform_deploy<F: FileSystem>(
             return Wrote::Refused;
         }
     };
-    let (if_present, during) = if_present(current.as_deref());
+    let bytes = current.as_ref().map(|current| current.bytes.as_slice());
+    let (if_present, during) = if_present(bytes);
 
     // `kept` is `Some` only for the entry that actually made the copy, so only it
     // prunes, and only once the write below has landed.
@@ -283,7 +302,7 @@ async fn perform_deploy<F: FileSystem>(
         // Two entries can name one target -- an apply covers every package, and
         // the only same-target check anywhere looks inside a single package.
         Some(existing) => (existing.clone(), None),
-        None => match keep_current(filesystem, unit, current.as_deref()) {
+        None => match keep_current(filesystem, unit, bytes, former) {
             Ok(kept) => {
                 let path = kept.as_ref().map(|kept| kept.path().to_path_buf());
                 // Recorded before the write, not after: a copy that was made and a
@@ -308,13 +327,34 @@ async fn perform_deploy<F: FileSystem>(
     // otherwise land wherever the link points, which may be a path chosen by
     // whoever planted it.
     // A target created here takes the source's execute bits, so a script in the
-    // repository deploys runnable. An existing target keeps its own mode.
-    let written = filesystem.write_file_no_follow_executable(
-        unit.target_path,
-        unit.source_content.as_bytes(),
-        if_present,
-        unit.source_execute,
-    );
+    // repository deploys runnable. An existing target keeps its own mode, except that
+    // one others can reach is made owner-only by an owner-only source, which may hold a
+    // credential. One that is owner-only already keeps its mode, 0400 included.
+    //
+    // The private writer replaces a link rather than refusing it, but neither
+    // `if_present` made above lets it: a link that has appeared is kept.
+    let private = match (&current, unit.source_access) {
+        (_, TargetAccess::Shared) => None,
+        (None, TargetAccess::OwnerOnly) => Some(unit.source_execute),
+        (Some(current), TargetAccess::OwnerOnly) => match current.access {
+            TargetAccess::OwnerOnly => None,
+            TargetAccess::Shared => Some(current.execute),
+        },
+    };
+    let written = match private {
+        Some(execute) => filesystem.write_file_private_executable(
+            unit.target_path,
+            unit.source_content.as_bytes(),
+            if_present,
+            OwnerExecute::of(execute),
+        ),
+        None => filesystem.write_file_no_follow_executable(
+            unit.target_path,
+            unit.source_content.as_bytes(),
+            if_present,
+            unit.source_execute,
+        ),
+    };
     if let Ok(Placed::Kept) = written {
         // What this entry recorded does not cover what the target holds now, so it
         // goes, and a later entry for the target makes a copy of its own. The copy
@@ -355,8 +395,9 @@ async fn perform_deploy<F: FileSystem>(
     // this point either copy may be the only record of content the target no longer
     // holds: the earlier one always, and this run's when the target changed under the
     // write. Every return above therefore leaves both, and the next successful
-    // overwrite reduces them to one. Do not delete either on the way out: a delete
-    // path fails too, and losing a copy is worse than keeping a redundant one.
+    // overwrite removes all but the newest and the `.original` copies. Do not delete
+    // either on the way out: a delete path fails too, and losing a copy is worse than
+    // keeping a redundant one.
     if let Some(kept) = kept
         && let Some(stale) = kept.prune_earlier(filesystem)
     {
@@ -370,7 +411,21 @@ async fn perform_deploy<F: FileSystem>(
             backup.as_deref(),
         )
         .await;
+    if private.is_some() && current.is_some() {
+        sender
+            .send_composed_warning(tightened_warning(unit.target_path))
+            .await;
+    }
     Wrote::Written
+}
+
+/// The warning that a write took other users' access to a target away.
+fn tightened_warning(target: &TargetPath) -> Message {
+    Parts::new()
+        .text("Only you can access '")
+        .path(target.path())
+        .text("' now, as only you can access its source. Others could before.")
+        .into()
 }
 
 /// How a write treats what is at its target when it lands, given what the last
@@ -401,6 +456,7 @@ fn keep_current<F: FileSystem>(
     filesystem: &F,
     unit: &DeployUnit<'_>,
     current: Option<&[u8]>,
+    former: backup::Former,
 ) -> Result<Option<backup::Kept>, FailedOperation> {
     let Some(root) = unit.backups else {
         return Ok(None);
@@ -418,7 +474,7 @@ fn keep_current<F: FileSystem>(
         return Ok(None);
     }
 
-    backup::keep(filesystem, root, unit.target_key, current).map(Some)
+    backup::keep(filesystem, root, unit.target_key, current, former).map(Some)
 }
 
 /// What the target holds as its write is about to happen: `None` for nothing
@@ -431,7 +487,7 @@ fn last_read<'d, F: FileSystem>(
     filesystem: &F,
     unit: &DeployUnit<'_>,
     decided: Decided<'d>,
-) -> Result<Option<Cow<'d, [u8]>>, Refusal> {
+) -> Result<Option<Cow<'d, TargetContent>>, Refusal> {
     match decided {
         Decided::Now(current) => Ok(current.map(Cow::Borrowed)),
         // Read again rather than reuse the bytes the decision was made from: the
@@ -439,24 +495,71 @@ fn last_read<'d, F: FileSystem>(
         // is about to destroy. Copying the first would keep bytes that are still
         // reachable and lose the ones that are not.
         Decided::BeforePrompt => {
-            // The guard first, as before every read of a target: a fifo or device
-            // node put in place during the prompt must not be opened at all.
-            if let Some(refusal) = guard_refusal(filesystem, unit.target_path) {
-                return Err(refusal_for(unit.source, &refusal));
-            }
-            readable_or_refusal(
-                unit.source,
-                unit.target_path,
-                read_target_state(filesystem, unit.target_path),
-            )
-            .map(|current| current.map(Cow::Owned))
+            read_again(filesystem, unit).map(|current| current.map(Cow::Owned))
         }
+    }
+}
+
+/// What the target holds now: `None` for nothing there.
+///
+/// # Errors
+///
+/// The refusal of the entry for what the read found instead of a file.
+fn read_again<F: FileSystem>(
+    filesystem: &F,
+    unit: &DeployUnit<'_>,
+) -> Result<Option<TargetContent>, Refusal> {
+    // The guard first, as before every read of a target: a fifo or device
+    // node put in place during a prompt must not be opened at all.
+    if let Some(refusal) = guard_refusal(filesystem, unit.target_path) {
+        return Err(refusal_for(unit.source, &refusal));
+    }
+    readable_or_refusal(
+        unit.source,
+        unit.target_path,
+        read_target_state(filesystem, unit.target_path),
+    )
+}
+
+/// The report of a conflict between `unit`'s source and `current`, the target's
+/// bytes. `access` is who could reach the target when `current` was read, `None`
+/// for not known, which hides the content.
+pub(super) fn conflict_report(
+    current: &[u8],
+    access: Option<TargetAccess>,
+    unit: &DeployUnit<'_>,
+) -> ConflictReport {
+    let diff = conflict_diff(current, unit);
+    let Some(owner_only) = owner_only_side(access, unit) else {
+        return ConflictReport::Diff(ConflictDiff::new(diff));
+    };
+    ConflictReport::OwnerOnly {
+        owner_only,
+        diff: OwnerOnlyDiff::new(diff),
+        resolved_lines: line_count(unit.source_content.as_bytes()),
+        current_lines: line_count(current),
+    }
+}
+
+/// Which file of a conflict hides its content, or `None` when both may be shown.
+/// `access` is as [`conflict_report`] takes it.
+// The diff holds lines of both files, so either one being owner-only hides it.
+pub(super) fn owner_only_side(
+    access: Option<TargetAccess>,
+    unit: &DeployUnit<'_>,
+) -> Option<OwnerOnlySide> {
+    match (access, unit.source_access) {
+        (Some(TargetAccess::Shared), TargetAccess::Shared) => None,
+        (Some(TargetAccess::Shared), TargetAccess::OwnerOnly) => {
+            Some(OwnerOnlySide::RepositoryFile)
+        }
+        (Some(TargetAccess::OwnerOnly) | None, _) => Some(OwnerOnlySide::Target),
     }
 }
 
 /// The diff a conflict between `current`, the target's bytes, and `unit`'s
 /// source shows.
-pub(super) fn conflict_diff(current: &[u8], unit: &DeployUnit<'_>) -> String {
+fn conflict_diff(current: &[u8], unit: &DeployUnit<'_>) -> String {
     // Lossy only for display: the decision compared the raw bytes.
     unified_diff(
         &String::from_utf8_lossy(current),
@@ -558,6 +661,7 @@ mod tests {
             target_path: &target,
             target_key: KEY,
             source_content: "content",
+            source_access: TargetAccess::Shared,
             source_checksum: "checksum",
             source_execute: crate::fs::ExecuteBits::NONE,
             source: "app.toml",
@@ -566,7 +670,8 @@ mod tests {
             entry_target: "~/.config/app.toml",
             backups: Some(Path::new("/state/backups")),
         };
-        perform_deploy(fs, &sender(), &unit, Decided::Now(None), backed_up).await
+        let former = backup::Former::Untracked;
+        perform_deploy(fs, &sender(), &unit, Decided::Now(None), former, backed_up).await
     }
 
     // A target an earlier entry already settled is still written as the last read
