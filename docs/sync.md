@@ -188,11 +188,11 @@ The MCP server exposes three sync tools for AI assistant integration:
 | Tool                 | Parameters                                          | Notes                   |
 | -------------------- | --------------------------------------------------- | ----------------------- |
 | `selfie_sync_status` | none                                                | Returns structured JSON |
-| `selfie_sync_push`   | `batch`, `message`, `messages`, `include_ungrouped` | Disabled; see top       |
+| `selfie_sync_push`   | `batch`, `message`, `messages`, `include_ungrouped` | Commits and pushes      |
 | `selfie_sync_pull`   | none                                                | Returns what changed    |
 
-Once re-enabled, the `messages` parameter on `selfie_sync_push` is a map of package name to custom
-commit message, allowing AI assistants to provide meaningful messages without interactive prompting.
+The `messages` parameter on `selfie_sync_push` is a map of package name to custom commit message,
+allowing AI assistants to provide meaningful messages without interactive prompting.
 
 ## Two files claiming one package name
 
