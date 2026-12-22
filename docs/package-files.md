@@ -82,9 +82,10 @@ package from another — `Neovim.YML`, `neovim.yml` and `neovim.yaml` all name t
 A directory holding two of them is reported as ambiguous rather than resolved silently, and
 `selfie sync push` refuses to carry it. No command uses either file: `apply` and `dotfiles drift`
 refuse the name when one of its files fails to parse or declares dotfiles for the environment in
-use, and `package audit --all` refuses it once by the same rule, every command naming it fails,
-`package list`, `spec list` and `spec search` show each file as a refused row (`package list` exits
-3 until one is removed), and the interactive pickers do not offer it.
+use, `package audit --all` refuses it once and exits 1 when one of its files fails to parse, is
+refused or declares the environment in use, every command naming it fails, `package list`,
+`spec list` and `spec search` show each file as a refused row (`package list` exits 3 until one is
+removed), and the interactive pickers do not offer it.
 
 Two capitalizations of one name are worse than two extensions, and the refusals say so. `neovim.yml`
 and `neovim.yaml` both survive any checkout, and the package is merely unresolvable until one of
