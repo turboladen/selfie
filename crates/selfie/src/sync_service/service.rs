@@ -1806,6 +1806,17 @@ fn categorize_pull_changes(
         }
     }
 
+    // A package with a file added and another removed is still here: its spec
+    // moved to another directory or changed case, or one of its files was renamed.
+    let still_here = |name: &String| seen_added.contains(name) && seen_removed.contains(name);
+    for name in added.iter().filter(|name| still_here(name)) {
+        if seen_updated.insert(name.clone()) {
+            updated.push(name.clone());
+        }
+    }
+    added.retain(|name| !still_here(name));
+    removed.retain(|name| !still_here(name));
+
     (updated, added, removed)
 }
 
@@ -2248,6 +2259,36 @@ mod tests {
         assert_eq!(updated, vec!["starship"]);
         assert!(added.is_empty());
         assert!(removed.is_empty());
+    }
+
+    // A renamed spec is one package gone and another here. A package whose own
+    // file was renamed, or whose spec moved, is updated, and named once.
+    #[test]
+    fn categorize_tells_a_renamed_package_from_a_renamed_file() {
+        use crate::git::{ChangeType, ChangedFile};
+
+        let (_temp, root) = repo_with_specs(&["cat.yml", "nvim.yml", "tmux.yml"]);
+        let changed: Vec<_> = [
+            ("bat.yml", ChangeType::Deleted),
+            ("cat.yml", ChangeType::Added),
+            ("nvim.yml", ChangeType::Modified),
+            ("nvim/init.lua", ChangeType::Added),
+            ("nvim/init.vim", ChangeType::Deleted),
+            ("old/tmux.yml", ChangeType::Deleted),
+            ("tmux.yml", ChangeType::Added),
+        ]
+        .into_iter()
+        .map(|(path, change_type)| ChangedFile {
+            path: PathBuf::from(path),
+            change_type,
+        })
+        .collect();
+
+        let (updated, added, removed) = categorize_pull_changes(&changed, &spec_names_in(&root));
+
+        assert_eq!(updated, ["nvim", "tmux"]);
+        assert_eq!(added, ["cat"]);
+        assert_eq!(removed, ["bat"]);
     }
 
     // ─── group_changes_by_package tests ──────────────────────────────────────

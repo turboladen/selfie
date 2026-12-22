@@ -140,3 +140,27 @@ fn pull_brings_the_first_commits_to_a_clone_of_an_empty_remote() {
         shown(&out)
     );
 }
+
+// The lines under "Pulled" that name the packages a pull changed.
+fn pulled_packages(temp_dir: &TempDir) -> Vec<String> {
+    let out = run_sandboxed(temp_dir, &["sync", "pull"]);
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    out.stdout
+        .lines()
+        .filter(|line| line.starts_with(' '))
+        .map(|line| line.trim().to_string())
+        .collect()
+}
+
+// A spec renamed on another machine is one package added and one removed.
+#[test]
+fn pull_names_both_packages_of_a_renamed_spec() {
+    let temp_dir = pushed_repo();
+    git(temp_dir.path(), &["clone", "-q", "remote.git", "other"]);
+    let other = temp_dir.path().join("other");
+    git(&other, &["mv", "bat.yml", "cat.yml"]);
+    git(&other, &["commit", "-q", "-m", "rename"]);
+    git(&other, &["push", "-q"]);
+
+    assert_eq!(pulled_packages(&temp_dir), ["added: cat", "removed: bat"]);
+}

@@ -830,28 +830,17 @@ fn precomposed(name: &std::ffi::OsStr) -> std::ffi::OsString {
     gix::utils::str::precompose_os_string(std::borrow::Cow::Borrowed(name)).into_owned()
 }
 
-/// Parse a single line from `git diff --name-status` output into a
+/// Parse a single line from `git diff --name-status --no-renames` output into a
 /// [`ChangedFile`], returning `None` for blank or unparsable lines.
-///
-/// Rename/copy lines have the format `R100\told\tnew` (three tab-separated
-/// fields). We take the *last* field (the new path) for those statuses.
 fn parse_diff_line(line: &str) -> Option<ChangedFile> {
-    let fields: Vec<&str> = line.split('\t').collect();
-    if fields.len() < 2 {
-        return None;
-    }
-
-    let status = fields[0];
+    let (status, path) = line.split_once('\t')?;
     let change_type = match status {
         "A" => ChangeType::Added,
         "M" => ChangeType::Modified,
         "D" => ChangeType::Deleted,
-        _ => ChangeType::Modified, // R*, C*, etc. → treat as modified
+        // `T`, a file that became a symbolic link or the reverse.
+        _ => ChangeType::Modified,
     };
-
-    // For rename/copy (R*, C*) use the last field (new path); otherwise use
-    // the second field.
-    let path = fields.last().filter(|p| !p.is_empty())?;
 
     Some(ChangedFile {
         path: PathBuf::from(path),
@@ -1445,11 +1434,15 @@ impl GitSyncProvider for GixGitAdapter {
         from: &CommitId,
         to: &CommitId,
     ) -> Result<Vec<ChangedFile>, GitSyncError> {
+        // git reads the user's settings here, such as the submodules they have it
+        // ignore and the order they want. `--no-renames` overrides
+        // `diff.renames`, since a rename pairs two paths that can name different
+        // packages.
         let output = run_git(
             self.scope,
             repo_root,
             DIFF_NAME_STATUS,
-            &["diff", "--name-status", &from.0, &to.0],
+            &["diff", "--name-status", "--no-renames", &from.0, &to.0],
         )?;
         Ok(output.lines().filter_map(parse_diff_line).collect())
     }
@@ -1853,21 +1846,6 @@ mod tests {
     fn parse_diff_line_deleted() {
         let result = parse_diff_line("D\tremoved.yml").unwrap();
         assert_eq!(result.change_type, ChangeType::Deleted);
-    }
-
-    #[test]
-    fn parse_diff_line_rename_uses_new_path() {
-        // Rename lines have three fields: R100\told\tnew
-        let result = parse_diff_line("R100\told_name.yml\tnew_name.yml").unwrap();
-        assert_eq!(result.change_type, ChangeType::Modified);
-        assert_eq!(result.path, PathBuf::from("new_name.yml"));
-    }
-
-    #[test]
-    fn parse_diff_line_rename_single_field_uses_that_path() {
-        // Two-field rename (shouldn't happen in practice, but test graceful handling)
-        let result = parse_diff_line("R100\trenamed.yml").unwrap();
-        assert_eq!(result.path, PathBuf::from("renamed.yml"));
     }
 
     #[test]
@@ -3020,6 +2998,42 @@ mod tests {
             let branch = git(&path, &["symbolic-ref", "--quiet", "HEAD"]).ok();
             assert_eq!(branch.is_none(), state == "detached");
             assert_eq!(current_ref(&repo), branch, "{state}");
+        }
+    }
+
+    // Whatever `diff.renames` says, a renamed file is the removal of one path and
+    // the addition of another, and a copy is an addition.
+    #[test]
+    fn diff_commits_reports_a_rename_as_both_of_its_paths() {
+        for setting in ["true", "false", "copies"] {
+            let (_temp, path) = init_repo_for_commits();
+            git(&path, &["config", "diff.renames", setting]).unwrap();
+            fs::write(path.join("bat.yml"), "name: bat\n").unwrap();
+            git(&path, &["add", "bat.yml"]).unwrap();
+            git(&path, &["commit", "-m", "bat"]).unwrap();
+            let from = CommitId(head(&path));
+            git(&path, &["mv", "bat.yml", "cat.yml"]).unwrap();
+            fs::write(path.join("copy.yml"), "name: bat\n").unwrap();
+            git(&path, &["add", "copy.yml"]).unwrap();
+            git(&path, &["commit", "-m", "cat"]).unwrap();
+
+            let changes = isolated()
+                .diff_commits(&path, &from, &CommitId(head(&path)))
+                .unwrap();
+
+            let changes: Vec<_> = changes
+                .iter()
+                .map(|change| (change.path.to_str().unwrap(), change.change_type))
+                .collect();
+            assert_eq!(
+                changes,
+                [
+                    ("bat.yml", ChangeType::Deleted),
+                    ("cat.yml", ChangeType::Added),
+                    ("copy.yml", ChangeType::Added),
+                ],
+                "{setting}"
+            );
         }
     }
 

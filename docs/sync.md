@@ -278,6 +278,8 @@ After pulling, shows what changed:
   added: fnm
 ```
 
+A spec renamed from `bat.yml` to `cat.yml` shows as `added: cat` and `removed: bat`.
+
 Pull also refuses, before it fetches, when the current branch has no upstream.
 
 A branch with no commit yet, as in a clone of a repository that was empty, gets the remote's commits
