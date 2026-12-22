@@ -5223,7 +5223,7 @@ environments:
         let linked_root = temp.path().join("link");
         std::os::unix::fs::symlink(&real_root, &linked_root).unwrap();
 
-        let repo_root = dunce::canonicalize(&real_root).unwrap();
+        let repo_root = std::fs::canonicalize(&real_root).unwrap();
         let changes = vec![crate::git::PathChange::new(
             "packages/neovim.yml",
             ChangeType::Modified,
