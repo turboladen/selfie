@@ -347,6 +347,44 @@ fn a_scalar_cli_section_is_reported() {
     );
 }
 
+// A section that is a mapping is not told to become one: the advice names each
+// setting of the wrong type and what it takes, and no setting that was read.
+// The scalar section is the control, whose advice is the mapping.
+#[test]
+fn a_mistyped_cli_setting_is_named_with_what_it_takes() {
+    const MAPPING: &str = "Make `cli:` a mapping";
+    for (body, advice) in [
+        (
+            "cli:\n  verbose: loud\n  use_colors: false\n",
+            "Set `verbose` to `true` or `false`.",
+        ),
+        (
+            "cli:\n  verbose: false\n  use_colors: [1]\n",
+            "Set `use_colors` to `true` or `false`.",
+        ),
+        (
+            "cli:\n  verbose: loud\n  use_colors: 1\n",
+            "Set `verbose` and `use_colors` to `true` or `false`.",
+        ),
+        ("cli: true\n", MAPPING),
+        ("cli: [verbose]\n", MAPPING),
+        ("cli:\n  ? [a]\n  : 1\n", "Check the `cli:` section"),
+    ] {
+        let temp = config_with(body);
+
+        for args in [["package", "list"], ["config", "validate"]] {
+            let combined = run(&temp, &args);
+
+            assert!(combined.contains(advice), "{body}{args:?}:\n{combined}");
+            assert_eq!(
+                combined.contains(MAPPING),
+                advice == MAPPING,
+                "{body}{args:?}:\n{combined}"
+            );
+        }
+    }
+}
+
 // And its counterpart: an empty section is a legitimate thing to write, so
 // reporting it would be a fresh false positive introduced by the fix above.
 #[test]

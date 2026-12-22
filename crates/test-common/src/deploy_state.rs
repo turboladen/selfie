@@ -9,6 +9,7 @@ use selfie::dotfile_service::{
 };
 use selfie::fs::target::StatePathError;
 use selfie::fs::{AbsentReason, FileSystemError, IoFailure};
+use selfie::parts::Composed;
 
 /// An IO error that says permission was denied, as the deploy state's
 /// fixtures carry it.
@@ -63,7 +64,7 @@ impl StateValue {
         let failure = |k| shape_in("failure", FAILURE, FAILURE_SHAPES, k);
         match self {
             Self::Load(L::Locate(StatePathError::NotAbsolute(_))) => load(0),
-            Self::Load(L::Locate(StatePathError::NoHome)) => load(1),
+            Self::Load(L::Locate(StatePathError::NoHome(_))) => load(1),
             Self::Load(L::StateDirectoryOccupied { reason, .. }) => match reason {
                 AbsentReason::Empty => load(2),
                 AbsentReason::Occupied { .. } => load(3),
@@ -214,6 +215,19 @@ pub fn every_cause(at: &dyn Fn(&str) -> PathBuf) -> Vec<FileSystemError> {
     ]
 }
 
+/// One `StatePathError` of each variant. Each path in it is under `at`.
+#[must_use]
+pub fn every_state_path_error(at: &dyn Fn(&str) -> PathBuf) -> Vec<StatePathError> {
+    let home = FileSystemError::NotAbsolute {
+        of: selfie::fs::EnvironmentDirectory::Home,
+        path: at("home"),
+    };
+    vec![
+        StatePathError::NotAbsolute(at("state")),
+        StatePathError::NoHome(home.parts().into()),
+    ]
+}
+
 /// One deploy-state value of every shape its sentence takes, each path in it
 /// under `root`.
 ///
@@ -260,10 +274,10 @@ pub fn every_state_value(root: &str) -> Vec<StateValue> {
         }),
         configured,
     };
-    let mut values = vec![
-        StateLoadFailure::Locate(StatePathError::NotAbsolute(at("state"))),
-        StateLoadFailure::Locate(StatePathError::NoHome),
-    ];
+    let mut values: Vec<_> = every_state_path_error(&at)
+        .into_iter()
+        .map(StateLoadFailure::Locate)
+        .collect();
     values.extend(
         [
             AbsentReason::Empty,

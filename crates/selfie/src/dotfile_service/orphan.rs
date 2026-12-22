@@ -35,8 +35,9 @@ pub(crate) enum Shortfall {
     AbsentDotfilesDirectory,
     /// A package was refused whole, so its entries were never read.
     RefusedPackage(String),
-    /// A `~` target could not be resolved for want of a home directory.
-    NoHome,
+    /// A `~` target could not be resolved, for this reason: there is no usable
+    /// home directory.
+    NoHome(Message),
     /// No collected package deploys anything in this environment.
     NothingProduced,
 }
@@ -67,7 +68,10 @@ impl Composed for Shortfall {
                 .text("package '")
                 .name(name.as_str())
                 .text("' was refused"),
-            Self::NoHome => parts.text("the home directory could not be determined"),
+            Self::NoHome(cause) => parts
+                .text("a '~/' target cannot be expanded (")
+                .append(cause.parts())
+                .text(")"),
             Self::NothingProduced => parts.text("no package deploys a dotfile in this environment"),
         }
     }
@@ -135,8 +139,8 @@ impl Survey {
                     }
                     // This entry's target may be the one a record names, and
                     // nothing here can say which.
-                    Err(TargetRejection::NoHome) => {
-                        shortfall.get_or_insert(Shortfall::NoHome);
+                    Err(TargetRejection::NoHome(cause)) => {
+                        shortfall.get_or_insert(Shortfall::NoHome(cause));
                     }
                     // The target rule refuses this form, so no deploy recorded it.
                     Err(_) => {}
@@ -412,8 +416,10 @@ mod tests {
             skipped("package 'my tool' was refused")
         );
         assert_eq!(
-            warning(Shortfall::NoHome),
-            skipped("the home directory could not be determined")
+            warning(Shortfall::NoHome(
+                Parts::new().text("Home directory not found").into()
+            )),
+            skipped("a '~/' target cannot be expanded (Home directory not found)")
         );
         assert_eq!(
             warning(Shortfall::NothingProduced),

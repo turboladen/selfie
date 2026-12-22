@@ -2616,6 +2616,26 @@ environments:
         ));
     }
 
+    // A number too large for a float, or one spelled `.inf` or `.nan`, is text in
+    // a text field and says nothing about the keys, so they are still checked.
+    // The misspelled key is the control that the check ran.
+    #[test]
+    fn a_non_finite_number_does_not_stop_the_key_check() {
+        for value in [".inf", "-.inf", ".nan", "1e999"] {
+            let yaml = format!(
+                "name: myapp\ndescription: {value}\nhomepag: {value}\nenvironments:\n  test:\n    \
+                 install: \"echo hi\"\n"
+            );
+
+            let package: Package = crate::yaml::parse(&yaml).expect("the package loads");
+            assert_eq!(package.description(), Some(value));
+
+            let keys = checked_keys(&yaml);
+            let names: Vec<&str> = keys.iter().map(|key| key.key.as_str()).collect();
+            assert_eq!(names, ["homepag"], "{value}");
+        }
+    }
+
     // `set_source` keeps the derived keys in step with the YAML they came from.
     #[test]
     fn set_source_derives_the_shadowing_keys() {

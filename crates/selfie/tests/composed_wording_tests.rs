@@ -6,7 +6,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use selfie::fs::target::StatePathError;
 use selfie::fs::{AbsentReason, IoFailure};
 
 // Asserts that `shown` are `expected`, one for one, in order.
@@ -45,7 +44,7 @@ const SUCCESSES: &[&str] = &[
 
 const STATE_VALUES: &[&str] = &[
     "Cannot locate the deploy state file: state_directory '/s/state' is not an absolute path. Use an absolute path; a leading `~` or `~/` is expanded, but only when the home directory can be determined, and `~user` is not",
-    "Cannot locate the deploy state file: no state_directory is configured and the home directory cannot be determined. Set state_directory in the config, or fix HOME",
+    "Cannot locate the deploy state file: no state_directory is configured and the home directory cannot be determined: Home directory '/s/home' is not an absolute path. Set state_directory in the config, or fix HOME",
     "Cannot use the deploy state: '/s/state' does not exist. Remove it, or point state_directory elsewhere",
     "Cannot use the deploy state: '/s/state' is not a directory, it is a regular file. Remove it, or point state_directory elsewhere",
     "Cannot use the deploy state: '/s/state' is a symlink to nothing: it points at /s/gone. Remove it, or point state_directory elsewhere",
@@ -111,7 +110,7 @@ const CAUSES: &[&str] = &[
 
 const OTHERS: &[&str] = &[
     "state_directory 's/state' is not an absolute path. Use an absolute path; a leading `~` or `~/` is expanded, but only when the home directory can be determined, and `~user` is not",
-    "no state_directory is configured and the home directory cannot be determined. Set state_directory in the config, or fix HOME",
+    "no state_directory is configured and the home directory cannot be determined: Home directory 's/home' is not an absolute path. Set state_directory in the config, or fix HOME",
     "does not exist",
     "is not a directory, it is a regular file",
     "is a symlink to nothing: it points at /s/gone",
@@ -151,9 +150,10 @@ fn every_filesystem_error_is_worded_as_pinned() {
 #[test]
 fn every_state_path_absence_and_io_sentence_is_worded_as_pinned() {
     let io = test_common::permission_denied;
+    let state_path = test_common::every_state_path_error(&|leaf| format!("s/{leaf}").into());
     let shown = [
-        StatePathError::NotAbsolute("s/state".into()).to_string(),
-        StatePathError::NoHome.to_string(),
+        state_path[0].to_string(),
+        state_path[1].to_string(),
         AbsentReason::Empty.to_string(),
         AbsentReason::Occupied {
             kind: "regular file",
