@@ -13,6 +13,7 @@ just test-mcp                                  # Test MCP server only
 just build                                     # Build all crates
 just test                                      # Run all tests
 just hack                                      # Check selfie with each of its features on its own
+just test-no-mocks                             # Run selfie's unit tests with with_mocks off
 just clippy                                    # Lint with -D warnings, the CI form (see below)
 just docs-check                                # Build the docs with warnings as errors
 just typos                                     # Spell-check the tree
@@ -95,16 +96,18 @@ stub script that logs its argv rather than a real csh.
 Before every commit (unless instructed otherwise), run `just check` and fix any issues. It runs
 `fmt`, `typos`, `clippy`, `build`, `test` and `docs-check`, in that order, stopping at the first
 failure. It leaves out `hack`, which checks selfie with and without its one feature and is the
-slowest step; CI runs it, and `just hack` runs it locally when a change touches a feature gate.
-`Justfile` is the source of truth for these gates — do not retype the commands. Its `fmt` step
-rewrites files, so commit after it runs, then check `git status` for its output.
+slowest step, and `test-no-mocks`, which runs selfie's unit tests with `with_mocks` off. CI runs
+both. Run both locally when a change touches a feature gate or adds a test double: a mock gated on
+the feature alone fails only under `just test-no-mocks`. `Justfile` is the source of truth for these
+gates — do not retype the commands. Its `fmt` step rewrites files, so commit after it runs, then
+check `git status` for its output.
 
 It needs `typos` on `PATH` (`cargo install typos-cli`), and `just hack` needs `cargo-hack`; the
 recipes fail with that instruction when either is missing. Passing it means every CI job's command
-except `hack` passed here. The two things CI pins that the local run does not are tool versions:
-`typos` (the crate-ci action) and `dprint`, which CI installs at the version named in
-`.github/workflows/ci.yml`. A wrap that local `dprint` accepts and CI rejects means the two binaries
-differ; match CI's version rather than rewording the sentence.
+except `hack` and `test-no-mocks` passed here. The two things CI pins that the local run does not
+are tool versions: `typos` (the crate-ci action) and `dprint`, which CI installs at the version
+named in `.github/workflows/ci.yml`. A wrap that local `dprint` accepts and CI rejects means the two
+binaries differ; match CI's version rather than rewording the sentence.
 
 ### Running `/code-review` and dep bumps
 

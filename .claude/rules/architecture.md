@@ -122,20 +122,22 @@ Key differences from the CLI:
   the feature: every mock, the fake runner, their re-exports and their helpers are gated
   `any(test, feature = "with_mocks")`, so a unit-test build has them either way. A new gate on a
   test double takes the same form, or the unit tests come to depend on the unification again.
-  **`test-common` and the integration tests cannot use `cfg(test)` instead:** `cfg(test)` is not set
-  on a crate compiled as a dependency. `from_parts` is deliberately gated on the feature alone,
-  where every `automock` site uses `any(test, ...)`: widening it would let production code fabricate
-  the result of a command that never ran (see its doc comment). The feature must reach test builds
-  only. `test-common` depends on `selfie[with_mocks]` normally, so a build that selects it links the
-  mocks and test-only helpers into every binary. The root `Cargo.toml` therefore lists
-  `default-members` without `test-common` and `xtask`: a bare `cargo build` builds only the
-  binaries' dependency tree, and `just build` fails if any artifact it builds carries `with_mocks`.
-  `cargo build --workspace` still unifies the feature, so build the binaries with `cargo build` or
-  `-p`. A test build uses the feature, and its binaries would overwrite those in `target/debug`, so
-  the test recipes build into a `test` directory under cargo's target directory, with intermediate
-  artifacts shared with the main one. A bare `cargo test` builds into `target/debug` and overwrites
-  those binaries with mock-carrying ones, so use the `just test-*` recipes. Recipes that must cover
-  `xtask` and `test-common`, `clippy` and `test` among them, pass `--workspace`.
+  `just test-no-mocks` builds them without the unification and fails on a gate that names the
+  feature alone. **`test-common` and the integration tests cannot use `cfg(test)` instead:**
+  `cfg(test)` is not set on a crate compiled as a dependency. `from_parts` is deliberately gated on
+  the feature alone, where every `automock` site uses `any(test, ...)`: widening it would let
+  production code fabricate the result of a command that never ran (see its doc comment). The
+  feature must reach test builds only. `test-common` depends on `selfie[with_mocks]` normally, so a
+  build that selects it links the mocks and test-only helpers into every binary. The root
+  `Cargo.toml` therefore lists `default-members` without `test-common` and `xtask`: a bare
+  `cargo build` builds only the binaries' dependency tree, and `just build` fails if any artifact it
+  builds carries `with_mocks`. `cargo build --workspace` still unifies the feature, so build the
+  binaries with `cargo build` or `-p`. A test build uses the feature, and its binaries would
+  overwrite those in `target/debug`, so the test recipes build into a `test` directory under cargo's
+  target directory, with intermediate artifacts shared with the main one. A bare `cargo test` builds
+  into `target/debug` and overwrites those binaries with mock-carrying ones, so use the
+  `just test-*` recipes. Recipes that must cover `xtask` and `test-common`, `clippy` and `test`
+  among them, pass `--workspace`.
 - **Workspace dependencies**: Common deps (`tokio`, `console`, `tracing`, etc.) are defined in the
   root `Cargo.toml` under `[workspace.dependencies]` and referenced with `.workspace = true`.
 - **`which` crate vs shell builtins**: `is_command_available` uses the `which` crate for native PATH
