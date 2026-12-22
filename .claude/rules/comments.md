@@ -29,8 +29,8 @@ That material is real and worth keeping. It goes in ordinary `//` comments **in 
 the code it constrains, where someone about to change that code will see it.
 
 **Relocate, never just delete.** Several blocks here record a trap someone will otherwise
-reintroduce — the redact-before-bound order in `git/message.rs`, the `0o300` directory case, why two
-guards use different stats. A pass that only shortens loses them.
+reintroduce — the redact-before-bound order in `commands/runner.rs`, the `0o300` directory case, why
+two guards use different stats. A pass that only shortens loses them.
 
 If the sentence is interesting because of how it was _discovered_, it belongs in the commit message
 or a bead. If it is useful because of what it _constrains_, it belongs in the code.
