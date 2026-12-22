@@ -14633,7 +14633,7 @@ mod backups_before_overwrite {
     //
     // Sorted by path, so a test reading one of several does not depend on
     // enumeration order.
-    fn copies(state_dir: &std::path::Path) -> Vec<(PathBuf, String)> {
+    pub(super) fn copies(state_dir: &std::path::Path) -> Vec<(PathBuf, String)> {
         let root = state_dir.join("backups");
         if !root.exists() {
             return Vec::new();
@@ -21395,7 +21395,7 @@ mod an_appearing_target_is_kept {
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::Ordering::SeqCst;
-    use test_common::{PLANTED, Plant, PlantsBeforeWrite};
+    use test_common::{PLANTED, Plant, PlantsBeforeWrite, Rewrite};
 
     fn package_targeting(dirs: &TestDirs, content: &str, target: &Path) {
         let source = dirs.package_dir.join("myapp/config.toml");
@@ -21695,8 +21695,8 @@ mod an_appearing_target_is_kept {
         assert_eq!(deploy_counts(&events), (0, 0, 1, 0), "{events:?}");
     }
 
-    // Runs apply with the provider's secret as the content, checking the rewrite
-    // planted by `fs` was reached.
+    // Runs apply over `fs`, checking the rewrite it plants was reached. A secret
+    // entry's provider command, `op read x`, answers with `SECRET`.
     async fn apply_rewritten(
         dirs: &TestDirs,
         fs: &PlantsBeforeWrite,
@@ -21723,6 +21723,159 @@ mod an_appearing_target_is_kept {
         )
     }
 
+    // How an overwrite of a repository-file target comes to be decided: a changed
+    // source over a target nobody touched, or a conflict accepted by `--yes` or at
+    // the prompt.
+    #[derive(Clone, Copy, Debug)]
+    enum Overwrite {
+        Refresh,
+        Yes,
+        Prompt,
+    }
+
+    impl Overwrite {
+        const ALL: [Self; 3] = [Self::Refresh, Self::Yes, Self::Prompt];
+
+        fn options(self) -> ApplyOptions {
+            match self {
+                Self::Refresh => ApplyOptions::default(),
+                Self::Yes => ApplyOptions {
+                    auto_accept: true,
+                    ..Default::default()
+                },
+                Self::Prompt => counting_resolver(&Arc::default()),
+            }
+        }
+    }
+
+    const OLD: &str = "WAS THERE\n";
+    const REPO: &str = "FROM REPO\n";
+
+    // A target holding `OLD` whose source holds `REPO`, so that an apply overwrites
+    // it for `overwrite`'s reason.
+    async fn overwritten_target(overwrite: Overwrite) -> (TestDirs, PathBuf) {
+        let dirs = TestDirs::new();
+        let target = dirs.target_dir.join("config.toml");
+        package_targeting(&dirs, OLD, &target);
+        if matches!(overwrite, Overwrite::Refresh) {
+            collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+            assert!(recorded(&dirs, &target), "control: the target is tracked");
+        } else {
+            std::fs::write(&target, OLD).unwrap();
+        }
+        std::fs::write(dirs.package_dir.join("myapp/config.toml"), REPO).unwrap();
+        (dirs, target)
+    }
+
+    // The copy holds what the target held at the last read, so an edit saved after
+    // it is in no copy. The write leaves it, whether the file was replaced or
+    // written in place, and the next apply asks about it and copies it.
+    #[tokio::test]
+    async fn an_edit_saved_during_an_overwrite_is_kept_and_reported_as_a_conflict() {
+        for overwrite in Overwrite::ALL {
+            for (rewrite, edited) in [
+                (Rewrite::File("EDITED\n"), "EDITED\n"),
+                (Rewrite::Appended("EDITED\n"), "WAS THERE\nEDITED\n"),
+            ] {
+                let at = format!("{overwrite:?} {rewrite:?}");
+                let (dirs, target) = overwritten_target(overwrite).await;
+                let state = dirs.state_dir.join("deploy-state.yml");
+                let before = std::fs::read_to_string(&state).ok();
+                let fs = PlantsBeforeWrite::rewritten_before_write(&target, rewrite);
+
+                let events = apply_rewritten(&dirs, &fs, overwrite.options()).await;
+
+                assert_eq!(std::fs::read_to_string(&target).unwrap(), edited, "{at}");
+                assert_eq!(deploy_counts(&events), (0, 0, 1, 0), "{at}: {events:?}");
+                assert_eq!(rewrite_warnings(&events, &target), 1, "{at}: {events:?}");
+                let reports = conflicts(&events);
+                assert!(
+                    matches!(&reports[..], [ConflictReport::Diff(diff)] if diff.contains("-EDITED")),
+                    "{at}: {reports:?}"
+                );
+                if before.is_some() {
+                    assert_eq!(std::fs::read_to_string(&state).ok(), before, "{at}");
+                } else {
+                    assert!(
+                        !recorded(&dirs, &target),
+                        "{at}: a kept target was recorded"
+                    );
+                }
+                // The copy made ahead of the write stays, as after a failed one.
+                let held = |dirs: &TestDirs| -> Vec<String> {
+                    let copies = super::backups_before_overwrite::copies(&dirs.state_dir);
+                    copies.into_iter().map(|(_, content)| content).collect()
+                };
+                assert_eq!(held(&dirs), [OLD], "{at}");
+
+                // Accepted, the edit is copied aside, and that copy is the one left.
+                let events =
+                    collect_events(dirs.service().apply_all(Overwrite::Yes.options()).await).await;
+                assert_eq!(deploy_counts(&events), (1, 0, 0, 0), "{at}: {events:?}");
+                assert_eq!(std::fs::read_to_string(&target).unwrap(), REPO, "{at}");
+                assert_eq!(held(&dirs), [edited], "{at}");
+            }
+        }
+    }
+
+    // An edit that arrives at the source's own content needs no write.
+    #[tokio::test]
+    async fn an_edit_to_the_sources_content_during_an_overwrite_is_in_sync() {
+        for overwrite in Overwrite::ALL {
+            let (dirs, target) = overwritten_target(overwrite).await;
+            let fs = PlantsBeforeWrite::rewritten_before_write(&target, Rewrite::File(REPO));
+
+            let events = apply_rewritten(&dirs, &fs, overwrite.options()).await;
+
+            assert_eq!(deploy_counts(&events), (0, 1, 0, 0), "{overwrite:?}");
+            assert_eq!(rewrite_warnings(&events, &target), 0, "{overwrite:?}");
+            assert!(recorded(&dirs, &target), "{overwrite:?}");
+        }
+    }
+
+    // A target removed during the write is not brought back: the entry fails and
+    // says so, and the next apply creates it.
+    #[tokio::test]
+    async fn a_target_removed_during_an_overwrite_fails_the_entry() {
+        for overwrite in Overwrite::ALL {
+            let (dirs, target) = overwritten_target(overwrite).await;
+            let fs = PlantsBeforeWrite::rewritten_before_write(&target, Rewrite::Removed);
+
+            let events = apply_rewritten(&dirs, &fs, overwrite.options()).await;
+
+            assert!(!target.exists(), "{overwrite:?}");
+            assert_eq!(failures(&events), [EntryOperation::Write], "{overwrite:?}");
+            assert!(
+                warning_messages(&events)
+                    .iter()
+                    .any(|message| message.contains("it was removed while selfie was writing it")),
+                "{overwrite:?}: {events:?}"
+            );
+        }
+    }
+
+    // A link, a directory or a fifo that takes the target's place during the write
+    // is refused, as one found before it is, and left as it is.
+    #[tokio::test]
+    async fn what_is_no_file_by_the_time_an_overwrite_lands_is_refused_and_kept() {
+        for overwrite in Overwrite::ALL {
+            for rewrite in [Rewrite::Link, Rewrite::Directory, Rewrite::Fifo] {
+                let at = format!("{overwrite:?} {rewrite:?}");
+                let (dirs, target) = overwritten_target(overwrite).await;
+                let fs = PlantsBeforeWrite::rewritten_before_write(&target, rewrite);
+
+                let events = apply_rewritten(&dirs, &fs, overwrite.options()).await;
+
+                assert_eq!(deploy_counts(&events), (0, 0, 0, 1), "{at}: {events:?}");
+                let kind = std::fs::symlink_metadata(&target).unwrap().file_type();
+                assert!(!kind.is_file(), "{at}: it was replaced");
+                if kind.is_symlink() {
+                    assert_eq!(std::fs::read_to_string(&target).unwrap(), OLD, "{at}");
+                }
+            }
+        }
+    }
+
     // The accepted answer was about the bytes the prompt showed. Bytes written
     // after the last read and before the write are nobody's answer, and a secret
     // target keeps no copy of them.
@@ -21733,8 +21886,7 @@ mod an_appearing_target_is_kept {
         std::fs::write(&target, "SHOWN AT THE PROMPT\n").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
         provider_package(&dirs.package_dir, target.to_str().unwrap(), "op read x");
-        let fs =
-            PlantsBeforeWrite::rewritten_before_write(&target, test_common::Rewrite::File(PLANTED));
+        let fs = PlantsBeforeWrite::rewritten_before_write(&target, Rewrite::File(PLANTED));
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
         let events = apply_rewritten(&dirs, &fs, counting_resolver(&asked)).await;
@@ -21756,8 +21908,7 @@ mod an_appearing_target_is_kept {
         std::fs::write(&target, SECRET).unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
         provider_package(&dirs.package_dir, target.to_str().unwrap(), "op read x");
-        let fs =
-            PlantsBeforeWrite::rewritten_before_write(&target, test_common::Rewrite::File(PLANTED));
+        let fs = PlantsBeforeWrite::rewritten_before_write(&target, Rewrite::File(PLANTED));
 
         let events = apply_rewritten(&dirs, &fs, ApplyOptions::default()).await;
 
