@@ -11,7 +11,7 @@ use crate::fs::{
     filesystem::{FileSystem, FileSystemError, IfPresent},
     target::repository_path,
 };
-use crate::package::event::{EntryOperation, Failure};
+use crate::package::event::{EntryOperation, FailedOperation};
 use crate::parts::{Composed, Message, Parts};
 
 /// How many characters of the target's own file name the directory carries.
@@ -87,16 +87,15 @@ impl Kept {
 ///
 /// # Errors
 ///
-/// The entry's [`Failure`] if the copy cannot be written, naming `target`, the
-/// path that failed, and the directory to fix. The caller must then leave the
-/// target alone: there would be nothing to recover it from.
+/// The failed operation if the copy cannot be written, naming the path that
+/// failed and the directory to fix. The caller must then leave the target alone:
+/// there would be nothing to recover it from.
 pub(super) fn keep<F: FileSystem>(
     filesystem: &F,
     root: &Path,
     target_key: &str,
-    target: &Path,
     current: &[u8],
-) -> Result<Kept, Failure> {
+) -> Result<Kept, FailedOperation> {
     keep_at(
         filesystem,
         root,
@@ -104,15 +103,7 @@ pub(super) fn keep<F: FileSystem>(
         current,
         &stamp(jiff::Timestamp::now()),
     )
-    .map_err(|error| {
-        failure(
-            filesystem,
-            root,
-            &directory(root, target_key),
-            target,
-            &error,
-        )
-    })
+    .map_err(|error| failure(filesystem, root, &directory(root, target_key), &error))
 }
 
 // `keep` with the timestamp supplied, so a test can hand two calls the same one.
@@ -151,26 +142,17 @@ fn keep_at<F: FileSystem>(
 }
 
 // The failure of an entry whose target could not be copied before it was
-// overwritten. The sentence names the target, `error` names the path under the
-// state directory that failed, and the remedy names the directory to fix and
-// how, as far as the filesystem can tell. `directory` is the one the copy went in.
+// overwritten. `error` names the path under the state directory that failed, and
+// the remedy names the directory to fix and how, as far as the filesystem can
+// tell. `directory` is the one the copy went in.
 fn failure<F: FileSystem>(
     filesystem: &F,
     root: &Path,
     directory: &Path,
-    target: &Path,
     error: &FileSystemError,
-) -> Failure {
+) -> FailedOperation {
     let remedy = remedy(filesystem, root, directory, error);
-    Failure::new(
-        EntryOperation::Backup,
-        Parts::new()
-            .text("Failed to keep a copy of '")
-            .path(target)
-            .text("' before overwriting it"),
-        error.parts(),
-    )
-    .with_remedy(
+    FailedOperation::new(EntryOperation::Backup, error.parts()).with_remedy(
         Parts::new()
             .text("The target is unchanged. ")
             .append(remedy.parts())
@@ -428,14 +410,7 @@ mod tests {
         // No `list_directory` and no `remove_file` expectation, so reaching either
         // panics rather than passing quietly.
 
-        let kept = keep(
-            &fs,
-            Path::new("/state/backups"),
-            "/home/u/.npmrc",
-            Path::new("/home/u/.npmrc"),
-            b"old",
-        )
-        .expect("kept");
+        let kept = keep(&fs, Path::new("/state/backups"), "/home/u/.npmrc", b"old").expect("kept");
 
         assert_eq!(
             kept.path().parent().expect("a per-target directory"),
@@ -461,14 +436,7 @@ mod tests {
             ))
         });
 
-        let kept = keep(
-            &fs,
-            Path::new("/state/backups"),
-            "/home/u/.npmrc",
-            Path::new("/home/u/.npmrc"),
-            b"old",
-        )
-        .expect("kept");
+        let kept = keep(&fs, Path::new("/state/backups"), "/home/u/.npmrc", b"old").expect("kept");
         let stale = kept
             .prune_earlier(&fs)
             .expect("the failure must be reported")
@@ -495,14 +463,7 @@ mod tests {
             Ok(())
         });
 
-        let kept = keep(
-            &fs,
-            Path::new("/state/backups"),
-            "/home/u/.npmrc",
-            Path::new("/home/u/.npmrc"),
-            b"old",
-        )
-        .expect("kept");
+        let kept = keep(&fs, Path::new("/state/backups"), "/home/u/.npmrc", b"old").expect("kept");
         let mine = kept.path().to_path_buf();
         let earlier = mine.parent().expect("a directory").join("earlier");
         let listing = vec![mine.clone(), earlier.clone()];
@@ -650,15 +611,10 @@ mod tests {
             .return_once(move |_| refusal);
         fs.expect_path_exists()
             .returning(|path| Path::new("/state").starts_with(path));
-        failure(
-            &fs,
-            Path::new(ROOT),
-            &copy_directory(),
-            Path::new(KEY),
-            error,
-        )
-        .message
-        .to_string()
+        failure(&fs, Path::new(ROOT), &copy_directory(), error)
+            .of_entry("bat", KEY)
+            .message
+            .to_string()
     }
 
     // Each cause names its own path and fix. A blocked `/state` is neither the
@@ -743,8 +699,8 @@ mod tests {
             assert_eq!(
                 message,
                 format!(
-                    "Failed to keep a copy of '{KEY}' before overwriting it: {error}. The \
-                     target is unchanged. {remedy} To keep copies elsewhere instead, point \
+                    "'bat' dotfile '{KEY}': Failed to keep a copy of it before overwriting \
+                     it: {error}. The target is unchanged. {remedy} To keep copies elsewhere instead, point \
                      state_directory at a writable directory. Then run apply again."
                 ),
             );
@@ -764,9 +720,10 @@ mod tests {
         fs.expect_write_file_private()
             .returning(|_, _, _| Err(write_error(ErrorKind::PermissionDenied)));
 
-        let failure = keep(&fs, Path::new(ROOT), KEY, Path::new(KEY), b"old")
+        let failure = keep(&fs, Path::new(ROOT), KEY, b"old")
             .err()
-            .expect("the copy failed");
+            .expect("the copy failed")
+            .of_entry("bat", KEY);
 
         assert_eq!(failure.operation, EntryOperation::Backup);
         assert!(
@@ -779,12 +736,12 @@ mod tests {
         );
     }
 
-    // The failure names the target, the path the write failed on and the path
+    // The failure names the entry, the path the write failed on and the path
     // its remedy acts on as path parts, so none of them reaches a sentence's
     // text, where a U+200B in it would print raw.
     #[test]
     fn every_path_in_a_backup_failure_is_a_path_part() {
-        let target = Path::new("/h/t\u{200B}x");
+        let target = "/h/t\u{200B}x";
         let blocked = Path::new("/s\u{200B}tate");
         let written = Path::new("/s\u{200B}tate/backups");
         let mut fs = MockFileSystem::default();
@@ -795,11 +752,17 @@ mod tests {
             std::io::Error::from(ErrorKind::PermissionDenied),
         ));
 
-        let failure = failure(&fs, Path::new(ROOT), &copy_directory(), target, &error);
+        let failure =
+            failure(&fs, Path::new(ROOT), &copy_directory(), &error).of_entry("bat", target);
 
         assert_eq!(
             crate::parts::values_of(&failure.message),
-            [target, written, blocked].map(|path| path.display().to_string())
+            [
+                "bat",
+                target,
+                written.to_str().unwrap(),
+                blocked.to_str().unwrap()
+            ]
         );
     }
 

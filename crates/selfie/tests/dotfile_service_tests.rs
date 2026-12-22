@@ -11446,10 +11446,11 @@ mod irregular_targets {
     }
 }
 
-// A write failure names the target exactly once.
+// A write failure opens with the target as the spec spells it, and the error after
+// it names the path once.
 //
-// The writer re-tags its IO errors with the target path, so a warning that
-// prefixes the path as well prints it twice.
+// The writer re-tags its IO errors with the target path, so a head that names the
+// path as well would print it once more.
 mod write_failure_warnings {
     use super::*;
     use std::os::unix::fs::PermissionsExt as _;
@@ -11458,9 +11459,11 @@ mod write_failure_warnings {
     // refused, because the replacement has to be created beside it, and the
     // original is left as it was.
     #[tokio::test]
-    async fn an_unwritable_target_directory_is_named_once() {
+    async fn an_unwritable_target_is_named_first_and_once_by_the_error() {
         if nix::unistd::Uid::effective().is_root() {
-            eprintln!("SKIP an_unwritable_target_directory_is_named_once: running as root");
+            eprintln!(
+                "SKIP an_unwritable_target_is_named_first_and_once_by_the_error: running as root"
+            );
             return;
         }
         let dirs = TestDirs::new();
@@ -11491,14 +11494,18 @@ mod write_failure_warnings {
         let warnings = warning_messages(&events);
         let failure = warnings
             .iter()
-            .find(|w| w.starts_with("Failed to write: "))
+            .find(|w| w.contains("Failed to write: "))
             .unwrap_or_else(|| panic!("no write failure was reported: {warnings:?}"));
-        // The target is named once, and so is the directory that refused the
+        // The error names the target once, and the directory that refused the
         // temporary file.
+        let opening = format!("'myapp' dotfile '{}': Failed to write: ", target.display());
+        let error = failure
+            .strip_prefix(&opening)
+            .unwrap_or_else(|| panic!("the entry is not named first: {failure}"));
         assert_eq!(
-            failure.matches(target.to_str().unwrap()).count(),
+            error.matches(target.to_str().unwrap()).count(),
             1,
-            "the target is not named exactly once: {failure}"
+            "the error does not name the target exactly once: {failure}"
         );
         assert!(
             failure.contains(&format!(
@@ -11542,7 +11549,7 @@ mod write_failure_warnings {
 
         let mut lines: Vec<String> = warning_messages(&events)
             .into_iter()
-            .filter(|w| w.starts_with("Failed to write: "))
+            .filter(|w| w.contains("Failed to write: "))
             .collect();
         lines.sort();
         let [first, second] = lines.as_slice() else {
@@ -13564,7 +13571,7 @@ mod target_reads_never_follow {
             "the refusal must be the guard's: {warnings:?}"
         );
         assert!(
-            !warnings.iter().any(|w| w.starts_with("Failed to write")),
+            !warnings.iter().any(|w| w.contains("Failed to write")),
             "the writer must not be the one to refuse it: {warnings:?}"
         );
         assert!(
@@ -21258,7 +21265,7 @@ mod entry_conditions {
         assert!(
             warning_messages(&events)
                 .iter()
-                .all(|w| !w.starts_with("Failed to write")),
+                .all(|w| !w.contains("Failed to write")),
             "{events:?}"
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "PLAIN");
@@ -21364,11 +21371,11 @@ mod entry_failures {
         assert!(
             messages
                 .iter()
-                .any(|m| m.starts_with("Failed to tighten permissions")),
+                .any(|m| m.contains("Failed to tighten permissions")),
             "{messages:?}"
         );
         assert!(
-            messages.iter().all(|m| !m.starts_with("Failed to write")),
+            messages.iter().all(|m| !m.contains("Failed to write")),
             "the content was already right, so no write of it failed: {messages:?}"
         );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "TOKEN");
@@ -23628,7 +23635,10 @@ mod entry_sentences {
         assert_eq!(
             failed_sentences(&events),
             [(
-                format!("Failed to resolve '{}': {error}", target(&dirs, "my a")),
+                format!(
+                    "'creds' dotfile '{}': Failed to resolve its content: {error}",
+                    target(&dirs, "my a")
+                ),
                 error.to_string()
             )]
         );
@@ -23671,7 +23681,16 @@ mod entry_sentences {
             shut.join("rc").display(),
             shut.display()
         );
-        assert_eq!(sentences, [(format!("Failed to write: {error}"), error)]);
+        assert_eq!(
+            sentences,
+            [(
+                format!(
+                    "'w' dotfile '{}': Failed to write: {error}",
+                    shut.join("rc").display()
+                ),
+                error
+            )]
+        );
     }
 
     // The values each refused entry's sentence names, in the order refused.
@@ -23787,8 +23806,9 @@ mod entry_sentences {
 
     // Every path a failed entry names is a part of the failure's sentence and
     // of its error: the resolved entry's target, and the target a write could
-    // not write with the directory that refused its temporary file. The write
-    // names nothing else, the temporary file included.
+    // not write with the directory that refused its temporary file. The sentence
+    // names the package and the entry's target too, and nothing else, the
+    // temporary file included.
     #[cfg(unix)]
     #[tokio::test]
     async fn every_path_in_an_entry_failure_is_a_part() {
@@ -23835,13 +23855,20 @@ mod entry_sentences {
         assert_eq!(
             (resolved_message, resolved_error),
             (
-                &vec![resolved, "op read a".to_string()],
+                &vec!["f".to_string(), resolved, "op read a".to_string()],
                 &vec!["op read a".to_string()]
             )
         );
-        for values in [written_message, written_error] {
-            assert_eq!(values, &vec![written.clone(), refusing.clone()]);
-        }
+        assert_eq!(written_error, &vec![written.clone(), refusing.clone()]);
+        assert_eq!(
+            written_message,
+            &vec![
+                "f".to_string(),
+                written.clone(),
+                written.clone(),
+                refusing.clone()
+            ]
+        );
         // Nor in its text, where a value that is not a part would hide.
         for failure in failed(&events) {
             let error = failure.error.to_string();

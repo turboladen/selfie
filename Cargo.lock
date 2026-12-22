@@ -2497,6 +2497,7 @@ dependencies = [
  "peak_alloc",
  "pty-process",
  "rustix",
+ "selfie-escape",
  "serde",
  "serde-saphyr",
  "serde_ignored",

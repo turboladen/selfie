@@ -323,6 +323,28 @@ fn audit_all_exits_one_over_a_spec_it_could_not_load() {
     assert_eq!(code, Some(FAILED), "{output}");
 }
 
+// Two files claiming one name are a package it could not audit, whether or not
+// they deploy a dotfile, and when a misspelled key hides the environments of both.
+#[test]
+fn audit_all_exits_one_over_an_ambiguous_name() {
+    for hidden in [false, true] {
+        let temp = sandbox();
+        write_audited_package(&temp, "tool", "echo tool");
+        let packages = temp.path().join("packages");
+        if hidden {
+            let spec = std::fs::read_to_string(packages.join("tool.yaml")).unwrap();
+            let spec = spec.replace("environments:", "environment:");
+            std::fs::write(packages.join("tool.yaml"), spec).unwrap();
+        }
+        std::fs::copy(packages.join("tool.yaml"), packages.join("tool.yml")).unwrap();
+
+        let (code, output) = run(&temp, &["package", "audit", "--all"]);
+        assert_eq!(code, Some(FAILED), "{output}");
+        assert!(output.contains("1 spec(s) left out"), "{output}");
+        assert!(output.contains("Skipping package 'tool'"), "{output}");
+    }
+}
+
 // Like `package check` with no check command: nothing can answer the question.
 #[test]
 fn audit_exits_one_without_an_audit_command() {

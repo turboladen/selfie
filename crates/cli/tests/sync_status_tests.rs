@@ -2,7 +2,10 @@ pub mod common;
 
 use std::fs;
 
-use common::{CLEAN, SELFIE_ENV, git, sandboxed_command, setup_default_test_config};
+use common::{
+    CLEAN, FAILED, SELFIE_ENV, git, sandboxed_command, setup_default_test_config,
+    setup_test_config_with_state_directory,
+};
 
 fn sandbox_with_one_unparsable_spec_in_a_git_repo() -> tempfile::TempDir {
     let temp_dir = setup_default_test_config();
@@ -52,11 +55,9 @@ fn sync_status_does_not_report_success_over_a_spec_it_could_not_load() {
             && text.contains("No drift among what could be checked"),
         "must render the refusal and the bounded line: {text}"
     );
-    // The drift check is non-fatal by design -- `sync status` still reports
-    // git status when drift cannot be fully checked -- so an unloaded spec
-    // does not fail the command. This asserts the exit code selfie actually
-    // returns rather than a code chosen to fit an assumption.
-    assert_eq!(output.status.code(), Some(CLEAN), "output was: {text}");
+    // The repository is still reported, and the refusal fails the run.
+    assert!(text.contains("Repository: "), "{text}");
+    assert_eq!(output.status.code(), Some(FAILED), "output was: {text}");
 }
 
 // A sandbox whose deploy state file cannot be parsed, and no drift to report
@@ -124,9 +125,7 @@ fn sync_status_does_not_report_success_over_an_unparsable_deploy_state() {
         !text.contains("No dotfile drift"),
         "must not claim a clean repository over a warning it could not act on: {text}"
     );
-    // The drift check is non-fatal by design, so a warning it cannot act on
-    // does not fail the command. This asserts the exit code selfie actually
-    // returns rather than a code chosen to fit an assumption.
+    // Drift itself is clean over this warning, so status is too.
     assert_eq!(output.status.code(), Some(CLEAN), "output was: {text}");
 }
 
@@ -192,9 +191,7 @@ fn sync_status_does_not_report_success_over_a_missing_dotfiles_directory() {
         !text.contains("No dotfile drift"),
         "must not claim a clean repository over a warning it could not act on: {text}"
     );
-    // The drift check is non-fatal by design, so a warning it cannot act on
-    // does not fail the command. This asserts the exit code selfie actually
-    // returns rather than a code chosen to fit an assumption.
+    // Drift itself is clean over this warning, so status is too.
     assert_eq!(output.status.code(), Some(CLEAN), "output was: {text}");
 }
 
@@ -225,4 +222,81 @@ fn sync_status_names_a_missing_dotfiles_directory_as_a_path() {
                 && line.contains(r"missing-d\u{200b}ots")),
         "must spell the command out under it: {text}"
     );
+}
+
+// A sandbox whose one dotfile is deployed and matches, in a committed
+// repository.
+fn deployed_in_a_git_repo() -> tempfile::TempDir {
+    let temp_dir = setup_test_config_with_state_directory();
+    let packages = temp_dir.path().join("packages");
+    fs::create_dir_all(packages.join("app")).unwrap();
+    fs::write(packages.join("app/rc"), "REPO\n").unwrap();
+    fs::write(
+        packages.join("app.yml"),
+        format!(
+            "name: app\ndotfiles:\n  - source: app/rc\n    target: ~/.apprc\n\
+             environments:\n  {SELFIE_ENV}:\n    install: \"true\"\n"
+        ),
+    )
+    .unwrap();
+    // Not tracked, so that a packages directory git cannot list leaves
+    // `git status` working.
+    fs::write(temp_dir.path().join(".gitignore"), "*\n").unwrap();
+    git(temp_dir.path(), &["init", "-q", "-b", "main"]);
+    let applied = sandboxed_command(&temp_dir)
+        .args(["apply", "-y"])
+        .output()
+        .unwrap();
+    assert_eq!(applied.status.code(), Some(CLEAN), "{applied:?}");
+    temp_dir
+}
+
+// Drift is reported and leaves the run clean. Without it the line is another,
+// so the drift was seen.
+#[test]
+fn sync_status_exits_clean_over_drift() {
+    let temp_dir = deployed_in_a_git_repo();
+    for (content, line) in [
+        ("REPO\n", "No dotfile drift"),
+        ("EDITED\n", "1 drifted out of 1"),
+    ] {
+        fs::write(temp_dir.path().join(".apprc"), content).unwrap();
+
+        let output = sandboxed_command(&temp_dir)
+            .args(["sync", "status"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+
+        assert!(stdout.contains(line), "{output:?}");
+        assert_eq!(output.status.code(), Some(CLEAN), "{output:?}");
+    }
+}
+
+// A drift check that cannot list the packages gives no answer, which fails the
+// run after the repository is reported.
+#[test]
+fn sync_status_exits_one_when_the_drift_check_cannot_run() {
+    let temp_dir = deployed_in_a_git_repo();
+    let packages = temp_dir.path().join("packages");
+    let locked = test_common::LockedDir::create(&packages, 0o111);
+    // Root lists it whatever its mode.
+    if !locked.holds() {
+        return;
+    }
+
+    let output = sandboxed_command(&temp_dir)
+        .args(["sync", "status"])
+        .output()
+        .unwrap();
+
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Repository: "),
+        "{output:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Drift check failed: "),
+        "{output:?}"
+    );
+    assert_eq!(output.status.code(), Some(FAILED), "{output:?}");
 }

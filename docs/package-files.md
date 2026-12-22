@@ -82,9 +82,10 @@ package from another — `Neovim.YML`, `neovim.yml` and `neovim.yaml` all name t
 A directory holding two of them is reported as ambiguous rather than resolved silently, and
 `selfie sync push` refuses to carry it. No command uses either file: `apply` and `dotfiles drift`
 refuse the name when one of its files fails to parse or declares dotfiles for the environment in
-use, and `package audit --all` refuses it once by the same rule, every command naming it fails,
-`package list`, `spec list` and `spec search` show each file as a refused row (`package list` exits
-3 until one is removed), and the interactive pickers do not offer it.
+use, `package audit --all` refuses it once and exits 1 when one of its files fails to parse, is
+refused or declares the environment in use, every command naming it fails, `package list`,
+`spec list` and `spec search` show each file as a refused row (`package list` exits 3 until one is
+removed), and the interactive pickers do not offer it.
 
 Two capitalizations of one name are worse than two extensions, and the refusals say so. `neovim.yml`
 and `neovim.yaml` both survive any checkout, and the package is merely unresolvable until one of
@@ -452,12 +453,12 @@ install: |
     && sudo cp ripgrep-13.0.0-x86_64-unknown-linux-musl/rg /usr/local/bin/
 ```
 
-A blank command counts as no command at all: one with nothing in it but whitespace or a comment,
-such as `install: ""` or the `# TODO` placeholder `selfie spec create` writes. It runs nothing, so a
-package whose install is blank can be installed only by already being installed:
-`selfie package install` runs its check, and refuses it unless the check says it is installed. A
-blank `check` or `audit` behaves as a missing one does when a command runs, and
-`selfie spec validate` adds a note about it.
+A blank command counts as no command at all: one with nothing in it but whitespace, invisible
+characters such as a zero-width space, or a comment. `install: ""` is one, and so is the `# TODO`
+placeholder `selfie spec create` writes. A package whose install is blank can be installed only by
+already being installed: `selfie package install` runs its check, and refuses it unless the check
+says it is installed. A blank `check` or `audit` behaves as a missing one does when a command runs,
+and `selfie spec validate` adds a note about it.
 
 `selfie package install` decides this for the package and every dependency before it installs
 anything, and refuses one that cannot be installed, naming it and the package that requires it. A

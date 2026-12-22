@@ -7,6 +7,8 @@
 
 pub mod metadata;
 
+use std::num::NonZeroUsize;
+
 pub use self::metadata::OperationType;
 pub use crate::package::collect::directory::{
     DotfilesDirectoryWarning, TrackDirectoryRefusal, UnreadableDotfilesDirectory,
@@ -1037,8 +1039,9 @@ impl EventSender {
         &self,
         package: &str,
         spec_target: &str,
-        failure: Failure,
+        failed: FailedOperation,
     ) {
+        let failure = failed.of_entry(package, spec_target);
         let operation_info = self.touch_operation_info();
         tracing::warn!(
             operation_type = operation_info.operation_type.to_string(),
@@ -1481,11 +1484,37 @@ pub enum OperationSuccess {
     SyncPullUpToDate { steps_completed: StepCount },
     /// Sync push found no changes to commit
     SyncNothingToPush { steps_completed: StepCount },
+    /// Sync status reported the repository and what the drift check said.
+    SyncStatusReported { drift_check: DriftCheck },
     /// A success selfie words without naming any value.
     // `&'static str`, so a `format!` String does not compile into it. A leaked
     // String still would, so a sentence naming a value needs an arm of its
     // own, whose sentence names it as a part.
     Generic(&'static str),
+}
+
+/// How much of what `sync status` asked the drift check answered. Drift it found
+/// is an answer; [`DotfileDriftChecked`](OperationSuccess::DotfileDriftChecked)
+/// scores that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriftCheck {
+    /// It answered for everything it looked at.
+    Complete,
+    /// It refused this many specs, packages and entries.
+    Refused(NonZeroUsize),
+    /// It failed, or reported no result.
+    Failed,
+}
+
+impl DriftCheck {
+    /// The check that scored `outcome` and refused `refused_count`.
+    pub(crate) fn new(outcome: Outcome, refused_count: usize) -> Self {
+        match (NonZeroUsize::new(refused_count), outcome) {
+            (Some(refused), _) => Self::Refused(refused),
+            (None, Outcome::Failed) => Self::Failed,
+            (None, Outcome::Clean | Outcome::Found) => Self::Complete,
+        }
+    }
 }
 
 /// Typed failure information for operations
@@ -2251,7 +2280,17 @@ impl Composed for OperationSuccess {
                 audit_result,
                 ..
             } => package_named(package_name)
-                .text(format!(" audit completed {audit_result}"))
+                .text(match audit_result {
+                    AuditResult::NotInstalled => {
+                        " audit completed and found it not installed".to_string()
+                    }
+                    AuditResult::NoAuditCommand => " has no audit command defined".to_string(),
+                    AuditResult::Clean { .. }
+                    | AuditResult::Conflicts { .. }
+                    | AuditResult::Error(_)
+                    | AuditResult::CouldNotRun(_)
+                    | AuditResult::Unconfigured(_) => format!(" audit completed {audit_result}"),
+                })
                 .append(in_environment(environment)),
             OperationSuccess::PackageInstalled {
                 package_name,
@@ -2514,6 +2553,15 @@ impl Composed for OperationSuccess {
             OperationSuccess::SyncNothingToPush { .. } => {
                 Parts::new().text("Nothing to push — working tree is clean")
             }
+            OperationSuccess::SyncStatusReported { drift_check } => match drift_check {
+                DriftCheck::Complete => Parts::new().text("Sync status complete"),
+                DriftCheck::Refused(refused) => Parts::new().text(format!(
+                    "Sync status complete, but {refused} refusal(s) left dotfiles unchecked"
+                )),
+                DriftCheck::Failed => {
+                    Parts::new().text("Sync status complete, but the drift check failed")
+                }
+            },
             OperationSuccess::DotfilesListed {
                 package_count,
                 gaps,
@@ -2840,6 +2888,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
             | OperationSuccess::SyncNothingToPush { .. }
+            | OperationSuccess::SyncStatusReported { .. }
             | OperationSuccess::Generic(_) => None,
         }
     }
@@ -2896,6 +2945,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
             | OperationSuccess::SyncNothingToPush { .. }
+            | OperationSuccess::SyncStatusReported { .. }
             | OperationSuccess::Generic(_)
             | OperationSuccess::PackageListGenerated { .. }
             | OperationSuccess::DotfilesListed { .. }
@@ -2905,10 +2955,11 @@ impl OperationSuccess {
 
     /// How many refusals this success carries, for operations that count them.
     ///
-    /// `None` where the question does not apply. Three variants answer it:
+    /// `None` where the question does not apply. Four variants answer it:
     /// [`DotfilesApplied`](Self::DotfilesApplied),
-    /// [`DotfileDriftChecked`](Self::DotfileDriftChecked) and
-    /// [`PackagesAudited`](Self::PackagesAudited). `Some(0)` is distinct from
+    /// [`DotfileDriftChecked`](Self::DotfileDriftChecked),
+    /// [`PackagesAudited`](Self::PackagesAudited) and
+    /// [`SyncStatusReported`](Self::SyncStatusReported). `Some(0)` is distinct from
     /// `None`, being a run that could have refused something and did not.
     ///
     /// Exists so an adapter can report the number rather than the fact. The MCP
@@ -2924,6 +2975,10 @@ impl OperationSuccess {
             OperationSuccess::DotfilesApplied { refused_count, .. }
             | OperationSuccess::DotfileDriftChecked { refused_count, .. }
             | OperationSuccess::PackagesAudited { refused_count, .. } => Some(*refused_count),
+            OperationSuccess::SyncStatusReported { drift_check } => Some(match drift_check {
+                DriftCheck::Refused(refused) => refused.get(),
+                DriftCheck::Complete | DriftCheck::Failed => 0,
+            }),
             OperationSuccess::PackageChecked { .. }
             | OperationSuccess::PackageAudited { .. }
             | OperationSuccess::PackageInstalled { .. }
@@ -2980,6 +3035,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
             | OperationSuccess::SyncNothingToPush { .. }
+            | OperationSuccess::SyncStatusReported { .. }
             | OperationSuccess::Generic(_) => None,
         }
     }
@@ -3012,6 +3068,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
             | OperationSuccess::SyncNothingToPush { .. }
+            | OperationSuccess::SyncStatusReported { .. }
             | OperationSuccess::Generic(_) => None,
         }
     }
@@ -3039,6 +3096,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
             | OperationSuccess::SyncNothingToPush { .. }
+            | OperationSuccess::SyncStatusReported { .. }
             | OperationSuccess::Generic(_) => None,
             OperationSuccess::PackageStatusChecked { gaps, .. }
             | OperationSuccess::PackageListGenerated { gaps, .. }
@@ -3159,6 +3217,12 @@ impl OperationSuccess {
             | OperationSuccess::SyncPullUpToDate { .. }
             | OperationSuccess::SyncNothingToPush { .. }
             | OperationSuccess::Generic(_) => Outcome::Clean,
+            // Drift is beside what status is asked for, so finding it is an
+            // answer, while a check that failed left part of the answer out.
+            OperationSuccess::SyncStatusReported { drift_check } => match drift_check {
+                DriftCheck::Refused(_) | DriftCheck::Failed => Outcome::Failed,
+                DriftCheck::Complete => Outcome::Clean,
+            },
         }
     }
 
@@ -3187,6 +3251,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
             | OperationSuccess::SyncNothingToPush { .. }
+            | OperationSuccess::SyncStatusReported { .. }
             | OperationSuccess::Generic(_) => None,
         }
     }
@@ -3255,7 +3320,9 @@ impl OperationSuccess {
             | OperationSuccess::SyncNothingToPush {
                 steps_completed, ..
             } => Some(*steps_completed),
-            OperationSuccess::DotfilesListed { .. } | OperationSuccess::Generic(_) => None,
+            OperationSuccess::DotfilesListed { .. }
+            | OperationSuccess::SyncStatusReported { .. }
+            | OperationSuccess::Generic(_) => None,
         }
     }
 }
@@ -4802,27 +4869,66 @@ pub struct Failure {
     pub operation: EntryOperation,
     /// The error the operation returned, as a sentence fragment.
     pub error: crate::parts::Message,
-    /// The failure as a sentence for a person, naming the operation.
+    /// The failure as a sentence for a person, whole: it names the package, the
+    /// target and the operation, and gives the remedy where there is one.
     pub message: crate::parts::Message,
 }
 
-impl Failure {
-    /// A failure of `operation` with `error`, worded as `head` followed by the
-    /// error.
-    pub(crate) fn new(operation: EntryOperation, head: Parts<'_>, error: Parts<'_>) -> Self {
-        let error = crate::parts::Message::from(error);
+/// A failed operation on a dotfile entry, before the entry is named.
+/// [`EventSender::send_dotfile_failed`] names it and sends the [`Failure`].
+#[derive(Debug, Clone)]
+pub(crate) struct FailedOperation {
+    operation: EntryOperation,
+    error: crate::parts::Message,
+    remedy: Option<crate::parts::Message>,
+}
+
+impl FailedOperation {
+    /// A failure of `operation` with `error`, a sentence fragment.
+    pub(crate) fn new(operation: EntryOperation, error: Parts<'_>) -> Self {
         Self {
             operation,
-            message: head.text(": ").append(error.parts()).into(),
-            error,
+            error: error.into(),
+            remedy: None,
         }
     }
 
     /// The same failure with `remedy`, one or more sentences, after the error.
     pub(crate) fn with_remedy(self, remedy: Parts<'_>) -> Self {
         Self {
-            message: self.message.parts().text(". ").append(remedy).into(),
+            remedy: Some(remedy.into()),
             ..self
+        }
+    }
+
+    /// The failure of the entry of `package` whose target the package file
+    /// spells `spec_target`.
+    pub(crate) fn of_entry(self, package: &str, spec_target: &str) -> Failure {
+        // Named even where the error names the same path, so that a target reads
+        // the same way however the package file spells it.
+        let sentence = Parts::new()
+            .text("'")
+            .name(package)
+            .text("' dotfile '")
+            .path(std::path::Path::new(spec_target))
+            .text("'")
+            .text(": ")
+            .text(match self.operation {
+                EntryOperation::Resolve => "Failed to resolve its content",
+                EntryOperation::Backup => "Failed to keep a copy of it before overwriting it",
+                EntryOperation::Write => "Failed to write",
+                EntryOperation::PermissionFix => "Failed to tighten permissions",
+            })
+            .text(": ")
+            .append(self.error.parts());
+        let sentence = match &self.remedy {
+            Some(remedy) => sentence.text(". ").append(remedy.parts()),
+            None => sentence,
+        };
+        Failure {
+            operation: self.operation,
+            message: sentence.into(),
+            error: self.error,
         }
     }
 }
@@ -7072,6 +7178,12 @@ mod tests {
         }
     }
 
+    fn sync_status(drift_outcome: Outcome, refused_count: usize) -> OperationSuccess {
+        OperationSuccess::SyncStatusReported {
+            drift_check: DriftCheck::new(drift_outcome, refused_count),
+        }
+    }
+
     // Each counted variant along every axis that scores it, plus a mixed case
     // per variant so the precedence is pinned, not just each axis alone.
     #[test]
@@ -7272,6 +7384,26 @@ mod tests {
                     StepCount::new(1, 1),
                 ),
                 Outcome::Found,
+            ),
+            (
+                "sync status, clean",
+                sync_status(Outcome::Clean, 0),
+                Outcome::Clean,
+            ),
+            (
+                "sync status, drift",
+                sync_status(Outcome::Found, 0),
+                Outcome::Clean,
+            ),
+            (
+                "sync status, a refusal",
+                sync_status(Outcome::Failed, 1),
+                Outcome::Failed,
+            ),
+            (
+                "sync status, no drift answer",
+                sync_status(Outcome::Failed, 0),
+                Outcome::Failed,
             ),
             ("generic", OperationSuccess::Generic("done"), Outcome::Clean),
         ];

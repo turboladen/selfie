@@ -1393,8 +1393,9 @@ pub struct EnvironmentConfig {
     pub(crate) unknown_keys: Vec<UnknownKey>,
 }
 
-/// Whether `command` runs nothing: it holds no words once whitespace and
-/// comments are set aside, such as `""`, `"  "` or `"# TODO"`.
+/// Whether `command` counts as no command: nothing in it shows once whitespace
+/// and comments are set aside, such as `""`, `"  "`, `"# TODO"` or a lone
+/// zero-width space.
 ///
 /// install, check and audit treat a blank command as no command at all.
 #[must_use]
@@ -1402,15 +1403,18 @@ pub fn is_blank_command(command: &str) -> bool {
     // Every shell selfie runs commands through treats `#` as a comment, so a
     // comment-only command is blank in any of them. One `shlex` cannot split (an
     // open quote) has words a non-POSIX shell may still run, so it is not blank,
-    // and validation warns about it separately. Only the first word is read.
+    // and validation warns about it separately. A word of invisible characters
+    // counts as no word: a shell would try to run it as a program, but the spec
+    // looks empty to its reader. A quoted empty word shows its quotes in the spec,
+    // so it is not blank.
     let mut words = shlex::Shlex::new(command);
-    words.next().is_none() && !words.had_error
+    words.all(|word| !word.is_empty() && selfie_escape::shows_nothing(&word)) && !words.had_error
 }
 
 /// The refusal for a blank install command a caller gave, as opposed to one a
 /// spec already holds.
 pub const BLANK_INSTALL_GIVEN: &str = "The install command given is blank: it is empty, \
-     whitespace or only a comment, so it would run nothing. Give a command that installs the \
+     or only whitespace, invisible characters or a comment. Give a command that installs the \
      package";
 
 /// Returns `command`, or `None` when it is blank.
@@ -1523,9 +1527,8 @@ impl EnvironmentConfig {
 
     /// The install command for this environment, or `None` when it is blank.
     ///
-    /// A blank command is one with no words once whitespace and comments are set
-    /// aside, such as `""` or `# TODO`: it runs nothing, so it counts as no
-    /// command.
+    /// A blank command is one in which nothing shows once whitespace and comments
+    /// are set aside, such as `""` or `# TODO`, as [`is_blank_command`] decides.
     #[must_use]
     pub fn install(&self) -> Option<&str> {
         runnable(&self.install)
@@ -1981,8 +1984,9 @@ mod package_tests {
         assert_eq!(round_tripped, entry);
     }
 
-    // A command with no words runs nothing, so the accessors call it absent. One
-    // with words keeps them, a trailing comment and an open quote included.
+    // A command with no words that show counts as none, so the accessors call it
+    // absent. One with words keeps them, a trailing comment, an open quote and an
+    // invisible character beside a visible one included.
     #[test]
     fn a_blank_command_is_no_command() {
         for (command, runs) in [
@@ -1990,7 +1994,15 @@ mod package_tests {
             ("   ", false),
             ("\t\n", false),
             ("# TODO: x", false),
+            ("\u{115f}\u{200b}", false),
+            (" \u{a0} \u{3164}", false),
+            ("\u{200b} # TODO", false),
             ("true", true),
+            ("\u{200b}true", true),
+            ("\u{200b} true", true),
+            ("true \u{200b}", true),
+            ("''", true),
+            ("\u{200b} 'open", true),
             ("true # note", true),
             ("echo 'open", true),
             ("'open", true),

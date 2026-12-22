@@ -69,6 +69,10 @@ comes from running a command, cannot be compared without running it, so the line
 separately, as in `No dotfile drift (3 deployed, 2 not verifiable)`. That is informational: such an
 entry is unverifiable by design, so it does not keep the line from reading as clean.
 
+Drift does not change the exit code, which stays `0`. A refusal, or a drift check that could not
+run, exits `1`, since part of the answer is missing. Use `selfie dotfiles drift` in a script that
+branches on drift.
+
 ### `selfie sync push`
 
 Groups changed files by package and generates conventional commit messages:

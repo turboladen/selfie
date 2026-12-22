@@ -2,9 +2,10 @@
 //! worded and shown.
 
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 
 use selfie::package::event::{
-    AuditResult, EnvironmentStatus, OperationSuccess, RefusalKind, UnknownStatus,
+    AuditResult, DriftCheck, EnvironmentStatus, OperationSuccess, RefusalKind, UnknownStatus,
 };
 use selfie::package::port::PackageRepoError;
 
@@ -192,6 +193,9 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
         OperationSuccess::SyncNothingToPush {
             steps_completed: steps(),
         },
+        OperationSuccess::SyncStatusReported {
+            drift_check: DriftCheck::Refused(NonZeroUsize::MIN),
+        },
         OperationSuccess::Generic("done"),
     ];
     let covered: HashSet<usize> = all.iter().map(variant).collect();
@@ -204,7 +208,7 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
 }
 
 // The number of `OperationSuccess` variants, one for each arm of `variant`.
-const VARIANTS: usize = 22;
+const VARIANTS: usize = 23;
 
 // Which variant `success` is, as a number below `VARIANTS`. No arm is a
 // wildcard, so a variant the library adds fails to compile here until it is
@@ -232,6 +236,7 @@ fn variant(success: &OperationSuccess) -> usize {
         OperationSuccess::SyncPullComplete { .. } => 18,
         OperationSuccess::SyncPullUpToDate { .. } => 19,
         OperationSuccess::SyncNothingToPush { .. } => 20,
-        OperationSuccess::Generic(_) => 21,
+        OperationSuccess::SyncStatusReported { .. } => 21,
+        OperationSuccess::Generic(_) => 22,
     }
 }

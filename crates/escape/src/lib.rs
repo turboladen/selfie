@@ -1,4 +1,5 @@
-//! Escaping for text from outside selfie, shared by selfie's adapters.
+//! Escaping for text from outside selfie, shared by selfie's library and its
+//! adapters.
 //!
 //! A file name, a spec's text or a logged value can carry characters that act
 //! on a terminal instead of showing: an escape sequence, a carriage return, a
@@ -55,6 +56,12 @@ pub fn in_strict_set(c: char) -> bool {
         || c == '\u{2800}'
         || (c != ' '
             && CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::SpaceSeparator)
+}
+
+/// Whether nothing in `text` shows: it is empty, or holds only whitespace and
+/// characters of the strict set.
+pub fn shows_nothing(text: &str) -> bool {
+    text.chars().all(|c| c.is_whitespace() || in_strict_set(c))
 }
 
 /// Returns `record`, one record of a log, with the strict set escaped, every
@@ -302,6 +309,17 @@ mod tests {
                 (guard, base, strict),
                 "{c:?}"
             );
+        }
+    }
+
+    // One character that shows is enough for a text to show.
+    #[test]
+    fn a_text_shows_nothing_when_no_character_of_it_does() {
+        for hidden in ["", " \t\n", "\u{A0}", "\u{115F}\u{200B}", "\u{2800}"] {
+            assert!(shows_nothing(hidden), "{hidden:?}");
+        }
+        for shown in ["a", "\u{3164}a", "#", "日"] {
+            assert!(!shows_nothing(shown), "{shown:?}");
         }
     }
 

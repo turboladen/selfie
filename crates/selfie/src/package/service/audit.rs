@@ -116,18 +116,27 @@ where
         refused_count += 1;
     }
 
-    // A name several files claim is refused once, by the rule apply uses: when a
-    // file of it does not parse, or one declares dotfiles here. A file that did not
-    // parse already has its own row and count, so it is left out of the refusal's
-    // files, and a name with one is not counted again. No audit command of any
-    // file of the name runs.
+    // A name several files claim is refused once when any of its files, alone,
+    // would have been audited or refused: the file declares this environment, is
+    // refused whole, or did not parse. A file that did not parse already has its
+    // own row and count, so the refusal leaves it out, and a name with such a file
+    // is not counted again. No audit command runs for any file of the name.
+    let environment = config.environment();
     let names = packages.names();
     let loaded: Vec<&crate::package::Package> = packages.valid_packages().collect();
     let refused_names: Vec<(&String, Vec<std::path::PathBuf>, bool)> = names
         .ambiguous
         .iter()
         .filter(|(_, paths)| {
-            crate::package::collect::ambiguity_matters(paths, &loaded, config.environment())
+            paths.iter().any(|path| {
+                loaded
+                    .iter()
+                    .find(|package| package.path() == path)
+                    .is_none_or(|package| {
+                        package.is_refused(environment)
+                            || package.environments().contains_key(environment)
+                    })
+            })
         })
         .map(|(name, paths)| {
             let loaded_paths: Vec<std::path::PathBuf> = paths
@@ -1581,7 +1590,11 @@ mod tests {
         let config = test_config(temp_dir.path());
         let yml = PackageBuilder::default()
             .name("foo")
-            .environment("test", |b| b.install("echo install").audit_some("echo bun"))
+            // Declared elsewhere, so that only the file that did not parse makes
+            // the name matter here.
+            .environment("elsewhere", |b| {
+                b.install("echo install").audit_some("echo bun")
+            })
             .path(temp_dir.path().join("foo.yml"))
             .build();
         let broken = temp_dir.path().join("foo.yaml");
@@ -1634,29 +1647,48 @@ mod tests {
         assert_eq!(refused_paths, [temp_dir.path().join("foo.yml")]);
     }
 
-    // An ambiguous name whose files declare no dotfiles here is left alone, as
-    // apply leaves it: nothing is refused, and neither file is audited.
+    // An ambiguous name is refused when a file of it declares this environment. One
+    // declared only elsewhere is skipped, as a package with one file is, whatever
+    // dotfiles its files share. No file of either is audited.
     #[tokio::test]
-    async fn an_ambiguous_name_that_does_not_matter_here_is_not_refused() {
+    async fn an_ambiguous_name_is_refused_when_a_file_of_it_declares_this_environment() {
         use crate::package::port::ListPackagesOutput;
 
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = test_config(temp_dir.path());
-        let bat = |file: &str| {
+        let spec = |file: &str, environment: &str| {
             PackageBuilder::default()
                 .name("bat")
-                .environment("test", |b| b.install("echo install").audit_some("echo bun"))
+                .environment(environment, |b| {
+                    b.install("echo install").audit_some("echo bun")
+                })
                 .path(temp_dir.path().join(file))
                 .build()
         };
-        let (yml, yaml) = (bat("bat.yml"), bat("bat.yaml"));
+        let with_dotfiles = |file: &str| {
+            PackageBuilder::default()
+                .name("rg")
+                .environment("elsewhere", |b| b.install("echo install"))
+                .dotfiles(vec![crate::package::DotfileEntry::new("rc", "~/.rgrc")])
+                .path(temp_dir.path().join(file))
+                .build()
+        };
+        // One file of `bat` declares the environment and the other does not.
+        let files = [
+            spec("bat.yml", "elsewhere"),
+            spec("bat.yaml", "test"),
+            spec("fd.yml", "elsewhere"),
+            spec("fd.yaml", "elsewhere"),
+            with_dotfiles("rg.yml"),
+            with_dotfiles("rg.yaml"),
+        ];
         let mut mock_repo = MockPackageRepository::new();
         mock_repo
             .expect_list_packages()
-            .returning(move || Ok(ListPackagesOutput(vec![Ok(yml.clone()), Ok(yaml.clone())])));
+            .returning(move || Ok(ListPackagesOutput(files.iter().cloned().map(Ok).collect())));
         let mock_runner = MockCommandRunner::new();
 
-        let (sender, _rx) = test_sender();
+        let (sender, mut rx) = test_sender();
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
         let result = handle_audit_all(
@@ -1677,7 +1709,14 @@ mod tests {
         else {
             panic!("expected PackagesAudited, got {result:?}");
         };
-        assert_eq!((audited_count, refused_count), (0, 0));
+        assert_eq!((audited_count, refused_count), (0, 1));
+        let mut refused = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let crate::package::event::PackageEvent::PackagesRefused { packages, .. } = event {
+                refused.extend(packages.into_iter().map(|p| p.name));
+            }
+        }
+        assert_eq!(refused, ["bat"]);
     }
 
     // A spec whose `name:` field differs from its file name is audited by the

@@ -15,7 +15,7 @@ use crate::{
     dotfile_service::port::DotfileService,
     git::sync_provider::{ChangeType, GitSyncError, GitSyncProvider, PathChange},
     package::event::{
-        EventSender, EventStream, OperationContext, OperationFailure, OperationResult,
+        DriftCheck, EventSender, EventStream, OperationContext, OperationFailure, OperationResult,
         OperationSuccess, Outcome, PackageEvent, StepCount, StepEnding, StepKind,
         metadata::OperationType,
     },
@@ -245,6 +245,8 @@ where
                 warned += 1;
             }
 
+            // A check that reported no result is a failed one.
+            let drift_outcome = summary.outcome.unwrap_or(Outcome::Failed);
             sender
                 .send(PackageEvent::SyncDriftSummary {
                     operation_info: sender.operation_info(),
@@ -255,15 +257,16 @@ where
                     unverified_count: summary.unverified,
                     orphan_count: summary.orphan_count,
                     unjudged_count: summary.unjudged_count,
-                    // A check that reported no result is a failed one.
-                    drift_outcome: summary.outcome.unwrap_or(Outcome::Failed),
+                    drift_outcome,
                 })
                 .await;
 
             sender
-                .send_completed(OperationResult::Success(OperationSuccess::Generic(
-                    "Sync status complete",
-                )))
+                .send_completed(OperationResult::Success(
+                    OperationSuccess::SyncStatusReported {
+                        drift_check: DriftCheck::new(drift_outcome, summary.refused_count),
+                    },
+                ))
                 .await;
         })
     }

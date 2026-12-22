@@ -21,7 +21,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use selfie::parts::SuggestedCommand;
-use selfie_escape::{Sgr, escape_with, in_base_set, in_guard_set, in_strict_set};
+use selfie_escape::{Sgr, escape_with, in_base_set, in_guard_set, in_strict_set, shows_nothing};
 
 // One variant per distinct escape. `Name` and `DisplayPath` share `Strict`.
 #[derive(Clone, Copy)]
@@ -456,7 +456,7 @@ impl Name {
     /// characters is whitespace or one a name's escape writes out, such as a
     /// Hangul filler. An empty `text` is blank.
     pub(crate) fn is_blank(text: &str) -> bool {
-        text.chars().all(|c| c.is_whitespace() || in_strict_set(c))
+        shows_nothing(text)
     }
 }
 

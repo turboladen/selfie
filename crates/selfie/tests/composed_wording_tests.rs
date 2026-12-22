@@ -8,6 +8,37 @@ use std::sync::Arc;
 
 use selfie::fs::{AbsentReason, IoFailure};
 
+// How a single audit ended, for each result whose words do not follow "audit
+// completed" as they are, and one whose words do.
+#[test]
+fn an_audit_result_is_worded_whole() {
+    use selfie::package::event::{AuditResult, OperationSuccess, StepCount};
+
+    let shown = [
+        AuditResult::NotInstalled,
+        AuditResult::NoAuditCommand,
+        AuditResult::Error("e".to_string()),
+    ]
+    .map(|result| {
+        OperationSuccess::package_audited(
+            "tool".to_string(),
+            "env".to_string(),
+            result,
+            StepCount::new(1, 1),
+        )
+        .to_string()
+    });
+
+    assert_worded(
+        &shown,
+        &[
+            "Package 'tool' audit completed and found it not installed in environment 'env'",
+            "Package 'tool' has no audit command defined in environment 'env'",
+            "Package 'tool' audit completed with errors in environment 'env'",
+        ],
+    );
+}
+
 // Asserts that `shown` are `expected`, one for one, in order.
 fn assert_worded(shown: &[String], expected: &[&str]) {
     assert_eq!(shown.len(), expected.len(), "{shown:#?}");
@@ -39,6 +70,7 @@ const SUCCESSES: &[&str] = &[
     "Pulled 1 commit from remote (updated: tool, tool; removed: tool)",
     "Already up to date with remote",
     "Nothing to push — working tree is clean",
+    "Sync status complete, but 1 refusal(s) left dotfiles unchecked",
     "done",
 ];
 
