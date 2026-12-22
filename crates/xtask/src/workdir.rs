@@ -88,6 +88,26 @@ fn refuse_inside(dir: &Path, forbidden: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
+/// Runs `f`, then deletes each directory in `scratch` that exists, whether `f`
+/// succeeded or not.
+///
+/// # Errors
+///
+/// Fails with `f`'s error, or, when `f` succeeded, with the first deletion that
+/// failed.
+pub fn then_delete<T>(scratch: &[PathBuf], f: impl FnOnce() -> Result<T>) -> Result<T> {
+    let result = f();
+    let deleted = scratch
+        .iter()
+        .filter(|dir| dir.exists())
+        .try_for_each(|dir| {
+            fs::remove_dir_all(dir).with_context(|| format!("could not delete {}", dir.display()))
+        });
+    let value = result?;
+    deleted?;
+    Ok(value)
+}
+
 /// Returns `path` as a relative path made only of plain components, or `None`
 /// when it is empty, absolute, or contains `.` or `..`.
 pub fn plain_relative(path: &str) -> Option<&Path> {
@@ -166,6 +186,52 @@ mod tests {
         assert!(err.to_string().contains("not empty"), "{err}");
         let kept = fs::read_to_string(dir.path().join("summary.txt")).unwrap();
         assert_eq!(kept, "precious");
+    }
+
+    // A run directory as a command leaves it: the archive, the build and a log.
+    fn run_dir() -> (tempfile::TempDir, Vec<PathBuf>) {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = vec![dir.path().join("src"), dir.path().join("target")];
+        for each in &scratch {
+            fs::create_dir_all(each.join("nested")).unwrap();
+            fs::write(each.join("nested/file"), "x").unwrap();
+        }
+        fs::write(dir.path().join("build.log"), "log").unwrap();
+        (dir, scratch)
+    }
+
+    fn left_in(dir: &Path) -> Vec<std::ffi::OsString> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect()
+    }
+
+    #[test]
+    fn a_scored_run_keeps_its_log_and_nothing_else() {
+        let (dir, scratch) = run_dir();
+        let scored = then_delete(&scratch, || {
+            assert!(scratch.iter().all(|each| each.exists()), "deleted early");
+            Ok(7)
+        });
+        assert_eq!(scored.unwrap(), 7);
+        assert_eq!(left_in(dir.path()), ["build.log"]);
+    }
+
+    #[test]
+    fn a_run_that_fails_is_deleted_too_and_reports_its_own_error() {
+        let (dir, mut scratch) = run_dir();
+        // This one is a file, which `remove_dir_all` refuses.
+        fs::write(dir.path().join("stuck"), "x").unwrap();
+        scratch.push(dir.path().join("stuck"));
+        let failed: Result<()> = then_delete(&scratch, || bail!("the build broke"));
+        assert_eq!(failed.unwrap_err().to_string(), "the build broke");
+        let mut left = left_in(dir.path());
+        left.sort();
+        assert_eq!(left, ["build.log", "stuck"]);
+        // A run that succeeded says what could not be deleted.
+        let kept = then_delete(&scratch, || Ok(())).unwrap_err();
+        assert!(kept.to_string().contains("stuck"), "{kept}");
     }
 
     #[test]
