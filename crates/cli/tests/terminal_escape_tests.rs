@@ -663,8 +663,8 @@ fn a_refusal_names_its_target_as_a_path() {
     }
 }
 
-// A failed write names the directory it could not write in as a path, so a
-// U+200B in it shows escaped on the error line.
+// A failed write names its package, its entry's target and the directory it
+// could not write in, so a U+200B in either path shows escaped on the error line.
 #[cfg(unix)]
 #[test]
 fn a_failed_write_names_its_path_as_a_path() {
@@ -698,7 +698,8 @@ fn a_failed_write_names_its_path_as_a_path() {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(
-        stderr.lines().any(|line| line.contains("Failed to write")
+        stderr.lines().any(|line| line
+            .contains(r"'pk' dotfile '~/r\u{200b}o/rc': Failed to write: ")
             && line.contains(r"r\u{200b}o/rc: cannot create a temporary file in ")
             && line.ends_with(r"r\u{200b}o: Permission denied (os error 13)")),
         "{stderr}"

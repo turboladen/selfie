@@ -15,7 +15,7 @@ use selfie::package::{
     },
     port::{PackageError, PackageParseKind},
 };
-use selfie::parts::{Message, SuggestedCommand};
+use selfie::parts::{Composed as _, Message, Part, SuggestedCommand};
 
 use crate::display_manager::Channel;
 use crate::display_manager::{Diff, DisplayManager, ErrorDetail, StderrCopy};
@@ -319,9 +319,17 @@ impl EventProcessor {
                 self.display
                     .print_warning(received::composed(&refusal.message));
             }
-            PackageEvent::DotfileFailed { failure, .. } => {
-                self.display
-                    .print_error(received::composed(&failure.message));
+            PackageEvent::DotfileFailed {
+                package,
+                spec_target,
+                failure,
+                ..
+            } => {
+                self.display.print_error(failed_entry_line(
+                    &package,
+                    &spec_target,
+                    &failure.message,
+                ));
             }
 
             PackageEvent::Completed {
@@ -937,6 +945,32 @@ fn settled_earlier_line(package_name: &str, settled: Settled) -> Shown {
             "{}: installed earlier in this run, unconfirmed: its check gave no answer",
             name
         ),
+    }
+}
+
+/// The line for an entry of `package` that failed as `message` says, naming the
+/// package and `spec_target`, the entry's target as its spec spells it.
+// The target is added only when the sentence does not already name it as the
+// spec spells it. A failed resolve's sentence does, and so does any sentence for
+// an absolute target. The sentence ends the line, since it can hold a command
+// whose note goes under it.
+fn failed_entry_line(package: &str, spec_target: &str, message: &Message) -> Shown {
+    let target = std::path::Path::new(spec_target);
+    let named = message
+        .parts()
+        .into_iter()
+        .any(|part| matches!(part, Part::Path(path) if **path == *target));
+    let package = Name::new(package);
+    let sentence = received::composed(message);
+    if named {
+        shown!("'{}': {}", package, sentence)
+    } else {
+        shown!(
+            "'{}' dotfile '{}': {}",
+            package,
+            DisplayPath::new(spec_target),
+            sentence
+        )
     }
 }
 
@@ -3052,7 +3086,9 @@ mod tests {
         assert!(!lines.iter().any(|l| l.starts_with('✓')), "{lines:?}");
     }
 
-    // A refused or failed entry prints the library's sentence on stderr.
+    // A refused entry prints the library's sentence on stderr, and a failed one
+    // prints it after its package and the target its spec spells, since the
+    // sentence may name neither.
     #[tokio::test]
     async fn a_refused_or_failed_entry_prints_its_sentence_on_stderr() {
         use crate::display_manager::Channel;
@@ -3071,18 +3107,18 @@ mod tests {
         let failed = PackageEvent::DotfileFailed {
             operation_info: make_operation_info("bat"),
             package: "bat".to_string(),
-            spec_target: "~/.creds".to_string(),
+            spec_target: "~/.cr\u{200B}eds".to_string(),
             failure: Failure {
-                operation: EntryOperation::Resolve,
-                error: test_common::message("no session"),
-                message: test_common::message("Failed to resolve '~/.creds': no session"),
+                operation: EntryOperation::Write,
+                error: test_common::message("disk full"),
+                message: test_common::message("Failed to write: disk full"),
             },
         };
         let printed = printed_for(DisplayManager::new(false), vec![refused, failed]).await;
 
         for sentence in [
             "Skipping 'bat/config': a symlink is there",
-            "Failed to resolve '~/.creds': no session",
+            r"'bat' dotfile '~/.cr\u{200b}eds': Failed to write: disk full",
         ] {
             assert!(
                 printed
