@@ -88,9 +88,8 @@ Key differences from the CLI:
 - Status labels are AI-friendly (`"installed"`, `"not installed"`, `"error"`) rather than CLI log
   phrases (`"successfully"`, `"with failures"`).
 - Tools call `SpecService`/`PackageService` as the CLI does — `selfie_spec_validate_all` goes
-  through `SpecService::validate_all`. `selfie_dotfiles_track`'s name check reads the dotfiles
-  repository directly through `namespace::validate_unique_name`; that is a known deviation from the
-  boundary rule above, not a pattern to copy.
+  through `SpecService::validate_all`. No tool builds or reads a repository: a new spec's name is
+  checked by `SpecService::create` and `DotfileService::track_standalone` themselves.
 - `SelfieServer` is generic over a `ServiceSet` (`crates/mcp-server/src/services.rs`), which hands
   each tool call its package, dotfile and sync services bound to that call's cancellation token.
   `LiveServices` is the set `main.rs` runs; a test supplies its own set to put a mock behind a tool,
