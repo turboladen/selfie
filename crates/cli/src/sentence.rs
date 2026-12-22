@@ -179,11 +179,9 @@ pub(crate) fn suggested(command: &SuggestedCommand) -> Command {
     // No catch-all, so a program the library adds fails to compile here until
     // the CLI says how to show it.
     match command.program() {
-        Program::Selfie(subcommand) => {
-            Command::with_quoted(selfie_words(subcommand), command.word())
-        }
+        Program::Selfie(subcommand) => Command::with_quoted(selfie_words(subcommand), command),
         Program::MakeDirectory => {
-            Command::with_quoted(&[lit!("mkdir"), lit!("-p"), lit!("--")], command.word())
+            Command::with_quoted(&[lit!("mkdir"), lit!("-p"), lit!("--")], command)
         }
     }
 }
