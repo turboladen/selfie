@@ -1122,7 +1122,7 @@ mod tests {
         assert!(
             composed(&failure("my app"))
                 .as_str()
-                .contains("Run `selfie apply 'my app'` once the state file can be written"),
+                .ends_with("record the deployment with: selfie apply 'my app'"),
             "{}",
             composed(&failure("my app")).as_str()
         );
