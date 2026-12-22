@@ -7,7 +7,7 @@ machines and operating systems.
 
 ```bash
 just check                                     # Run every CI gate, in order (see below)
-just ci                                        # The same gates without writing, plus hack; the pre-push hook runs it
+just ci                                        # The same gates without writing, plus hack: run it before a push
 just coverage                                  # Line coverage summary (cargo-llvm-cov); local, about weekly
 just test-lib                                  # Test library only, the canonical form
 just test-cli                                  # Test the CLI and selfie-escape
@@ -27,12 +27,6 @@ just percommit <base>                          # just clippy on every commit bel
 just mutate <spec.toml>                        # Mutation runner (crates/xtask/README.md)
 just clean-scratch [days]                      # Delete scratch idle for that many days (default 3)
 ```
-
-The dev-workflow plugin (turboladen/selfie-packages) runs `just fmt-file` after each edit, refuses
-hand edits to lockfiles, and runs `just ci` before `git push` or `gh pr create`; prefix the command
-with `SKIP_CI_HOOK=1` to bypass it once. The repo does not turn it on, because its source is
-unpinned: enable it in your own `.claude/settings.local.json` with `extraKnownMarketplaces` and
-`enabledPlugins`.
 
 CI runs these same recipes (`.github/workflows/ci.yml`), so `Justfile` is the one place a gate's
 command is written. Change a gate there, never in the workflow. Four gate commands come with a
