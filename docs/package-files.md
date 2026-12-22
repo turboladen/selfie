@@ -453,12 +453,12 @@ install: |
     && sudo cp ripgrep-13.0.0-x86_64-unknown-linux-musl/rg /usr/local/bin/
 ```
 
-A blank command counts as no command at all: one with nothing in it but whitespace or a comment,
-such as `install: ""` or the `# TODO` placeholder `selfie spec create` writes. It runs nothing, so a
-package whose install is blank can be installed only by already being installed:
-`selfie package install` runs its check, and refuses it unless the check says it is installed. A
-blank `check` or `audit` behaves as a missing one does when a command runs, and
-`selfie spec validate` adds a note about it.
+A blank command counts as no command at all: one with nothing in it but whitespace, invisible
+characters such as a zero-width space, or a comment. `install: ""` is one, and so is the `# TODO`
+placeholder `selfie spec create` writes. A package whose install is blank can be installed only by
+already being installed: `selfie package install` runs its check, and refuses it unless the check
+says it is installed. A blank `check` or `audit` behaves as a missing one does when a command runs,
+and `selfie spec validate` adds a note about it.
 
 `selfie package install` decides this for the package and every dependency before it installs
 anything, and refuses one that cannot be installed, naming it and the package that requires it. A

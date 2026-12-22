@@ -27,6 +27,7 @@ rustix = { workspace = true, features = ["fs"] }
 # writes to `/dev/tty` reaches selfie instead of the user's screen. The crate holds
 # the `unsafe` that `setsid` and `TIOCSCTTY` need, which keeps this one free of it.
 pty-process = { version = "0.5.4", features = ["async"] }
+selfie-escape = { path = "../escape" }
 serde.workspace = true
 serde_ignored.workspace = true
 serde_json.workspace = true

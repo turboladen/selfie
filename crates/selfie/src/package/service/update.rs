@@ -883,6 +883,11 @@ mod tests {
             install: Some("   ".to_string()),
             ..Default::default()
         };
+        let invisible_set = PackageUpdateFields {
+            environment: Some("test-env".to_string()),
+            install: Some("\u{115f}\u{200b}".to_string()),
+            ..Default::default()
+        };
         // A real install set alongside a blank one added: the blank one is still
         // caught.
         let blank_added_beside_a_real_one = PackageUpdateFields {
@@ -909,7 +914,12 @@ mod tests {
             }),
             ..Default::default()
         };
-        for fields in [blank_set, blank_added, blank_added_beside_a_real_one] {
+        for fields in [
+            blank_set,
+            invisible_set,
+            blank_added,
+            blank_added_beside_a_real_one,
+        ] {
             let mut mock_repo = MockPackageRepository::new();
             let get_package = GetPackage::from_existing(
                 create_test_package("test-pkg"),

@@ -15,9 +15,7 @@ use crate::formatters::selfie_command;
 
 use crate::{
     config::CliConfig,
-    display_manager::{
-        Blank, Choice, DisplayManager, PromptFailure, Suggestion, is_blank_command_answer,
-    },
+    display_manager::{Blank, Choice, DisplayManager, PromptFailure, Suggestion},
     event_processor::{EventProcessor, Exit},
 };
 
@@ -680,11 +678,9 @@ fn prompt_check_command(
             )
             .map_err(|failure| refuse_interactive(display, &failure))?;
 
-        // This judges blank as the install prompt does. A comment-only check is
-        // saved as no check, which is what install and status make of it anyway,
-        // and so is an answer showing nothing, which the library would hand to the
-        // shell.
-        if is_blank_command_answer(&check_cmd) {
+        // A blank check is saved as no check, which is what install and status
+        // make of one.
+        if selfie::package::is_blank_command(&check_cmd) {
             return Ok(None);
         }
         if keep_command(environment, "check", &check_cmd, display)? {
@@ -1152,9 +1148,8 @@ mod tests {
         );
     }
 
-    // A check answer the install prompt would call blank is no check: a
-    // comment-only one, as install and status read it, and one showing nothing,
-    // which the library would run. A real one is kept as typed.
+    // A blank check answer is no check, as install and status read it: a
+    // comment-only one, and one showing nothing. A real one is kept as typed.
     #[test]
     fn a_blank_check_answer_is_no_check() {
         use crate::display_manager::answer;

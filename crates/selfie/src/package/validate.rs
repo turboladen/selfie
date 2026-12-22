@@ -2556,7 +2556,13 @@ dotfiles:
     // note, since it means no command, which is valid.
     #[test]
     fn a_blank_command_is_reported_in_any_spelling() {
-        for blank in ["", "   ", "\t\n", "# TODO: Add install command for x"] {
+        for blank in [
+            "",
+            "   ",
+            "\t\n",
+            "# TODO: Add install command for x",
+            "\u{115f}\u{200b}",
+        ] {
             let package = PackageBuilder::default()
                 .name("test-package")
                 .environment("test-env", |b| {
