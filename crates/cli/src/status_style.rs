@@ -3,17 +3,91 @@
 //! Pure formatting functions that produce styled text strings for use in
 //! table cells and status displays. No spinner or progress bar dependency.
 
-use crate::terminal_text::{Literal, Paint, Shown, lit, shown};
+use crate::terminal_text::{Literal, Paint, Shown, lit, shown, width};
+use selfie::package::event::EnvironmentStatus;
 
-/// Returns a status indicator: `marker`, then `label` styled by `paint`. The
-/// printer removes the styling on a stream without colors.
+/// Holds a status in the parts its line is built from: a fixed label, with a
+/// marker before it when it has one, and any free text after it.
+// The label is a `Literal`, so free text can only be the tail, which
+// `label_width` leaves out.
+pub(crate) struct StatusText {
+    marker: Option<Literal>,
+    label: Literal,
+    tail: Option<Shown>,
+    paint: Paint,
+}
+
+impl StatusText {
+    /// Returns the text of an environment's or a dependency's status.
+    pub(crate) fn of(status: &EnvironmentStatus) -> Self {
+        match status {
+            EnvironmentStatus::Installed => {
+                Self::marked(lit!("✓"), lit!("Installed"), |s| s.green())
+            }
+            EnvironmentStatus::NotInstalled { exit_code } => Self::not_installed(*exit_code),
+            EnvironmentStatus::Unknown(reason) => Self {
+                marker: None,
+                label: lit!("Unknown:"),
+                tail: Some(crate::received::unknown_status(reason)),
+                paint: |s| s.yellow().italic(),
+            },
+        }
+    }
+
+    /// Returns "Not installed", followed by the shell's diagnosis when the
+    /// check's exit code names one.
+    fn not_installed(exit_code: Option<i32>) -> Self {
+        let diagnosis = selfie::package::event::ShellDiagnosis::of_exit_code(exit_code);
+        Self {
+            tail: diagnosis.map(|diagnosis| shown!("({})", crate::received::composed(&diagnosis))),
+            ..Self::marked(lit!("✗"), lit!("Not installed"), |s| s.cyan())
+        }
+    }
+
+    fn marked(marker: Literal, label: Literal, paint: Paint) -> Self {
+        Self {
+            marker: Some(marker),
+            label,
+            tail: None,
+            paint,
+        }
+    }
+
+    /// Returns the terminal columns the marker and the label take. The tail is
+    /// prose that wraps wherever it starts, so a column of statuses needs room
+    /// for this much alone.
+    pub(crate) fn label_width(&self) -> usize {
+        self.marker.map_or(0, |marker| width(&marker) + 1) + width(&self.label)
+    }
+
+    /// Returns the whole status, styled after its marker. The printer removes
+    /// the styling on a stream without colors.
+    pub(crate) fn shown(self) -> Shown {
+        match self.marker {
+            Some(marker) => shown!("{} {}", marker, self.unmarked()),
+            None => self.unmarked(),
+        }
+    }
+
+    /// Returns the whole status without its marker, styled.
+    fn unmarked(self) -> Shown {
+        // The tail ends its line, so a note after it lands under it.
+        match self.tail {
+            Some(tail) => shown!("{} {}", self.label, tail),
+            None => self.label.into(),
+        }
+        .painted(self.paint)
+    }
+}
+
+/// Returns a status indicator: `marker`, then `label` styled by `paint`.
 fn format_status_indicator(marker: Literal, label: Literal, paint: Paint) -> Shown {
-    shown!("{} {}", marker, Shown::from(label).painted(paint))
+    StatusText::marked(marker, label, paint).shown()
 }
 
 /// Format an "installed" status indicator
 pub(crate) fn format_installed() -> Shown {
-    format_status_indicator(lit!("✓"), lit!("Installed"), |s| s.green())
+    StatusText::of(&EnvironmentStatus::Installed).shown()
 }
 
 /// Format a "valid" status indicator (for validation results)
@@ -24,24 +98,7 @@ pub(crate) fn format_valid() -> Shown {
 /// Format a "not installed" status indicator for a check that exited
 /// `exit_code`.
 pub(crate) fn format_not_installed(exit_code: Option<i32>) -> Shown {
-    shown!(
-        "{} {}",
-        lit!("✗"),
-        styled_text(not_installed_label(exit_code), |s| s.cyan())
-    )
-}
-
-/// "Not installed", followed by the shell's diagnosis when the check's exit
-/// code names one.
-fn not_installed_label(exit_code: Option<i32>) -> Shown {
-    match selfie::package::event::ShellDiagnosis::of_exit_code(exit_code) {
-        Some(diagnosis) => shown!(
-            "{} ({})",
-            lit!("Not installed"),
-            crate::received::composed(&diagnosis)
-        ),
-        None => lit!("Not installed").into(),
-    }
+    StatusText::not_installed(exit_code).shown()
 }
 
 /// Format a status check error indicator
@@ -66,12 +123,12 @@ pub(crate) fn format_no_audit() -> Shown {
 
 /// The status cell of a `package list` row: a few words, styled, with no
 /// marker. The row's marker cell is separate.
-pub(crate) fn format_list_status(status: &selfie::package::event::EnvironmentStatus) -> Shown {
-    use selfie::package::event::{CheckFailure, EnvironmentStatus, UnknownStatus};
+pub(crate) fn format_list_status(status: &EnvironmentStatus) -> Shown {
+    use selfie::package::event::{CheckFailure, UnknownStatus};
     match status {
         EnvironmentStatus::Installed => styled_text(lit!("Installed"), |s| s.green()),
         EnvironmentStatus::NotInstalled { exit_code } => {
-            styled_text(not_installed_label(*exit_code), |s| s.cyan())
+            StatusText::not_installed(*exit_code).unmarked()
         }
         EnvironmentStatus::Unknown(UnknownStatus::NoCheckCommand) => {
             styled_text(lit!("No check"), |s| s.yellow())
@@ -151,7 +208,7 @@ mod tests {
                 "{exit_code:?}"
             );
             assert_eq!(
-                console::strip_ansi_codes(&crate::commands::spec::info::format_status(&status)),
+                console::strip_ansi_codes(&StatusText::of(&status).shown()),
                 format!("✗ {expected}"),
                 "{exit_code:?}"
             );

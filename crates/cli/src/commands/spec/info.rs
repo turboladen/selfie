@@ -12,7 +12,8 @@ use crate::{
     entry_rows::COLUMN_CAP,
     event_processor::{EventProcessor, Exit},
     formatters::format_key,
-    git_style, status_style,
+    git_style,
+    status_style::{self, StatusText},
 };
 
 use crate::commands::presentation;
@@ -142,9 +143,13 @@ fn print_dotfiles(package_info: &PackageInfoData, info: &received::Info, display
     }
 }
 
+/// A table of `env_status`, fitted to the terminal.
 pub(crate) fn create_environment_table(env_status: &EnvironmentStatusData) -> SafeTable {
-    let mut env_table = SafeTable::new();
+    environment_table_in(SafeTable::new(), env_status)
+}
 
+// Fills `env_table`, an empty table, whose width a test sets.
+fn environment_table_in(mut env_table: SafeTable, env_status: &EnvironmentStatusData) -> SafeTable {
     // Create a header for the environment table
     let environment = received::Environment::from(env_status);
     let env_header = if env_status.is_current {
@@ -158,7 +163,7 @@ pub(crate) fn create_environment_table(env_status: &EnvironmentStatusData) -> Sa
 
     // Add installation status if this is the current environment and we have status
     if env_status.is_current {
-        let status_text = format_status(&env_status.status);
+        let status_text = StatusText::of(&env_status.status).shown();
         env_table.add_row([format_env_key(lit!("Status")), status_text.into()]);
     }
 
@@ -190,16 +195,28 @@ pub(crate) fn create_environment_table(env_status: &EnvironmentStatusData) -> Sa
     //
     // The two cells sit in one column, so every checked name in either is
     // padded to the widest, and the statuses form one column. The width is
-    // capped as the entry rows cap theirs, so one very long name does not push
-    // every status toward the edge; a wider name gets one space instead.
-    let name_width = environment
-        .dependency_statuses
-        .iter()
-        .chain(&environment.recommend_statuses)
+    // capped as the entry rows cap theirs, and lower where the terminal leaves
+    // less room beside the widest label, so padding never pushes a label onto a
+    // line of its own. A name wider than the cap gets one space instead.
+    let checked = || {
+        environment
+            .dependency_statuses
+            .iter()
+            .chain(&environment.recommend_statuses)
+    };
+    let widest_label = checked()
+        .map(|(_, status)| StatusText::of(status).label_width())
+        .max()
+        .unwrap_or(0);
+    // The first column is measured by the rows so far: the keys added below are
+    // narrower than the header.
+    let room = env_table.second_column_room().unwrap_or(usize::MAX);
+    let name_width = checked()
         .map(|(name, _)| width(name))
         .max()
         .unwrap_or(0)
-        .min(COLUMN_CAP);
+        .min(COLUMN_CAP)
+        .min(room.saturating_sub(SEPARATOR_WIDTH + widest_label));
     let listed = |checked: &[(Name, EnvironmentStatus)], names: Vec<Name>| -> Option<Cell> {
         if !checked.is_empty() {
             Some(Cell::list(checked.iter().map(|(name, status)| {
@@ -221,22 +238,12 @@ pub(crate) fn create_environment_table(env_status: &EnvironmentStatusData) -> Sa
     env_table
 }
 
-pub(crate) fn format_status(status: &EnvironmentStatus) -> Shown {
-    match status {
-        EnvironmentStatus::Installed => status_style::format_installed(),
-        EnvironmentStatus::NotInstalled { exit_code } => {
-            status_style::format_not_installed(*exit_code)
-        }
-        EnvironmentStatus::Unknown(reason) => status_style::styled_text(
-            // The reason ends its line, so a note after it lands under it.
-            shown!("Unknown: {}", received::unknown_status(reason)),
-            |s| s.yellow().italic(),
-        ),
-    }
-}
+// The columns of the colon and the space `format_dependency_with_status` puts
+// between a name and its status.
+const SEPARATOR_WIDTH: usize = 2;
 
 // Returns `name` and its colon, padded so that the status after them starts
-// `name_width` + 2 columns in, followed by the status.
+// `name_width` + `SEPARATOR_WIDTH` columns in, followed by the status.
 fn format_dependency_with_status(
     name: &Name,
     status: &EnvironmentStatus,
@@ -245,7 +252,7 @@ fn format_dependency_with_status(
     shown!(
         "{} {}",
         padded(&shown!("{}:", name), name_width + 1),
-        format_status(status)
+        StatusText::of(status).shown()
     )
 }
 
@@ -256,6 +263,54 @@ mod tests {
     use selfie::package::event::DependencyStatus;
     use selfie::package::event::EnvironmentStatus;
     use test_common::TEST_ENV;
+
+    fn checked(name: &str, status: EnvironmentStatus) -> DependencyStatus {
+        DependencyStatus {
+            name: name.to_string(),
+            status,
+        }
+    }
+
+    // The current environment, holding these checked dependencies and
+    // recommends.
+    fn env_with(
+        dependency_statuses: Vec<DependencyStatus>,
+        recommend_statuses: Vec<DependencyStatus>,
+    ) -> EnvironmentStatusData {
+        EnvironmentStatusData {
+            environment_name: TEST_ENV.to_string(),
+            is_current: true,
+            install_command: None,
+            check_command: None,
+            dependencies: Vec::new(),
+            dependency_statuses,
+            recommends: Vec::new(),
+            recommend_statuses,
+            status: EnvironmentStatus::Installed,
+        }
+    }
+
+    // The table on a terminal `width` columns wide, without its styling.
+    fn rendered(env_status: &EnvironmentStatusData, width: usize) -> String {
+        let table = SafeTable::new().with_width(u16::try_from(width).unwrap());
+        let table = environment_table_in(table, env_status).to_string();
+        console::strip_ansi_codes(&table).into_owned()
+    }
+
+    fn line_with<'t>(table: &'t str, name: &str) -> &'t str {
+        table
+            .lines()
+            .find(|line| line.contains(name))
+            .unwrap_or_else(|| panic!("{name:?} not in\n{table}"))
+    }
+
+    // How far after `name` its status, starting with `mark`, starts on the line
+    // that holds them both.
+    fn status_offset(table: &str, name: &str, mark: &str) -> usize {
+        let line = line_with(table, name);
+        assert!(line.contains(mark), "{name}{mark}:\n{table}");
+        column(line, mark) - column(line, name)
+    }
 
     // Dependencies and recommends whose statuses were not checked are listed
     // by name, one to a line, so an invisible character in one shows as an
@@ -340,18 +395,9 @@ mod tests {
     // each CJK character takes two columns.
     #[test]
     fn checked_statuses_line_up_across_dependencies_and_recommends() {
-        let checked = |name: &str, status: EnvironmentStatus| DependencyStatus {
-            name: name.to_string(),
-            status,
-        };
         let accented = "e\u{301}".repeat(9);
-        let env_status = EnvironmentStatusData {
-            environment_name: TEST_ENV.to_string(),
-            is_current: true,
-            install_command: None,
-            check_command: None,
-            dependencies: Vec::new(),
-            dependency_statuses: vec![
+        let env_status = env_with(
+            vec![
                 checked("eza", EnvironmentStatus::Installed),
                 checked(
                     "日本語ツール",
@@ -359,8 +405,7 @@ mod tests {
                 ),
                 checked(&accented, EnvironmentStatus::Installed),
             ],
-            recommends: Vec::new(),
-            recommend_statuses: vec![
+            vec![
                 checked("zero\u{200B}width", EnvironmentStatus::Installed),
                 checked(
                     "abcdefghij",
@@ -369,20 +414,10 @@ mod tests {
                     ),
                 ),
             ],
-            status: EnvironmentStatus::Installed,
-        };
+        );
 
-        let table = console::strip_ansi_codes(&create_environment_table(&env_status).to_string())
-            .into_owned();
-        let lines: Vec<&str> = table.lines().collect();
-        let line = |name: &str| {
-            *lines
-                .iter()
-                .find(|line| line.contains(name))
-                .unwrap_or_else(|| panic!("{name:?} not in\n{table}"))
-        };
-
-        let widest = line(r"zero\u{200b}width");
+        let table = rendered(&env_status, 200);
+        let widest = line_with(&table, r"zero\u{200b}width");
         assert!(widest.contains(r"zero\u{200b}width: ✓"), "{table}");
         let status_column = column(widest, "✓");
         for (name, status) in [
@@ -391,7 +426,11 @@ mod tests {
             (accented.as_str(), "✓"),
             ("abcdefghij", "Unknown"),
         ] {
-            assert_eq!(column(line(name), status), status_column, "{table}");
+            assert_eq!(
+                column(line_with(&table, name), status),
+                status_column,
+                "{table}"
+            );
         }
     }
 
@@ -401,40 +440,173 @@ mod tests {
     #[test]
     fn a_very_wide_name_pads_the_others_only_to_the_cap() {
         let wide = "w".repeat(COLUMN_CAP + 10);
-        let env_status = EnvironmentStatusData {
-            environment_name: TEST_ENV.to_string(),
-            is_current: true,
-            install_command: None,
-            check_command: None,
-            dependencies: Vec::new(),
-            dependency_statuses: vec![DependencyStatus {
-                name: "eza".to_string(),
-                status: EnvironmentStatus::Installed,
-            }],
-            recommends: Vec::new(),
-            recommend_statuses: vec![DependencyStatus {
-                name: wide.clone(),
-                status: EnvironmentStatus::Installed,
-            }],
-            status: EnvironmentStatus::Installed,
-        };
+        let env_status = env_with(
+            vec![checked("eza", EnvironmentStatus::Installed)],
+            vec![checked(&wide, EnvironmentStatus::Installed)],
+        );
 
-        let table = console::strip_ansi_codes(&create_environment_table(&env_status).to_string())
-            .into_owned();
-        let line = |name: &str| {
-            table
-                .lines()
-                .find(|line| line.contains(name))
-                .unwrap_or_else(|| panic!("{name:?} not in\n{table}"))
-        };
+        let table = rendered(&env_status, 200);
 
-        let short = line("eza:");
         assert_eq!(
-            column(short, "✓") - column(short, "eza"),
+            status_offset(&table, "eza:", "✓"),
             COLUMN_CAP + 2,
             "{table}"
         );
-        assert!(line(&wide).contains(&format!("{wide}: ✓")), "{table}");
+        assert!(
+            line_with(&table, &wide).contains(&format!("{wide}: ✓")),
+            "{table}"
+        );
+    }
+
+    // On a terminal too narrow for the padding a long name asks for, each short
+    // name's status stays on its name's line: padded as far as the widest status
+    // leaves room for, and not at all when it leaves none.
+    #[test]
+    fn padding_never_moves_a_status_off_its_names_line() {
+        let not_installed = || EnvironmentStatus::NotInstalled { exit_code: Some(1) };
+        let env_status = env_with(
+            vec![
+                checked("eza", EnvironmentStatus::Installed),
+                checked("bat", not_installed()),
+                checked(&"w".repeat(30), EnvironmentStatus::Installed),
+            ],
+            Vec::new(),
+        );
+        let widest = console::measure_text_width(&StatusText::of(&not_installed()).shown());
+        let header = "Environment: *".len() + TEST_ENV.len();
+
+        // The columns the value column has beyond the widest status, and the
+        // width the short names are padded to there. The table's frame takes 7.
+        for (spare, padded_to) in [(50, 30), (32, 30), (31, 29), (12, 10), (5, 3), (4, 3)] {
+            let table = rendered(&env_status, header + 7 + widest + spare);
+
+            for (name, status) in [("eza:", "✓ Installed"), ("bat:", "✗ Not installed")] {
+                assert_eq!(
+                    status_offset(&table, name, status),
+                    padded_to + 2,
+                    "{spare} spare:\n{table}"
+                );
+            }
+        }
+    }
+
+    // A long reason a status is unknown wraps, and costs no row its padding: the
+    // short names stay aligned with the long one. Where only unknown statuses
+    // are listed, each one's label still stays on its name's line.
+    #[test]
+    fn a_long_unknown_reason_does_not_remove_the_padding() {
+        use selfie::package::event::UnknownStatus;
+        use selfie::package::port::{PackageError, PackageRepoError};
+
+        let long = "w".repeat(30);
+        let unknown = || {
+            EnvironmentStatus::Unknown(UnknownStatus::LookupFailed(
+                PackageRepoError::from(PackageError::PackageNotFound {
+                    name: "gone".to_string(),
+                    packages_path: format!("/{}", "p".repeat(80)).into(),
+                    files_examined: 0,
+                    search_patterns: Vec::new(),
+                    declared_by: Vec::new(),
+                })
+                .into_lookup_failure()
+                .expect("a lookup returns this error"),
+            ))
+        };
+
+        let env_status = env_with(
+            vec![
+                checked("eza", EnvironmentStatus::Installed),
+                checked("gone", unknown()),
+                checked(&long, EnvironmentStatus::Installed),
+            ],
+            Vec::new(),
+        );
+        let table = rendered(&env_status, 120);
+        for (name, status) in [("eza:", "✓"), ("gone:", "Unknown:"), (&long, "✓")] {
+            assert_eq!(status_offset(&table, name, status), 32, "{table}");
+        }
+
+        // The value column has 31 columns here, so the label's 8 leave the
+        // names 21 and the separator 2.
+        let env_status = env_with(
+            vec![checked("gone", unknown()), checked(&long, unknown())],
+            Vec::new(),
+        );
+        let table = rendered(&env_status, 60);
+        assert_eq!(status_offset(&table, "gone:", "Unknown:"), 23, "{table}");
+    }
+
+    // Free text after a status's label costs no row its padding. On 80 columns,
+    // whichever kinds of status are listed together, every status starts two
+    // columns past the widest name, for short names and for one of 30 columns.
+    #[test]
+    fn every_mix_of_statuses_lines_up_at_80_columns() {
+        use selfie::package::event::UnknownStatus;
+        use selfie::package::port::{PackageError, PackageRepoError};
+
+        let unknown = PackageRepoError::from(PackageError::PackageNotFound {
+            name: "gone".to_string(),
+            packages_path: format!("/{}", "p".repeat(80)).into(),
+            files_examined: 0,
+            search_patterns: Vec::new(),
+            declared_by: Vec::new(),
+        })
+        .into_lookup_failure()
+        .expect("a lookup returns this error");
+        let kinds = [
+            ("eza", "✓ Installed", EnvironmentStatus::Installed),
+            (
+                "bat",
+                "✗ Not installed",
+                EnvironmentStatus::NotInstalled { exit_code: Some(1) },
+            ),
+            (
+                "ripgrep",
+                "✗ Not installed",
+                EnvironmentStatus::NotInstalled {
+                    exit_code: Some(127),
+                },
+            ),
+            (
+                "gone",
+                "Unknown:",
+                EnvironmentStatus::Unknown(UnknownStatus::LookupFailed(unknown)),
+            ),
+        ];
+
+        for mix in 1_usize..16 {
+            for long_first in [false, true] {
+                let mut listed: Vec<_> = (0..kinds.len())
+                    .filter(|kind| mix & (1 << kind) != 0)
+                    .map(|kind| {
+                        let (name, label, status) = kinds[kind].clone();
+                        (name.to_string(), label, status)
+                    })
+                    .collect();
+                if long_first {
+                    listed[0].0 = "w".repeat(30);
+                }
+                let widest = listed.iter().map(|(name, ..)| name.len()).max().unwrap();
+                let mut env_status = env_with(
+                    listed
+                        .iter()
+                        .map(|(name, _, status)| checked(name, status.clone()))
+                        .collect(),
+                    Vec::new(),
+                );
+                env_status.environment_name = "macos".to_string();
+
+                let table = rendered(&env_status, 80);
+
+                for (name, label, _) in &listed {
+                    assert_eq!(
+                        status_offset(&table, &format!("{name}:"), label),
+                        widest + 2,
+                        "{name}:\n{table}"
+                    );
+                }
+            }
+        }
     }
 
     // An install command that reads as another gets an `Escaped` row right
@@ -519,11 +691,11 @@ mod tests {
     #[test]
     fn test_format_status_functions() {
         let status = EnvironmentStatus::Installed;
-        let result = format_status(&status);
+        let result = StatusText::of(&status).shown();
         assert!(result.contains("Installed"));
 
         let status = EnvironmentStatus::NotInstalled { exit_code: Some(1) };
-        let result = format_status(&status);
+        let result = StatusText::of(&status).shown();
         assert!(result.contains("Not installed"));
     }
 
