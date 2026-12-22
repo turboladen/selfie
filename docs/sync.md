@@ -205,9 +205,10 @@ selfie sync pull
 Refuses if there are staged changes (indicating an in-progress commit), a deletion staged with
 `git rm` included. Other local changes are allowed through, unless the pull brings in a change to
 the same file. Then it is refused, changes none of your files, and names the file. That covers an
-unstaged edit, even one to other lines than the remote changed; an untracked file; and a file your
-ignore rules cover, which `git merge` on its own would replace. Move a file aside, or set an edit
-aside with `git stash`, then pull again and put it back. After pulling, shows what changed:
+unstaged edit, even one to other lines than the remote changed and even when git is set to
+autostash; an untracked file; and a file your ignore rules cover, which `git merge` on its own would
+replace. Move a file aside, or set an edit aside with `git stash`, then pull again and put it back.
+After pulling, shows what changed:
 
 ```
 ✓ Pulled 3 commits from remote

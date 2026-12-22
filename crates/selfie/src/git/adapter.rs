@@ -403,6 +403,11 @@ const REV_PARSE_HEAD: GitRun = GitRun::new("git rev-parse HEAD", &["rev-parse", 
 const MERGE_FF: GitRun = GitRun::new(
     "git merge --ff-only @{u}",
     &[
+        // With autostash on, git stashes a conflicting edit, merges, and exits 0
+        // leaving conflict markers. The key is set with `-c` because git 2.25 and
+        // 2.26 fail on `--no-autostash` and ignore a key they do not know.
+        "-c",
+        "merge.autoStash=false",
         "merge",
         "--ff-only",
         // git replaces an ignored file by default, and that file's content is
@@ -415,6 +420,50 @@ const AHEAD_BEHIND: GitRun = GitRun::new(
     "git rev-list --left-right --count HEAD...@{u}",
     &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
 );
+
+// Whether `branch.<name>.mergeOptions` holds a word that turns autostash on, for
+// the branch HEAD names. `git merge` reads that key itself.
+//
+// A yes only turns autostash off, so it may be given too often: a later
+// `--no-autostash`, or a word that is another option's value, does not matter.
+// git accepts a prefix that names one option, and `--au` is the shortest here.
+fn branch_merges_with_autostash(repo: &gix::Repository) -> Result<bool, GitSyncError> {
+    let Some(head) = repo.head_name().map_err(|e| git_sync_err("read HEAD", e))? else {
+        return Ok(false);
+    };
+    let key = format!("branch.{}.mergeOptions", head.shorten());
+    Ok(repo
+        .config_snapshot()
+        .string(key.as_str())
+        .is_some_and(|options| {
+            merge_option_words(&options.to_string())
+                .iter()
+                .any(|word| word.starts_with("--au") && "--autostash".starts_with(word.as_str()))
+        }))
+}
+
+// The words git reads in a `mergeOptions` value, by the rules of `split_cmdline`
+// in git's alias.c. They are not a shell's, so `shlex` would miss words: `#`
+// starts no comment, and a backslash in double quotes always escapes the next
+// character. git refuses a value with an unclosed quote or a trailing backslash,
+// so the words returned for one do not matter.
+fn merge_option_words(value: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' | '\n' | '\r' if quote.is_none() => words.push(std::mem::take(&mut word)),
+            '\'' | '"' if quote.is_none() => quote = Some(c),
+            _ if quote == Some(c) => quote = None,
+            '\\' if quote != Some('\'') => word.extend(chars.next()),
+            _ => word.push(c),
+        }
+    }
+    words.push(word);
+    words
+}
 
 // The two commands whose arguments come from git's own output, commit IDs, so
 // only their labels are fixed.
@@ -1163,7 +1212,15 @@ impl GitSyncProvider for GixGitAdapter {
             REV_PARSE_HEAD.label,
             REV_PARSE_HEAD.args,
         )?;
-        run_git(self.scope, repo_root, MERGE_FF.label, MERGE_FF.args)?;
+        let mut merge = MERGE_FF.args.to_vec();
+        // The command line overrides the branch's options and leaves the rest of
+        // them, such as `--verify-signatures`, in force. The flag is given only
+        // here because a git older than 2.27 fails on it, and such a git fails on
+        // the configured `--autostash` too.
+        if branch_merges_with_autostash(&open_repo(self.scope, repo_root)?)? {
+            merge.push("--no-autostash");
+        }
+        run_git(self.scope, repo_root, MERGE_FF.label, &merge)?;
         let new_head = run_git(
             self.scope,
             repo_root,
@@ -2879,6 +2936,106 @@ mod tests {
     #[test]
     fn fast_forward_keeps_an_ignored_directory_where_the_remote_adds_a_file() {
         assert_an_ignored_file_is_kept("private/key", "private");
+    }
+
+    // The remote changes a line that has a local edit, with the git setting `key`
+    // at `value`. With autostash on, git puts the edit back as conflict markers
+    // and exits 0.
+    fn assert_a_conflicting_edit_is_kept(key: &str, value: &str) {
+        let (temp, remote, local) = clone_with_upstream();
+        remote_writes(temp.path(), &remote, &local, "bat.yml", "one\n");
+        isolated().fast_forward(&local).unwrap();
+        remote_writes(temp.path(), &remote, &local, "bat.yml", "remote\n");
+        fs::write(local.join("bat.yml"), "local\n").unwrap();
+        git(&local, &["config", key, value]).unwrap();
+
+        assert_refused(&local, "bat.yml", "local\n", "bat.yml");
+    }
+
+    #[test]
+    fn fast_forward_refuses_a_conflicting_edit_when_autostash_is_configured() {
+        assert_a_conflicting_edit_is_kept("merge.autoStash", "true");
+    }
+
+    #[test]
+    fn fast_forward_refuses_a_conflicting_edit_when_the_branch_autostashes() {
+        assert_a_conflicting_edit_is_kept("branch.main.mergeOptions", "--autostash");
+    }
+
+    #[test]
+    fn fast_forward_refuses_a_conflicting_edit_when_the_branch_abbreviates_autostash() {
+        assert_a_conflicting_edit_is_kept("branch.main.mergeOptions", "--no-edit --auto");
+    }
+
+    #[test]
+    fn fast_forward_refuses_a_conflicting_edit_when_autostash_follows_a_hash() {
+        assert_a_conflicting_edit_is_kept("branch.main.mergeOptions", "--stat # --autostash");
+    }
+
+    // The answers in this table are git 2.54.0's: each value was set on a branch
+    // with a conflicting edit, and `git merge` either stashed the edit or did not.
+    #[test]
+    fn merge_options_are_read_as_git_reads_them() {
+        let (_temp, path) = init_repo_for_commits();
+        let branch = git(&path, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
+        let key = format!("branch.{branch}.mergeOptions");
+        for (value, stashes) in [
+            ("--autostash", true),
+            ("--auto", true),
+            ("--au", true),
+            ("--no-autostash --autostash", true),
+            ("--stat # --autostash", true),
+            ("--stat #x --autostash", true),
+            ("'--autostash'", true),
+            (r#""--autostash""#, true),
+            ("--auto'stash'", true),
+            (r#""--auto"stash"#, true),
+            (r"--auto\stash", true),
+            (r#""--auto\stash""#, true),
+            (r#""it's" --autostash"#, true),
+            ("--stat\t--autostash", true),
+            ("--stat\n--autostash", true),
+            ("--stat\r--autostash", true),
+            ("--stat", false),
+            ("--no-autostash", false),
+            ("--a", false),
+            ("--autostash-x", false),
+            ("--autostash=1", false),
+            ("#--autostash", false),
+            (r"'--auto\stash'", false),
+            (r#""--stat --autostash""#, false),
+            (r"--stat\ --autostash", false),
+            ("--stat\\\n--autostash", false),
+            ("--stat\u{b}--autostash", false),
+        ] {
+            git(&path, &["config", &key, value]).unwrap();
+            let repo = open_repo(ConfigScope::Isolated, &path).unwrap();
+
+            assert_eq!(
+                branch_merges_with_autostash(&repo).unwrap(),
+                stashes,
+                "{value:?}"
+            );
+        }
+    }
+
+    // Turning autostash off leaves the branch's other merge options in force: the
+    // remote's commit is unsigned, so `--verify-signatures` refuses it.
+    #[test]
+    fn fast_forward_keeps_the_other_merge_options() {
+        let (temp, remote, local) = clone_with_upstream();
+        remote_writes(temp.path(), &remote, &local, "bat.yml", "remote\n");
+        let options = "--autostash --verify-signatures";
+        git(&local, &["config", "branch.main.mergeOptions", options]).unwrap();
+        let before = head(&local);
+
+        let error = isolated()
+            .fast_forward(&local)
+            .expect_err("the commit is unsigned")
+            .to_string();
+
+        assert!(error.contains("does not have a GPG signature"), "{error}");
+        assert_eq!(head(&local), before);
     }
 
     #[test]
