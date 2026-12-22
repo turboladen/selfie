@@ -479,8 +479,13 @@ pub trait SyncService: Send + Sync {
     /// [`PrepareResult`] containing proposed commits and branch state metadata.
     ///
     /// Errors are returned directly (not as events) because this is a preparation
-    /// step, not a long-running operation. A current branch with no upstream is
-    /// one, whether or not there is anything to push.
+    /// step, not a long-running operation. A push with nowhere to go, from a
+    /// detached HEAD or with no remote, is one, whether or not there is anything
+    /// to push.
+    ///
+    /// With changes to commit on a branch that has no upstream, this asks git
+    /// whether it would push the branch, which contacts the remote, and git's
+    /// refusal is an error.
     ///
     /// # Errors
     ///
@@ -497,7 +502,9 @@ pub trait SyncService: Send + Sync {
     ///
     /// Emits [`SyncCommitCreated`](crate::package::event::PackageEvent::SyncCommitCreated)
     /// for each commit, then a completion event with the push result. Refuses
-    /// before the first commit when the current branch has no upstream.
+    /// before the first commit when the push has nowhere to go. Whether git would
+    /// push a branch with no upstream is asked by [`prepare_push`](Self::prepare_push)
+    /// alone: a commit made here stays when git then refuses the push.
     ///
     /// When any commit's message is blank, the operation fails and nothing is
     /// staged, committed or pushed.

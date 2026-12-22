@@ -31,8 +31,8 @@ git push -u origin HEAD
 ```
 
 Selfie never sets the upstream itself. Until the branch has one, `sync pull` refuses and says what
-to do. `sync push` refuses too, unless your git configuration lets git push without an upstream, as
-`push.autoSetupRemote` does. See [`selfie sync push`](#selfie-sync-push) for those settings.
+to do. `sync push` works when git would push the branch without one, as it does with
+`push.autoSetupRemote` on. See [`selfie sync push`](#selfie-sync-push).
 
 If `dotfiles_directory` is a sibling inside the same repo (the recommended layout), it gets synced
 automatically.
@@ -68,7 +68,7 @@ in place of "up to date":
 ```
 ℹ Repository: ~/selfie-packages (main)
   No uncommitted changes
-⚠ Branch 'main' has no upstream, so there is no remote branch to sync with. Set one with: git push -u origin main
+⚠ Branch 'main' has no upstream, so there is nothing to pull from or compare with. Set one with: git push -u origin main
 ```
 
 It reports a repository with no remote, a detached HEAD, and an upstream that was not on the remote
@@ -184,19 +184,28 @@ apply, and a symlink is committed as a link. Nothing else goes in: anything you 
 that selfie did not group stays staged and out of selfie's commits. A file in a group is committed
 as it is on disk, so a partial `git add -p` of it is replaced by the whole file.
 
-Push goes where `git push` goes. When the current branch has no upstream and git would refuse it,
-push refuses, exits `1` and commits nothing, on every run until the branch has one. Two git settings
-let git push such a branch, and push then lets it:
+Push goes where `git push` goes. Your git settings choose the remote and what is sent, and selfie
+adds nothing to them. Push refuses, exits `1` and commits nothing when the repository has no remote
+or HEAD is detached.
+
+When the branch has no upstream and there are changes to commit, push first asks git whether it
+would push the branch, by running `git push --dry-run`. If git would refuse, or would push other
+branches and not this one, push says so, exits `1` and commits nothing. By default git refuses such
+a branch. Settings such as these let it go:
 
 - `push.autoSetupRemote = true`, which needs git 2.37 or later, pushes to the branch of the same
-  name and makes that the upstream. git ignores this when `push.default` is `matching` or `nothing`,
-  and push refuses then.
+  name and makes that the upstream.
 - `push.default = current` pushes to the branch of the same name and sets no upstream, so
   `sync pull` still refuses.
 
-git picks the remote: `branch.<name>.pushRemote`, then `remote.pushDefault`, then
-`branch.<name>.remote`, then the only remote or, among several, `origin`. Push refuses when that
-gives none.
+Asking contacts the remote, so a push of new changes from a branch with no upstream contacts it
+twice, and can ask for a key or a credential twice. If the remote cannot be reached, nothing is
+committed. A `pre-push` hook runs once, for the push itself.
+
+git cannot be asked about a branch with no commit yet, so there push commits first. When git refuses
+a push after a commit was made, the commit stays on your branch, and the next `sync push` tries
+again. Push also fails when `git push` succeeds without sending the current branch, as it can with
+`push.default = matching` or a `remote.<name>.push` setting.
 
 An upstream that is configured and has no copy here, because you cloned an empty repository or
 removed the remote-tracking branch of a deleted one, is created by the push, which says so first.
@@ -271,10 +280,16 @@ After pulling, shows what changed:
 
 Pull also refuses, before it fetches, when the current branch has no upstream.
 
-When the fetch finds that the upstream is no longer on the remote, the pull says so and fails. Pull
-never removes a branch or tag, so the remote-tracking branch from an earlier fetch, such as
-`origin/main`, stays, and `sync status` and `sync push` go on comparing with it. The message names
-the command that removes it:
+A branch with no commit yet, as in a clone of a repository that was empty, gets the remote's commits
+from its first pull. That pull refuses, and names the file, when any local file is where one of the
+remote's goes.
+
+When the fetch finds that the upstream is no longer on the remote, the pull says so and fails.
+Selfie itself never removes a branch or tag, but the fetch is git's and follows your git settings:
+with `fetch.prune` or `remote.<name>.prune` on, git removes the remote-tracking branch of a deleted
+one. With neither, the remote-tracking branch from an earlier fetch, such as `origin/main`, stays,
+and `sync status` and `sync push` go on comparing with it. The message names the command that
+removes it:
 
 ```bash
 git branch -dr origin/main

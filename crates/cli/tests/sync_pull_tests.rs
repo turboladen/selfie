@@ -6,7 +6,7 @@ pub mod common;
 
 use std::fs;
 
-use common::{FAILED, git, pushed_repo, run_sandboxed, shown, valid_spec};
+use common::{CLEAN, FAILED, git, pushed_repo, run_sandboxed, shown, valid_spec};
 use tempfile::TempDir;
 use test_common::push_from_another_machine;
 
@@ -109,4 +109,34 @@ fn pull_refuses_an_edit_to_other_lines_when_autostash_is_configured() {
     push_from_another_machine(&temp_dir, "bat.yml", &remote);
 
     assert_pull_refused(&temp_dir, "bat.yml", &edited);
+}
+
+// A clone made before the remote had any commit, once another machine has pushed
+// the first ones.
+#[test]
+fn pull_brings_the_first_commits_to_a_clone_of_an_empty_remote() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    git(&packages, &["update-ref", "-d", "HEAD"]);
+    git(&packages, &["rm", "-r", "-q", "-f", "."]);
+    fs::create_dir_all(packages.join(".git/info")).unwrap();
+    fs::write(packages.join(".git/info/exclude"), "/fd.yml\n").unwrap();
+    fs::write(packages.join("fd.yml"), "local only\n").unwrap();
+    let remote = format!("{}description: remote\n", valid_spec("fd"));
+    push_from_another_machine(&temp_dir, "fd.yml", &remote);
+
+    assert_pull_refused(&temp_dir, "fd.yml", "local only\n");
+
+    fs::remove_file(packages.join("fd.yml")).unwrap();
+    let out = run_sandboxed(&temp_dir, &["sync", "pull"]);
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    let added = out
+        .stdout
+        .lines()
+        .find(|line| line.trim_start().starts_with("added:"));
+    assert!(
+        added.is_some_and(|line| line.contains("bat") && line.contains("fd")),
+        "{}",
+        shown(&out)
+    );
 }

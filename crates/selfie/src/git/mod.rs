@@ -18,7 +18,7 @@ pub use self::status_provider::{
 };
 pub use self::sync_provider::{
     ChangeType, ChangedFile, CommitId, FastForwardResult, Fetched, GitSyncError, GitSyncProvider,
-    InProgressOperation, MergeCommitStrategy, MissingUpstream, PathChange, PushSetting, RepoInfo,
+    InProgressOperation, MergeCommitStrategy, MissingUpstream, PathChange, PushRefusal, RepoInfo,
     RepoStatus, UncountedUpstream, Upstream, UpstreamRemedy,
 };
 

@@ -671,8 +671,9 @@ async fn a_sync_call_over_the_protocol_reaches_the_given_service() {
         .expect("the server did not panic");
 }
 
-// A branch with nothing to sync with is a refusal from push and pull and a
-// state of its own from status, each naming the same condition.
+// A branch with nothing to sync with is a refusal from pull and a state of its
+// own from status, each naming the same condition. Push names it too when it has
+// nowhere to go, and otherwise git's refusal, which commits nothing.
 #[tokio::test]
 async fn a_branch_without_an_upstream_is_named_by_every_sync_tool() {
     // Each state's setup and its label, which all three tools share.
@@ -707,27 +708,39 @@ async fn a_branch_without_an_upstream_is_named_by_every_sync_tool() {
                 .unwrap();
             assert!(done.success(), "git {args:?}");
         }
+        std::fs::write(
+            packages.join("bat.yml"),
+            "name: bat\nenvironments:\n  test:\n    install: \"true\"\n",
+        )
+        .unwrap();
         let server = server_with(&packages, None, Some(&temp.path().join("state")));
 
         let pushed = server.selfie_sync_push(push(&[])).await.unwrap();
         assert!(is_error(&pushed), "{pushed:?}");
         let pushed = tool_json(&pushed);
-        assert_eq!(pushed["kind"], kind, "{pushed}");
+        let refused_as = match kind {
+            "no_upstream" => "push_refused",
+            other => other,
+        };
+        assert_eq!(pushed["kind"], refused_as, "{pushed}");
 
         let pulled = server.selfie_sync_pull(no_params()).await.unwrap();
         assert!(is_error(&pulled), "{pulled:?}");
         let pulled = &tool_json(&pulled)["result"];
         assert_eq!(
-            (&pulled["step"], &pulled["kind"], &pulled["error"]),
-            (&"check_status".into(), &kind.into(), &pushed["message"]),
+            (&pulled["step"], &pulled["kind"]),
+            (&"check_status".into(), &kind.into()),
         );
+        if kind != "no_upstream" {
+            assert_eq!(pulled["error"], pushed["message"]);
+        }
 
         let status = server.selfie_sync_status(no_params()).await.unwrap();
         assert!(!is_error(&status), "{status:?}");
         let row = &tool_json(&status)["data"][0];
         assert_eq!(
             (&row["upstream"], &row["upstream_message"]),
-            (&kind.into(), &pushed["message"]),
+            (&kind.into(), &pulled["error"]),
             "{row}"
         );
         assert!(

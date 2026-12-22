@@ -10,6 +10,7 @@ use common::{
     CLEAN, FAILED, RunOutput, USAGE, git, git_output, pushed_repo, run_sandboxed, valid_spec,
 };
 use tempfile::TempDir;
+use test_common::push_from_another_machine;
 
 // A way for the branch to have nothing to sync with, and what selfie says.
 struct State {
@@ -31,14 +32,14 @@ const NEVER_PUSHED: State = State {
         &["branch", "--unset-upstream"],
         &["update-ref", "-d", "refs/remotes/origin/main"],
     ],
-    says: "Branch 'main' has no upstream, so there is no remote branch to sync with. Set one \
-           with: git push -u origin main",
+    says: "Branch 'main' has no upstream, so there is nothing to pull from or compare \
+           with. Set one with: git push -u origin main",
 };
 const NOT_TRACKED: State = State {
     name: "a remote branch of the same name that is not the upstream",
     setup: &[&["branch", "--unset-upstream"]],
-    says: "Branch 'main' has no upstream, so there is no remote branch to sync with. Set one \
-           with: git branch -u origin/main",
+    says: "Branch 'main' has no upstream, so there is nothing to pull from or compare \
+           with. Set one with: git branch -u origin/main",
 };
 const DETACHED: State = State {
     name: "a detached HEAD",
@@ -47,6 +48,8 @@ const DETACHED: State = State {
            progress, or check out a branch with 'git switch'.",
 };
 const REFUSED: [State; 4] = [NO_REMOTE, NEVER_PUSHED, NOT_TRACKED, DETACHED];
+// Where no push can go, whatever git's settings say.
+const NOWHERE_TO_PUSH: [State; 2] = [NO_REMOTE, DETACHED];
 
 const GONE: &str = "Branch 'main' tracks 'main' on remote 'origin', which was not there at the \
                     last fetch. Pushing a commit creates it; to track another branch, run \
@@ -98,11 +101,23 @@ fn assert_says(out: &RunOutput, code: i32, says: &str, case: &str) {
     }
 }
 
+// As `assert_says`, for a failure that relays git's own words.
+fn assert_git_refused(out: &RunOutput, says: &str, case: &str) {
+    let shown = common::shown(out);
+    assert_eq!(out.code, Some(FAILED), "{case}: {shown}");
+    // git and selfie both wrap lines.
+    let words = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains(says), "{case}: {shown}");
+    for claim in ["Nothing to push", "p to date", "Pushed"] {
+        assert!(!shown.contains(claim), "{case} says {claim:?}: {shown}");
+    }
+}
+
 // A push that has nowhere to go is refused each time it runs, before it
 // commits or stages anything.
 #[test]
-fn a_push_without_an_upstream_is_refused_every_time_and_commits_nothing() {
-    for state in &REFUSED {
+fn a_push_with_nowhere_to_go_is_refused_every_time_and_commits_nothing() {
+    for state in &NOWHERE_TO_PUSH {
         let temp_dir = repo_in(state);
         let packages = temp_dir.path().join("packages");
         edit_bat(&temp_dir);
@@ -129,8 +144,8 @@ fn a_push_without_an_upstream_is_refused_every_time_and_commits_nothing() {
 
 // The commit is on this machine alone, so a clean tree is not nothing to push.
 #[test]
-fn a_push_of_an_unpushed_commit_without_an_upstream_is_refused() {
-    for state in &REFUSED {
+fn a_push_of_an_unpushed_commit_with_nowhere_to_go_is_refused() {
+    for state in &NOWHERE_TO_PUSH {
         let temp_dir = repo_in(state);
         let packages = temp_dir.path().join("packages");
         edit_bat(&temp_dir);
@@ -191,15 +206,40 @@ fn a_branch_without_a_commit_is_told_to_commit_first() {
         &packages,
         &["remote", "add", "origin", remote.to_str().unwrap()],
     );
-    let says = "Branch 'main' has no upstream, so there is no remote branch to sync with. Make \
-                the branch's first commit, then set one with: git push -u origin main";
+    let says = "Branch 'main' has no upstream, so there is nothing to pull from or compare with. \
+                Make the branch's first commit, then set one with: git push -u origin main";
 
-    for args in [&["sync", "push", "--yes"][..], &["sync", "pull"]] {
-        assert_says(&run_sandboxed(&temp_dir, args), FAILED, says, args[1]);
-    }
+    let pull = run_sandboxed(&temp_dir, &["sync", "pull"]);
+    assert_says(&pull, FAILED, says, "pull");
     let status = run_sandboxed(&temp_dir, &["sync", "status"]);
     assert_says(&status, CLEAN, says, "status");
     assert!(status.stdout.contains("(main)"), "{}", status.stdout);
+
+    // git cannot be asked about a branch with no commit, so the push makes one
+    // first. It is still waiting on the next run, which must not pass over it.
+    for args in [
+        &["config", "user.email", "t@t.example"][..],
+        &["config", "user.name", "t"],
+        &["config", "commit.gpgsign", "false"],
+    ] {
+        git(&packages, args);
+    }
+    for run in ["first", "second"] {
+        let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+        assert_git_refused(&push, "has no upstream branch", run);
+        assert_eq!(
+            git_output(&packages, &["rev-list", "--count", "HEAD"]),
+            "1",
+            "{run}"
+        );
+    }
+    git(&packages, AUTO);
+    let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+    assert_says(&push, CLEAN, "Pushed ", "allowed");
+    assert_eq!(
+        git_output(&remote, &["rev-parse", "main"]),
+        git_output(&packages, &["rev-parse", "HEAD"])
+    );
 }
 
 // The upstream is configured, so the push goes where the user said, and
@@ -361,15 +401,9 @@ fn a_pull_of_a_diverged_branch_that_is_gone_says_so_and_keeps_its_ref() {
     assert_eq!(git_output(&packages, &["rev-parse", "origin/main"]), theirs);
 }
 
-// The git settings that let a push go out from a branch with no upstream, and
-// what selfie says about the branch while each is set.
+// Settings that let a push go out from a branch with no upstream.
 const AUTO: &[&str] = &["config", "push.autoSetupRemote", "true"];
 const CURRENT: &[&str] = &["config", "push.default", "current"];
-const AUTO_SAYS: &str = "Branch 'main' has no upstream. Pushing a commit sets one, because git's \
-                         'push.autoSetupRemote' is on.";
-const CURRENT_SAYS: &str = "Branch 'main' has no upstream, so there is nothing to pull from or \
-                            compare with. A push works without one, because git's 'push.default' \
-                            is 'current'. Set one with: git push -u origin main";
 
 // git decides whether the push sets an upstream: only `push.autoSetupRemote`
 // does. A clean tree is pushed too, since nothing here says what the remote has.
@@ -404,7 +438,8 @@ fn a_push_without_an_upstream_goes_where_gits_settings_send_it() {
 // `git pull` has no upstream to pull from under either setting.
 #[test]
 fn a_pull_without_an_upstream_is_refused_under_gits_push_settings() {
-    for (setting, says) in [(AUTO, AUTO_SAYS), (CURRENT, CURRENT_SAYS)] {
+    let says = NEVER_PUSHED.says;
+    for setting in [AUTO, CURRENT] {
         let temp_dir = repo_in(&NEVER_PUSHED);
         git(&temp_dir.path().join("packages"), setting);
 
@@ -439,39 +474,220 @@ fn a_push_without_an_upstream_names_the_remote_git_picks() {
     }
 }
 
-// git ignores `push.autoSetupRemote` under these defaults, and picks no remote
-// when there are several and none is `origin`. The refusal comes before a
-// commit that could go nowhere.
+// The remotes and settings of a push from a branch with no upstream, and what the
+// refusal says. git is asked before anything is committed, so each run leaves the
+// edit as it was.
 #[test]
-fn a_push_git_would_not_send_is_still_refused_before_it_commits() {
-    let cases: [&[&[&str]]; 3] = [
-        &[&["config", "push.default", "nothing"]],
-        &[&["config", "push.default", "matching"]],
-        &[
-            &["remote", "rename", "origin", "a"],
-            &["remote", "add", "b", "/dev/null"],
-        ],
+fn a_push_git_would_not_make_commits_nothing() {
+    const NO_UPSTREAM: &str = "git would not push branch 'main': fatal: The current branch main \
+                               has no upstream branch.";
+    const NOT_SENT: &str = "Nothing was committed, because 'git push' would not send branch \
+                            'main'.";
+    const REFUSED: &str = "Nothing was committed, because git would not push branch 'main': ";
+    const UNREACHABLE: &str = "Could not ask the remote whether git would push branch 'main', so \
+                               nothing was committed: ";
+    const OTHER: &[&str] = &["push", "-q", "origin", "main:other"];
+    const DROP_MAIN: &[&str] = &["-C", "../remote.git", "update-ref", "-d", "refs/heads/main"];
+    const MATCHING: &[&str] = &["config", "push.default", "matching"];
+    let cases: [(&[&[&str]], &str); 9] = [
+        (&[], NO_UPSTREAM),
+        (&[&["config", "push.default", "upstream"]], NO_UPSTREAM),
+        (&[AUTO, &["config", "push.default", "nothing"]], REFUSED),
+        (&[OTHER, DROP_MAIN, MATCHING], NOT_SENT),
+        (&[DROP_MAIN, MATCHING], REFUSED),
+        (
+            &[OTHER, &["config", "remote.origin.push", "refs/tags/*"]],
+            NOT_SENT,
+        ),
+        (
+            &[
+                AUTO,
+                &["remote", "rename", "origin", "a"],
+                &["remote", "add", "b", "/dev/null"],
+            ],
+            "No configured push destination",
+        ),
+        (
+            &[CURRENT, &["remote", "set-url", "origin", "/nonexistent"]],
+            UNREACHABLE,
+        ),
+        (
+            &[&["remote", "set-url", "origin", "/nonexistent"]],
+            NO_UPSTREAM,
+        ),
     ];
-    for setup in cases {
+    for (setup, says) in cases {
         let temp_dir = repo_in(&NEVER_PUSHED);
         let packages = temp_dir.path().join("packages");
-        git(&packages, AUTO);
         for args in setup {
             git(&packages, args);
         }
         edit_bat(&temp_dir);
         let head = git_output(&packages, &["rev-parse", "HEAD"]);
 
+        for run in ["first", "second"] {
+            let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+            let case = format!("{setup:?}, {run} run");
+            assert_git_refused(&push, says, &case);
+            assert_eq!(
+                git_output(&packages, &["rev-parse", "HEAD"]),
+                head,
+                "{case}"
+            );
+            assert_eq!(
+                git_output(&packages, &["status", "--porcelain"]),
+                "M bat.yml",
+                "{case}"
+            );
+        }
+    }
+}
+
+// The remote's branch has commits of its own, which only the remote can say.
+#[test]
+fn a_push_the_remote_would_reject_commits_nothing() {
+    let temp_dir = repo_in(&NOT_TRACKED);
+    let packages = temp_dir.path().join("packages");
+    git(&packages, CURRENT);
+    push_from_another_machine(&temp_dir, "fd.yml", "# theirs\n");
+    edit_bat(&temp_dir);
+    let head = git_output(&packages, &["rev-parse", "HEAD"]);
+
+    let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    let says = "the remote has commits this machine lacks";
+    assert_says(&push, FAILED, says, "push");
+    assert_eq!(git_output(&packages, &["rev-parse", "HEAD"]), head);
+}
+
+// The commit is on this machine alone, and each run says the push failed.
+#[test]
+fn a_waiting_commit_git_refuses_to_push_is_never_passed_over() {
+    let temp_dir = repo_in(&NEVER_PUSHED);
+    let packages = temp_dir.path().join("packages");
+    git(&packages, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+
+    for run in ["first", "second"] {
+        let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+        assert_git_refused(&push, "has no upstream branch", run);
+    }
+    git(&packages, AUTO);
+
+    let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_says(&push, CLEAN, "Pushed ", "allowed");
+    assert_eq!(
+        git_output(&temp_dir.path().join("remote.git"), &["rev-parse", "main"]),
+        git_output(&packages, &["rev-parse", "HEAD"])
+    );
+}
+
+// git exits 0 here and prints nothing about the branch.
+#[test]
+fn a_push_that_leaves_the_branch_out_fails_though_git_succeeds() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    let remote = temp_dir.path().join("remote.git");
+    git(&packages, &["branch", "other"]);
+    let other = "refs/heads/other";
+    git(&packages, &["config", "remote.origin.push", other]);
+    let pushed = git_output(&remote, &["rev-parse", "main"]);
+    edit_bat(&temp_dir);
+
+    for run in ["first", "second"] {
         let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
 
-        let case = format!("{setup:?}");
-        assert_says(&push, FAILED, "has no upstream", &case);
+        let says = "'git push' succeeded and did not send branch 'main', so its commits are on \
+                    this machine alone.";
+        assert_git_refused(&push, says, run);
+        assert_eq!(git_output(&remote, &["rev-parse", "main"]), pushed, "{run}");
         assert_eq!(
-            git_output(&packages, &["rev-parse", "HEAD"]),
-            head,
-            "{case}"
+            git_output(&packages, &["rev-list", "--count", "origin/main..HEAD"]),
+            "1",
+            "{run}"
         );
     }
+}
+
+// Every way git has of sending a branch that has no upstream. Only the edit has
+// git asked first, so only then is the remote contacted twice, and the pre-push
+// hook runs for the push alone.
+#[test]
+fn a_push_git_makes_without_an_upstream_is_asked_about_once() {
+    let cases: [(&str, &[&[&str]], &str); 6] = [
+        ("autoSetupRemote", &[AUTO], "remote.git"),
+        ("current", &[CURRENT], "remote.git"),
+        (
+            "a push remote that is not the fetch remote",
+            &[
+                &["config", "branch.main.remote", "origin"],
+                &["config", "remote.pushDefault", "backup"],
+            ],
+            "backup.git",
+        ),
+        (
+            "a push refspec",
+            &[&["config", "remote.origin.push", "HEAD:refs/heads/main"]],
+            "remote.git",
+        ),
+        (
+            "matching",
+            &[&["config", "push.default", "matching"]],
+            "remote.git",
+        ),
+        (
+            "a push refspec that renames",
+            &[&["config", "remote.origin.push", "refs/heads/*:refs/heads/*"]],
+            "remote.git",
+        ),
+    ];
+    for (case, setup, to) in cases {
+        let temp_dir = repo_in(&NEVER_PUSHED);
+        let packages = temp_dir.path().join("packages");
+        let backup = temp_dir.path().join("backup.git");
+        let url = backup.to_str().unwrap();
+        git(&packages, &["init", "-q", "--bare", "-b", "main", url]);
+        git(&packages, &["remote", "add", "backup", url]);
+        for args in setup {
+            git(&packages, args);
+        }
+        let log = temp_dir.path().join("contacts");
+        let receive = format!("echo contact >> '{}'; git-receive-pack", log.display());
+        for remote in ["origin", "backup"] {
+            let key = format!("remote.{remote}.receivepack");
+            git(&packages, &["config", &key, &receive]);
+        }
+        let hooked = temp_dir.path().join("hooked");
+        write_pre_push_hook(&packages, &hooked);
+        edit_bat(&temp_dir);
+
+        let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+        assert_says(&push, CLEAN, "Pushed ", case);
+        assert_eq!(
+            git_output(&temp_dir.path().join(to), &["rev-parse", "main"]),
+            git_output(&packages, &["rev-parse", "HEAD"]),
+            "{case}"
+        );
+        assert_eq!(git_output(&packages, &["status", "--porcelain"]), "");
+        let lines = |file| fs::read_to_string(file).unwrap().lines().count();
+        assert_eq!(lines(&log), 2, "{case}");
+        assert_eq!(lines(&hooked), 1, "{case}");
+    }
+}
+
+fn write_pre_push_hook(repo: &std::path::Path, log: &std::path::Path) {
+    let hooks = repo.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("pre-push");
+    fs::write(
+        &hook,
+        format!("#!/bin/sh\necho ran >> '{}'\n", log.display()),
+    )
+    .unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&hook, mode).unwrap();
 }
 
 // The remote was made again, empty. A tracking ref of another branch it had

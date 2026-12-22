@@ -13,7 +13,7 @@ use crate::parts::{Composed, Parts, SuggestedCommand};
 /// Errors from git sync operations.
 ///
 /// [`kind`](Self::kind) is its label: the variant's name in snake_case, or the
-/// [`MissingUpstream`]'s own label.
+/// [`MissingUpstream`]'s or [`PushRefusal`]'s own label.
 #[derive(Debug, Clone, strum::IntoStaticStr, strum::VariantNames)]
 #[strum(serialize_all = "snake_case")]
 pub enum GitSyncError {
@@ -47,6 +47,17 @@ pub enum GitSyncError {
     /// The remote has commits the local branch lacks, so the push was refused.
     PushRejected,
 
+    /// `git push` succeeded, and the user's git settings had it push other
+    /// branches and not the current one, `branch`.
+    BranchNotSent { branch: String },
+
+    /// git was asked whether it would push the current branch, `branch`, and it
+    /// would not, or could not find out.
+    WouldNotPush {
+        branch: String,
+        refusal: PushRefusal,
+    },
+
     /// git has an operation in progress, so nothing was staged or committed.
     OperationInProgress { operation: InProgressOperation },
 
@@ -79,6 +90,7 @@ impl GitSyncError {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::MissingUpstream(missing) => missing.label(),
+            Self::WouldNotPush { refusal, .. } => refusal.into(),
             _ => self.into(),
         }
     }
@@ -93,9 +105,11 @@ impl GitSyncError {
             Self::MissingUpstream(_)
             | Self::StagedChanges
             | Self::Diverged
-            | Self::MergeCommitStrategy { .. } => true,
+            | Self::MergeCommitStrategy { .. }
+            | Self::WouldNotPush { .. } => true,
             Self::NotARepo { .. }
             | Self::NotFastForwarded { .. }
+            | Self::BranchNotSent { .. }
             | Self::PushRejected
             | Self::OperationInProgress { .. }
             | Self::Conflicted { .. }
@@ -137,6 +151,29 @@ impl Composed for GitSyncError {
             Self::PushRejected => {
                 Parts::new().text("the remote has commits this machine lacks. Merge or rebase onto them with git, then push again")
             }
+            Self::BranchNotSent { branch } => Parts::new()
+                .text("'git push' succeeded and did not send branch '")
+                .name(branch)
+                .text("', so its commits are on this machine alone. ")
+                .text(WHAT_GIT_SENDS),
+            Self::WouldNotPush { branch, refusal } => match refusal {
+                PushRefusal::PushRefused(message) => Parts::new()
+                    .text("Nothing was committed, because git would not push branch '")
+                    .name(branch)
+                    .text("': ")
+                    .git(message),
+                PushRefusal::BranchNotSent => Parts::new()
+                    .text("Nothing was committed, because 'git push' would not send branch '")
+                    .name(branch)
+                    .text("'. ")
+                    .text(WHAT_GIT_SENDS)
+                    .text("."),
+                PushRefusal::RemoteUnreachable(message) => Parts::new()
+                    .text("Could not ask the remote whether git would push branch '")
+                    .name(branch)
+                    .text("', so nothing was committed: ")
+                    .git(message),
+            },
             Self::OperationInProgress { operation } => Parts::new()
                 .text(operation.described())
                 .text(" is in progress. Finish or abort it with git first"),
@@ -158,6 +195,23 @@ pub enum MergeCommitStrategy {
     /// Keeps the branch's files and drops every change of the remote's.
     Ours,
     Subtree,
+}
+
+const WHAT_GIT_SENDS: &str = "Git's 'push.default' and the remote's own 'push' setting choose \
+                              what it sends";
+
+/// Why git would not push the current branch, or could not say.
+///
+/// Its label is the variant's name in snake_case.
+#[derive(Debug, Clone, strum::IntoStaticStr, strum::VariantNames)]
+#[strum(serialize_all = "snake_case")]
+pub enum PushRefusal {
+    /// git refuses the push, for the reason it gives.
+    PushRefused(BoundedText),
+    /// The push would succeed without sending the branch.
+    BranchNotSent,
+    /// The remote could not be asked.
+    RemoteUnreachable(BoundedText),
 }
 
 /// How to give a branch without an upstream one.
@@ -276,12 +330,11 @@ pub enum MissingUpstream {
         /// Whether the branch has no commit yet, so there is nothing to push.
         unborn: bool,
     },
-    /// The branch has no upstream, and the repository has a remote.
+    /// The branch has no upstream, and there is somewhere to push it. Whether
+    /// git would is for [`GitSyncProvider::check_push`] to say.
     NoUpstream {
         branch: String,
         remedy: UpstreamRemedy,
-        /// The git setting that lets a push go out all the same.
-        pushed_by: Option<PushSetting>,
         /// Whether the branch has no commit yet, so there is nothing to push.
         unborn: bool,
     },
@@ -289,16 +342,6 @@ pub enum MissingUpstream {
     NoRemote { branch: String },
     /// HEAD is on no branch.
     DetachedHead,
-}
-
-/// A git setting that lets `git push` send a branch that has no upstream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PushSetting {
-    /// `push.autoSetupRemote`, with which the push also sets the upstream.
-    AutoSetupRemote,
-    /// `push.default` as `current`, which pushes to the branch of the same name
-    /// and sets no upstream.
-    DefaultCurrent,
 }
 
 impl Upstream {
@@ -324,7 +367,7 @@ impl Upstream {
     ///
     /// # Errors
     ///
-    /// Why git has nowhere to push the branch.
+    /// Why there is nowhere to push the branch.
     pub fn unpushed(&self) -> Result<Option<usize>, GitSyncError> {
         match self {
             Self::Tracked { ahead, .. } => Ok(Some(*ahead)),
@@ -333,18 +376,10 @@ impl Upstream {
             // stale, and would hide commits the remote lacks.
             Self::Missing(
                 MissingUpstream::UpstreamGone { unborn, .. }
-                | MissingUpstream::NoUpstream {
-                    pushed_by: Some(_),
-                    unborn,
-                    ..
-                },
+                | MissingUpstream::NoUpstream { unborn, .. },
             ) => Ok(unborn.then_some(0)),
             Self::Missing(
-                missing @ (MissingUpstream::NoUpstream {
-                    pushed_by: None, ..
-                }
-                | MissingUpstream::NoRemote { .. }
-                | MissingUpstream::DetachedHead),
+                missing @ (MissingUpstream::NoRemote { .. } | MissingUpstream::DetachedHead),
             ) => Err(GitSyncError::MissingUpstream(missing.clone())),
         }
     }
@@ -423,28 +458,12 @@ impl Composed for MissingUpstream {
             Self::NoUpstream {
                 branch,
                 remedy,
-                pushed_by,
                 unborn: _,
-            } => {
-                let sentence = Parts::new()
-                    .text("Branch '")
-                    .name(branch)
-                    .text("' has no upstream");
-                match pushed_by {
-                    None => sentence
-                        .text(", so there is no remote branch to sync with. ")
-                        .append(remedy.parts(branch)),
-                    Some(PushSetting::AutoSetupRemote) => sentence.text(
-                        ". Pushing a commit sets one, because git's 'push.autoSetupRemote' is on.",
-                    ),
-                    Some(PushSetting::DefaultCurrent) => sentence
-                        .text(
-                            ", so there is nothing to pull from or compare with. A push works \
-                             without one, because git's 'push.default' is 'current'. ",
-                        )
-                        .append(remedy.parts(branch)),
-                }
-            }
+            } => Parts::new()
+                .text("Branch '")
+                .name(branch)
+                .text("' has no upstream, so there is nothing to pull from or compare with. ")
+                .append(remedy.parts(branch)),
             Self::UpstreamGone {
                 branch,
                 remote,
@@ -611,6 +630,8 @@ impl std::fmt::Display for CommitId {
 pub enum FastForwardResult {
     /// Successfully fast-forwarded.
     Advanced {
+        /// Where the branch was, or the empty tree when it had no commit. Either
+        /// one can be given to [`GitSyncProvider::diff_commits`].
         from: CommitId,
         to: CommitId,
         commit_count: usize,
@@ -704,8 +725,27 @@ pub trait GitSyncProvider: Send + Sync {
         message: &str,
     ) -> Result<CommitId, GitSyncError>;
 
-    /// Push commits to the remote tracking branch.
+    /// Push as the user's git settings say to.
+    ///
+    /// # Errors
+    ///
+    /// [`GitSyncError::BranchNotSent`] when git succeeds and the current branch is
+    /// not among what it pushed.
     fn push(&self, repo_root: &Path) -> Result<(), GitSyncError>;
+
+    /// Ask git whether [`push`](Self::push) would send the current branch as it
+    /// is, changing nothing here or on the remote. This contacts the remote as a
+    /// push does, so it can ask for a credential or a key.
+    ///
+    /// Not for a branch that has no commit: git refuses to push one, whatever it
+    /// would do with the first commit.
+    ///
+    /// # Errors
+    ///
+    /// [`GitSyncError::WouldNotPush`] when git would not, or the remote could not
+    /// be asked, and [`GitSyncError::PushRejected`] when the remote's branch has
+    /// commits this one lacks.
+    fn check_push(&self, repo_root: &Path) -> Result<(), GitSyncError>;
 
     /// Fetch from the remote.
     ///
@@ -760,6 +800,8 @@ mod tests {
                 "merge_commit_strategy",
                 "not_fast_forwarded",
                 "push_rejected",
+                "branch_not_sent",
+                "would_not_push",
                 "operation_in_progress",
                 "conflicted",
                 "nothing_to_commit",
@@ -787,9 +829,36 @@ mod tests {
         GitSyncError::MissingUpstream(MissingUpstream::NoUpstream {
             branch: "m n".to_string(),
             remedy,
-            pushed_by: None,
             unborn: false,
         })
+    }
+
+    fn would_not_push(refusal: PushRefusal) -> GitSyncError {
+        GitSyncError::WouldNotPush {
+            branch: "m n".to_string(),
+            refusal,
+        }
+    }
+
+    #[test]
+    fn a_push_git_would_not_make_is_labeled_by_its_reason() {
+        use strum::VariantNames;
+
+        let refusals = [
+            PushRefusal::PushRefused(BoundedText::of(&"no")),
+            PushRefusal::BranchNotSent,
+            PushRefusal::RemoteUnreachable(BoundedText::of(&"no")),
+        ];
+        let kinds = refusals.map(|refusal| {
+            let error = would_not_push(refusal);
+            assert!(error.is_refusal());
+            error.kind()
+        });
+        assert_eq!(
+            kinds,
+            ["push_refused", "branch_not_sent", "remote_unreachable"]
+        );
+        assert_eq!(PushRefusal::VARIANTS, kinds);
     }
 
     fn uncounted(remote_branch: &str) -> UncountedUpstream {
@@ -819,7 +888,7 @@ mod tests {
 
     // The labels are the MCP contract for a repository's upstream, and a
     // refused push or pull carries the label the status does. A push has
-    // somewhere to go exactly when an upstream is configured.
+    // somewhere to go unless there is no remote or no branch.
     #[test]
     fn each_upstream_state_has_one_label_and_says_whether_a_push_can_go() {
         use strum::VariantNames;
@@ -849,12 +918,6 @@ mod tests {
         assert_eq!(uncounted.unpushed().ok(), Some(None));
 
         for missing in [
-            MissingUpstream::NoUpstream {
-                branch: branch(),
-                remedy: UpstreamRemedy::ChooseRemote,
-                pushed_by: None,
-                unborn: false,
-            },
             MissingUpstream::NoRemote { branch: branch() },
             MissingUpstream::DetachedHead,
         ] {
@@ -866,19 +929,17 @@ mod tests {
             assert!(refusal.is_refusal(), "{label}");
         }
 
-        // A setting that lets git push gives a pull nothing to fetch.
-        for pushed_by in [PushSetting::AutoSetupRemote, PushSetting::DefaultCurrent] {
-            for (unborn, unpushed) in [(false, None), (true, Some(0))] {
-                let upstream = Upstream::Missing(MissingUpstream::NoUpstream {
-                    branch: branch(),
-                    remedy: UpstreamRemedy::ChooseRemote,
-                    pushed_by: Some(pushed_by),
-                    unborn,
-                });
-                assert_eq!(upstream.unpushed().ok(), Some(unpushed));
-                let refusal = upstream.check_pullable().expect_err("no upstream");
-                assert_eq!(refusal.kind(), "no_upstream");
-            }
+        // Git may push a branch with no upstream. A pull has nothing to fetch.
+        for (unborn, unpushed) in [(false, None), (true, Some(0))] {
+            let missing = MissingUpstream::NoUpstream {
+                branch: branch(),
+                remedy: UpstreamRemedy::ChooseRemote,
+                unborn,
+            };
+            let upstream = Upstream::Missing(missing);
+            assert_eq!(upstream.unpushed().ok(), Some(unpushed));
+            let refusal = upstream.check_pullable().expect_err("no upstream");
+            assert_eq!(refusal.kind(), "no_upstream");
         }
     }
 
@@ -904,26 +965,26 @@ mod tests {
                 no_upstream(UpstreamRemedy::Track {
                     remote: "o".to_string(),
                 }),
-                "Branch 'm n' has no upstream, so there is no remote branch to sync with. Set \
+                "Branch 'm n' has no upstream, so there is nothing to pull from or compare with. Set \
                  one with: git branch -u 'o/m n'",
             ),
             (
                 no_upstream(UpstreamRemedy::Push {
                     remote: "o".to_string(),
                 }),
-                "Branch 'm n' has no upstream, so there is no remote branch to sync with. Set \
+                "Branch 'm n' has no upstream, so there is nothing to pull from or compare with. Set \
                  one with: git push -u o 'm n'",
             ),
             (
                 no_upstream(UpstreamRemedy::CommitThenPush {
                     remote: "o".to_string(),
                 }),
-                "Branch 'm n' has no upstream, so there is no remote branch to sync with. Make \
+                "Branch 'm n' has no upstream, so there is nothing to pull from or compare with. Make \
                  the branch's first commit, then set one with: git push -u o 'm n'",
             ),
             (
                 no_upstream(UpstreamRemedy::ChooseRemote),
-                "Branch 'm n' has no upstream, so there is no remote branch to sync with. Set \
+                "Branch 'm n' has no upstream, so there is nothing to pull from or compare with. Set \
                  one with 'git push -u', naming the remote and the branch.",
             ),
             (
@@ -972,6 +1033,30 @@ mod tests {
             (
                 GitSyncError::PushRejected,
                 "the remote has commits this machine lacks. Merge or rebase onto them with git, then push again",
+            ),
+            (
+                GitSyncError::BranchNotSent {
+                    branch: "m\u{200B}n".to_string(),
+                },
+                "'git push' succeeded and did not send branch 'm\u{200B}n', so its commits are \
+                 on this machine alone. Git's 'push.default' and the remote's own 'push' \
+                 setting choose what it sends",
+            ),
+            (
+                would_not_push(PushRefusal::PushRefused(BoundedText::of(&"fatal: no"))),
+                "Nothing was committed, because git would not push branch 'm n': fatal: no",
+            ),
+            (
+                would_not_push(PushRefusal::BranchNotSent),
+                "Nothing was committed, because 'git push' would not send branch 'm n'. Git's \
+                 'push.default' and the remote's own 'push' setting choose what it sends.",
+            ),
+            (
+                would_not_push(PushRefusal::RemoteUnreachable(BoundedText::of(
+                    &"fatal: no route",
+                ))),
+                "Could not ask the remote whether git would push branch 'm n', so nothing was \
+                 committed: fatal: no route",
             ),
             (
                 GitSyncError::OperationInProgress {

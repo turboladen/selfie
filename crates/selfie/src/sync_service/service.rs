@@ -71,6 +71,16 @@ where
         }
     }
 
+    async fn check_push(&self, root: &Path) -> Result<(), SyncError> {
+        blocking_git(crate::git::adapter::PUSH.label, {
+            let git = self.git.clone();
+            let root = root.to_path_buf();
+            move || git.check_push(&root)
+        })
+        .await
+        .map_err(SyncError::GitError)
+    }
+
     /// Create an event stream from an async operation.
     ///
     /// Delegates to the shared [`create_event_stream`] utility.
@@ -367,6 +377,15 @@ where
             environment,
         )?;
 
+        // Asked only when there is something to commit, and last, since it goes to
+        // the remote: what git would refuse then leaves no commit behind, and the
+        // caller has prompted for nothing. A branch with no commit cannot be asked
+        // about.
+        let ask_git = matches!(
+            upstream,
+            Upstream::Missing(MissingUpstream::NoUpstream { unborn: false, .. })
+        );
+
         if let PushMode::Batch { message } = &options.mode {
             let files: Vec<PathBuf> = all_changed.iter().map(|c| c.path.clone()).collect();
             let message = message
@@ -382,6 +401,9 @@ where
                 &repo_info.root,
                 &commits,
             ));
+            if ask_git {
+                self.check_push(&repo_info.root).await?;
+            }
             return Ok(PrepareResult {
                 pending_commits: commits,
                 ahead,
@@ -403,6 +425,9 @@ where
             &repo_info.root,
             &commits,
         ));
+        if ask_git && !commits.is_empty() {
+            self.check_push(&repo_info.root).await?;
+        }
 
         Ok(PrepareResult {
             pending_commits: commits,
@@ -467,7 +492,9 @@ where
             };
 
             // Checked before the first commit, so that a push with nowhere to go
-            // leaves no local commit behind.
+            // leaves no local commit behind. Git is not asked again whether it would
+            // push a branch with no upstream: `prepare_push` has, and asking goes to
+            // the remote.
             if let Err(e) = blocking_git("status", {
                 let git = git.clone();
                 let root = repo_info.root.clone();
@@ -2837,6 +2864,10 @@ mod tests {
             unreachable!("status() does not commit")
         }
 
+        fn check_push(&self, _: &Path) -> Result<(), GitSyncError> {
+            unreachable!("the branch has an upstream")
+        }
+
         fn push(&self, _: &Path) -> Result<(), GitSyncError> {
             unreachable!("status() does not push")
         }
@@ -4048,6 +4079,10 @@ mod credential_egress_tests {
             Ok(CommitId("abc1234def".to_string()))
         }
 
+        fn check_push(&self, _: &Path) -> Result<(), GitSyncError> {
+            unreachable!("the branch has an upstream")
+        }
+
         fn push(&self, _: &Path) -> Result<(), GitSyncError> {
             match self.fail_at {
                 FailAt::Push => Err(self.error()),
@@ -4355,6 +4390,10 @@ mod credential_egress_tests {
                 Ok(CommitId("abc1234def".to_string()))
             }
 
+            fn check_push(&self, _: &Path) -> Result<(), GitSyncError> {
+                unreachable!("the branch has an upstream")
+            }
+
             fn push(&self, _: &Path) -> Result<(), GitSyncError> {
                 Ok(())
             }
@@ -4583,6 +4622,10 @@ mod credential_egress_tests {
             fn commit(&self, _: &Path, _: &[PathBuf], _: &str) -> Result<CommitId, GitSyncError> {
                 unreachable!("{NEVER}")
             }
+            fn check_push(&self, _: &Path) -> Result<(), GitSyncError> {
+                unreachable!("the branch has an upstream")
+            }
+
             fn push(&self, _: &Path) -> Result<(), GitSyncError> {
                 unreachable!("{NEVER}")
             }
@@ -4830,6 +4873,10 @@ mod name_collision_tests {
 
         fn commit(&self, _: &Path, _: &[PathBuf], _: &str) -> Result<CommitId, GitSyncError> {
             unreachable!("preparing a push commits nothing")
+        }
+
+        fn check_push(&self, _: &Path) -> Result<(), GitSyncError> {
+            unreachable!("the branch has an upstream")
         }
 
         fn push(&self, _: &Path) -> Result<(), GitSyncError> {
@@ -6245,6 +6292,10 @@ mod git_failure_words {
 
         fn commit(&self, _: &Path, _: &[PathBuf], _: &str) -> Result<CommitId, GitSyncError> {
             Ok(CommitId("abc1234def".to_string()))
+        }
+
+        fn check_push(&self, _: &Path) -> Result<(), GitSyncError> {
+            unreachable!("the branch has an upstream")
         }
 
         fn push(&self, _: &Path) -> Result<(), GitSyncError> {
