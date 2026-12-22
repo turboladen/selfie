@@ -664,9 +664,9 @@ environments:
 
         let mut mock_git = MockGitStatusProvider::new();
         mock_git.expect_status_for_directory().returning(|_| {
-            Err(GitStatusError::StatusError(crate::git::GitMessage::new(
-                "simulated failure",
-            )))
+            Err(GitStatusError::StatusError(
+                crate::commands::BoundedText::of(&"simulated failure"),
+            ))
         });
 
         let (sender, mut rx) = test_sender();

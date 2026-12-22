@@ -340,10 +340,10 @@ impl<'a> Parts<'a> {
         self.text(bounded.into_string())
     }
 
-    // Git's own text, which `GitMessage` has already redacted and bounded. It is
+    // Git's own text, which `BoundedText` has already redacted and bounded. It is
     // the one source of a foreign part from the git side, so a credential in
     // git's stderr cannot reach a part without passing through the redaction.
-    pub(crate) fn git(mut self, text: &'a crate::git::GitMessage) -> Self {
+    pub(crate) fn git(mut self, text: &'a crate::commands::BoundedText) -> Self {
         self.0
             .push(Part::Foreign(ForeignText(Cow::Borrowed(text.as_str()))));
         self
