@@ -278,7 +278,9 @@ After pulling, shows what changed:
   added: fnm
 ```
 
-A spec renamed from `bat.yml` to `cat.yml` shows as `added: cat` and `removed: bat`.
+A spec renamed from `bat.yml` to `cat.yml` shows as `added: cat` and `removed: bat`. A package
+counts as added or removed only when its spec is. A change to one of its dotfile sources shows it as
+updated.
 
 Pull also refuses, before it fetches, when the current branch has no upstream.
 

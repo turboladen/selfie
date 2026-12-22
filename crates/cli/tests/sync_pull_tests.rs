@@ -173,3 +173,29 @@ fn pull_names_a_package_with_a_non_ascii_name() {
 
     assert_eq!(pulled_packages(&temp_dir), ["added: café"]);
 }
+
+// A dotfile source that arrives, or moves to another package, updates the
+// packages it belongs to, whose specs are untouched.
+#[test]
+fn pull_of_a_dotfile_source_updates_its_package() {
+    let temp_dir = pushed_repo();
+    git(temp_dir.path(), &["clone", "-q", "remote.git", "other"]);
+    let other = temp_dir.path().join("other");
+    let push = |message| {
+        git(&other, &["add", "-A"]);
+        git(&other, &["commit", "-q", "-m", message]);
+        git(&other, &["push", "-q"]);
+    };
+    fs::write(other.join("cat.yml"), valid_spec("cat")).unwrap();
+    push("cat");
+    assert_eq!(pulled_packages(&temp_dir), ["added: cat"]);
+
+    fs::create_dir(other.join("bat")).unwrap();
+    fs::write(other.join("bat/rc"), "x\n").unwrap();
+    push("source");
+    assert_eq!(pulled_packages(&temp_dir), ["updated: bat"]);
+
+    fs::rename(other.join("bat"), other.join("cat")).unwrap();
+    push("move");
+    assert_eq!(pulled_packages(&temp_dir), ["updated: bat, cat"]);
+}

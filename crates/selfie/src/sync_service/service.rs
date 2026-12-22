@@ -7,6 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+use indexmap::IndexMap;
 use tokio::sync::mpsc;
 
 use crate::{
@@ -1771,52 +1772,40 @@ async fn collect_drift_summary(stream: EventStream) -> DriftSummary {
 
 // ─── Pull change categorization ──────────────────────────────────────────────
 
-/// Categorize changed files from a pull into updated, added, and removed package names.
+/// Categorize changed files from a pull into updated, added, and removed package
+/// names, each package in one list.
+///
+/// A package is added or removed when its spec file is. Any other change to its
+/// spec or to a dotfile source updates it.
 fn categorize_pull_changes(
     changed_files: &[crate::git::ChangedFile],
     spec_names: &BTreeSet<String>,
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
-    let mut updated = Vec::new();
-    let mut added = Vec::new();
-    let mut removed = Vec::new();
-
-    let mut seen_updated = std::collections::HashSet::new();
-    let mut seen_added = std::collections::HashSet::new();
-    let mut seen_removed = std::collections::HashSet::new();
-
+    // Each package in the order git lists it, with what happened to its spec
+    // files. There can be two: a spec that moved to another directory or changed
+    // case is one removed and one added, and its package is still here.
+    let mut packages: IndexMap<String, Vec<ChangeType>> = IndexMap::new();
     for file in changed_files {
-        if let Some(name) = infer_package_name(&file.path, spec_names) {
-            match file.change_type {
-                ChangeType::Added => {
-                    if seen_added.insert(name.clone()) {
-                        added.push(name);
-                    }
-                }
-                ChangeType::Modified => {
-                    if seen_updated.insert(name.clone()) {
-                        updated.push(name);
-                    }
-                }
-                ChangeType::Deleted => {
-                    if seen_removed.insert(name.clone()) {
-                        removed.push(name);
-                    }
-                }
-            }
+        let Some(name) = infer_package_name(&file.path, spec_names) else {
+            continue;
+        };
+        let spec = packages.entry(name).or_default();
+        if dotfile_source_package(&file.path, spec_names).is_none() {
+            spec.push(file.change_type);
         }
     }
 
-    // A package with a file added and another removed is still here: its spec
-    // moved to another directory or changed case, or one of its files was renamed.
-    let still_here = |name: &String| seen_added.contains(name) && seen_removed.contains(name);
-    for name in added.iter().filter(|name| still_here(name)) {
-        if seen_updated.insert(name.clone()) {
-            updated.push(name.clone());
+    let (mut updated, mut added, mut removed) = (Vec::new(), Vec::new(), Vec::new());
+    for (name, spec) in packages {
+        let every_spec_is = |kind| !spec.is_empty() && spec.iter().all(|change| *change == kind);
+        if every_spec_is(ChangeType::Added) {
+            added.push(name);
+        } else if every_spec_is(ChangeType::Deleted) {
+            removed.push(name);
+        } else {
+            updated.push(name);
         }
     }
-    added.retain(|name| !still_here(name));
-    removed.retain(|name| !still_here(name));
-
     (updated, added, removed)
 }
 
@@ -2261,34 +2250,90 @@ mod tests {
         assert!(removed.is_empty());
     }
 
-    // A renamed spec is one package gone and another here. A package whose own
-    // file was renamed, or whose spec moved, is updated, and named once.
+    // Only its spec makes a package added or removed. The specs named here are the
+    // ones on disk after the pull, which is what the function is given.
     #[test]
-    fn categorize_tells_a_renamed_package_from_a_renamed_file() {
-        use crate::git::{ChangeType, ChangedFile};
+    fn categorize_adds_and_removes_a_package_by_its_spec_alone() {
+        use ChangeType::{Added, Deleted, Modified};
+        type Case = (
+            &'static str,
+            &'static [(&'static str, ChangeType)],
+            [&'static [&'static str]; 3],
+        );
+        let cases: [Case; 12] = [
+            ("source added", &[("bat/new", Added)], [&["bat"], &[], &[]]),
+            (
+                "source deleted",
+                &[("bat/rc", Deleted)],
+                [&["bat"], &[], &[]],
+            ),
+            (
+                "source edited",
+                &[("bat/rc", Modified)],
+                [&["bat"], &[], &[]],
+            ),
+            (
+                "YAML source added",
+                &[("bat/config.yml", Added)],
+                [&["bat"], &[], &[]],
+            ),
+            (
+                "source renamed",
+                &[("bat/a", Deleted), ("bat/b", Added)],
+                [&["bat"], &[], &[]],
+            ),
+            (
+                "source moved to another package",
+                &[("bat/rc", Deleted), ("cat/rc", Added)],
+                [&["bat", "cat"], &[], &[]],
+            ),
+            (
+                "package added with a source",
+                &[("cat.yml", Added), ("cat/rc", Added)],
+                [&[], &["cat"], &[]],
+            ),
+            (
+                "source listed before its new spec",
+                &[("cat/rc", Added), ("x/cat.yml", Added)],
+                [&[], &["cat"], &[]],
+            ),
+            (
+                "package removed",
+                &[("old.yml", Deleted), ("old/rc", Deleted)],
+                [&[], &[], &["old"]],
+            ),
+            (
+                "spec renamed",
+                &[("cat.yml", Added), ("old.yml", Deleted)],
+                [&[], &["cat"], &["old"]],
+            ),
+            (
+                "spec moved",
+                &[("a/bat.yml", Deleted), ("bat.yml", Added)],
+                [&["bat"], &[], &[]],
+            ),
+            (
+                "spec edited and a source added",
+                &[("bat.yml", Modified), ("bat/new", Added)],
+                [&["bat"], &[], &[]],
+            ),
+        ];
+        let (_temp, root) = repo_with_specs(&["bat.yml", "cat.yml"]);
+        for (case, changed, [updated, added, removed]) in cases {
+            let changed: Vec<_> = changed
+                .iter()
+                .map(|&(path, change_type)| crate::git::ChangedFile {
+                    path: PathBuf::from(path),
+                    change_type,
+                })
+                .collect();
 
-        let (_temp, root) = repo_with_specs(&["cat.yml", "nvim.yml", "tmux.yml"]);
-        let changed: Vec<_> = [
-            ("bat.yml", ChangeType::Deleted),
-            ("cat.yml", ChangeType::Added),
-            ("nvim.yml", ChangeType::Modified),
-            ("nvim/init.lua", ChangeType::Added),
-            ("nvim/init.vim", ChangeType::Deleted),
-            ("old/tmux.yml", ChangeType::Deleted),
-            ("tmux.yml", ChangeType::Added),
-        ]
-        .into_iter()
-        .map(|(path, change_type)| ChangedFile {
-            path: PathBuf::from(path),
-            change_type,
-        })
-        .collect();
+            let lists = categorize_pull_changes(&changed, &spec_names_in(&root));
 
-        let (updated, added, removed) = categorize_pull_changes(&changed, &spec_names_in(&root));
-
-        assert_eq!(updated, ["nvim", "tmux"]);
-        assert_eq!(added, ["cat"]);
-        assert_eq!(removed, ["bat"]);
+            assert_eq!(lists.0, updated, "{case}: updated");
+            assert_eq!(lists.1, added, "{case}: added");
+            assert_eq!(lists.2, removed, "{case}: removed");
+        }
     }
 
     // ─── group_changes_by_package tests ──────────────────────────────────────
