@@ -254,6 +254,7 @@ Before ending one:
 7. Hand off context for the next session.
 
 Push yourself; do not end with "ready to push when you are". If the push fails, resolve the cause
-and retry.
+and retry. The exception is a locked 1Password agent, which a session cannot unlock: leave the work
+committed locally and ask the maintainer to unlock it.
 
 <!-- END BEADS INTEGRATION -->
