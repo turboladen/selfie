@@ -549,6 +549,42 @@ A service-state check like this one can fail right after the install, before the
 started, and so fail the install. Where that can happen, check the installed binary instead, as in
 `check: command -v docker`.
 
+### `audit`
+
+Optional command that reports how the package was installed, so that you can find a tool installed
+by the wrong package manager, or by two of them. `selfie package audit <name>` runs it, and
+`selfie package audit --all` runs every audit for the current environment.
+
+```yaml
+environments:
+  macos:
+    install: brew install ripgrep
+    audit: |
+      brew list ripgrep >/dev/null 2>&1 && echo homebrew
+      test -x ~/.cargo/bin/rg && echo cargo
+      true
+    dependencies:
+      - homebrew
+```
+
+Each line the command prints on stdout is the name of one source. Blank lines are ignored. selfie
+expects a source to be the package's own name or one of the `dependencies` listed for that
+environment, ignoring case. Any other source is a conflict, even when it is the only one. The
+example is clean when it prints `homebrew`, and a conflict when it prints `cargo`. Without the
+`homebrew` dependency, `homebrew` would be a conflict too.
+
+| The command                          | Result        | Exit code |
+| ------------------------------------ | ------------- | --------- |
+| prints only expected sources         | clean         | `0`       |
+| prints a source that is not expected | conflict      | `3`       |
+| prints nothing and exits 0           | not installed | `3`       |
+| exits non-zero, whatever it printed  | failed        | `1`       |
+
+The final `true` makes the command exit 0 when the package is missing. Without it, a check that
+finds nothing exits non-zero, which reports a failed audit instead of "not installed".
+
+With no `audit` command, `selfie package audit <name>` fails, and `--all` skips the package.
+
 ### `dependencies`
 
 List of other selfie packages that must be installed before this package.
