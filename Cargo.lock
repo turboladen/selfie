@@ -2492,6 +2492,7 @@ dependencies = [
  "gix",
  "indexmap",
  "jiff",
+ "memchr",
  "mockall",
  "nix",
  "peak_alloc",

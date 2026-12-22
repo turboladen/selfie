@@ -12,6 +12,7 @@
 //! profile: one of those already owns the session, and could read the deployed
 //! file or wrap the provider command itself.
 
+use memchr::memmem;
 use uuid::Uuid;
 
 use super::family::Recipe;
@@ -140,10 +141,10 @@ pub(super) struct Extracted {
 /// credential alive at once.
 pub(super) fn extract(mut captured: Vec<u8>, markers: &Markers) -> Option<Extracted> {
     let start = markers.start().as_bytes();
-    let discarded_before = find(&captured, start)?;
+    let discarded_before = memmem::find(&captured, start)?;
     captured.drain(..discarded_before + start.len());
 
-    let tail_verified = match rfind(&captured, markers.end().as_bytes()) {
+    let tail_verified = match memmem::rfind(&captured, markers.end().as_bytes()) {
         Some(at) => {
             captured.truncate(at);
             true
@@ -156,18 +157,6 @@ pub(super) fn extract(mut captured: Vec<u8>, markers: &Markers) -> Option<Extrac
         discarded_before,
         tail_verified,
     })
-}
-
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
-fn rfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .rposition(|window| window == needle)
 }
 
 #[cfg(test)]

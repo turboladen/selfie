@@ -22,6 +22,7 @@ gix = { version = "0.91", default-features = false, features = ["sha1", "status"
 indicatif = "0.18"
 # "std" is enough for UTC; the default features add a time zone database.
 jiff = { version = "1.1", default-features = false, features = ["std"] }
+memchr = "2.8"
 mockall = "0.15.0"
 nix = "0.32"
 rustix = "1.1"

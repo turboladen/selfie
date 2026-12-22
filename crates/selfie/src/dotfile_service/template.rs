@@ -8,6 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use memchr::memmem;
+
 /// Whether `name` is a legal variable name: `[A-Za-z_][A-Za-z0-9_]*`.
 ///
 /// Shared with validation, which rejects illegal names before apply.
@@ -18,11 +20,6 @@ pub(crate) fn is_valid_name(name: &str) -> bool {
         _ => return false,
     }
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-/// Find the byte offset of `needle` in `haystack`, if present.
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 /// Every well-formed placeholder name appearing in `template`.
@@ -71,7 +68,7 @@ where
 
     while i < bytes.len() {
         if bytes[i..].starts_with(b"{{")
-            && let Some(offset) = find(&bytes[i + 2..], b"}}")
+            && let Some(offset) = memmem::find(&bytes[i + 2..], b"}}")
             && let Ok(inner) = std::str::from_utf8(&bytes[i + 2..i + 2 + offset])
         {
             let name = inner.trim();
