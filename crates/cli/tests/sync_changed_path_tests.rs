@@ -329,6 +329,44 @@ fn a_push_names_the_files_only_their_owner_can_access() {
     }
 }
 
+// Status names each changed file only its owner can access, before any push. A
+// committed one is not a change, and nothing else about access is said.
+#[test]
+fn status_names_the_changed_files_only_their_owner_can_access() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    fs::set_permissions(packages.join("fd.yml"), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::create_dir_all(packages.join("bat")).unwrap();
+    for (name, mode) in [("netrc", 0o600), ("config", 0o644)] {
+        fs::write(packages.join("bat").join(name), "x\n").unwrap();
+        fs::set_permissions(
+            packages.join("bat").join(name),
+            fs::Permissions::from_mode(mode),
+        )
+        .unwrap();
+    }
+
+    let out = run_sandboxed(&temp_dir, &["sync", "status"]);
+
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    let named: Vec<&str> = out
+        .stderr
+        .lines()
+        .filter(|line| line.contains("Only you can access"))
+        .collect();
+    assert_eq!(named.len(), 1, "{}", shown(&out));
+    assert!(
+        named[0].contains(
+            "Only you can access 'bat/netrc', which has changed. A push would send its content \
+             to the remote."
+        ),
+        "{}",
+        shown(&out)
+    );
+}
+
 // A push with no such file says nothing about access.
 #[test]
 fn a_push_of_shared_files_does_not_mention_access() {

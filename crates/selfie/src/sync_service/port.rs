@@ -314,7 +314,7 @@ pub trait SyncService: Send + Sync {
     /// Get combined repo status and dotfile drift summary.
     ///
     /// Emits [`SyncRepoStatus`](crate::package::event::PackageEvent::SyncRepoStatus),
-    /// then the drift check's own
+    /// which names the changed files only their owner can access, then the drift check's own
     /// [`Warning`](crate::package::event::PackageEvent::Warning),
     /// [`ComposedWarning`](crate::package::event::PackageEvent::ComposedWarning),
     /// [`PackagesRefused`](crate::package::event::PackageEvent::PackagesRefused),

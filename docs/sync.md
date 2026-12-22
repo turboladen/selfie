@@ -55,6 +55,10 @@ The changes line counts each changed path once, by what a push would record for 
 and not in the last commit), modified, or deleted (gone from disk). The count in parentheses says
 how many of those paths are staged.
 
+A changed file that only you can access (mode `0600`, for example) may hold a secret, so a warning
+names each one under the repository's lines. The MCP server's `selfie_sync_status` lists them as
+`owner_only_files`. See [Files only you can access](#selfie-sync-push).
+
 The summary reports counts and target paths. Above it, in the order the drift check reported them,
 `sync status` prints everything that check warned about, such as a package it would refuse, and
 every spec it could not load. It leaves out drift's line naming the specs no target was compared

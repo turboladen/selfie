@@ -171,6 +171,11 @@ where
                 }
             };
 
+            let owner_only = owner_only_files(
+                &crate::fs::RealFileSystem,
+                &repo_info.root,
+                repo_status.changes.iter().map(|change| &change.path),
+            );
             sender
                 .send(PackageEvent::SyncRepoStatus {
                     operation_info: sender.operation_info(),
@@ -182,6 +187,7 @@ where
                     staged_count: repo_status.staged_count(),
                     ahead: repo_status.ahead,
                     behind: repo_status.behind,
+                    owner_only,
                 })
                 .await;
 
@@ -1068,31 +1074,46 @@ fn group_changes_by_package(
 
 /// The warning naming the files of `commits` that only their owner can access, if
 /// there are any.
-// A symlink is not one: git commits where it points and not the content there. Nor
-// is a file that cannot be stat'd, such as a deleted one, which has no content to
-// commit.
 fn owner_only_warning<F: crate::fs::FileSystem>(
     fs: &F,
     repo_root: &Path,
     commits: &[PendingCommit],
 ) -> Option<String> {
-    let files: Vec<String> = commits
-        .iter()
-        .flat_map(|commit| &commit.files)
-        .filter(|file| {
-            let path = crate::fs::target::repository_path(&repo_root.join(file));
-            matches!(fs.is_owner_only(&path), Ok(true))
-        })
-        .map(|file| format!("'{}'", file.display()))
-        .collect();
+    let files = owner_only_files(
+        fs,
+        repo_root,
+        commits.iter().flat_map(|commit| &commit.files),
+    );
     (!files.is_empty()).then(|| {
+        let named: Vec<String> = files
+            .iter()
+            .map(|file| format!("'{}'", file.display()))
+            .collect();
         format!(
             "This push commits {} only you can access: {}. Anyone who can read the remote can \
              read what it pushes, so keep a file that holds a secret out of the repository.",
             crate::pluralize(files.len(), "a file", "files"),
-            files.join(", ")
+            named.join(", ")
         )
     })
+}
+
+/// Those of `files`, relative to `repo_root`, that only their owner can access.
+// A symlink is not one: git commits where it points and not the content there. Nor
+// is a file that cannot be stat'd, such as a deleted one, which has no content to
+// commit.
+fn owner_only_files<'a, F: crate::fs::FileSystem>(
+    fs: &F,
+    repo_root: &Path,
+    files: impl Iterator<Item = &'a PathBuf>,
+) -> Vec<PathBuf> {
+    files
+        .filter(|file| {
+            let path = crate::fs::target::repository_path(&repo_root.join(file));
+            matches!(fs.is_owner_only(&path), Ok(true))
+        })
+        .cloned()
+        .collect()
 }
 
 /// Check whether any changed file is a dotfile source — a file inside a

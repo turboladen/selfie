@@ -4082,6 +4082,10 @@ pub enum PackageEvent {
         staged_count: usize,
         ahead: usize,
         behind: usize,
+        /// Changed files that only their owner can access, relative to
+        /// `repo_root`. Each may hold a credential, and a push would send its
+        /// content to the remote.
+        owner_only: Vec<std::path::PathBuf>,
     },
 
     /// Dotfile drift summary for sync status command

@@ -935,6 +935,7 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
             staged_count,
             ahead,
             behind,
+            owner_only,
             ..
         } => Some(serde_json::json!({
             "type": "sync_repo_status",
@@ -946,6 +947,10 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
             "staged_count": staged_count,
             "ahead": ahead,
             "behind": behind,
+            "owner_only_files": owner_only
+                .iter()
+                .map(|file| file.display().to_string())
+                .collect::<Vec<_>>(),
         })),
         PackageEvent::SyncDriftSummary {
             drifted_targets,
@@ -2615,6 +2620,7 @@ mod tests {
                 staged_count: 4,
                 ahead: 0,
                 behind: 0,
+                owner_only: vec![std::path::PathBuf::from("bat/netrc")],
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
@@ -2634,6 +2640,11 @@ mod tests {
                 &row["staged_count"],
             ),
             (&1.into(), &2.into(), &3.into(), &4.into())
+        );
+        assert_eq!(
+            row["owner_only_files"],
+            serde_json::json!(["bat/netrc"]),
+            "{row}"
         );
         assert!(row.get("untracked_count").is_none(), "{row}");
     }
