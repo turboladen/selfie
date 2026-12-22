@@ -1158,7 +1158,8 @@ mod tests {
         commands.extend(SuggestedCommand::push_upstream("origin", "a b"));
         commands.extend(SuggestedCommand::track_upstream("origin", "a b"));
         commands.extend(SuggestedCommand::fetch_branch("origin", "a b"));
-        assert_eq!(commands.len(), 14);
+        commands.extend(SuggestedCommand::remove_tracking_ref("origin/a b"));
+        assert_eq!(commands.len(), 15);
         for command in &commands {
             assert_eq!(suggested(command).to_string(), command.to_string());
         }

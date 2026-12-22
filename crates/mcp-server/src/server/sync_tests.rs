@@ -843,6 +843,48 @@ async fn a_push_to_a_remote_made_again_sends_what_is_committed() {
     );
 }
 
+// With `push.default=current`, git pushes a branch that has no upstream, so the
+// tool does too, and status goes on naming the missing upstream.
+#[tokio::test]
+async fn a_push_git_sends_without_an_upstream_is_not_refused() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let git = |args: &[&str]| {
+        let done = test_common::isolated_git()
+            .args(args)
+            .current_dir(temp.path())
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}: {done:?}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    git(&["init", "-q", "--bare", "remote.git"]);
+    git(&["init", "-q", "-b", "main", "packages"]);
+    let packages = temp.path().join("packages");
+    for args in [
+        &["config", "user.name", "t"][..],
+        &["config", "user.email", "t@t.example"],
+        &["config", "commit.gpgsign", "false"],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+        &["remote", "add", "origin", "../remote.git"],
+        &["config", "push.default", "current"],
+    ] {
+        git(&[&["-C", "packages"], args].concat());
+    }
+    let server = server_with(&packages, None, Some(&temp.path().join("state")));
+
+    let pushed = server.selfie_sync_push(push(&[])).await.unwrap();
+
+    assert!(!is_error(&pushed), "{pushed:?}");
+    let json = tool_json(&pushed);
+    assert_eq!(json["result"]["status"], "success", "{json}");
+    assert_eq!(
+        git(&["-C", "remote.git", "rev-parse", "refs/heads/main"]),
+        git(&["-C", "packages", "rev-parse", "HEAD"])
+    );
+    let status = tool_json(&server.selfie_sync_status(no_params()).await.unwrap());
+    assert_eq!(status["data"][0]["upstream"], "no_upstream", "{status}");
+}
+
 // Sync status runs its drift check on the request's dotfile service, so a
 // canceled request is reported as canceled rather than completing.
 #[tokio::test]

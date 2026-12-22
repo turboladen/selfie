@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::commands::BoundedText;
-use crate::parts::{Composed, Message, Parts, SuggestedCommand};
+use crate::parts::{Composed, Parts, SuggestedCommand};
 
 /// Errors from git sync operations.
 ///
@@ -269,6 +269,10 @@ pub enum MissingUpstream {
         branch: String,
         remote: String,
         remote_branch: String,
+        /// The tracking ref an earlier fetch left, such as `origin/main`, which
+        /// is set only by the fetch that finds the upstream gone. While that ref
+        /// is there, [`GitSyncProvider::upstream`] compares with it.
+        stale_ref: Option<String>,
         /// Whether the branch has no commit yet, so there is nothing to push.
         unborn: bool,
     },
@@ -276,11 +280,25 @@ pub enum MissingUpstream {
     NoUpstream {
         branch: String,
         remedy: UpstreamRemedy,
+        /// The git setting that lets a push go out all the same.
+        pushed_by: Option<PushSetting>,
+        /// Whether the branch has no commit yet, so there is nothing to push.
+        unborn: bool,
     },
     /// The branch has no upstream, and the repository has no remote.
     NoRemote { branch: String },
     /// HEAD is on no branch.
     DetachedHead,
+}
+
+/// A git setting that lets `git push` send a branch that has no upstream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushSetting {
+    /// `push.autoSetupRemote`, with which the push also sets the upstream.
+    AutoSetupRemote,
+    /// `push.default` as `current`, which pushes to the branch of the same name
+    /// and sets no upstream.
+    DefaultCurrent,
 }
 
 impl Upstream {
@@ -306,14 +324,42 @@ impl Upstream {
     ///
     /// # Errors
     ///
-    /// Why a push has nowhere to go, when no upstream is configured.
+    /// Why git has nowhere to push the branch.
     pub fn unpushed(&self) -> Result<Option<usize>, GitSyncError> {
         match self {
             Self::Tracked { ahead, .. } => Ok(Some(*ahead)),
             Self::Uncounted(_) => Ok(None),
-            // Not counted against the remote's other tracking refs: they can be
-            // as stale as this one was, and would hide commits the remote lacks.
-            Self::Missing(MissingUpstream::UpstreamGone { unborn, .. }) => Ok(unborn.then_some(0)),
+            // Not counted against the remote's tracking refs: any of them can be
+            // stale, and would hide commits the remote lacks.
+            Self::Missing(
+                MissingUpstream::UpstreamGone { unborn, .. }
+                | MissingUpstream::NoUpstream {
+                    pushed_by: Some(_),
+                    unborn,
+                    ..
+                },
+            ) => Ok(unborn.then_some(0)),
+            Self::Missing(
+                missing @ (MissingUpstream::NoUpstream {
+                    pushed_by: None, ..
+                }
+                | MissingUpstream::NoRemote { .. }
+                | MissingUpstream::DetachedHead),
+            ) => Err(GitSyncError::MissingUpstream(missing.clone())),
+        }
+    }
+
+    /// Whether a pull has an upstream to fetch. One that is gone counts, since it
+    /// can be back on the remote.
+    ///
+    /// # Errors
+    ///
+    /// Why there is none, when no upstream is configured.
+    pub fn check_pullable(&self) -> Result<(), GitSyncError> {
+        match self {
+            Self::Tracked { .. }
+            | Self::Uncounted(_)
+            | Self::Missing(MissingUpstream::UpstreamGone { .. }) => Ok(()),
             Self::Missing(
                 missing @ (MissingUpstream::NoUpstream { .. }
                 | MissingUpstream::NoRemote { .. }
@@ -329,41 +375,6 @@ impl MissingUpstream {
     pub fn label(&self) -> &'static str {
         self.into()
     }
-
-    /// What to say about the push that creates an upstream that is gone, or
-    /// `None` for a state no push can end.
-    #[must_use]
-    pub fn created_by(&self, push: CreatingPush) -> Option<Message> {
-        match self {
-            Self::UpstreamGone {
-                branch,
-                remote,
-                remote_branch,
-                unborn: _,
-            } => Some(
-                gone(branch, remote, remote_branch)
-                    .text(match push {
-                        CreatingPush::Next => ", so the next push creates it",
-                        CreatingPush::NextWithoutUnmerged => {
-                            ", so the next push creates it without the commits this pull could \
-                             not merge"
-                        }
-                    })
-                    .into(),
-            ),
-            Self::NoUpstream { .. } | Self::NoRemote { .. } | Self::DetachedHead => None,
-        }
-    }
-}
-
-/// The push that creates an upstream that is gone, for
-/// [`MissingUpstream::created_by`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CreatingPush {
-    /// The next one, which sends everything last fetched from the upstream.
-    Next,
-    /// The next one, which leaves out commits last fetched from the upstream.
-    NextWithoutUnmerged,
 }
 
 /// What a fetch found of the current branch's upstream.
@@ -409,19 +420,57 @@ impl Composed for MissingUpstream {
                     None => sentence,
                 }
             }
-            Self::NoUpstream { branch, remedy } => Parts::new()
-                .text("Branch '")
-                .name(branch)
-                .text("' has no upstream, so there is no remote branch to sync with. ")
-                .append(remedy.parts(branch)),
+            Self::NoUpstream {
+                branch,
+                remedy,
+                pushed_by,
+                unborn: _,
+            } => {
+                let sentence = Parts::new()
+                    .text("Branch '")
+                    .name(branch)
+                    .text("' has no upstream");
+                match pushed_by {
+                    None => sentence
+                        .text(", so there is no remote branch to sync with. ")
+                        .append(remedy.parts(branch)),
+                    Some(PushSetting::AutoSetupRemote) => sentence.text(
+                        ". Pushing a commit sets one, because git's 'push.autoSetupRemote' is on.",
+                    ),
+                    Some(PushSetting::DefaultCurrent) => sentence
+                        .text(
+                            ", so there is nothing to pull from or compare with. A push works \
+                             without one, because git's 'push.default' is 'current'. ",
+                        )
+                        .append(remedy.parts(branch)),
+                }
+            }
             Self::UpstreamGone {
                 branch,
                 remote,
                 remote_branch,
+                stale_ref,
                 unborn: _,
-            } => gone(branch, remote, remote_branch).text(
-                ". Pushing a commit creates it; to track another branch, run 'git branch -u'.",
-            ),
+            } => {
+                let sentence = gone(branch, remote, remote_branch);
+                let Some(stale_ref) = stale_ref else {
+                    return sentence.text(
+                        ". Pushing a commit creates it; to track another branch, run \
+                         'git branch -u'.",
+                    );
+                };
+                let sentence = sentence.text(". '").name(stale_ref).text(
+                    "' here is left from an earlier fetch, and 'sync status' and 'sync push' \
+                     compare with it.",
+                );
+                // The ref can be the last name of commits the remote dropped.
+                match SuggestedCommand::remove_tracking_ref(stale_ref) {
+                    Some(command) => sentence
+                        .text(" Once your branch has its commits, remove it with: ")
+                        .command(command),
+                    None => sentence,
+                }
+            }
             Self::DetachedHead => Parts::new().text(
                 "HEAD is detached, so there is no branch to sync. Finish any rebase or bisect \
                  in progress, or check out a branch with 'git switch'.",
@@ -738,6 +787,8 @@ mod tests {
         GitSyncError::MissingUpstream(MissingUpstream::NoUpstream {
             branch: "m n".to_string(),
             remedy,
+            pushed_by: None,
+            unborn: false,
         })
     }
 
@@ -789,17 +840,9 @@ mod tests {
             branch: branch(),
             remote: "o".to_string(),
             remote_branch: "b".to_string(),
+            stale_ref: None,
             unborn: false,
         };
-        assert_eq!(
-            gone.created_by(CreatingPush::Next)
-                .map(|says| says.to_string())
-                .as_deref(),
-            Some(
-                "Branch 'main' tracks 'b' on remote 'o', which was not there at the last \
-                 fetch, so the next push creates it"
-            )
-        );
         assert_eq!(Upstream::Missing(gone).unpushed().ok(), Some(None));
         let uncounted = Upstream::Uncounted(uncounted("b"));
         assert_eq!(uncounted.label(), "uncounted");
@@ -809,17 +852,33 @@ mod tests {
             MissingUpstream::NoUpstream {
                 branch: branch(),
                 remedy: UpstreamRemedy::ChooseRemote,
+                pushed_by: None,
+                unborn: false,
             },
             MissingUpstream::NoRemote { branch: branch() },
             MissingUpstream::DetachedHead,
         ] {
             let label = missing.label();
-            assert_eq!(missing.created_by(CreatingPush::Next), None, "{label}");
             let upstream = Upstream::Missing(missing);
             assert_eq!(upstream.label(), label);
             let refusal = upstream.unpushed().expect_err(label);
             assert_eq!(refusal.kind(), label);
             assert!(refusal.is_refusal(), "{label}");
+        }
+
+        // A setting that lets git push gives a pull nothing to fetch.
+        for pushed_by in [PushSetting::AutoSetupRemote, PushSetting::DefaultCurrent] {
+            for (unborn, unpushed) in [(false, None), (true, Some(0))] {
+                let upstream = Upstream::Missing(MissingUpstream::NoUpstream {
+                    branch: branch(),
+                    remedy: UpstreamRemedy::ChooseRemote,
+                    pushed_by: Some(pushed_by),
+                    unborn,
+                });
+                assert_eq!(upstream.unpushed().ok(), Some(unpushed));
+                let refusal = upstream.check_pullable().expect_err("no upstream");
+                assert_eq!(refusal.kind(), "no_upstream");
+            }
         }
     }
 
@@ -872,6 +931,7 @@ mod tests {
                     branch: "a".to_string(),
                     remote: "o".to_string(),
                     remote_branch: "b".to_string(),
+                    stale_ref: None,
                     unborn: false,
                 }),
                 "Branch 'a' tracks 'b' on remote 'o', which was not there at the last fetch. \

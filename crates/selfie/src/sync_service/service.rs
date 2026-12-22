@@ -14,8 +14,8 @@ use crate::{
     config::SelfieConfig,
     dotfile_service::port::DotfileService,
     git::sync_provider::{
-        ChangeType, CreatingPush, FastForwardResult, Fetched, GitSyncError, GitSyncProvider,
-        MissingUpstream, PathChange, Upstream,
+        ChangeType, FastForwardResult, Fetched, GitSyncError, GitSyncProvider, MissingUpstream,
+        PathChange, Upstream,
     },
     package::event::{
         DriftCheck, EventSender, EventStream, OperationContext, OperationFailure, OperationResult,
@@ -668,7 +668,7 @@ where
                     if git.repo_status(&root)?.has_staged_changes() {
                         return Err(GitSyncError::StagedChanges);
                     }
-                    git.upstream(&root)?.unpushed()
+                    git.upstream(&root)?.check_pullable()
                 }
             })
             .await
@@ -692,8 +692,11 @@ where
             })
             .await;
             sender.send_step_ended(step, git_ending(&fetched)).await;
-            let fetched = match fetched {
-                Ok(fetched) => fetched,
+            match fetched {
+                Ok(Fetched::Found) => {}
+                Ok(Fetched::OnlyKeptCommits(gone)) => {
+                    sender.send_composed_warning(gone.parts()).await;
+                }
                 Err(e) => {
                     sender
                         .send_completed(OperationResult::Failure(OperationFailure::Git(
@@ -702,31 +705,20 @@ where
                         .await;
                     return;
                 }
-            };
+            }
 
             // Step 4: Fast-forward merge
             // A local `git merge --ff-only`: nothing outside selfie is waited on.
             sender
                 .send_progress(2, 3, StepKind::Local, "Merging remote changes")
                 .await;
-            let merged = blocking_git("fast-forward", {
+            match blocking_git("fast-forward", {
                 let git = git.clone();
                 let root = repo_info.root.clone();
                 move || git.fast_forward(&root)
             })
-            .await;
-            if let Fetched::OnlyKeptCommits(gone) = &fetched {
-                let push = match &merged {
-                    Ok(FastForwardResult::Advanced { .. } | FastForwardResult::AlreadyUpToDate) => {
-                        CreatingPush::Next
-                    }
-                    Ok(FastForwardResult::Diverged) | Err(_) => CreatingPush::NextWithoutUnmerged,
-                };
-                if let Some(warning) = gone.created_by(push) {
-                    sender.send_composed_warning(warning).await;
-                }
-            }
-            match merged {
+            .await
+            {
                 Ok(FastForwardResult::AlreadyUpToDate) => {
                     sender
                         .send_completed(OperationResult::Success(

@@ -152,9 +152,16 @@ than `command_timeout`.
 
 ### Preconditions are checked before anything is written
 
-`sync push` refuses before staging anything when the current branch has no upstream. A push that
-cannot happen does not leave local commits behind as a side effect. `sync pull` keeps its refusal
-when changes are staged. `DirtyWorkingTree` and `RepoStatus::has_uncommitted_changes` are removed,
+`sync push` refuses before staging anything when the current branch has no upstream and git would
+not push it. A push that cannot happen does not leave local commits behind as a side effect. Under
+`push.autoSetupRemote`, or `push.default` as `current`, git does push such a branch, so `sync push`
+runs the push and leaves the choice of remote, and whether an upstream is set, to git. selfie does
+not work against the user's git configuration unless there is a reason to.
+
+For the same reason, `sync pull` never deletes a remote-tracking branch. When a fetch finds the
+upstream gone from the remote, it says so and names the command that removes the ref. Until the user
+runs that, status and push compare with the ref, as git does. `sync pull` keeps its refusal when
+changes are staged. `DirtyWorkingTree` and `RepoStatus::has_uncommitted_changes` are removed,
 because the fast-forward's own guard covers what they would check.
 
 ## Consequences

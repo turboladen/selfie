@@ -52,6 +52,18 @@ const GONE: &str = "Branch 'main' tracks 'main' on remote 'origin', which was no
                     last fetch. Pushing a commit creates it; to track another branch, run \
                     'git branch -u'.";
 
+// The same, while the ref an earlier fetch left is still here.
+const GONE_WITH_REF: &str = "Branch 'main' tracks 'main' on remote 'origin', which was not there \
+                             at the last fetch. 'origin/main' here is left from an earlier \
+                             fetch, and 'sync status' and 'sync push' compare with it. Once your \
+                             branch has its commits, remove it with: git branch -dr origin/main";
+
+// What `GONE_WITH_REF` tells the user to run.
+fn remove_the_stale_ref(temp_dir: &TempDir) {
+    let packages = temp_dir.path().join("packages");
+    git(&packages, &["branch", "-dr", "origin/main"]);
+}
+
 fn repo_in(state: &State) -> TempDir {
     let temp_dir = pushed_repo();
     for args in state.setup {
@@ -262,19 +274,29 @@ fn a_refused_push_does_not_say_that_it_creates_the_upstream() {
 }
 
 // The remote answers the fetch without the branch, whether or not the tracking
-// ref from an earlier fetch is still here. The status and the push after it
-// know the branch is gone.
+// ref from an earlier fetch is still here. That ref is the user's to remove, and
+// until then the status and the push compare with it, as git does.
 #[test]
 fn a_pull_from_an_upstream_that_is_gone_fails() {
     for pruned in [true, false] {
+        let case = format!("pruned: {pruned}");
         let temp_dir = pushed_repo();
+        let packages = temp_dir.path().join("packages");
         delete_remote_branch(&temp_dir, pruned);
 
-        let out = run_sandboxed(&temp_dir, &["sync", "pull"]);
+        let pull = run_sandboxed(&temp_dir, &["sync", "pull"]);
 
-        assert_says(&out, FAILED, GONE, &format!("pruned: {pruned}"));
+        if pruned {
+            assert_says(&pull, FAILED, GONE, &case);
+        } else {
+            assert_says(&pull, FAILED, GONE_WITH_REF, &case);
+            git(&packages, &["rev-parse", "--verify", "origin/main"]);
+            let status = run_sandboxed(&temp_dir, &["sync", "status"]);
+            assert!(status.stdout.contains("up to date"), "{}", status.stdout);
+            remove_the_stale_ref(&temp_dir);
+        }
         let status = run_sandboxed(&temp_dir, &["sync", "status"]);
-        assert_says(&status, CLEAN, GONE, &format!("pruned: {pruned}"));
+        assert_says(&status, CLEAN, GONE, &case);
         let push = common::shown(&run_sandboxed(&temp_dir, &["sync", "push", "--yes"]));
         assert!(push.contains("Pushed to remote"), "{push}");
     }
@@ -303,47 +325,153 @@ fn repo_with_a_fetched_commit_of_a_deleted_branch() -> (TempDir, String) {
 }
 
 // The pull takes those commits in, so the push that creates the branch again
-// sends them, whether or not there is an edit to commit.
+// sends them.
 #[test]
 fn a_pull_brings_in_the_fetched_commits_of_a_branch_that_is_gone() {
-    for edited in [true, false] {
-        let (temp_dir, theirs) = repo_with_a_fetched_commit_of_a_deleted_branch();
+    let (temp_dir, theirs) = repo_with_a_fetched_commit_of_a_deleted_branch();
+    let packages = temp_dir.path().join("packages");
 
-        let pull = run_sandboxed(&temp_dir, &["sync", "pull"]);
+    let pull = run_sandboxed(&temp_dir, &["sync", "pull"]);
 
-        let says = "Branch 'main' tracks 'main' on remote 'origin', which was not there at the \
-                    last fetch, so the next push creates it";
-        assert_says(&pull, CLEAN, says, "pull");
-        let shown = common::shown(&pull);
-        assert!(shown.contains("Pulled 1 commit"), "{shown}");
-        let status = run_sandboxed(&temp_dir, &["sync", "status"]);
-        assert_says(&status, CLEAN, GONE, "status");
+    assert_says(&pull, CLEAN, GONE_WITH_REF, "pull");
+    let shown = common::shown(&pull);
+    assert!(shown.contains("Pulled 1 commit"), "{shown}");
+    assert_eq!(git_output(&packages, &["rev-parse", "origin/main"]), theirs);
 
-        if edited {
-            edit_bat(&temp_dir);
-        }
-        let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
-        assert_says(&push, CLEAN, "so this push creates it", "push");
-        let remote = temp_dir.path().join("remote.git");
-        let containing = ["branch", "--contains", &theirs, "--format=%(refname)"];
-        assert_eq!(git_output(&remote, &containing), "refs/heads/main");
-    }
+    edit_bat(&temp_dir);
+    let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+    assert_says(&push, CLEAN, "Pushed 1 commit", "push");
+    let remote = temp_dir.path().join("remote.git");
+    let containing = ["branch", "--contains", &theirs, "--format=%(refname)"];
+    assert_eq!(git_output(&remote, &containing), "refs/heads/main");
 }
 
 // Commits on both sides cannot be fast-forwarded, so the pull is refused as for
-// any diverged branch and warns what a push would leave out.
+// any diverged branch, and the ref that holds the other side is kept.
 #[test]
-fn a_pull_of_a_diverged_branch_that_is_gone_warns_about_the_next_push() {
+fn a_pull_of_a_diverged_branch_that_is_gone_says_so_and_keeps_its_ref() {
     let (temp_dir, theirs) = repo_with_a_fetched_commit_of_a_deleted_branch();
     let packages = temp_dir.path().join("packages");
     git(&packages, &["commit", "-q", "--allow-empty", "-m", "mine"]);
 
     let pull = run_sandboxed(&temp_dir, &["sync", "pull"]);
 
-    let says = "was not there at the last fetch, so the next push creates it without the commits \
-                this pull could not merge";
-    assert_says(&pull, FAILED, says, "pull");
+    assert_says(&pull, FAILED, GONE_WITH_REF, "pull");
+    assert_says(&pull, FAILED, "Remote has diverged", "pull");
     assert_eq!(git_output(&packages, &["rev-parse", "origin/main"]), theirs);
+}
+
+// The git settings that let a push go out from a branch with no upstream, and
+// what selfie says about the branch while each is set.
+const AUTO: &[&str] = &["config", "push.autoSetupRemote", "true"];
+const CURRENT: &[&str] = &["config", "push.default", "current"];
+const AUTO_SAYS: &str = "Branch 'main' has no upstream. Pushing a commit sets one, because git's \
+                         'push.autoSetupRemote' is on.";
+const CURRENT_SAYS: &str = "Branch 'main' has no upstream, so there is nothing to pull from or \
+                            compare with. A push works without one, because git's 'push.default' \
+                            is 'current'. Set one with: git push -u origin main";
+
+// git decides whether the push sets an upstream: only `push.autoSetupRemote`
+// does. A clean tree is pushed too, since nothing here says what the remote has.
+#[test]
+fn a_push_without_an_upstream_goes_where_gits_settings_send_it() {
+    for (setting, upstream) in [(AUTO, "refs/heads/main"), (CURRENT, "")] {
+        let temp_dir = repo_in(&NEVER_PUSHED);
+        let packages = temp_dir.path().join("packages");
+        let remote = temp_dir.path().join("remote.git");
+        git(&packages, setting);
+        git(&packages, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+
+        for run in ["committed", "edited"] {
+            if run == "edited" {
+                edit_bat(&temp_dir);
+            }
+            let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+            let case = format!("{setting:?}, {run}");
+            assert_says(&push, CLEAN, "Pushed ", &case);
+            assert_eq!(
+                git_output(&remote, &["rev-parse", "main"]),
+                git_output(&packages, &["rev-parse", "HEAD"]),
+                "{case}"
+            );
+            let set = ["config", "--default", "", "branch.main.merge"];
+            assert_eq!(git_output(&packages, &set), upstream, "{case}");
+        }
+    }
+}
+
+// `git pull` has no upstream to pull from under either setting.
+#[test]
+fn a_pull_without_an_upstream_is_refused_under_gits_push_settings() {
+    for (setting, says) in [(AUTO, AUTO_SAYS), (CURRENT, CURRENT_SAYS)] {
+        let temp_dir = repo_in(&NEVER_PUSHED);
+        git(&temp_dir.path().join("packages"), setting);
+
+        let status = run_sandboxed(&temp_dir, &["sync", "status"]);
+        assert_says(&status, CLEAN, says, "status");
+        let pull = run_sandboxed(&temp_dir, &["sync", "pull"]);
+        assert_says(&pull, FAILED, says, "pull");
+        assert!(!common::shown(&pull).contains("Fetching"));
+    }
+}
+
+// git's own order: the branch's push remote, then `remote.pushDefault`.
+#[test]
+fn a_push_without_an_upstream_names_the_remote_git_picks() {
+    for key in ["remote.pushDefault", "branch.main.pushRemote"] {
+        let temp_dir = repo_in(&NEVER_PUSHED);
+        let packages = temp_dir.path().join("packages");
+        let backup = temp_dir.path().join("backup.git");
+        let url = backup.to_str().unwrap();
+        git(&packages, &["init", "-q", "--bare", url]);
+        git(&packages, &["remote", "add", "backup", url]);
+        git(&packages, &["config", key, "backup"]);
+        git(&packages, AUTO);
+
+        let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+        assert_says(&push, CLEAN, "Pushing to remote 'backup'", key);
+        assert_eq!(
+            git_output(&backup, &["rev-parse", "main"]),
+            git_output(&packages, &["rev-parse", "HEAD"])
+        );
+    }
+}
+
+// git ignores `push.autoSetupRemote` under these defaults, and picks no remote
+// when there are several and none is `origin`. The refusal comes before a
+// commit that could go nowhere.
+#[test]
+fn a_push_git_would_not_send_is_still_refused_before_it_commits() {
+    let cases: [&[&[&str]]; 3] = [
+        &[&["config", "push.default", "nothing"]],
+        &[&["config", "push.default", "matching"]],
+        &[
+            &["remote", "rename", "origin", "a"],
+            &["remote", "add", "b", "/dev/null"],
+        ],
+    ];
+    for setup in cases {
+        let temp_dir = repo_in(&NEVER_PUSHED);
+        let packages = temp_dir.path().join("packages");
+        git(&packages, AUTO);
+        for args in setup {
+            git(&packages, args);
+        }
+        edit_bat(&temp_dir);
+        let head = git_output(&packages, &["rev-parse", "HEAD"]);
+
+        let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+        let case = format!("{setup:?}");
+        assert_says(&push, FAILED, "has no upstream", &case);
+        assert_eq!(
+            git_output(&packages, &["rev-parse", "HEAD"]),
+            head,
+            "{case}"
+        );
+    }
 }
 
 // The remote was made again, empty. A tracking ref of another branch it had
@@ -357,7 +485,8 @@ fn a_push_to_a_remote_made_again_ignores_stale_tracking_refs() {
     delete_remote_branch(&temp_dir, false);
     git(&remote, &["update-ref", "-d", "refs/heads/dev"]);
     let pull = run_sandboxed(&temp_dir, &["sync", "pull"]);
-    assert_says(&pull, FAILED, GONE, "pull");
+    assert_says(&pull, FAILED, GONE_WITH_REF, "pull");
+    remove_the_stale_ref(&temp_dir);
 
     let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
 

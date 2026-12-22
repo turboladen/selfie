@@ -30,9 +30,9 @@ git remote add origin git@github.com:you/selfie-packages.git
 git push -u origin HEAD
 ```
 
-Selfie never sets the upstream itself. Until you do, `sync push` and `sync pull` refuse, and each
-refusal names the command to run. This holds even when your git configuration has
-`push.autoSetupRemote` on.
+Selfie never sets the upstream itself. Until the branch has one, `sync pull` refuses and says what
+to do. `sync push` refuses too, unless your git configuration lets git push without an upstream, as
+`push.autoSetupRemote` does. See [`selfie sync push`](#selfie-sync-push) for those settings.
 
 If `dotfiles_directory` is a sibling inside the same repo (the recommended layout), it gets synced
 automatically.
@@ -72,10 +72,12 @@ in place of "up to date":
 ```
 
 It reports a repository with no remote, a detached HEAD, and an upstream that was not on the remote
-at the last fetch the same way. `sync status` and `sync push` do not fetch, so they compare with the
-remote as of the last fetch or pull. If the remote's branch has been deleted since, they still say
-the branch is up to date, until `sync pull` or `git fetch --prune` finds it gone. Reporting any of
-these exits `0`, as reporting uncommitted changes or unpushed commits does.
+at the last fetch the same way. Reporting any of these exits `0`, as reporting uncommitted changes
+or unpushed commits does.
+
+Status compares with the last fetch, as `git status` does, and so does push. Neither one fetches. If
+the remote's branch has moved or been deleted since, they do not know it until `sync pull` or
+`git fetch` runs.
 
 An upstream can be configured and still have no copy here to count against. A clone made with
 `--depth` or `--single-branch` fetches only the branch it was made from, so a branch you push from
@@ -182,11 +184,24 @@ apply, and a symlink is committed as a link. Nothing else goes in: anything you 
 that selfie did not group stays staged and out of selfie's commits. A file in a group is committed
 as it is on disk, so a partial `git add -p` of it is replaced by the whole file.
 
-Push refuses, exits `1` and commits nothing when the current branch has no upstream, whether there
-are changes to commit or only commits to push. It refuses on every run until the branch has one. An
-upstream that is configured and gone from the remote, because it was deleted or because you cloned
-an empty repository, is created by the push, which says so first. That push runs even with nothing
-to commit, and reports no count, because the remote may lack commits it had at the last fetch.
+Push goes where `git push` goes. When the current branch has no upstream and git would refuse it,
+push refuses, exits `1` and commits nothing, on every run until the branch has one. Two git settings
+let git push such a branch, and push then lets it:
+
+- `push.autoSetupRemote = true`, which needs git 2.37 or later, pushes to the branch of the same
+  name and makes that the upstream. git ignores this when `push.default` is `matching` or `nothing`,
+  and push refuses then.
+- `push.default = current` pushes to the branch of the same name and sets no upstream, so
+  `sync pull` still refuses.
+
+git picks the remote: `branch.<name>.pushRemote`, then `remote.pushDefault`, then
+`branch.<name>.remote`, then the only remote or, among several, `origin`. Push refuses when that
+gives none.
+
+An upstream that is configured and has no copy here, because you cloned an empty repository or
+removed the remote-tracking branch of a deleted one, is created by the push, which says so first.
+Without an upstream to count against, push runs `git push` even with nothing to commit, and reports
+no count.
 
 Push stops at the first group it cannot stage or commit, and pushes nothing. Before anything of that
 group is staged, it stops while git has a merge, rebase, cherry-pick, revert, bisect or `git am` in
@@ -254,16 +269,23 @@ After pulling, shows what changed:
   added: fnm
 ```
 
-Pull also refuses, before it fetches, when the current branch has no upstream. When the fetch finds
-that the upstream is no longer on the remote, the pull fails and says so. It also removes the
-upstream's remote-tracking branch, such as `origin/main`, so that `sync status` and `sync push` know
-it too. Pull never removes any other branch or tag.
+Pull also refuses, before it fetches, when the current branch has no upstream.
+
+When the fetch finds that the upstream is no longer on the remote, the pull says so and fails. Pull
+never removes a branch or tag, so the remote-tracking branch from an earlier fetch, such as
+`origin/main`, stays, and `sync status` and `sync push` go on comparing with it. The message names
+the command that removes it:
+
+```bash
+git branch -dr origin/main
+```
+
+After that, status reports that the upstream is gone, and the next push creates it.
 
 An earlier fetch can have left commits in that remote-tracking branch that your branch lacks. Pull
-then fast-forwards to them and warns that the upstream is gone, and the next push creates it with
-those commits. If your branch has commits of its own as well, the pull refuses as for any diverged
-branch and keeps the remote-tracking branch. Merge or rebase before you push then, because the push
-creates the branch on the remote without the commits the pull could not merge.
+then fast-forwards to them, with the same message as a warning. If your branch has commits of its
+own as well, the pull refuses as for any diverged branch. Merge or rebase before you push or remove
+the remote-tracking branch then, because it can be the last name those commits have.
 
 If dotfile source files changed, suggests redeploying:
 

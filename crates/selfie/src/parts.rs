@@ -153,6 +153,9 @@ pub enum Program {
     /// `git remote set-branches --add`, which adds a branch to those a remote
     /// fetches.
     GitFetchBranch,
+    /// `git branch -dr`, which removes a remote-tracking branch and nothing on
+    /// the remote.
+    GitRemoveTrackingRef,
 }
 
 impl fmt::Display for Program {
@@ -165,6 +168,7 @@ impl fmt::Display for Program {
             Self::GitPushUpstream => f.write_str("git push -u"),
             Self::GitTrackUpstream => f.write_str("git branch -u"),
             Self::GitFetchBranch => f.write_str("git remote set-branches --add"),
+            Self::GitRemoveTrackingRef => f.write_str("git branch -dr"),
         }
     }
 }
@@ -264,6 +268,16 @@ impl SuggestedCommand {
     pub fn fetch_branch(remote: &str, branch: &str) -> Option<Self> {
         crate::fs::shell_operands(&[remote, branch]).map(|word| Self {
             program: Program::GitFetchBranch,
+            word,
+        })
+    }
+
+    /// The command removing the remote-tracking branch `name`, such as
+    /// `origin/main`, or `None` when it holds NUL.
+    #[must_use]
+    pub fn remove_tracking_ref(name: &str) -> Option<Self> {
+        crate::fs::shell_operand(name).map(|word| Self {
+            program: Program::GitRemoveTrackingRef,
             word,
         })
     }
