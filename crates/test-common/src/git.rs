@@ -95,3 +95,22 @@ pub fn package_repo_with_remote(root: impl AsRef<Path>) {
     git(&packages, &["fetch", "-q", "origin"]);
     git(&packages, &["branch", "-q", "-u", "origin/main"]);
 }
+
+/// Commit `file`, holding `content`, from a second clone of the remote that
+/// [`package_repo_with_remote`] made under `root`, and push it. The file is added
+/// whatever the ignore rules say. The clone is made at `root/other`, so this can
+/// be called once per `root`.
+///
+/// # Panics
+///
+/// Panics if the file cannot be written or any git command fails, which includes
+/// a second call with the same `root`.
+pub fn push_from_another_machine(root: impl AsRef<Path>, file: &str, content: &str) {
+    let root = root.as_ref();
+    let other = root.join("other");
+    git(root, &["clone", "-q", "remote.git", "other"]);
+    std::fs::write(other.join(file), content).unwrap();
+    git(&other, &["add", "--force", file]);
+    git(&other, &["commit", "-q", "-m", "from another machine"]);
+    git(&other, &["push", "-q"]);
+}

@@ -340,6 +340,12 @@ pub trait GitSyncProvider: Send + Sync {
     /// Attempt a fast-forward merge of the remote tracking branch.
     ///
     /// Returns the result indicating success, already-up-to-date, or diverged.
+    ///
+    /// # Errors
+    ///
+    /// Fails, leaving the branch and every file as they were, when the merge
+    /// brings in a change to a file that has a local edit, or would replace an
+    /// untracked or ignored file. The error names the file.
     fn fast_forward(&self, repo_root: &Path) -> Result<FastForwardResult, GitSyncError>;
 
     /// Diff two commits and return the list of changed files.

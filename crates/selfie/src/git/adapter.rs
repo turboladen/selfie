@@ -398,7 +398,19 @@ const ADD: GitRun = GitRun::new(
     ],
 );
 const REV_PARSE_HEAD: GitRun = GitRun::new("git rev-parse HEAD", &["rev-parse", "HEAD"]);
-const MERGE_FF: GitRun = GitRun::new("git merge --ff-only @{u}", &["merge", "--ff-only", "@{u}"]);
+// Each option here overrides a git default or a user setting under which a pull
+// loses or rewrites a local file, or reports success without pulling.
+const MERGE_FF: GitRun = GitRun::new(
+    "git merge --ff-only @{u}",
+    &[
+        "merge",
+        "--ff-only",
+        // git replaces an ignored file by default, and that file's content is
+        // in no commit.
+        "--no-overwrite-ignore",
+        "@{u}",
+    ],
+);
 const AHEAD_BEHIND: GitRun = GitRun::new(
     "git rev-list --left-right --count HEAD...@{u}",
     &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
@@ -2750,6 +2762,19 @@ mod tests {
         git(&other, &["push"]).unwrap();
     }
 
+    // The second clone commits `file` holding `content` and pushes it, whatever
+    // any ignore rule says, and the local clone fetches it.
+    fn remote_writes(temp: &Path, remote: &Path, local: &Path, file: &str, content: &str) {
+        let other = other_clone(temp, remote);
+        let path = other.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+        git(&other, &["add", "--force", file]).unwrap();
+        git(&other, &["commit", "-m", "remote work"]).unwrap();
+        git(&other, &["push"]).unwrap();
+        git(local, &["fetch"]).unwrap();
+    }
+
     #[test]
     fn fast_forward_reports_up_to_date_from_an_unmoved_head() {
         let (_temp, _remote, local) = clone_with_upstream();
@@ -2798,12 +2823,7 @@ mod tests {
         let (temp, remote, local) = clone_with_upstream();
         // The remote adds a file that an untracked local file is in the way of,
         // so the fast-forward is refused although nothing has diverged.
-        let other = other_clone(temp.path(), &remote);
-        fs::write(other.join("f"), "remote").unwrap();
-        git(&other, &["add", "f"]).unwrap();
-        git(&other, &["commit", "-m", "add f"]).unwrap();
-        git(&other, &["push"]).unwrap();
-        git(&local, &["fetch"]).unwrap();
+        remote_writes(temp.path(), &remote, &local, "f", "remote");
         fs::write(local.join("f"), "local").unwrap();
 
         let result = isolated().fast_forward(&local);
@@ -2812,6 +2832,53 @@ mod tests {
             matches!(result, Err(GitSyncError::OperationFailed { .. })),
             "got {result:?}"
         );
+    }
+
+    // Runs a fast-forward and checks that it is refused by an error naming
+    // `named`, with `kept` still holding `content`, HEAD where it was and nothing
+    // stashed.
+    fn assert_refused(local: &Path, kept: &str, content: &str, named: &str) {
+        let before = head(local);
+
+        let result = isolated().fast_forward(local);
+
+        assert_eq!(fs::read_to_string(local.join(kept)).unwrap(), content);
+        assert_eq!(head(local), before);
+        assert_eq!(git(local, &["stash", "list"]).unwrap(), "");
+        let error = result.expect_err("the merge touches the file").to_string();
+        assert!(
+            error.lines().any(|line| line.trim() == named),
+            "{named} is not named: {error}"
+        );
+    }
+
+    // `remote_file` arrives while an ignored local file is at `local_file`.
+    fn assert_an_ignored_file_is_kept(local_file: &str, remote_file: &str) {
+        let (temp, remote, local) = clone_with_upstream();
+        fs::create_dir_all(local.join(".git/info")).unwrap();
+        fs::write(local.join(".git/info/exclude"), "/private\n").unwrap();
+        let kept = local.join(local_file);
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::write(&kept, "local only").unwrap();
+        git(&local, &["check-ignore", local_file]).unwrap();
+        remote_writes(temp.path(), &remote, &local, remote_file, "remote");
+
+        assert_refused(&local, local_file, "local only", "private");
+    }
+
+    #[test]
+    fn fast_forward_keeps_an_ignored_file_the_remote_adds() {
+        assert_an_ignored_file_is_kept("private", "private");
+    }
+
+    #[test]
+    fn fast_forward_keeps_an_ignored_file_where_the_remote_adds_a_directory() {
+        assert_an_ignored_file_is_kept("private", "private/conf");
+    }
+
+    #[test]
+    fn fast_forward_keeps_an_ignored_directory_where_the_remote_adds_a_file() {
+        assert_an_ignored_file_is_kept("private/key", "private");
     }
 
     #[test]
