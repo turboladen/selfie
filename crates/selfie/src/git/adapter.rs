@@ -1,14 +1,15 @@
 //! gix-based implementation of [`GitStatusProvider`] and [`GitSyncProvider`].
 //!
-//! Uses the `gix` crate for local git operations (discover, status, stage,
+//! Uses the `gix` crate for local git operations (discover, status, HEAD,
 //! commit) and shells out to the `git` binary for:
 //! - **Network operations** (push, fetch) — to leverage the user's existing
 //!   SSH agent and credential helpers, which gix's transport layer doesn't
 //!   automatically integrate with.
 //! - **Fast-forward merge** — because it updates both the ref and the working
 //!   tree, requiring checkout logic (`gix-worktree-state`) we don't pull in.
-//! - **Ancillary queries** (ahead/behind, deleted files,
-//!   diff) — tracked for conversion to native gix.
+//! - **Staging** (`git add`), which runs the user's filters.
+//! - **Commit counts and changed files** — the answers have to be the ones git
+//!   gives under the user's settings.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -273,6 +274,20 @@ pub(crate) fn could_commit(work_tree: &Path, file: &Path) -> Result<bool, Bounde
     Ok(false)
 }
 
+// The commit HEAD names now, whatever moved it since `repo` was opened.
+fn head_commit(repo: &gix::Repository) -> Result<CommitId, GitSyncError> {
+    repo.head_id()
+        .map(|id| CommitId(id.to_string()))
+        .map_err(|e| git_sync_err("read HEAD", e))
+}
+
+// The full name of the branch HEAD is on, such as `refs/heads/main`, with or
+// without a commit. `None` when HEAD is detached or cannot be read.
+fn current_ref(repo: &gix::Repository) -> Option<String> {
+    let name = repo.head_name().ok().flatten()?;
+    Some(name.as_bstr().to_string())
+}
+
 /// Shorthand for creating a [`GitSyncError::OperationFailed`] from any error.
 fn git_sync_err(operation: &'static str, e: impl std::fmt::Display) -> GitSyncError {
     GitSyncError::OperationFailed {
@@ -378,10 +393,6 @@ impl GitRun {
     }
 }
 
-const SYMBOLIC_REF: GitRun = GitRun::new(
-    "git symbolic-ref --quiet HEAD",
-    &["symbolic-ref", "--quiet", "HEAD"],
-);
 pub(crate) const FETCH: GitRun = GitRun::new("git fetch", &["fetch"]);
 // The paths come on stdin, each ended by a NUL, because a large group's paths
 // can be longer than a command line may be. Literal pathspecs keep a name such as
@@ -397,7 +408,6 @@ const ADD: GitRun = GitRun::new(
         "--pathspec-file-nul",
     ],
 );
-const REV_PARSE_HEAD: GitRun = GitRun::new("git rev-parse HEAD", &["rev-parse", "HEAD"]);
 // Followed by what to merge. Each option here overrides a git default or a user
 // setting under which a pull loses or rewrites a local file, or reports success
 // without pulling.
@@ -1376,14 +1386,9 @@ impl GitSyncProvider for GixGitAdapter {
 
         let old_head = if unborn {
             refuse_files_in_the_way(self.scope, &repo, repo_root, &upstream)?;
-            gix::ObjectId::empty_tree(repo.object_hash()).to_string()
+            CommitId(gix::ObjectId::empty_tree(repo.object_hash()).to_string())
         } else {
-            run_git(
-                self.scope,
-                repo_root,
-                REV_PARSE_HEAD.label,
-                REV_PARSE_HEAD.args,
-            )?
+            head_commit(&repo)?
         };
         let options = branch_merge_options(&repo)?;
         // git checks out the upstream on an unborn branch, whatever the strategy.
@@ -1405,34 +1410,30 @@ impl GitSyncProvider for GixGitAdapter {
             merge.push("--no-autostash");
         }
         // The commit itself, so that the check below is against what was merged.
-        let target = run_git(
+        // gix resolves no `@{u}` on a branch without a commit, and git does.
+        let target = CommitId(run_git(
             self.scope,
             repo_root,
             MERGE_FF.label,
             &["rev-parse", "--verify", &upstream],
-        )?;
-        merge.push(&target);
+        )?);
+        merge.push(&target.0);
         run_git(self.scope, repo_root, MERGE_FF.label, &merge)?;
-        let new_head = run_git(
-            self.scope,
-            repo_root,
-            REV_PARSE_HEAD.label,
-            REV_PARSE_HEAD.args,
-        )?;
+        let new_head = head_commit(&repo)?;
 
         // git exits 0 for other endings than a fast-forward, and a hook can move
         // the branch after one.
         if new_head != target {
             return Err(GitSyncError::NotFastForwarded {
-                before: CommitId(old_head),
-                now: CommitId(new_head),
-                remote: CommitId(target),
+                before: old_head,
+                now: new_head,
+                remote: target,
             });
         }
 
         Ok(FastForwardResult::Advanced {
-            from: CommitId(old_head),
-            to: CommitId(new_head),
+            from: old_head,
+            to: new_head,
             // The branch had no commit of its own, so it moved by exactly these.
             commit_count: behind,
         })
@@ -1689,7 +1690,8 @@ impl GixGitAdapter {
         // messages, so this holds under any locale and leaves git's own error
         // text, which is relayed to the user, in their language.
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let current = run_git(self.scope, repo_root, SYMBOLIC_REF.label, SYMBOLIC_REF.args).ok();
+        let repo = open_repo(self.scope, repo_root).ok();
+        let current = repo.and_then(|repo| current_ref(&repo));
         let branch = current
             .as_deref()
             .map(|name| name.strip_prefix("refs/heads/").unwrap_or(name))
@@ -1734,6 +1736,12 @@ impl GixGitAdapter {
     }
 
     // How many commits `revisions`, as `git rev-list` reads them, name.
+    //
+    // Both counts come from git because push and pull decide on them, and gix
+    // answers differently in four cases. For a missing commit object git fails,
+    // while gix takes it for the end of history and returns a count. git applies
+    // `.git/info/grafts`. git fails for a `branch.<name>.merge` without
+    // `refs/heads/`, and counts nothing for an upstream ref that names a tree.
     fn count_commits(&self, repo_root: &Path, revisions: &[&str]) -> Result<usize, GitSyncError> {
         let args = [&["rev-list", "--count"], revisions].concat();
         let count = run_git(self.scope, repo_root, REV_LIST_COUNT, &args)?;
@@ -2983,6 +2991,38 @@ mod tests {
         assert_eq!(head(&path), before);
     }
 
+    // gix and git agree on what HEAD names. One handle reads every state, since a
+    // pull reads HEAD again after git has moved it.
+    #[test]
+    fn head_reads_as_git_reads_it() {
+        let (_temp, path) = init_repo();
+        configure_identity(&path);
+        let repo = open_repo(ConfigScope::Isolated, &path).unwrap();
+        let states: [(&str, &[&str]); 7] = [
+            ("unborn", &["checkout", "--orphan", "topic-é"]),
+            ("first commit", &["commit", "--allow-empty", "-m", "one"]),
+            ("moved", &["commit", "--allow-empty", "-m", "two"]),
+            ("packed", &["pack-refs", "--all"]),
+            ("moved after packing", &["reset", "--hard", "HEAD~1"]),
+            ("detached", &["checkout", "--detach"]),
+            ("alias", &["symbolic-ref", "HEAD", "refs/heads/alias"]),
+        ];
+        for (state, args) in states {
+            if state == "alias" {
+                let alias = ["symbolic-ref", "refs/heads/alias", "refs/heads/topic-é"];
+                git(&path, &alias).unwrap();
+            }
+            git(&path, args).unwrap();
+
+            let commit = git(&path, &["rev-parse", "--verify", "HEAD"]).ok();
+            assert_eq!(commit.is_none(), state == "unborn");
+            assert_eq!(head_commit(&repo).ok().map(|id| id.0), commit, "{state}");
+            let branch = git(&path, &["symbolic-ref", "--quiet", "HEAD"]).ok();
+            assert_eq!(branch.is_none(), state == "detached");
+            assert_eq!(current_ref(&repo), branch, "{state}");
+        }
+    }
+
     #[test]
     fn diff_commits_detects_changes() {
         let (_temp, path) = init_repo_for_commits();
@@ -3337,19 +3377,21 @@ mod tests {
         let (temp, remote, local) = clone_with_upstream();
         advance_remote(temp.path(), &remote);
         git(&local, &["fetch"]).unwrap();
+        let before = head(&local);
 
         let result = isolated().fast_forward(&local).unwrap();
 
-        assert!(
-            matches!(
-                result,
-                FastForwardResult::Advanced {
-                    commit_count: 1,
-                    ..
-                }
-            ),
-            "got {result:?}"
-        );
+        // The change summary is computed between these two commits.
+        let FastForwardResult::Advanced {
+            from,
+            to,
+            commit_count: 1,
+        } = result
+        else {
+            panic!("got {result:?}");
+        };
+        let after = git(&local, &["rev-parse", "origin/main"]).unwrap();
+        assert_eq!((from.0, to.0), (before, after));
     }
 
     #[test]
