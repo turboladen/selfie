@@ -471,13 +471,23 @@ fn home_repository(files: &[(&str, &str)]) -> tempfile::TempDir {
     temp
 }
 
+// The sandboxed binary, with the home's own `.gitconfig` read when it has one.
+fn with_user_git_config(temp: &tempfile::TempDir) -> assert_cmd::Command {
+    let mut command = sandboxed_command(temp);
+    let config = temp.path().join(".gitconfig");
+    if config.exists() {
+        command.env("GIT_CONFIG_GLOBAL", config);
+    }
+    command
+}
+
 // Push a change to the spec, so that there is something to commit, and return every
 // path the remote then holds.
 fn push_a_change(temp: &tempfile::TempDir) -> String {
     let spec = temp.path().join("packages/foo.yaml");
     let text = std::fs::read_to_string(&spec).unwrap();
     std::fs::write(&spec, format!("{text}description: changed\n")).unwrap();
-    let output = sandboxed_command(temp)
+    let output = with_user_git_config(temp)
         .args(["sync", "push", "--yes"])
         .output()
         .unwrap();
@@ -490,38 +500,42 @@ fn push_a_change(temp: &tempfile::TempDir) -> String {
     git_output(&remote, &["ls-tree", "-r", "--name-only", "main"])
 }
 
-// Each place git reads ignore rules from. The last is the global excludes file at its
-// default path.
+// Each place git reads ignore rules from. The last two are the global excludes
+// file at its default path and where `core.excludesFile` puts it.
 #[test]
 fn a_secret_git_ignores_deploys_and_is_not_pushed() {
     let info = "/remote.git/\n/ran\n/etc/token\n.selfie-*\n";
-    for (file, text) in [
-        (".gitignore", "/etc/token\n.selfie-*\n"),
-        ("etc/.gitignore", "*\n"),
-        (".git/info/exclude", info),
-        (".config/git/ignore", "token\n.selfie-*\n"),
+    for files in [
+        &[(".gitignore", "/etc/token\n.selfie-*\n")][..],
+        &[("etc/.gitignore", "*\n")],
+        &[(".git/info/exclude", info)],
+        &[(".config/git/ignore", "token\n.selfie-*\n")],
+        &[
+            (".gitconfig", "[core]\n\texcludesFile = ~/global-ignore\n"),
+            ("global-ignore", "token\n.selfie-*\n"),
+        ],
     ] {
-        let temp = home_repository(&[(file, text)]);
+        let temp = home_repository(files);
         for args in [
             &["spec", "validate", "foo"][..],
             &["dotfiles", "drift"],
             &["apply"],
         ] {
-            let output = sandboxed_command(&temp).args(args).output().unwrap();
+            let output = with_user_git_config(&temp).args(args).output().unwrap();
             assert_eq!(
                 output.status.code(),
                 Some(CLEAN),
-                "{file} {args:?}: {output:?}"
+                "{files:?} {args:?}: {output:?}"
             );
         }
         assert_eq!(
             std::fs::read_to_string(temp.path().join("etc/token")).unwrap(),
             "inert-credential\n",
-            "{file}"
+            "{files:?}"
         );
 
         let published = push_a_change(&temp);
-        assert!(!published.contains("etc/token"), "{file}: {published}");
+        assert!(!published.contains("etc/token"), "{files:?}: {published}");
     }
 }
 

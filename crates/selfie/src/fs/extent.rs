@@ -792,6 +792,38 @@ mod tests {
         }
     }
 
+    // A file the index holds is committed whatever the rules say, and a volume can take
+    // it for the target when the names differ only in normalization or case.
+    #[test]
+    fn a_target_tracked_under_another_spelling_is_inside() {
+        let (composed, decomposed) = ("\u{e9}", "e\u{301}");
+        for (tracked, target) in [
+            (composed, composed),
+            (composed, decomposed),
+            (decomposed, composed),
+            ("TOKEN", "token"),
+        ] {
+            let fixture = Fixture::new();
+            fixture.git_init("repo");
+            fs::write(fixture.path("repo/.gitignore"), "*\n").unwrap();
+            assert_outside(fixture.locate(&format!("repo/{target}")));
+            fs::write(fixture.path("repo").join(tracked), "").unwrap();
+            // Without this, git on macOS records the composed name for either.
+            let added = test_common::isolated_git()
+                .current_dir(fixture.path("repo"))
+                .args(["-c", "core.precomposeUnicode=false", "add", "--force", "--"])
+                .arg(tracked)
+                .status()
+                .unwrap();
+            assert!(added.success(), "{tracked:?}");
+            assert_eq!(
+                inside(fixture.locate(&format!("repo/{target}"))).part,
+                RepositoryPart::WorkTree,
+                "{tracked:?} {target:?}"
+            );
+        }
+    }
+
     // Selfie reads these two directories back, so ignoring them in git is not enough.
     #[test]
     fn an_ignored_path_in_the_configured_directories_is_inside() {
