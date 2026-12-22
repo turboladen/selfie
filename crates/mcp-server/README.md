@@ -122,6 +122,32 @@ field the update wrote or one the save would refuse; nothing is written then. Se
 | `selfie_package_audit`     | Audit a package's installation sources |
 | `selfie_package_audit_all` | Audit all packages for conflicts       |
 
+### Dotfile tools
+
+| Tool                           | Description                                                |
+| ------------------------------ | ---------------------------------------------------------- |
+| `selfie_apply_dotfiles`        | Deploy dotfiles to their targets, for one package or all   |
+| `selfie_dotfiles_drift`        | Check deployed dotfiles against the repository             |
+| `selfie_dotfiles_list`         | List dotfile mappings and where each one's content is from |
+| `selfie_dotfiles_track`        | Track a file as a standalone dotfile                       |
+| `selfie_package_track_dotfile` | Add a file to an existing package's dotfiles               |
+
+`selfie_apply_dotfiles` writes to the home directory. Its `dry_run` parameter previews the run.
+`auto_accept` overwrites a target that conflicts, and keeps a copy of what was there. It never
+overwrites a target whose content comes from a command, or one where only you can access the source
+or the target: a person has to answer that conflict in a terminal.
+
+### Sync tools
+
+| Tool                 | Description                                                |
+| -------------------- | ---------------------------------------------------------- |
+| `selfie_sync_status` | Show the state of the git repository and any dotfile drift |
+| `selfie_sync_push`   | Commit changed specs and dotfiles, then push to the remote |
+| `selfie_sync_pull`   | Fetch and fast-forward from the remote                     |
+
+`selfie_sync_push` commits and pushes in one call, with no preview. See the
+[git sync guide](../../docs/sync.md#mcp-tools) for its parameters.
+
 ### Config tools
 
 | Tool                | Description               |
@@ -145,6 +171,8 @@ With these tools, an AI assistant can:
 - **Package optimization** -- review definitions, suggest better package manager choices
 - **Migration assistance** -- compare environments, identify gaps, update package files
 - **Package authoring** -- create and update package files from natural language descriptions
+- **Dotfile management** -- track files, check them for drift, and deploy them
+- **Syncing** -- commit, push and pull package files and dotfiles
 
 ## Canceling a call
 
