@@ -189,6 +189,15 @@ pub(crate) fn suggested(command: &SuggestedCommand) -> Command {
         Program::GitTrackUpstream => {
             Command::with_quoted(&[lit!("git"), lit!("branch"), lit!("-u")], command)
         }
+        Program::GitFetchBranch => Command::with_quoted(
+            &[
+                lit!("git"),
+                lit!("remote"),
+                lit!("set-branches"),
+                lit!("--add"),
+            ],
+            command,
+        ),
     }
 }
 

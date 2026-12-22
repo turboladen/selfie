@@ -150,6 +150,9 @@ pub enum Program {
     GitPushUpstream,
     /// `git branch -u`, which makes the current branch track another.
     GitTrackUpstream,
+    /// `git remote set-branches --add`, which adds a branch to those a remote
+    /// fetches.
+    GitFetchBranch,
 }
 
 impl fmt::Display for Program {
@@ -161,6 +164,7 @@ impl fmt::Display for Program {
             Self::MakeDirectory => f.write_str("mkdir -p --"),
             Self::GitPushUpstream => f.write_str("git push -u"),
             Self::GitTrackUpstream => f.write_str("git branch -u"),
+            Self::GitFetchBranch => f.write_str("git remote set-branches --add"),
         }
     }
 }
@@ -250,6 +254,16 @@ impl SuggestedCommand {
     pub fn track_upstream(remote: &str, branch: &str) -> Option<Self> {
         crate::fs::shell_operand(&format!("{remote}/{branch}")).map(|word| Self {
             program: Program::GitTrackUpstream,
+            word,
+        })
+    }
+
+    /// The command adding `branch` to those `git fetch` keeps a copy of from
+    /// `remote`, or `None` when either holds NUL.
+    #[must_use]
+    pub fn fetch_branch(remote: &str, branch: &str) -> Option<Self> {
+        crate::fs::shell_operands(&[remote, branch]).map(|word| Self {
+            program: Program::GitFetchBranch,
             word,
         })
     }

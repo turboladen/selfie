@@ -1,4 +1,5 @@
 use futures::StreamExt;
+use selfie::git::Upstream;
 use selfie::package::SpecOrigin;
 use selfie::package::event::{
     AuditResult, CheckFailure, CommandFailure, ConflictReport, Coverage, DotfileSource,
@@ -940,25 +941,40 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
             modified_count,
             deleted_count,
             staged_count,
-            ahead,
-            behind,
+            upstream,
             owner_only,
             ..
-        } => Some(serde_json::json!({
-            "type": "sync_repo_status",
-            "repo_root": repo_root.display().to_string(),
-            "branch": branch,
-            "added_count": added_count,
-            "modified_count": modified_count,
-            "deleted_count": deleted_count,
-            "staged_count": staged_count,
-            "ahead": ahead,
-            "behind": behind,
-            "owner_only_files": owner_only
-                .iter()
-                .map(|file| file.display().to_string())
-                .collect::<Vec<_>>(),
-        })),
+        } => {
+            let mut row = serde_json::json!({
+                "type": "sync_repo_status",
+                "repo_root": repo_root.display().to_string(),
+                "branch": branch,
+                "added_count": added_count,
+                "modified_count": modified_count,
+                "deleted_count": deleted_count,
+                "staged_count": staged_count,
+                "upstream": upstream.label(),
+                "owner_only_files": owner_only
+                    .iter()
+                    .map(|file| file.display().to_string())
+                    .collect::<Vec<_>>(),
+            });
+            // The counts are left out when there was nothing to count against,
+            // so a missing upstream cannot be read as zero commits ahead.
+            match upstream {
+                Upstream::Tracked { ahead, behind } => {
+                    row["ahead"] = (*ahead).into();
+                    row["behind"] = (*behind).into();
+                }
+                Upstream::Uncounted(uncounted) => {
+                    row["upstream_message"] = uncounted.to_string().into();
+                }
+                Upstream::Missing(missing) => {
+                    row["upstream_message"] = missing.to_string().into();
+                }
+            }
+            Some(row)
+        }
         PackageEvent::SyncDriftSummary {
             drifted_targets,
             total_deployed,
@@ -2669,8 +2685,10 @@ mod tests {
                 modified_count: 2,
                 deleted_count: 3,
                 staged_count: 4,
-                ahead: 0,
-                behind: 0,
+                upstream: Upstream::Tracked {
+                    ahead: 5,
+                    behind: 6,
+                },
                 owner_only: vec![std::path::PathBuf::from("bat/netrc")],
             },
             PackageEvent::Completed {
@@ -2696,6 +2714,10 @@ mod tests {
             row["owner_only_files"],
             serde_json::json!(["bat/netrc"]),
             "{row}"
+        );
+        assert_eq!(
+            (&row["upstream"], &row["ahead"], &row["behind"]),
+            (&"tracked".into(), &5.into(), &6.into())
         );
         assert!(row.get("untracked_count").is_none(), "{row}");
     }

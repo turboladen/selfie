@@ -177,7 +177,7 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
             steps_completed: steps(),
         },
         OperationSuccess::SyncPushComplete {
-            commits_pushed: 2,
+            commits_pushed: Some(2),
             steps_completed: steps(),
         },
         OperationSuccess::SyncPullComplete {

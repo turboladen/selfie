@@ -108,22 +108,25 @@ pub(crate) async fn handle_push(
         PushFate::GoingAhead
     };
     for warning in &warnings {
-        display.print_warning(received::message(warning.sentence(fate)));
+        display.print_warning(received::composed(&warning.sentence(fate)));
     }
 
-    if pending_commits.is_empty() && ahead == 0 {
-        display.print_info(lit!("Nothing to push — working tree is clean"));
-        return Exit::Clean;
-    }
-
-    // No new commits but unpushed local commits exist — push them directly
-    if pending_commits.is_empty() && ahead > 0 {
-        let label = plural(ahead, lit!("commit"), lit!("commits"));
-        display.print_info(shown!(
-            "{} existing {} not yet pushed — pushing now",
-            ahead,
-            label
-        ));
+    if pending_commits.is_empty() {
+        match ahead {
+            Some(0) => {
+                display.print_info(lit!("Nothing to push — working tree is clean"));
+                return Exit::Clean;
+            }
+            // No new commits but unpushed local commits exist — push them directly
+            Some(ahead) => display.print_info(shown!(
+                "{} existing {} not yet pushed — pushing now",
+                ahead,
+                plural(ahead, lit!("commit"), lit!("commits"))
+            )),
+            None => display.print_info(lit!(
+                "Commits not yet pushed cannot be counted — pushing any there are"
+            )),
+        }
         return execute_push(&service, vec![], display).await;
     }
 
@@ -286,11 +289,15 @@ fn handle_push_event(event: &PackageEvent, display: &DisplayManager) -> bool {
             ..
         } => {
             display.println(lit!(""));
-            if *commits_pushed == 0 {
-                display.print_success(lit!("Pushed to remote"));
-            } else {
-                let label = plural(*commits_pushed, lit!("commit"), lit!("commits"));
-                display.print_success(shown!("Pushed {} {} to remote", *commits_pushed, label));
+            match commits_pushed {
+                Some(0) => display.print_success(lit!("Pushed to remote")),
+                Some(count) => {
+                    let label = plural(*count, lit!("commit"), lit!("commits"));
+                    display.print_success(shown!("Pushed {} {} to remote", *count, label));
+                }
+                None => display.print_success(lit!(
+                    "Pushed to remote; the commits it lacked could not be counted"
+                )),
             }
             true
         }
@@ -450,7 +457,7 @@ mod tests {
         let event = PackageEvent::Completed {
             operation_info: make_operation_info(),
             result: OperationResult::Success(OperationSuccess::SyncPushComplete {
-                commits_pushed: 3,
+                commits_pushed: Some(3),
                 steps_completed: StepCount::new(4, 4),
             }),
         };
@@ -607,7 +614,7 @@ mod tests {
                         timestamp: std::time::Instant::now(),
                     },
                     result: OperationResult::Success(OperationSuccess::SyncPushComplete {
-                        commits_pushed: 1,
+                        commits_pushed: Some(1),
                         steps_completed: StepCount::new(1, 1),
                     }),
                 }];

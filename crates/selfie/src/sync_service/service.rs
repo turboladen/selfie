@@ -13,7 +13,10 @@ use crate::{
     commands::BoundedText,
     config::SelfieConfig,
     dotfile_service::port::DotfileService,
-    git::sync_provider::{ChangeType, GitSyncError, GitSyncProvider, PathChange},
+    git::sync_provider::{
+        ChangeType, CreatingPush, FastForwardResult, Fetched, GitSyncError, GitSyncProvider,
+        MissingUpstream, PathChange, Upstream,
+    },
     package::event::{
         DriftCheck, EventSender, EventStream, OperationContext, OperationFailure, OperationResult,
         OperationSuccess, Outcome, PackageEvent, StepCount, StepEnding, StepKind,
@@ -153,10 +156,10 @@ where
                 }
             };
 
-            let repo_status = match blocking_git("status", {
+            let (repo_status, upstream) = match blocking_git("status", {
                 let git = git.clone();
                 let root = repo_info.root.clone();
-                move || git.repo_status(&root)
+                move || Ok((git.repo_status(&root)?, git.upstream(&root)?))
             })
             .await
             {
@@ -185,8 +188,7 @@ where
                     modified_count: repo_status.count_of(ChangeType::Modified),
                     deleted_count: repo_status.count_of(ChangeType::Deleted),
                     staged_count: repo_status.staged_count(),
-                    ahead: repo_status.ahead,
-                    behind: repo_status.behind,
+                    upstream,
                     owner_only,
                 })
                 .await;
@@ -305,44 +307,46 @@ where
             other => SyncError::GitError(other),
         })?;
 
-        let status = blocking_git("status", {
+        let (status, upstream) = blocking_git("status", {
             let git = self.git.clone();
             let root = repo_info.root.clone();
-            move || git.repo_status(&root)
+            move || Ok((git.repo_status(&root)?, git.upstream(&root)?))
         })
         .await
         .map_err(SyncError::GitError)?;
 
-        let ahead = status.ahead;
+        let ahead = upstream.unpushed().map_err(SyncError::GitError)?;
+        let all_changed = status.changes;
 
+        let mut warnings = Vec::new();
         // Pushing the commits already made would drop the message silently. With
         // none waiting nothing is pushed, so a scheduled push stays clean.
-        if status.is_clean() && ahead > 0 && given_message.is_some() {
+        if all_changed.is_empty() && ahead != Some(0) && given_message.is_some() {
             if !options.push_waiting {
                 return Err(SyncError::UnusedMessage { ahead });
             }
-            return Ok(PrepareResult {
-                pending_commits: vec![],
-                ahead,
-                warnings: vec![PushWarning::UnusedMessage],
+            warnings.push(PushWarning::UnusedMessage);
+        }
+        if let Upstream::Missing(MissingUpstream::UpstreamGone {
+            branch,
+            remote,
+            remote_branch,
+            ..
+        }) = &upstream
+            && (ahead != Some(0) || !all_changed.is_empty())
+        {
+            warnings.push(PushWarning::CreatesUpstream {
+                branch: branch.clone(),
+                remote: remote.clone(),
+                remote_branch: remote_branch.clone(),
             });
         }
-
-        if status.is_clean() && ahead == 0 {
-            return Ok(PrepareResult {
-                pending_commits: vec![],
-                ahead: 0,
-                warnings: vec![],
-            });
-        }
-
-        let all_changed = status.changes;
 
         if all_changed.is_empty() {
             return Ok(PrepareResult {
                 pending_commits: vec![],
                 ahead,
-                warnings: vec![],
+                warnings,
             });
         }
 
@@ -373,12 +377,15 @@ where
                 message,
                 files,
             }];
-            let warnings =
-                owner_only_warning(&crate::fs::RealFileSystem, &repo_info.root, &commits);
+            warnings.extend(owner_only_warning(
+                &crate::fs::RealFileSystem,
+                &repo_info.root,
+                &commits,
+            ));
             return Ok(PrepareResult {
                 pending_commits: commits,
                 ahead,
-                warnings: warnings.into_iter().collect(),
+                warnings,
             });
         }
 
@@ -389,7 +396,8 @@ where
         // subdirectory, and every dotfile source is reported ungrouped instead of
         // committed with its package.
         let spec_names = specs.spec_names_with(&all_changed);
-        let (commits, mut warnings) = group_changes_by_package(all_changed, options, &spec_names);
+        let (commits, ungrouped) = group_changes_by_package(all_changed, options, &spec_names);
+        warnings.extend(ungrouped);
         warnings.extend(owner_only_warning(
             &crate::fs::RealFileSystem,
             &repo_info.root,
@@ -458,8 +466,24 @@ where
                 }
             };
 
+            // Checked before the first commit, so that a push with nowhere to go
+            // leaves no local commit behind.
+            if let Err(e) = blocking_git("status", {
+                let git = git.clone();
+                let root = repo_info.root.clone();
+                move || git.upstream(&root)?.unpushed()
+            })
+            .await
+            {
+                sender
+                    .send_completed(OperationResult::Failure(OperationFailure::Git(
+                        GitFailure::at(GitStep::CheckStatus, e),
+                    )))
+                    .await;
+                return;
+            }
+
             let total_steps = commits.len() + 1; // +1 for the push step
-            let mut commits_created = 0;
 
             for (i, commit) in commits.into_iter().enumerate() {
                 let ConfirmedCommit { files, message } = commit;
@@ -512,7 +536,6 @@ where
                                 message: format!("{commit_id} {message}"),
                             })
                             .await;
-                        commits_created += 1;
                     }
                     // Staged from disk, the group's files match the last commit:
                     // an edit the user staged and then reverted, say. Nothing
@@ -546,11 +569,11 @@ where
             let ahead_before_push = blocking_git("status", {
                 let git = git.clone();
                 let root = repo_info.root.clone();
-                move || git.repo_status(&root)
+                move || git.upstream(&root)?.unpushed()
             })
             .await
-            .map(|s| s.ahead)
-            .unwrap_or(commits_created);
+            .ok()
+            .flatten();
 
             // Push all commits
             let step = sender
@@ -632,34 +655,30 @@ where
                 }
             };
 
-            // Step 2: Check for staged changes that would conflict with merge.
+            // Step 2: Refuse what the fetch and merge could not end well.
             // Unstaged changes are fine: git merge --ff-only refuses when one
             // would be overwritten. A staged change, a deletion included,
-            // indicates an in-progress commit that shouldn't be disrupted.
-            match blocking_git("status", {
+            // indicates an in-progress commit that shouldn't be disrupted. An
+            // upstream that is gone here may be back on the remote, so only the
+            // fetch below can refuse that.
+            if let Err(e) = blocking_git("status", {
                 let git = git.clone();
                 let root = repo_info.root.clone();
-                move || git.repo_status(&root)
+                move || {
+                    if git.repo_status(&root)?.has_staged_changes() {
+                        return Err(GitSyncError::StagedChanges);
+                    }
+                    git.upstream(&root)?.unpushed()
+                }
             })
             .await
             {
-                Ok(status) if status.has_staged_changes() => {
-                    sender
-                        .send_completed(OperationResult::Failure(OperationFailure::Git(
-                            GitFailure::at(GitStep::CheckStatus, GitSyncError::StagedChanges),
-                        )))
-                        .await;
-                    return;
-                }
-                Err(e) => {
-                    sender
-                        .send_completed(OperationResult::Failure(OperationFailure::Git(
-                            GitFailure::at(GitStep::CheckStatus, e),
-                        )))
-                        .await;
-                    return;
-                }
-                Ok(_) => {} // Clean — proceed
+                sender
+                    .send_completed(OperationResult::Failure(OperationFailure::Git(
+                        GitFailure::at(GitStep::CheckStatus, e),
+                    )))
+                    .await;
+                return;
             }
 
             // Step 3: Fetch
@@ -673,28 +692,42 @@ where
             })
             .await;
             sender.send_step_ended(step, git_ending(&fetched)).await;
-            if let Err(e) = fetched {
-                sender
-                    .send_completed(OperationResult::Failure(OperationFailure::Git(
-                        GitFailure::at(GitStep::Fetch, e),
-                    )))
-                    .await;
-                return;
-            }
+            let fetched = match fetched {
+                Ok(fetched) => fetched,
+                Err(e) => {
+                    sender
+                        .send_completed(OperationResult::Failure(OperationFailure::Git(
+                            GitFailure::at(GitStep::Fetch, e),
+                        )))
+                        .await;
+                    return;
+                }
+            };
 
             // Step 4: Fast-forward merge
             // A local `git merge --ff-only`: nothing outside selfie is waited on.
             sender
                 .send_progress(2, 3, StepKind::Local, "Merging remote changes")
                 .await;
-            match blocking_git("fast-forward", {
+            let merged = blocking_git("fast-forward", {
                 let git = git.clone();
                 let root = repo_info.root.clone();
                 move || git.fast_forward(&root)
             })
-            .await
-            {
-                Ok(crate::git::FastForwardResult::AlreadyUpToDate) => {
+            .await;
+            if let Fetched::OnlyKeptCommits(gone) = &fetched {
+                let push = match &merged {
+                    Ok(FastForwardResult::Advanced { .. } | FastForwardResult::AlreadyUpToDate) => {
+                        CreatingPush::Next
+                    }
+                    Ok(FastForwardResult::Diverged) | Err(_) => CreatingPush::NextWithoutUnmerged,
+                };
+                if let Some(warning) = gone.created_by(push) {
+                    sender.send_composed_warning(warning).await;
+                }
+            }
+            match merged {
+                Ok(FastForwardResult::AlreadyUpToDate) => {
                     sender
                         .send_completed(OperationResult::Success(
                             OperationSuccess::SyncPullUpToDate {
@@ -703,7 +736,7 @@ where
                         ))
                         .await;
                 }
-                Ok(crate::git::FastForwardResult::Advanced {
+                Ok(FastForwardResult::Advanced {
                     from,
                     to,
                     commit_count,
@@ -757,7 +790,7 @@ where
                         ))
                         .await;
                 }
-                Ok(crate::git::FastForwardResult::Diverged) => {
+                Ok(FastForwardResult::Diverged) => {
                     sender
                         .send_completed(OperationResult::Failure(OperationFailure::Git(
                             GitFailure::at(GitStep::FastForward, GitSyncError::Diverged),
@@ -2792,8 +2825,6 @@ mod tests {
                     PathChange::new("e.yml", ChangeType::Modified, false),
                     PathChange::new("f.yml", ChangeType::Modified, false),
                 ],
-                ahead: 0,
-                behind: 0,
             })
         }
 
@@ -2818,7 +2849,7 @@ mod tests {
             unreachable!("status() does not push")
         }
 
-        fn fetch(&self, _: &Path) -> Result<(), GitSyncError> {
+        fn fetch(&self, _: &Path) -> Result<crate::git::Fetched, GitSyncError> {
             unreachable!("status() does not fetch")
         }
 
@@ -4010,7 +4041,6 @@ mod credential_egress_tests {
                     crate::git::ChangeType::Modified,
                     false,
                 )],
-                ..Default::default()
             })
         }
 
@@ -4034,8 +4064,8 @@ mod credential_egress_tests {
             }
         }
 
-        fn fetch(&self, _: &Path) -> Result<(), GitSyncError> {
-            Ok(())
+        fn fetch(&self, _: &Path) -> Result<crate::git::Fetched, GitSyncError> {
+            Ok(crate::git::Fetched::Found)
         }
 
         fn fast_forward(&self, _: &Path) -> Result<FastForwardResult, GitSyncError> {
@@ -4278,6 +4308,8 @@ mod credential_egress_tests {
             calls: Arc<Mutex<Vec<String>>>,
             // A commit of exactly this file finds nothing to commit.
             unchanged: Option<&'static str>,
+            // The branch has no upstream.
+            detached: bool,
         }
 
         impl RecordingGit {
@@ -4304,7 +4336,11 @@ mod credential_egress_tests {
             }
 
             fn upstream(&self, _: &Path) -> Result<crate::git::Upstream, GitSyncError> {
-                Ok(crate::git::Upstream::IN_STEP)
+                Ok(if self.detached {
+                    crate::git::Upstream::Missing(crate::git::MissingUpstream::DetachedHead)
+                } else {
+                    crate::git::Upstream::IN_STEP
+                })
             }
 
             fn stage_files(&self, _: &Path, files: &[PathBuf]) -> Result<(), GitSyncError> {
@@ -4331,8 +4367,8 @@ mod credential_egress_tests {
                 Ok(())
             }
 
-            fn fetch(&self, _: &Path) -> Result<(), GitSyncError> {
-                Ok(())
+            fn fetch(&self, _: &Path) -> Result<crate::git::Fetched, GitSyncError> {
+                Ok(crate::git::Fetched::Found)
             }
 
             fn fast_forward(&self, _: &Path) -> Result<FastForwardResult, GitSyncError> {
@@ -4454,6 +4490,38 @@ mod credential_egress_tests {
             );
         }
 
+        // The MCP server and the CLI call this apart from `prepare_push`, so it
+        // refuses by itself, before it stages anything.
+        #[tokio::test]
+        async fn a_push_without_an_upstream_stages_and_commits_nothing() {
+            let git = RecordingGit {
+                detached: true,
+                ..RecordingGit::default()
+            };
+
+            let events = push(
+                &git,
+                vec![ConfirmedCommit {
+                    files: vec![PathBuf::from("a.yml")],
+                    message: "chore(a): update package spec".to_string(),
+                }],
+            )
+            .await;
+
+            assert_eq!(*git.calls.lock().unwrap(), Vec::<String>::new());
+            assert!(
+                matches!(
+                    events.last(),
+                    Some(PackageEvent::Completed {
+                        result: OperationResult::Failure(OperationFailure::Git(failure)),
+                        ..
+                    }) if failure.step() == GitStep::CheckStatus
+                        && failure.error().kind() == "detached_head"
+                ),
+                "{events:?}"
+            );
+        }
+
         // Two groups with different files, so a commit handed every file, or
         // the first group's, is told apart from one handed its own.
         #[tokio::test]
@@ -4526,7 +4594,7 @@ mod credential_egress_tests {
             fn push(&self, _: &Path) -> Result<(), GitSyncError> {
                 unreachable!("{NEVER}")
             }
-            fn fetch(&self, _: &Path) -> Result<(), GitSyncError> {
+            fn fetch(&self, _: &Path) -> Result<crate::git::Fetched, GitSyncError> {
                 unreachable!("{NEVER}")
             }
             fn fast_forward(&self, _: &Path) -> Result<FastForwardResult, GitSyncError> {
@@ -4776,7 +4844,7 @@ mod name_collision_tests {
             unreachable!("preparing a push pushes nothing")
         }
 
-        fn fetch(&self, _: &Path) -> Result<(), GitSyncError> {
+        fn fetch(&self, _: &Path) -> Result<crate::git::Fetched, GitSyncError> {
             unreachable!("preparing a push fetches nothing")
         }
 
@@ -4821,8 +4889,6 @@ mod name_collision_tests {
                         crate::git::ChangeType::Modified,
                         false,
                     )],
-                    ahead: 0,
-                    behind: 0,
                 },
             },
             crate::sync_service::service::credential_egress_tests::UnusedDotfileService,
@@ -4873,8 +4939,6 @@ mod name_collision_tests {
                         crate::git::ChangeType::Deleted,
                         false,
                     )],
-                    ahead: 0,
-                    behind: 0,
                 },
             },
             crate::sync_service::service::credential_egress_tests::UnusedDotfileService,
@@ -6174,7 +6238,6 @@ mod git_failure_words {
                         crate::git::ChangeType::Deleted,
                         true,
                     )],
-                    ..Default::default()
                 }),
                 _ => Ok(RepoStatus::default()),
             }
@@ -6199,16 +6262,16 @@ mod git_failure_words {
             }
         }
 
-        fn fetch(&self, _: &Path) -> Result<(), GitSyncError> {
+        fn fetch(&self, _: &Path) -> Result<crate::git::Fetched, GitSyncError> {
             match self.0 {
                 Step::Fetch => Err(self.failed("git fetch")),
-                _ => Ok(()),
+                _ => Ok(crate::git::Fetched::Found),
             }
         }
 
         fn fast_forward(&self, _: &Path) -> Result<FastForwardResult, GitSyncError> {
             match self.0 {
-                Step::FastForward => Err(self.failed("git merge --ff-only @{u}")),
+                Step::FastForward => Err(self.failed("git merge --ff-only")),
                 Step::Diverged => Ok(FastForwardResult::Diverged),
                 Step::Diff => Ok(FastForwardResult::Advanced {
                     from: CommitId("aaaaaaa".to_string()),
@@ -6325,7 +6388,7 @@ mod git_failure_words {
             (
                 "pull",
                 Step::FastForward,
-                format!("Fast-forward failed: git merge --ff-only @{{u}}: {GIT_TEXT}"),
+                format!("Fast-forward failed: git merge --ff-only: {GIT_TEXT}"),
             ),
             (
                 "pull",

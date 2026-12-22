@@ -1,0 +1,460 @@
+// What the sync commands do when the current branch has no remote branch to
+// sync with, driven through the real binary over a real repository with a
+// local bare remote.
+
+pub mod common;
+
+use std::fs;
+
+use common::{
+    CLEAN, FAILED, RunOutput, USAGE, git, git_output, pushed_repo, run_sandboxed, valid_spec,
+};
+use tempfile::TempDir;
+
+// A way for the branch to have nothing to sync with, and what selfie says.
+struct State {
+    name: &'static str,
+    // git commands that turn a pushed repository into this state.
+    setup: &'static [&'static [&'static str]],
+    says: &'static str,
+}
+
+const NO_REMOTE: State = State {
+    name: "no remote",
+    setup: &[&["remote", "remove", "origin"]],
+    says: "Branch 'main' has no upstream, and the repository has no remote. Add one with \
+           'git remote add origin <url>', then set the upstream with: git push -u origin main",
+};
+const NEVER_PUSHED: State = State {
+    name: "a remote and no upstream",
+    setup: &[
+        &["branch", "--unset-upstream"],
+        &["update-ref", "-d", "refs/remotes/origin/main"],
+    ],
+    says: "Branch 'main' has no upstream, so there is no remote branch to sync with. Set one \
+           with: git push -u origin main",
+};
+const NOT_TRACKED: State = State {
+    name: "a remote branch of the same name that is not the upstream",
+    setup: &[&["branch", "--unset-upstream"]],
+    says: "Branch 'main' has no upstream, so there is no remote branch to sync with. Set one \
+           with: git branch -u origin/main",
+};
+const DETACHED: State = State {
+    name: "a detached HEAD",
+    setup: &[&["checkout", "-q", "--detach"]],
+    says: "HEAD is detached, so there is no branch to sync. Finish any rebase or bisect in \
+           progress, or check out a branch with 'git switch'.",
+};
+const REFUSED: [State; 4] = [NO_REMOTE, NEVER_PUSHED, NOT_TRACKED, DETACHED];
+
+const GONE: &str = "Branch 'main' tracks 'main' on remote 'origin', which was not there at the \
+                    last fetch. Pushing a commit creates it; to track another branch, run \
+                    'git branch -u'.";
+
+fn repo_in(state: &State) -> TempDir {
+    let temp_dir = pushed_repo();
+    for args in state.setup {
+        git(&temp_dir.path().join("packages"), args);
+    }
+    temp_dir
+}
+
+// Deletes the remote's only branch. The local tracking ref goes too when
+// `pruned`, as after a fetch that prunes.
+fn delete_remote_branch(temp_dir: &TempDir, pruned: bool) {
+    git(
+        &temp_dir.path().join("remote.git"),
+        &["update-ref", "-d", "refs/heads/main"],
+    );
+    if pruned {
+        git(&temp_dir.path().join("packages"), &["fetch", "-q", "-p"]);
+    }
+}
+
+fn edit_bat(temp_dir: &TempDir) {
+    let edited = format!("{}description: edited\n", valid_spec("bat"));
+    fs::write(temp_dir.path().join("packages/bat.yml"), edited).unwrap();
+}
+
+fn assert_says(out: &RunOutput, code: i32, says: &str, case: &str) {
+    let shown = common::shown(out);
+    assert_eq!(out.code, Some(code), "{case}: {shown}");
+    assert!(shown.contains(says), "{case}: {shown}");
+    for claim in ["Nothing to push", "p to date", "fatal:"] {
+        assert!(!shown.contains(claim), "{case} says {claim:?}: {shown}");
+    }
+}
+
+// A push that has nowhere to go is refused each time it runs, before it
+// commits or stages anything.
+#[test]
+fn a_push_without_an_upstream_is_refused_every_time_and_commits_nothing() {
+    for state in &REFUSED {
+        let temp_dir = repo_in(state);
+        let packages = temp_dir.path().join("packages");
+        edit_bat(&temp_dir);
+        let head = git_output(&packages, &["rev-parse", "HEAD"]);
+
+        for run in ["first", "second"] {
+            let case = format!("{}, {run} run", state.name);
+            let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+            assert_says(&out, FAILED, state.says, &case);
+            assert_eq!(
+                git_output(&packages, &["rev-parse", "HEAD"]),
+                head,
+                "{case}"
+            );
+            assert_eq!(
+                git_output(&packages, &["diff", "--cached", "--name-only"]),
+                "",
+                "{case}"
+            );
+        }
+    }
+}
+
+// The commit is on this machine alone, so a clean tree is not nothing to push.
+#[test]
+fn a_push_of_an_unpushed_commit_without_an_upstream_is_refused() {
+    for state in &REFUSED {
+        let temp_dir = repo_in(state);
+        let packages = temp_dir.path().join("packages");
+        edit_bat(&temp_dir);
+        git(&packages, &["commit", "-q", "-a", "-m", "unpushed"]);
+
+        let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+        assert_says(&out, FAILED, state.says, state.name);
+    }
+}
+
+#[test]
+fn a_pull_without_an_upstream_is_refused_in_the_same_words() {
+    for state in &REFUSED {
+        let temp_dir = repo_in(state);
+
+        let out = run_sandboxed(&temp_dir, &["sync", "pull"]);
+
+        assert_says(&out, FAILED, state.says, state.name);
+        assert!(!common::shown(&out).contains("Fetching"), "{}", state.name);
+    }
+}
+
+// Status answered what it was asked, so it exits 0 as it does over uncommitted
+// changes, unpushed commits and drift.
+#[test]
+fn status_reports_the_missing_upstream_on_stdout() {
+    for state in &REFUSED {
+        let temp_dir = repo_in(state);
+
+        let out = run_sandboxed(&temp_dir, &["sync", "status"]);
+
+        assert_says(&out, CLEAN, state.says, state.name);
+        assert!(out.stdout.contains(state.says), "{}", state.name);
+        assert!(!out.stdout.contains("✓ Repository"), "{}", state.name);
+        assert!(
+            out.stdout.contains("No uncommitted changes"),
+            "{}",
+            state.name
+        );
+    }
+}
+
+// A repository `git init` has just made holds no commit, so there is nothing
+// `git push -u` could push yet.
+#[test]
+fn a_branch_without_a_commit_is_told_to_commit_first() {
+    let temp_dir = common::setup_default_test_config();
+    let packages = temp_dir.path().join("packages");
+    let remote = temp_dir.path().join("remote.git");
+    fs::write(packages.join("bat.yml"), valid_spec("bat")).unwrap();
+    git(&packages, &["init", "-q", "-b", "main"]);
+    git(
+        &packages,
+        &["init", "-q", "--bare", remote.to_str().unwrap()],
+    );
+    git(
+        &packages,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    let says = "Branch 'main' has no upstream, so there is no remote branch to sync with. Make \
+                the branch's first commit, then set one with: git push -u origin main";
+
+    for args in [&["sync", "push", "--yes"][..], &["sync", "pull"]] {
+        assert_says(&run_sandboxed(&temp_dir, args), FAILED, says, args[1]);
+    }
+    let status = run_sandboxed(&temp_dir, &["sync", "status"]);
+    assert_says(&status, CLEAN, says, "status");
+    assert!(status.stdout.contains("(main)"), "{}", status.stdout);
+}
+
+// The upstream is configured, so the push goes where the user said, and
+// creates the branch there.
+#[test]
+fn a_push_creates_an_upstream_branch_that_is_gone() {
+    for edited in [true, false] {
+        let temp_dir = pushed_repo();
+        let packages = temp_dir.path().join("packages");
+        delete_remote_branch(&temp_dir, true);
+        if edited {
+            edit_bat(&temp_dir);
+        }
+
+        let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+        let shown = common::shown(&out);
+        assert_eq!(out.code, Some(CLEAN), "{shown}");
+        assert!(!shown.contains("Nothing to push"), "{shown}");
+        assert!(
+            shown.contains("was not there at the last fetch, so this push creates it"),
+            "{shown}"
+        );
+        assert_eq!(
+            git_output(&temp_dir.path().join("remote.git"), &["rev-parse", "main"]),
+            git_output(&packages, &["rev-parse", "HEAD"]),
+        );
+        assert!(shown.contains("Pushed to remote"), "{shown}");
+    }
+}
+
+// What waits cannot be counted here, and a push without the message would send
+// it, so the message is refused or reported as unused, never dropped.
+#[test]
+fn a_message_with_nothing_to_commit_is_not_dropped_when_nothing_can_be_counted() {
+    let temp_dir = pushed_repo();
+    delete_remote_branch(&temp_dir, true);
+    let args = ["sync", "push", "--batch", "--yes", "--message", "nightly"];
+    let remote_heads = || {
+        git_output(
+            &temp_dir.path().join("remote.git"),
+            &["for-each-ref", "refs/heads"],
+        )
+    };
+
+    let refused = run_sandboxed(&temp_dir, &args);
+    assert_says(
+        &refused,
+        FAILED,
+        "Commits already made cannot be counted; a push without a message pushes any that are \
+         waiting",
+        "refused",
+    );
+    assert_eq!(remote_heads(), "");
+
+    let pushed = run_sandboxed(&temp_dir, &[&args[..], &["--push-waiting"]].concat());
+    assert_says(&pushed, CLEAN, "message given was not used", "pushed");
+    assert!(remote_heads().contains("refs/heads/main"));
+}
+
+// A push that cannot ask for the messages commits nothing, so it creates nothing.
+#[test]
+fn a_refused_push_does_not_say_that_it_creates_the_upstream() {
+    let temp_dir = pushed_repo();
+    delete_remote_branch(&temp_dir, true);
+    edit_bat(&temp_dir);
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push"]);
+
+    assert_says(&out, USAGE, "so a push would create it", "no terminal");
+    assert!(!out.stderr.contains("this push"), "{}", common::shown(&out));
+}
+
+// The remote answers the fetch without the branch, whether or not the tracking
+// ref from an earlier fetch is still here. The status and the push after it
+// know the branch is gone.
+#[test]
+fn a_pull_from_an_upstream_that_is_gone_fails() {
+    for pruned in [true, false] {
+        let temp_dir = pushed_repo();
+        delete_remote_branch(&temp_dir, pruned);
+
+        let out = run_sandboxed(&temp_dir, &["sync", "pull"]);
+
+        assert_says(&out, FAILED, GONE, &format!("pruned: {pruned}"));
+        let status = run_sandboxed(&temp_dir, &["sync", "status"]);
+        assert_says(&status, CLEAN, GONE, &format!("pruned: {pruned}"));
+        let push = common::shown(&run_sandboxed(&temp_dir, &["sync", "push", "--yes"]));
+        assert!(push.contains("Pushed to remote"), "{push}");
+    }
+}
+
+// Another machine's commit, fetched here and not merged, is on no other ref
+// once the remote's branch is deleted.
+fn repo_with_a_fetched_commit_of_a_deleted_branch() -> (TempDir, String) {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    let other = temp_dir.path().join("other");
+    git(temp_dir.path(), &["clone", "-q", "remote.git", "other"]);
+    for args in [
+        &["config", "user.email", "t@t.example"][..],
+        &["config", "user.name", "t"],
+        &["config", "commit.gpgsign", "false"],
+        &["commit", "-q", "--allow-empty", "-m", "theirs"],
+        &["push", "-q"],
+    ] {
+        git(&other, args);
+    }
+    git(&packages, &["fetch", "-q"]);
+    delete_remote_branch(&temp_dir, false);
+    let theirs = git_output(&packages, &["rev-parse", "origin/main"]);
+    (temp_dir, theirs)
+}
+
+// The pull takes those commits in, so the push that creates the branch again
+// sends them, whether or not there is an edit to commit.
+#[test]
+fn a_pull_brings_in_the_fetched_commits_of_a_branch_that_is_gone() {
+    for edited in [true, false] {
+        let (temp_dir, theirs) = repo_with_a_fetched_commit_of_a_deleted_branch();
+
+        let pull = run_sandboxed(&temp_dir, &["sync", "pull"]);
+
+        let says = "Branch 'main' tracks 'main' on remote 'origin', which was not there at the \
+                    last fetch, so the next push creates it";
+        assert_says(&pull, CLEAN, says, "pull");
+        let shown = common::shown(&pull);
+        assert!(shown.contains("Pulled 1 commit"), "{shown}");
+        let status = run_sandboxed(&temp_dir, &["sync", "status"]);
+        assert_says(&status, CLEAN, GONE, "status");
+
+        if edited {
+            edit_bat(&temp_dir);
+        }
+        let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+        assert_says(&push, CLEAN, "so this push creates it", "push");
+        let remote = temp_dir.path().join("remote.git");
+        let containing = ["branch", "--contains", &theirs, "--format=%(refname)"];
+        assert_eq!(git_output(&remote, &containing), "refs/heads/main");
+    }
+}
+
+// Commits on both sides cannot be fast-forwarded, so the pull is refused as for
+// any diverged branch and warns what a push would leave out.
+#[test]
+fn a_pull_of_a_diverged_branch_that_is_gone_warns_about_the_next_push() {
+    let (temp_dir, theirs) = repo_with_a_fetched_commit_of_a_deleted_branch();
+    let packages = temp_dir.path().join("packages");
+    git(&packages, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+
+    let pull = run_sandboxed(&temp_dir, &["sync", "pull"]);
+
+    let says = "was not there at the last fetch, so the next push creates it without the commits \
+                this pull could not merge";
+    assert_says(&pull, FAILED, says, "pull");
+    assert_eq!(git_output(&packages, &["rev-parse", "origin/main"]), theirs);
+}
+
+// The remote was made again, empty. A tracking ref of another branch it had
+// still names every commit here, which says nothing about the remote now.
+#[test]
+fn a_push_to_a_remote_made_again_ignores_stale_tracking_refs() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    let remote = temp_dir.path().join("remote.git");
+    git(&packages, &["push", "-q", "origin", "main:dev"]);
+    delete_remote_branch(&temp_dir, false);
+    git(&remote, &["update-ref", "-d", "refs/heads/dev"]);
+    let pull = run_sandboxed(&temp_dir, &["sync", "pull"]);
+    assert_says(&pull, FAILED, GONE, "pull");
+
+    let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_says(&push, CLEAN, "so this push creates it", "push");
+    assert_eq!(
+        git_output(&remote, &["rev-parse", "main"]),
+        git_output(&packages, &["rev-parse", "HEAD"])
+    );
+}
+
+// The control: a branch with no commit gives git nothing to push.
+#[test]
+fn a_clean_push_from_a_clone_of_an_empty_remote_has_nothing_to_push() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    delete_remote_branch(&temp_dir, false);
+    fs::remove_dir_all(&packages).unwrap();
+    git(temp_dir.path(), &["clone", "-q", "remote.git", "packages"]);
+
+    let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    let shown = common::shown(&push);
+    assert_eq!(push.code, Some(CLEAN), "{shown}");
+    assert!(shown.contains("Nothing to push"), "{shown}");
+}
+
+#[test]
+fn status_reports_an_upstream_that_is_gone() {
+    let temp_dir = pushed_repo();
+    delete_remote_branch(&temp_dir, true);
+
+    let out = run_sandboxed(&temp_dir, &["sync", "status"]);
+
+    assert_says(&out, CLEAN, GONE, "status");
+}
+
+// A clone of one branch keeps no copy of a second branch pushed from it. The
+// upstream is set, so push and pull work, and no command claims a count.
+#[test]
+fn a_branch_a_single_branch_clone_does_not_fetch_still_syncs() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    let remote = temp_dir.path().join("remote.git");
+    let url = format!("file://{}", remote.display());
+    let clone = ["clone", "-q", "--depth", "1", &url, "packages"];
+    fs::remove_dir_all(&packages).unwrap();
+    git(temp_dir.path(), &clone);
+    for args in [
+        &["config", "user.email", "t@t.example"][..],
+        &["config", "user.name", "t"],
+        &["config", "commit.gpgsign", "false"],
+        &["checkout", "-q", "-b", "feature"],
+        &["push", "-q", "-u", "origin", "feature"],
+    ] {
+        git(&packages, args);
+    }
+    let says = "Branch 'feature' tracks 'feature' on remote 'origin', and 'git fetch' keeps no \
+                copy of that here, so the commits to push or pull cannot be counted. To keep \
+                one, run 'git fetch' after: git remote set-branches --add origin feature";
+
+    let status = run_sandboxed(&temp_dir, &["sync", "status"]);
+    assert_says(&status, CLEAN, says, "status");
+
+    // An edit, a commit already made, and nothing at all.
+    edit_bat(&temp_dir);
+    for case in ["edited", "committed", "in step"] {
+        if case == "committed" {
+            git(&packages, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+        }
+        let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+        let pushed = "Pushed to remote; the commits it lacked could not be counted";
+        assert_says(&push, CLEAN, pushed, case);
+        assert_eq!(
+            git_output(&remote, &["rev-parse", "feature"]),
+            git_output(&packages, &["rev-parse", "HEAD"]),
+            "{case}"
+        );
+    }
+
+    let pull = run_sandboxed(&temp_dir, &["sync", "pull"]);
+    assert_eq!(pull.code, Some(CLEAN), "{}", common::shown(&pull));
+    assert!(common::shown(&pull).contains("Already up to date"));
+}
+
+// The control: with an upstream in place, each command works.
+#[test]
+fn an_ordinary_repository_syncs() {
+    let temp_dir = pushed_repo();
+    let run = |args: &[&str]| {
+        let out = run_sandboxed(&temp_dir, args);
+        assert_eq!(out.code, Some(CLEAN), "{}", common::shown(&out));
+        common::shown(&out)
+    };
+
+    assert!(run(&["sync", "status"]).contains("No uncommitted changes, up to date with remote"));
+    assert!(run(&["sync", "push", "--yes"]).contains("Nothing to push"));
+    assert!(run(&["sync", "pull"]).contains("Already up to date"));
+    edit_bat(&temp_dir);
+    assert!(run(&["sync", "push", "--yes"]).contains("Pushed 1 commit"));
+}

@@ -2,9 +2,8 @@
 
 ## Status
 
-Accepted. Staging, the commit and its refusals, and signing are implemented. The deadline on
-shell-outs and the preconditions in the last two sections of the decision are decided here and not
-implemented yet.
+Accepted. Staging, the commit and its refusals, signing and the preconditions are implemented. The
+deadline on shell-outs is decided here and not implemented yet.
 
 Amended 2026-12-22: a group is staged and committed in one call, under the index's own lock, so a
 commit that is refused or fails leaves the user's index as it was. Decided here and not implemented
@@ -153,10 +152,10 @@ than `command_timeout`.
 
 ### Preconditions are checked before anything is written
 
-`sync push` refuses with `NoRemote` before staging anything when the current branch has no upstream.
-A push that cannot happen does not leave local commits behind as a side effect. `sync pull` keeps
-its refusal when changes are staged. `DirtyWorkingTree` and `RepoStatus::has_uncommitted_changes`
-are removed, because the fast-forward's own guard covers what they would check.
+`sync push` refuses before staging anything when the current branch has no upstream. A push that
+cannot happen does not leave local commits behind as a side effect. `sync pull` keeps its refusal
+when changes are staged. `DirtyWorkingTree` and `RepoStatus::has_uncommitted_changes` are removed,
+because the fast-forward's own guard covers what they would check.
 
 ## Consequences
 

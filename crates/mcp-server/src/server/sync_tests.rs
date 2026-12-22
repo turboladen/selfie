@@ -129,10 +129,10 @@ const UNGROUPED: &str = "1 file not associated with any package — use --includ
 fn prepares(
     sync: &mut MockSyncService,
     pending_commits: Vec<PendingCommit>,
-    ahead: usize,
+    ahead: impl Into<Option<usize>>,
     warnings: &[PushWarning],
 ) {
-    let warnings = warnings.to_vec();
+    let (ahead, warnings) = (ahead.into(), warnings.to_vec());
     sync.expect_prepare_push().times(1).return_once(move |_| {
         Box::pin(async move {
             Ok(PrepareResult {
@@ -398,14 +398,19 @@ async fn sync_push_words_the_owner_only_warning_by_what_the_push_did() {
 async fn sync_push_refuses_a_batch_message_with_nothing_to_commit() {
     for (ahead, waiting) in [
         (
-            1,
+            Some(1),
             "1 commit is already made and waiting; a call without `message`, or with \
              `push_waiting` true, pushes it",
         ),
         (
-            2,
+            Some(2),
             "2 commits are already made and waiting; a call without `message`, or with \
              `push_waiting` true, pushes them",
+        ),
+        (
+            None,
+            "Commits already made cannot be counted; a call without `message`, or with \
+             `push_waiting` true, pushes any that are waiting",
         ),
     ] {
         let mut sync = MockSyncService::new();
@@ -455,7 +460,7 @@ async fn sync_push_waiting_pushes_and_reports_that_the_message_was_not_used() {
                 Box::pin(async {
                     Ok(PrepareResult {
                         pending_commits: Vec::new(),
-                        ahead: 1,
+                        ahead: Some(1),
                         warnings: vec![PushWarning::UnusedMessage],
                     })
                 })
@@ -664,6 +669,178 @@ async fn a_sync_call_over_the_protocol_reaches_the_given_service() {
         .await
         .expect("the server stopped")
         .expect("the server did not panic");
+}
+
+// A branch with nothing to sync with is a refusal from push and pull and a
+// state of its own from status, each naming the same condition.
+#[tokio::test]
+async fn a_branch_without_an_upstream_is_named_by_every_sync_tool() {
+    // Each state's setup and its label, which all three tools share.
+    let states: [(&[&[&str]], &str); 3] = [
+        (&[], "no_remote"),
+        (&[&["remote", "add", "origin", "/dev/null"]], "no_upstream"),
+        (&[&["checkout", "-q", "--detach"]], "detached_head"),
+    ];
+    for (setup, kind) in states {
+        let temp = tempfile::TempDir::new().unwrap();
+        let packages = temp.path().join("packages");
+        std::fs::create_dir(&packages).unwrap();
+        let base: [&[&str]; 2] = [
+            &["init", "-q", "-b", "main"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t.example",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        ];
+        for args in base.iter().chain(setup) {
+            let done = test_common::isolated_git()
+                .args(*args)
+                .current_dir(&packages)
+                .status()
+                .unwrap();
+            assert!(done.success(), "git {args:?}");
+        }
+        let server = server_with(&packages, None, Some(&temp.path().join("state")));
+
+        let pushed = server.selfie_sync_push(push(&[])).await.unwrap();
+        assert!(is_error(&pushed), "{pushed:?}");
+        let pushed = tool_json(&pushed);
+        assert_eq!(pushed["kind"], kind, "{pushed}");
+
+        let pulled = server.selfie_sync_pull(no_params()).await.unwrap();
+        assert!(is_error(&pulled), "{pulled:?}");
+        let pulled = &tool_json(&pulled)["result"];
+        assert_eq!(
+            (&pulled["step"], &pulled["kind"], &pulled["error"]),
+            (&"check_status".into(), &kind.into(), &pushed["message"]),
+        );
+
+        let status = server.selfie_sync_status(no_params()).await.unwrap();
+        assert!(!is_error(&status), "{status:?}");
+        let row = &tool_json(&status)["data"][0];
+        assert_eq!(
+            (&row["upstream"], &row["upstream_message"]),
+            (&kind.into(), &pushed["message"]),
+            "{row}"
+        );
+        assert!(
+            row.get("ahead").is_none() && row.get("behind").is_none(),
+            "{row}"
+        );
+    }
+}
+
+// With an upstream no fetch keeps a copy of, status gives no counts, and a push
+// of a clean tree sends the commit rather than reporting nothing to push.
+#[tokio::test]
+async fn an_uncounted_upstream_is_named_by_status_and_pushed_to() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let git = |args: &[&str]| {
+        let done = test_common::isolated_git()
+            .args(args)
+            .current_dir(temp.path())
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}: {done:?}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    git(&["init", "-q", "--bare", "remote.git"]);
+    git(&["init", "-q", "-b", "main", "packages"]);
+    let packages = temp.path().join("packages");
+    for args in [
+        &["config", "user.name", "t"][..],
+        &["config", "user.email", "t@t.example"],
+        &["config", "commit.gpgsign", "false"],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+        &["remote", "add", "-t", "other", "origin", "../remote.git"],
+        &["config", "branch.main.remote", "origin"],
+        &["config", "branch.main.merge", "refs/heads/main"],
+    ] {
+        git(&[&["-C", "packages"], args].concat());
+    }
+    let server = server_with(&packages, None, Some(&temp.path().join("state")));
+
+    let status = tool_json(&server.selfie_sync_status(no_params()).await.unwrap());
+    let row = &status["data"][0];
+    assert_eq!(row["upstream"], "uncounted", "{row}");
+    assert!(
+        row["upstream_message"]
+            .as_str()
+            .is_some_and(|message| message.contains("git remote set-branches --add origin main")),
+        "{row}"
+    );
+    assert!(
+        row.get("ahead").is_none() && row.get("behind").is_none(),
+        "{row}"
+    );
+
+    let pushed = server.selfie_sync_push(push(&[])).await.unwrap();
+    assert!(!is_error(&pushed), "{pushed:?}");
+    assert_eq!(
+        git(&["-C", "remote.git", "rev-parse", "refs/heads/main"]),
+        git(&["-C", "packages", "rev-parse", "HEAD"])
+    );
+}
+
+// A tracking ref of another branch names every commit here, and the remote,
+// made again since, has none of them.
+#[tokio::test]
+async fn a_push_to_a_remote_made_again_sends_what_is_committed() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let git = |args: &[&str]| {
+        let done = test_common::isolated_git()
+            .args(args)
+            .current_dir(temp.path())
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}: {done:?}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    git(&["init", "-q", "--bare", "remote.git"]);
+    git(&["init", "-q", "-b", "main", "packages"]);
+    let packages = temp.path().join("packages");
+    for args in [
+        &["config", "user.name", "t"][..],
+        &["config", "user.email", "t@t.example"],
+        &["config", "commit.gpgsign", "false"],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+        &["remote", "add", "origin", "../remote.git"],
+        &["config", "branch.main.remote", "origin"],
+        &["config", "branch.main.merge", "refs/heads/main"],
+    ] {
+        git(&[&["-C", "packages"], args].concat());
+    }
+    git(&[
+        "-C",
+        "packages",
+        "update-ref",
+        "refs/remotes/origin/dev",
+        "HEAD",
+    ]);
+    let server = server_with(&packages, None, Some(&temp.path().join("state")));
+
+    let pushed = server.selfie_sync_push(push(&[])).await.unwrap();
+
+    assert!(!is_error(&pushed), "{pushed:?}");
+    let json = tool_json(&pushed);
+    assert_eq!(json["result"]["status"], "success", "{json}");
+    assert!(
+        json["warnings"][0]
+            .as_str()
+            .is_some_and(|warning| warning.contains("so this push creates it")),
+        "{json}"
+    );
+    assert_eq!(
+        git(&["-C", "remote.git", "rev-parse", "refs/heads/main"]),
+        git(&["-C", "packages", "rev-parse", "HEAD"])
+    );
 }
 
 // Sync status runs its drift check on the request's dotfile service, so a

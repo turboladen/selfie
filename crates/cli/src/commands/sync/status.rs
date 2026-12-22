@@ -4,6 +4,7 @@ use crate::terminal_text::{DisplayPath, Name, Shown, lit, shown};
 use tokio_util::sync::CancellationToken;
 
 use selfie::{
+    git::Upstream,
     package::event::{OperationResult, OperationSuccess, Outcome, PackageEvent},
     sync_service::SyncService,
 };
@@ -13,6 +14,7 @@ use crate::{
     config::CliConfig,
     display_manager::{DisplayManager, INDENT, shorten_path},
     event_processor::{EventProcessor, Exit},
+    formatters::plural,
 };
 
 pub(crate) async fn handle_status(
@@ -44,8 +46,7 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
             modified_count,
             deleted_count,
             staged_count,
-            ahead,
-            behind,
+            upstream,
             owner_only,
             ..
         } => {
@@ -57,49 +58,31 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
 
             let changes =
                 changes_line(*added_count, *modified_count, *deleted_count, *staged_count);
-            let is_clean = changes.is_none();
-
-            if is_clean && *ahead == 0 && *behind == 0 {
-                display.print_success(shown!("Repository: {} ({})", short_root, branch_str));
-                display.println(shown!(
-                    "{}No uncommitted changes, up to date with remote",
-                    INDENT
-                ));
-            } else {
-                if is_clean {
-                    display.print_success(shown!("Repository: {} ({})", short_root, branch_str));
-                } else {
-                    display.print_info(shown!("Repository: {} ({})", short_root, branch_str));
-                }
-
-                if let Some(changes) = changes {
-                    display.println(shown!("{}{}", INDENT, changes));
-                }
-
-                // Remote tracking
-                if *ahead > 0 && *behind > 0 {
-                    display.println(shown!(
-                        "{}{} ahead, {} behind remote",
-                        INDENT,
-                        *ahead,
-                        *behind
-                    ));
-                } else if *ahead > 0 {
-                    let label = if *ahead == 1 {
-                        lit!("commit")
+            let repository = shown!("Repository: {} ({})", short_root, branch_str);
+            // The check mark is for a tree with nothing to commit on a branch
+            // that was compared with its upstream.
+            match upstream {
+                Upstream::Tracked { ahead, behind } => {
+                    if changes.is_none() {
+                        display.print_success(repository);
                     } else {
-                        lit!("commits")
-                    };
-                    display.println(shown!("{}{} {} ahead of remote", INDENT, *ahead, label));
-                } else if *behind > 0 {
-                    let label = if *behind == 1 {
-                        lit!("commit")
-                    } else {
-                        lit!("commits")
-                    };
-                    display.println(shown!("{}{} {} behind remote", INDENT, *behind, label));
-                } else {
-                    display.println(shown!("{}Up to date with remote", INDENT));
+                        display.print_info(repository);
+                    }
+                    for line in tracked_lines(changes, *ahead, *behind) {
+                        display.println(shown!("{}{}", INDENT, line));
+                    }
+                }
+                Upstream::Uncounted(uncounted) => {
+                    display.print_info(repository);
+                    display.println(shown!("{}{}", INDENT, changes_or_none(changes)));
+                    display.print_result(Outcome::Found, crate::received::composed(uncounted));
+                }
+                Upstream::Missing(missing) => {
+                    display.print_info(repository);
+                    display.println(shown!("{}{}", INDENT, changes_or_none(changes)));
+                    // Part of this command's answer, as the drift line is, so it
+                    // is on stdout.
+                    display.print_result(Outcome::Found, crate::received::composed(missing));
                 }
             }
             for file in owner_only {
@@ -205,6 +188,25 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
     }
 }
 
+// The lines under a repository whose branch was compared with its upstream.
+fn tracked_lines(changes: Option<Shown>, ahead: usize, behind: usize) -> Vec<Shown> {
+    let label = |count| plural(count, lit!("commit"), lit!("commits"));
+    let position = match (ahead, behind) {
+        (0, 0) if changes.is_none() => {
+            lit!("No uncommitted changes, up to date with remote").into()
+        }
+        (0, 0) => lit!("Up to date with remote").into(),
+        (_, 0) => shown!("{} {} ahead of remote", ahead, label(ahead)),
+        (0, _) => shown!("{} {} behind remote", behind, label(behind)),
+        _ => shown!("{} ahead, {} behind remote", ahead, behind),
+    };
+    changes.into_iter().chain([position]).collect()
+}
+
+fn changes_or_none(changes: Option<Shown>) -> Shown {
+    changes.unwrap_or_else(|| lit!("No uncommitted changes").into())
+}
+
 // The changed paths by kind, or `None` when nothing changed. A staged path is
 // also counted by its kind, so the staged count follows in parentheses rather
 // than as another part of the sum. Split out for the reason `no_drift_line` is.
@@ -293,8 +295,10 @@ mod tests {
             modified_count: 0,
             deleted_count: 0,
             staged_count: 0,
-            ahead: 0,
-            behind: 0,
+            upstream: Upstream::Tracked {
+                ahead: 0,
+                behind: 0,
+            },
             owner_only: Vec::new(),
         };
 
@@ -312,12 +316,36 @@ mod tests {
             modified_count: 3,
             deleted_count: 0,
             staged_count: 1,
-            ahead: 2,
-            behind: 0,
+            upstream: Upstream::Tracked {
+                ahead: 2,
+                behind: 0,
+            },
             owner_only: Vec::new(),
         };
 
         assert!(handle_status_event(&event, &display));
+    }
+
+    #[test]
+    fn the_position_line_names_each_side_that_differs() {
+        let lines = [(0, 0), (1, 0), (2, 0), (0, 1), (0, 2), (2, 1)].map(|(ahead, behind)| {
+            let lines = super::tracked_lines(None, ahead, behind);
+            assert_eq!(lines.len(), 1);
+            lines[0].to_string()
+        });
+        assert_eq!(
+            lines,
+            [
+                "No uncommitted changes, up to date with remote",
+                "1 commit ahead of remote",
+                "2 commits ahead of remote",
+                "1 commit behind remote",
+                "2 commits behind remote",
+                "2 ahead, 1 behind remote",
+            ]
+        );
+        let changed = super::tracked_lines(super::changes_line(1, 0, 0, 0), 0, 0);
+        assert_eq!(changed, ["1 added", "Up to date with remote"]);
     }
 
     // One deleted file is one change, and nothing is staged.

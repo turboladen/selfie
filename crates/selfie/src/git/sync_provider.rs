@@ -214,8 +214,46 @@ pub enum Upstream {
         /// Commits the upstream has and the branch lacks.
         behind: usize,
     },
+    /// The upstream is configured, and no fetch keeps a copy of it to compare
+    /// with. A push and a pull work, and nothing can say beforehand whether
+    /// either has anything to do.
+    Uncounted(UncountedUpstream),
     /// There is no remote branch to compare with.
     Missing(MissingUpstream),
+}
+
+/// An upstream the remote's fetch settings leave out, as in a clone made with
+/// `--single-branch` or `--depth` for a branch pushed from it later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UncountedUpstream {
+    /// The current branch.
+    pub branch: String,
+    /// The remote the upstream is on.
+    pub remote: String,
+    /// The upstream's name on the remote: a branch's own name, or the full name
+    /// of any other reference.
+    pub remote_branch: String,
+}
+
+crate::parts::display_from_parts!(UncountedUpstream);
+
+impl Composed for UncountedUpstream {
+    fn parts(&self) -> Parts<'_> {
+        let sentence = tracks(&self.branch, &self.remote, &self.remote_branch).text(
+            "', and 'git fetch' keeps no copy of that here, so the commits to push or pull \
+             cannot be counted.",
+        );
+        // `git remote set-branches` takes branches alone.
+        let command = (!self.remote_branch.starts_with("refs/"))
+            .then(|| SuggestedCommand::fetch_branch(&self.remote, &self.remote_branch))
+            .flatten();
+        match command {
+            Some(command) => sentence
+                .text(" To keep one, run 'git fetch' after: ")
+                .command(command),
+            None => sentence,
+        }
+    }
 }
 
 /// Why the current branch has no remote branch to sync with, and what to do
@@ -231,8 +269,8 @@ pub enum MissingUpstream {
         branch: String,
         remote: String,
         remote_branch: String,
-        /// Commits the branch has and no branch of the remote has.
-        unpushed: usize,
+        /// Whether the branch has no commit yet, so there is nothing to push.
+        unborn: bool,
     },
     /// The branch has no upstream, and the repository has a remote.
     NoUpstream {
@@ -258,20 +296,24 @@ impl Upstream {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Tracked { .. } => "tracked",
+            Self::Uncounted(_) => "uncounted",
             Self::Missing(missing) => missing.label(),
         }
     }
 
-    /// How many commits a push would send. A push creates an upstream that is
-    /// gone, so that state has a count too.
+    /// How many commits a push would send, or `None` when they cannot be
+    /// counted, which is no reason to skip the push.
     ///
     /// # Errors
     ///
     /// Why a push has nowhere to go, when no upstream is configured.
-    pub fn unpushed(&self) -> Result<usize, GitSyncError> {
+    pub fn unpushed(&self) -> Result<Option<usize>, GitSyncError> {
         match self {
-            Self::Tracked { ahead, .. } => Ok(*ahead),
-            Self::Missing(MissingUpstream::UpstreamGone { unpushed, .. }) => Ok(*unpushed),
+            Self::Tracked { ahead, .. } => Ok(Some(*ahead)),
+            Self::Uncounted(_) => Ok(None),
+            // Not counted against the remote's other tracking refs: they can be
+            // as stale as this one was, and would hide commits the remote lacks.
+            Self::Missing(MissingUpstream::UpstreamGone { unborn, .. }) => Ok(unborn.then_some(0)),
             Self::Missing(
                 missing @ (MissingUpstream::NoUpstream { .. }
                 | MissingUpstream::NoRemote { .. }
@@ -288,19 +330,25 @@ impl MissingUpstream {
         self.into()
     }
 
-    /// What a push says before it creates an upstream that is gone, or `None`
-    /// for a state no push can end.
+    /// What to say about the push that creates an upstream that is gone, or
+    /// `None` for a state no push can end.
     #[must_use]
-    pub fn created_by_push(&self) -> Option<Message> {
+    pub fn created_by(&self, push: CreatingPush) -> Option<Message> {
         match self {
             Self::UpstreamGone {
                 branch,
                 remote,
                 remote_branch,
-                unpushed: _,
+                unborn: _,
             } => Some(
                 gone(branch, remote, remote_branch)
-                    .text(", so this push creates it")
+                    .text(match push {
+                        CreatingPush::Next => ", so the next push creates it",
+                        CreatingPush::NextWithoutUnmerged => {
+                            ", so the next push creates it without the commits this pull could \
+                             not merge"
+                        }
+                    })
                     .into(),
             ),
             Self::NoUpstream { .. } | Self::NoRemote { .. } | Self::DetachedHead => None,
@@ -308,8 +356,33 @@ impl MissingUpstream {
     }
 }
 
+/// The push that creates an upstream that is gone, for
+/// [`MissingUpstream::created_by`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreatingPush {
+    /// The next one, which sends everything last fetched from the upstream.
+    Next,
+    /// The next one, which leaves out commits last fetched from the upstream.
+    NextWithoutUnmerged,
+}
+
+/// What a fetch found of the current branch's upstream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fetched {
+    /// The upstream, or that none is configured to look for.
+    Found,
+    /// The upstream is gone, and an earlier fetch left commits of it here that
+    /// the branch lacks. [`GitSyncProvider::fast_forward`] can still merge them.
+    OnlyKeptCommits(MissingUpstream),
+}
+
 // The clause every sentence about an upstream that is gone opens with.
-fn gone<'a>(branch: &'a str, remote: &'a str, remote_branch: &'a str) -> Parts<'a> {
+pub(crate) fn gone<'a>(branch: &'a str, remote: &'a str, remote_branch: &'a str) -> Parts<'a> {
+    tracks(branch, remote, remote_branch).text("', which was not there at the last fetch")
+}
+
+// Up to the quote that closes the remote's name, which the caller writes.
+fn tracks<'a>(branch: &'a str, remote: &'a str, remote_branch: &'a str) -> Parts<'a> {
     Parts::new()
         .text("Branch '")
         .name(branch)
@@ -317,7 +390,6 @@ fn gone<'a>(branch: &'a str, remote: &'a str, remote_branch: &'a str) -> Parts<'
         .name(remote_branch)
         .text("' on remote '")
         .name(remote)
-        .text("', which was not there at the last fetch")
 }
 
 crate::parts::display_from_parts!(MissingUpstream);
@@ -346,7 +418,7 @@ impl Composed for MissingUpstream {
                 branch,
                 remote,
                 remote_branch,
-                unpushed: _,
+                unborn: _,
             } => gone(branch, remote, remote_branch).text(
                 ". Pushing a commit creates it; to track another branch, run 'git branch -u'.",
             ),
@@ -404,15 +476,11 @@ pub struct RepoInfo {
     pub remote_name: Option<String>,
 }
 
-/// The repository's uncommitted changes and its position against its upstream.
+/// The repository's uncommitted changes.
 #[derive(Debug, Clone, Default)]
 pub struct RepoStatus {
     /// Every changed path, sorted by path, each named once.
     pub changes: Vec<PathChange>,
-    /// Commits ahead of the remote tracking branch.
-    pub ahead: usize,
-    /// Commits behind the remote tracking branch.
-    pub behind: usize,
 }
 
 impl RepoStatus {
@@ -591,9 +659,15 @@ pub trait GitSyncProvider: Send + Sync {
     fn push(&self, repo_root: &Path) -> Result<(), GitSyncError>;
 
     /// Fetch from the remote.
-    fn fetch(&self, repo_root: &Path) -> Result<(), GitSyncError>;
+    ///
+    /// # Errors
+    ///
+    /// [`GitSyncError::MissingUpstream`] when the upstream is gone from the
+    /// remote and nothing fetched from it before is left to merge.
+    fn fetch(&self, repo_root: &Path) -> Result<Fetched, GitSyncError>;
 
-    /// Attempt a fast-forward merge of the remote tracking branch.
+    /// Attempt a fast-forward merge of the upstream, as the
+    /// [`fetch`](Self::fetch) called just before found it.
     ///
     /// Returns the result indicating success, already-up-to-date, or diverged.
     ///
@@ -667,6 +741,31 @@ mod tests {
         })
     }
 
+    fn uncounted(remote_branch: &str) -> UncountedUpstream {
+        UncountedUpstream {
+            branch: "m n".to_string(),
+            remote: "o".to_string(),
+            remote_branch: remote_branch.to_string(),
+        }
+    }
+
+    // Only a branch can be added to what a remote fetches, so another
+    // reference, such as a pull request's, gets no command.
+    #[test]
+    fn an_uncounted_upstream_names_the_command_that_keeps_a_copy() {
+        assert_eq!(
+            uncounted("b").to_string(),
+            "Branch 'm n' tracks 'b' on remote 'o', and 'git fetch' keeps no copy of that here, \
+             so the commits to push or pull cannot be counted. To keep one, run 'git fetch' \
+             after: git remote set-branches --add o b"
+        );
+        assert_eq!(
+            uncounted("refs/pull/1/head").to_string(),
+            "Branch 'm n' tracks 'refs/pull/1/head' on remote 'o', and 'git fetch' keeps no copy \
+             of that here, so the commits to push or pull cannot be counted."
+        );
+    }
+
     // The labels are the MCP contract for a repository's upstream, and a
     // refused push or pull carries the label the status does. A push has
     // somewhere to go exactly when an upstream is configured.
@@ -683,25 +782,28 @@ mod tests {
             behind: 1,
         };
         assert_eq!(tracked.label(), "tracked");
-        assert_eq!(tracked.unpushed().ok(), Some(2));
+        assert_eq!(tracked.unpushed().ok(), Some(Some(2)));
 
         let branch = || "main".to_string();
         let gone = MissingUpstream::UpstreamGone {
             branch: branch(),
             remote: "o".to_string(),
             remote_branch: "b".to_string(),
-            unpushed: 3,
+            unborn: false,
         };
         assert_eq!(
-            gone.created_by_push()
+            gone.created_by(CreatingPush::Next)
                 .map(|says| says.to_string())
                 .as_deref(),
             Some(
                 "Branch 'main' tracks 'b' on remote 'o', which was not there at the last \
-                 fetch, so this push creates it"
+                 fetch, so the next push creates it"
             )
         );
-        assert_eq!(Upstream::Missing(gone).unpushed().ok(), Some(3));
+        assert_eq!(Upstream::Missing(gone).unpushed().ok(), Some(None));
+        let uncounted = Upstream::Uncounted(uncounted("b"));
+        assert_eq!(uncounted.label(), "uncounted");
+        assert_eq!(uncounted.unpushed().ok(), Some(None));
 
         for missing in [
             MissingUpstream::NoUpstream {
@@ -712,7 +814,7 @@ mod tests {
             MissingUpstream::DetachedHead,
         ] {
             let label = missing.label();
-            assert_eq!(missing.created_by_push(), None, "{label}");
+            assert_eq!(missing.created_by(CreatingPush::Next), None, "{label}");
             let upstream = Upstream::Missing(missing);
             assert_eq!(upstream.label(), label);
             let refusal = upstream.unpushed().expect_err(label);
@@ -770,7 +872,7 @@ mod tests {
                     branch: "a".to_string(),
                     remote: "o".to_string(),
                     remote_branch: "b".to_string(),
-                    unpushed: 0,
+                    unborn: false,
                 }),
                 "Branch 'a' tracks 'b' on remote 'o', which was not there at the last fetch. \
                  Pushing a commit creates it; to track another branch, run 'git branch -u'.",
@@ -870,7 +972,6 @@ mod tests {
     fn repo_status_dirty_with_an_unstaged_change() {
         let status = RepoStatus {
             changes: vec![PathChange::new("new.yml", ChangeType::Added, false)],
-            ..Default::default()
         };
         assert!(status.is_dirty());
         assert!(!status.is_clean());
@@ -886,7 +987,6 @@ mod tests {
                 PathChange::new("b.yml", ChangeType::Deleted, true),
                 PathChange::new("c.yml", ChangeType::Added, false),
             ],
-            ..Default::default()
         };
         assert!(status.has_staged_changes());
         assert_eq!(status.staged_count(), 1);
