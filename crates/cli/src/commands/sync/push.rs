@@ -27,6 +27,7 @@ pub(crate) struct PushArgs {
     pub mode: PushMode,
     pub yes: bool,
     pub include_ungrouped: bool,
+    pub push_waiting: bool,
 }
 
 pub(crate) async fn handle_push(
@@ -40,6 +41,7 @@ pub(crate) async fn handle_push(
     let options = PushOptions {
         mode: args.mode.clone(),
         include_ungrouped: args.include_ungrouped,
+        push_waiting: args.push_waiting,
     };
 
     // Phase 1: Prepare commits (non-mutating)
@@ -82,6 +84,14 @@ pub(crate) async fn handle_push(
         Err(e @ SyncError::BlankMessage) => {
             display.print_error(received::composed(&e));
             return Exit::Usage;
+        }
+        // Its own arm for the flag's name, which the library cannot know.
+        Err(e @ SyncError::UnusedMessage { .. }) => {
+            display.print_error(received::composed(&e));
+            display.print_suggestion(lit!(
+                "Pass --push-waiting to push what is waiting even though --message goes unused."
+            ));
+            return Exit::Failed;
         }
         Err(e) => {
             display.print_error(received::composed(&e));

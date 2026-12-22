@@ -218,6 +218,7 @@ async fn dispatch_sync_command(
             message,
             yes,
             include_ungrouped,
+            push_waiting,
         } => {
             let args = sync::push::PushArgs {
                 // clap refuses a message without --batch, so none is dropped.
@@ -230,6 +231,7 @@ async fn dispatch_sync_command(
                 },
                 yes: *yes,
                 include_ungrouped: *include_ungrouped,
+                push_waiting: *push_waiting,
             };
             sync::push::handle_push(&args, config, display, cancellation_token).await
         }

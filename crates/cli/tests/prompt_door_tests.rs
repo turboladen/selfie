@@ -171,11 +171,9 @@ fn sync_push_with_a_message_and_nothing_to_commit_pushes_nothing() {
 
     let out = push(&["--message", "mine"]);
     assert_eq!(out.code, Some(1), "{}{}", out.stdout, out.stderr);
-    assert!(
-        out.stderr.contains("1 commit is already made and waiting"),
-        "{}",
-        out.stderr
-    );
+    for said in ["1 commit is already made and waiting", "--push-waiting"] {
+        assert!(out.stderr.contains(said), "{said}: {}", out.stderr);
+    }
     assert_eq!(out.stdout, "");
     assert_eq!(
         head_of(&temp, "remote.git"),
@@ -186,6 +184,67 @@ fn sync_push_with_a_message_and_nothing_to_commit_pushes_nothing() {
     // Without the message, the waiting commit is pushed.
     let out = push(&[]);
     assert_eq!(out.code, Some(0), "{}{}", out.stdout, out.stderr);
+    assert_eq!(head_of(&temp, "remote.git"), head_of_packages(&temp));
+}
+
+// The scheduled job's flags: --push-waiting pushes the commits an earlier push
+// left and warns that the message was not used. Every other push it makes is the
+// one it makes without the flag.
+#[test]
+fn sync_push_waiting_pushes_the_commits_a_message_cannot_go_on() {
+    let temp = setup_default_test_config();
+    write_spec(&temp, "bat");
+    package_repo_with_remote(&temp);
+    let unused = "The commit message given was not used";
+    let nightly = |message: &str| {
+        run_sandboxed(
+            &temp,
+            &[
+                "sync",
+                "push",
+                "--batch",
+                "--yes",
+                "--push-waiting",
+                "--message",
+                message,
+            ],
+        )
+    };
+
+    let out = nightly("nightly");
+    assert_eq!(out.code, Some(0), "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.contains("Nothing to push"), "{}", out.stdout);
+    assert_eq!(
+        out.stderr, "",
+        "nothing waits, so nothing is worth a warning"
+    );
+
+    let committed = common::isolated_git()
+        .arg("-C")
+        .arg(temp.path().join("packages"))
+        .args(["commit", "-q", "--allow-empty", "-m", "earlier"])
+        .status()
+        .unwrap();
+    assert!(committed.success());
+    let before = head_of(&temp, "remote.git");
+
+    let out = nightly(" ");
+    assert_eq!(out.code, Some(USAGE), "{}{}", out.stdout, out.stderr);
+    assert_eq!(head_of(&temp, "remote.git"), before);
+
+    let out = nightly("nightly");
+    assert_eq!(out.code, Some(0), "{}{}", out.stdout, out.stderr);
+    assert_eq!(out.stderr.matches(unused).count(), 1, "{}", out.stderr);
+    assert!(out.stdout.contains("1 existing commit"), "{}", out.stdout);
+    assert_ne!(head_of(&temp, "remote.git"), before);
+    assert_eq!(head_of(&temp, "remote.git"), head_of_packages(&temp));
+
+    // With something to commit the message is used, so nothing warns.
+    write_spec(&temp, "fd");
+    let out = nightly("nightly");
+    assert_eq!(out.code, Some(0), "{}{}", out.stdout, out.stderr);
+    assert!(!out.stderr.contains(unused), "{}", out.stderr);
+    assert!(out.stdout.contains("nightly"), "{}", out.stdout);
     assert_eq!(head_of(&temp, "remote.git"), head_of_packages(&temp));
 }
 

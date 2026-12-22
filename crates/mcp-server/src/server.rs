@@ -257,7 +257,8 @@ pub struct SyncPushParam {
     #[serde(default)]
     pub batch: bool,
     /// Commit message for the single commit. Refused without batch=true, when
-    /// blank, and with nothing to commit while earlier commits wait to be pushed.
+    /// blank, and with nothing to commit while earlier commits wait to be pushed,
+    /// unless push_waiting=true.
     #[serde(default)]
     pub message: Option<String>,
     /// Per-package custom commit messages (package name → message), with names
@@ -270,6 +271,11 @@ pub struct SyncPushParam {
     /// Include non-package files in a housekeeping commit
     #[serde(default)]
     pub include_ungrouped: bool,
+    /// Push commits already waiting even if `message` goes unused: with nothing
+    /// to commit they are pushed, and `warnings` says the message was not used,
+    /// instead of the call being refused. Does not apply to `messages`.
+    #[serde(default)]
+    pub push_waiting: bool,
 }
 
 // ─── Spec (definition) tools ───────────────────────────────────────────────
@@ -805,7 +811,7 @@ Rows are in package-name order, as `selfie package list` prints them."
 
     #[tool(
         name = "selfie_sync_push",
-        description = "Commit changed package specs and dotfile sources, then push to the remote. There is no dry run; selfie_sync_status reports what has changed without writing anything, and its `owner_only_files` names the files to ask the user about before pushing. Creates one commit per changed package by default; use batch=true for a single commit, or 'messages' for custom per-package messages. A message the push could not use is refused before anything is committed, with status 'error', no `kind`, and a `message` naming the argument: 'message' without batch=true, 'messages' with it, a blank message, a name in 'messages' with nothing to commit, or 'message' with nothing to commit while commits already made wait to be pushed. When commits are waiting, that refusal says how many, and a call without the message pushes them. With nothing to commit and nothing waiting, neither is refused: the call succeeds with status 'nothing_to_push'. Each commit records only the files in its group: anything else the user had staged stays staged and uncommitted. Commits are signed when the repository's git configuration says to; git hooks do not run. Files are staged as `git add` stages them, so the repository's filters apply. Stops at the first package it cannot stage or commit and pushes nothing: during a merge, rebase or similar git operation or with unresolved conflicts it stages nothing of that package, while a commit failing after staging, such as on a signing error, leaves that package's files staged. Packages committed before it stay committed locally, as every commit does when the push itself fails, and are pushed by the next call; leave their names out of its 'messages', since they have nothing left to commit. A package whose files match the last commit gets no commit and a warning, and the push goes on. `warnings`, present when there are any, holds sentences to relay to the user: one names every committed file that only its owner can access (mode 0600, for example), which may hold a credential, and which has been pushed when the call succeeds. A call that refuses a message commits nothing, and its warning names the files a push would commit. When a changed spec fails validation, the error result also carries `failures`: one per file, with `path` and `issues`, each issue with `level`, `category`, `field`, `message`, `suggestion`, `line` and `column`. Its `category` is a validation category or \"name_collision\", \"file_error\", \"parse_error\" or \"apply_refusal\". A failed git step's result carries `step`, such as \"push\", and `kind`, git's error as a label: \"push_rejected\" means the remote has commits this machine lacks; selfie_sync_pull only fast-forwards, so it refuses while this machine has commits of its own, and the user has to merge or rebase with git before pushing again. A git error before any commit is made carries `kind` too, such as \"not_a_repo\", but no `step`; a validation or privilege refusal carries no `kind`."
+        description = "Commit changed package specs and dotfile sources, then push to the remote. There is no dry run; selfie_sync_status reports what has changed without writing anything, and its `owner_only_files` names the files to ask the user about before pushing. Creates one commit per changed package by default; use batch=true for a single commit, or 'messages' for custom per-package messages. A message the push could not use is refused before anything is committed, with status 'error', no `kind`, and a `message` naming the argument: 'message' without batch=true, 'messages' with it, a blank message, a name in 'messages' with nothing to commit, or 'message' with nothing to commit while commits already made wait to be pushed. When commits are waiting, that refusal says how many, and a call without the message pushes them. push_waiting=true pushes them even though 'message' goes unused, and `warnings` says it was not used; use it for a push that runs unattended, such as a scheduled one. It changes no other push and does not apply to 'messages'. With nothing to commit and nothing waiting, neither is refused: the call succeeds with status 'nothing_to_push'. Each commit records only the files in its group: anything else the user had staged stays staged and uncommitted. Commits are signed when the repository's git configuration says to; git hooks do not run. Files are staged as `git add` stages them, so the repository's filters apply. Stops at the first package it cannot stage or commit and pushes nothing: during a merge, rebase or similar git operation or with unresolved conflicts it stages nothing of that package, while a commit failing after staging, such as on a signing error, leaves that package's files staged. Packages committed before it stay committed locally, as every commit does when the push itself fails, and are pushed by the next call; leave their names out of its 'messages', since they have nothing left to commit. A package whose files match the last commit gets no commit and a warning, and the push goes on. `warnings`, present when there are any, holds sentences to relay to the user: one names every committed file that only its owner can access (mode 0600, for example), which may hold a credential, and which has been pushed when the call succeeds. A call that refuses a message commits nothing, and its warning names the files a push would commit. When a changed spec fails validation, the error result also carries `failures`: one per file, with `path` and `issues`, each issue with `level`, `category`, `field`, `message`, `suggestion`, `line` and `column`. Its `category` is a validation category or \"name_collision\", \"file_error\", \"parse_error\" or \"apply_refusal\". A failed git step's result carries `step`, such as \"push\", and `kind`, git's error as a label: \"push_rejected\" means the remote has commits this machine lacks; selfie_sync_pull only fast-forwards, so it refuses while this machine has commits of its own, and the user has to merge or rebase with git before pushing again. A git error before any commit is made carries `kind` too, such as \"not_a_repo\", but no `step`; a validation or privilege refusal carries no `kind`."
     )]
     async fn selfie_sync_push(
         &self,
@@ -819,11 +825,11 @@ Rows are in package-name order, as `selfie package list` prints them."
         // Phase 1: Prepare commits
         let prepare_result = match self.sync_service.prepare_push(&options).await {
             Ok(result) => result,
-            // Worded here so that the refusal names the argument.
+            // Worded here so that the refusal names the arguments.
             Err(SyncError::UnusedMessage { ahead }) => {
                 let refusal = format!(
                     "`message` has no commit to go on: there is nothing to commit{}",
-                    waiting_commits(ahead, "`message`")
+                    waiting_commits(ahead, "`message`, or with `push_waiting` true,")
                 );
                 return Ok(refused_messages(&refusal, &[]));
             }
@@ -1071,18 +1077,19 @@ fn push_request(params: SyncPushParam) -> Result<(PushOptions, GivenMessages), S
     let options = PushOptions {
         mode,
         include_ungrouped: params.include_ungrouped,
+        push_waiting: params.push_waiting,
     };
     Ok((options, messages))
 }
 
 /// What a refusal says about the `ahead` commits made and not yet pushed, for
-/// it to end with: that a call without `argument` pushes them. Empty for none.
-fn waiting_commits(ahead: usize, argument: &str) -> String {
+/// it to end with: that a call without `refused` pushes them. Empty for none.
+fn waiting_commits(ahead: usize, refused: &str) -> String {
     match ahead {
         0 => String::new(),
-        1 => format!(". 1 commit is already made and waiting; a call without {argument} pushes it"),
+        1 => format!(". 1 commit is already made and waiting; a call without {refused} pushes it"),
         n => format!(
-            ". {n} commits are already made and waiting; a call without {argument} pushes them"
+            ". {n} commits are already made and waiting; a call without {refused} pushes them"
         ),
     }
 }

@@ -105,6 +105,7 @@ fn push(messages: &[(&str, &str)]) -> Parameters<SyncPushParam> {
             .map(|(name, message)| ((*name).to_string(), (*message).to_string()))
             .collect(),
         include_ungrouped: false,
+        push_waiting: false,
     })
 }
 
@@ -398,11 +399,13 @@ async fn sync_push_refuses_a_batch_message_with_nothing_to_commit() {
     for (ahead, waiting) in [
         (
             1,
-            "1 commit is already made and waiting; a call without `message` pushes it",
+            "1 commit is already made and waiting; a call without `message`, or with \
+             `push_waiting` true, pushes it",
         ),
         (
             2,
-            "2 commits are already made and waiting; a call without `message` pushes them",
+            "2 commits are already made and waiting; a call without `message`, or with \
+             `push_waiting` true, pushes them",
         ),
     ] {
         let mut sync = MockSyncService::new();
@@ -435,6 +438,57 @@ async fn sync_push_refuses_a_batch_message_with_nothing_to_commit() {
                      Nothing was committed or pushed."
                 ),
             })
+        );
+    }
+}
+
+// `push_waiting` reaches the library, whose answer is pushed as it is: no new
+// commit, and its warning in the result. Left out, the option is off.
+#[tokio::test]
+async fn sync_push_waiting_pushes_and_reports_that_the_message_was_not_used() {
+    for asked in [true, false] {
+        let mut sync = MockSyncService::new();
+        sync.expect_prepare_push()
+            .times(1)
+            .withf(move |options| options.push_waiting == asked)
+            .returning(|_| {
+                Box::pin(async {
+                    Ok(PrepareResult {
+                        pending_commits: Vec::new(),
+                        ahead: 1,
+                        warnings: vec![PushWarning::UnusedMessage],
+                    })
+                })
+            });
+        sync.expect_execute_push()
+            .times(1)
+            .withf(Vec::is_empty)
+            .returning(|_| {
+                Box::pin(async {
+                    completed(
+                        OperationType::SyncPush,
+                        OperationResult::Success(OperationSuccess::Generic("pushed")),
+                    )
+                })
+            });
+        let (_temp, server) = server_mocking(sync);
+        let mut arguments = serde_json::json!({ "batch": true, "message": "nightly" });
+        if asked {
+            arguments["push_waiting"] = true.into();
+        }
+
+        let result = server
+            .selfie_sync_push(Parameters(serde_json::from_value(arguments).unwrap()))
+            .await
+            .unwrap();
+
+        assert!(!is_error(&result), "{result:?}");
+        assert_eq!(
+            tool_json(&result)["warnings"],
+            serde_json::json!([
+                "The commit message given was not used: there is nothing to commit, so only \
+                 commits already made are pushed"
+            ])
         );
     }
 }

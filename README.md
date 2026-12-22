@@ -25,6 +25,7 @@ handle the details.
 - [**Example Packages**](docs/examples/) - Ready-to-use package definitions
 - [**Configuration Guide**](docs/configuration.md) - Environment setup and options
 - [**Git Sync Guide**](docs/sync.md) - Syncing specs across machines
+- [**Where the CLI and the MCP server differ**](docs/cli-and-mcp.md) - Prompts, flags and results
 
 ### 🎯 Real-World Usage
 
@@ -353,6 +354,7 @@ none. Each `validation_result` row carries its own spec's `outcome`, in the same
 - [**Configuration Guide**](docs/configuration.md) - Environment setup and options
 - [**Package Files Reference**](docs/package-files.md) - Complete package definition format
 - [**Git Sync Guide**](docs/sync.md) - Syncing specs across machines
+- [**Where the CLI and the MCP server differ**](docs/cli-and-mcp.md) - Prompts, flags and results
 - [**Example Packages**](docs/examples/) - Ready-to-use package definitions
 
 ### Use Cases
@@ -368,6 +370,7 @@ docs/
 ├── configuration.md             # Setup and configuration options
 ├── package-files.md             # Package definition reference
 ├── sync.md                      # Syncing specs and dotfiles with git
+├── cli-and-mcp.md               # Where the CLI and the MCP server differ
 ├── use-cases/                   # Real-world scenarios
 │   └── polyglot-developer.md    # Individual developer workflow
 └── examples/                    # Example package definitions

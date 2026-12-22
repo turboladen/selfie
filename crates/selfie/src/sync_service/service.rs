@@ -318,7 +318,14 @@ where
         // Pushing the commits already made would drop the message silently. With
         // none waiting nothing is pushed, so a scheduled push stays clean.
         if status.is_clean() && ahead > 0 && given_message.is_some() {
-            return Err(SyncError::UnusedMessage { ahead });
+            if !options.push_waiting {
+                return Err(SyncError::UnusedMessage { ahead });
+            }
+            return Ok(PrepareResult {
+                pending_commits: vec![],
+                ahead,
+                warnings: vec![PushWarning::UnusedMessage],
+            });
         }
 
         if status.is_clean() && ahead == 0 {

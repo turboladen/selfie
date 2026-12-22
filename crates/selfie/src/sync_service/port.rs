@@ -35,7 +35,7 @@ pub enum SyncError {
 
     /// A commit message was given in [`PushMode::Batch`] with nothing to commit
     /// while earlier commits wait to be pushed, so the push would go ahead
-    /// without the message.
+    /// without the message. [`PushOptions::push_waiting`] allows that push.
     UnusedMessage {
         /// Local commits already ahead of the remote, at least one, which a
         /// push given no message pushes.
@@ -294,6 +294,11 @@ pub struct PushOptions {
     pub mode: PushMode,
     /// Include non-package files in a "housekeeping" commit.
     pub include_ungrouped: bool,
+    /// Push the commits already waiting when [`PushMode::Batch`] gives a message
+    /// and there is nothing to commit, warning that the message was not used,
+    /// instead of refusing with [`SyncError::UnusedMessage`]. It changes no other
+    /// push.
+    pub push_waiting: bool,
 }
 
 /// How a push divides the changes into commits.
@@ -306,7 +311,8 @@ pub enum PushMode {
     Batch {
         /// The commit's message, or `None` for a generated one. A blank one is
         /// refused, and so is one given with nothing to commit while earlier
-        /// commits wait to be pushed.
+        /// commits wait to be pushed, unless [`PushOptions::push_waiting`] is
+        /// set.
         message: Option<String>,
     },
 }
@@ -358,6 +364,9 @@ pub enum PushWarning {
         /// The files, at least one.
         files: Vec<PathBuf>,
     },
+    /// The commit message given, which [`PushOptions::push_waiting`] let the push
+    /// go ahead without.
+    UnusedMessage,
 }
 
 /// What becomes of a prepared push, which decides how its warnings read.
@@ -379,6 +388,9 @@ impl PushWarning {
                  them",
                 crate::pluralize(*count, "file", "files")
             ),
+            Self::UnusedMessage => "The commit message given was not used: there is nothing to \
+                                    commit, so only commits already made are pushed"
+                .to_string(),
             Self::OwnerOnly { files } => {
                 let commits = match fate {
                     PushFate::GoingAhead => "This push commits",
@@ -447,8 +459,8 @@ pub trait SyncService: Send + Sync {
     ///
     /// [`SyncError::BlankMessage`] for a blank [`PushMode::Batch`] message,
     /// [`SyncError::UnusedMessage`] for one given with nothing to commit while
-    /// earlier commits wait, and otherwise the [`SyncError`] naming what kept the
-    /// push from being prepared.
+    /// earlier commits wait and [`PushOptions::push_waiting`] is not set, and
+    /// otherwise the [`SyncError`] naming what kept the push from being prepared.
     fn prepare_push(
         &self,
         options: &PushOptions,

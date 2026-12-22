@@ -535,6 +535,7 @@ pub(crate) enum SyncSubcommands {
     ///
     /// Example: `selfie sync push`
     /// Example: `selfie sync push --batch --message "update all specs"`
+    /// Example: `selfie sync push --batch --message "nightly" --yes --push-waiting`
     Push {
         /// Create a single commit for all changes instead of per-package
         #[arg(long)]
@@ -551,6 +552,15 @@ pub(crate) enum SyncSubcommands {
         /// Include non-package files in a housekeeping commit
         #[arg(long)]
         include_ungrouped: bool,
+
+        /// Push commits already waiting even if --message goes unused
+        ///
+        /// Without this, `--message` with nothing to commit is refused while
+        /// earlier commits wait to be pushed, as they do after a push that
+        /// failed. With it, those commits are pushed and a warning says the
+        /// message was not used. Use it for a scheduled push.
+        #[arg(long)]
+        push_waiting: bool,
     },
 
     /// Fetch and fast-forward merge from the remote
