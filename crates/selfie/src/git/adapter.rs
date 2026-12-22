@@ -7,7 +7,7 @@
 //!   automatically integrate with.
 //! - **Fast-forward merge** — because it updates both the ref and the working
 //!   tree, requiring checkout logic (`gix-worktree-state`) we don't pull in.
-//! - **Ancillary queries** (branch name, remote, ahead/behind, deleted files,
+//! - **Ancillary queries** (ahead/behind, deleted files,
 //!   diff) — tracked for conversion to native gix.
 
 use std::{
@@ -374,11 +374,6 @@ impl GitRun {
     }
 }
 
-const REV_PARSE_BRANCH: GitRun = GitRun::new(
-    "git rev-parse --abbrev-ref HEAD",
-    &["rev-parse", "--abbrev-ref", "HEAD"],
-);
-const REMOTE: GitRun = GitRun::new("git remote", &["remote"]);
 const SYMBOLIC_REF: GitRun = GitRun::new(
     "git symbolic-ref --quiet HEAD",
     &["symbolic-ref", "--quiet", "HEAD"],
@@ -984,20 +979,20 @@ impl GitSyncProvider for GixGitAdapter {
             message: BoundedText::of(&"bare repository"),
         })?;
 
-        // Get branch name via git CLI (more reliable across gix versions)
-        let branch = run_git(
-            self.scope,
-            &root,
-            REV_PARSE_BRANCH.label,
-            REV_PARSE_BRANCH.args,
-        )
-        .ok()
-        .filter(|b| b != "HEAD"); // Detached HEAD → None
-
-        // Get remote name via git CLI
-        let remote_name = run_git(self.scope, &root, REMOTE.label, REMOTE.args)
+        // From HEAD itself, so a branch with no commit yet has its name too.
+        let branch = repo
+            .head_name()
             .ok()
-            .and_then(|output| output.lines().next().map(String::from));
+            .flatten()
+            .map(|name| name.shorten().to_string());
+
+        let remote_name = repo
+            .head_name()
+            .ok()
+            .flatten()
+            .and_then(|name| ConfiguredUpstream::of(&repo, name.as_ref()))
+            .map(|configured| configured.remote)
+            .or_else(|| default_remote(&repo, gix::remote::Direction::Fetch));
 
         Ok(RepoInfo {
             root,
@@ -3545,6 +3540,8 @@ mod tests {
             ),
             "{upstream:?}"
         );
+        let info = isolated().discover_repo(&local).unwrap();
+        assert_eq!(info.branch.as_deref(), Some("main"));
     }
 
     // A branch with no commit yet lacks everything its upstream has.
@@ -3585,6 +3582,20 @@ mod tests {
     }
 
     // Newer versions of git also keep the remote's HEAD, which is left out.
+    // The branch's own remote is named, not the first one git lists.
+    #[test]
+    fn a_repository_names_the_remote_its_branch_syncs_with() {
+        let (_temp, remote, local) = clone_with_upstream();
+        let url = remote.to_str().unwrap();
+        git(&local, &["remote", "add", "a", url]).unwrap();
+        git(&local, &["remote", "rename", "origin", "z"]).unwrap();
+        let name = || isolated().discover_repo(&local).unwrap().remote_name;
+
+        assert_eq!(name().as_deref(), Some("z"));
+        git(&local, &["branch", "--unset-upstream"]).unwrap();
+        assert_eq!(name(), None);
+    }
+
     #[test]
     fn fast_forward_reports_a_diverged_branch() {
         let (temp, remote, local) = clone_with_upstream();

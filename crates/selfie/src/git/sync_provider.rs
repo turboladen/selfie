@@ -399,7 +399,8 @@ pub struct RepoInfo {
     pub root: PathBuf,
     /// Current branch name (e.g., `"main"`), if on a branch.
     pub branch: Option<String>,
-    /// Name of the remote tracking the current branch (e.g., `"origin"`).
+    /// Name of the remote the current branch syncs with (e.g., `"origin"`), or
+    /// of the default remote when the branch has no upstream.
     pub remote_name: Option<String>,
 }
 
