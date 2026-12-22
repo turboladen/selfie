@@ -70,6 +70,22 @@ jobs:
       - name: Rustdoc (zero warnings)
         run: just docs-check
 
+  deps-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: 1.60.0
+      # Pinned so that a new release cannot change what deny.toml's settings
+      # mean. The advisories themselves are fetched on every run.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Check dependencies
+        run: just deps-check
+
   test-no-mocks:
     runs-on: ubuntu-latest
     steps:

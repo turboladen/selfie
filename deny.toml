@@ -1,0 +1,54 @@
+# What `just deps-check` holds every dependency in Cargo.lock to. A failure
+# names the crate, the rule, and the path that brings the crate in.
+
+[graph]
+# The platforms selfie supports. A crate only Windows builds is not checked.
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-unknown-linux-gnu",
+]
+
+[advisories]
+# RustSec's vulnerabilities, unsound and unmaintained crates all fail. To accept
+# one, add `{ id = "RUSTSEC-...", reason = "..." }` here, saying why it does
+# not affect selfie and what would let the entry go.
+ignore = []
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+
+[bans]
+# A crate in two incompatible versions is compiled and shipped twice. Each entry
+# below names the older version and what holds selfie to it. cargo-deny warns
+# about an entry that matches nothing, which is when to delete it.
+multiple-versions = "deny"
+# A second version that only a dev-dependency brings in is not counted, since no
+# binary holds it. `vte` is one: vt100, which the CLI's tests use, has its own.
+multiple-versions-include-dev = false
+skip = [
+  { crate = "hashbrown@0.14", reason = "gix-tempfile, through dashmap" },
+  { crate = "hashbrown@0.16", reason = "gix-pack, through clru" },
+  { crate = "lock_api@0.4", reason = "dashmap and parking_lot 0.12" },
+  { crate = "parking_lot@0.12", reason = "crossterm and gix-utils, through prodash" },
+  { crate = "parking_lot_core@0.9", reason = "dashmap and parking_lot 0.12" },
+  { crate = "syn@2", reason = "mockall and strum, at build time only" },
+]
+
+[licenses]
+# selfie is MIT, and its binaries are distributed with these crates linked in.
+# Each license here is permissive. Add another only after reading its terms.
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-3-Clause",
+  "MIT",
+  "Unicode-3.0",
+  "Zlib",
+]
+
+[sources]
+# Only crates.io, so no dependency comes from a git branch that can move.
+unknown-registry = "deny"
+unknown-git = "deny"

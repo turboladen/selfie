@@ -9,9 +9,10 @@ default:
 # uses the crate-ci action, which pins the tool version.
 
 # `hack` and `test-no-mocks` are left out because each builds selfie again in a
-# configuration no other gate shares.
+# configuration no other gate shares, and `deps-check` because it needs the
+# network and can fail with no change to the tree.
 
-# Run every gate CI runs except `hack` and `test-no-mocks`, in order, stopping at the first failure
+# Run every gate CI runs except `hack`, `test-no-mocks` and `deps-check`, in order, stopping at the first failure
 check: fmt typos clippy build test docs-check
     @echo "All checks passed."
 
@@ -76,6 +77,14 @@ test-mcp *args:
 hack:
     @command -v cargo-hack >/dev/null || { echo "cargo-hack is not installed; run: cargo install cargo-hack" >&2; exit 1; }
     cargo hack --each-feature check -p selfie --no-dev-deps
+
+# Fetches the RustSec database, so it needs the network, and a new advisory can
+# fail it on an unchanged tree. `deny.toml` holds the rules.
+
+# Check dependencies for advisories, duplicate versions, licenses and sources
+deps-check:
+    @command -v cargo-deny >/dev/null || { echo "cargo-deny is not installed; run: cargo install --locked cargo-deny" >&2; exit 1; }
+    cargo deny --workspace --locked check
 
 # cargo cannot turn `with_mocks` off in a test build: `test-common` requests it,
 # and cargo gives every user of `selfie` in one build the same features. So this
