@@ -85,9 +85,10 @@ selfie sync push --include-ungrouped  # Include non-package files
 **File grouping rules:**
 
 - YAML files (`*.yml` / `*.yaml`) -> package name is the file stem (`starship.yml` -> `starship`)
-- Files in a subdirectory -> package name is the directory name (`starship/starship.toml` ->
-  `starship`), when a spec in the package directory, or in a dotfiles directory inside the
-  repository, has that name
+- Files in a subdirectory, at any depth -> package name is the directory name
+  (`starship/starship.toml` -> `starship`, `nvim/lua/init.lua` -> `nvim`), when a spec in the
+  package directory, or in a dotfiles directory inside the repository, has that name. The outermost
+  directory with a spec's name counts
 - Files that don't match either pattern are "ungrouped" and skipped unless `--include-ungrouped` is
   used
 

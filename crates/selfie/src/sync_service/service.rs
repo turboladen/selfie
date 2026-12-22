@@ -1057,11 +1057,11 @@ fn group_changes_by_package(
     (commits, warnings)
 }
 
-/// Check whether any changed file is a dotfile source — a file inside a
-/// subdirectory named by a spec, e.g. `starship/starship.toml`.
+/// Check whether any changed file is a dotfile source — a file at any depth
+/// below a directory named by a spec, e.g. `starship/starship.toml`.
 ///
 /// A file at the top of the repository (README.md, .gitignore) is not one, and
-/// neither is a file whose parent directory answers to no package name. The
+/// neither is a file when no directory above it answers to a package name. The
 /// spec itself need not have changed: `starship/starship.toml` counts whenever
 /// `starship.yml` is on disk.
 ///
@@ -1080,14 +1080,14 @@ fn has_dotfile_changes(
 /// Infer the folded package name a changed file belongs to.
 ///
 /// Rules, applied in this order:
-/// - A file in a subdirectory named by a spec belongs to that package
+/// - A file below a directory named by a spec belongs to that package
 ///   (`starship/starship.toml` → `starship` when `starship.yml` is on disk,
 ///   whether or not the spec itself changed)
 /// - Otherwise a `*.yml` or `*.yaml` file is a spec and names its own package
 ///   (`Starship.YML` → `starship`)
 /// - Everything else → `None` (ungrouped)
 fn infer_package_name(path: &Path, spec_names: &BTreeSet<String>) -> Option<String> {
-    // The parent directory is asked first, because a dotfile source is not
+    // The directories are asked first, because a dotfile source is not
     // always a `.toml`. `lazygit/config.yml` is one, and reading it as the spec
     // of a package called `config` both invents that package and splits the
     // file out of the commit its own package gets.
@@ -1105,15 +1105,18 @@ fn infer_package_name(path: &Path, spec_names: &BTreeSet<String>) -> Option<Stri
         .and_then(crate::package::spec_name_from_file_name)
 }
 
-/// The package `path` belongs to as a dotfile source: the one its parent
-/// directory names, if a spec answers to that name.
+/// The package `path` belongs to as a dotfile source: the one named by the
+/// outermost directory above it that a spec answers to.
 ///
-/// The parent directory has to name a spec, or `docs/sync.md` would claim a
-/// package called `docs`.
+/// A directory has to name a spec, or `docs/sync.md` would claim a package
+/// called `docs`.
 fn dotfile_source_package(path: &Path, spec_names: &BTreeSet<String>) -> Option<String> {
-    path.parent()
-        .and_then(|parent| parent.file_name())
-        .and_then(|dir| spec_named(spec_names, &dir.to_string_lossy()))
+    // The outermost one decides, because a directory inside a package's own can
+    // share another package's name: `nvim/lua/init.lua` is nvim's, whether or
+    // not a spec called `lua` exists.
+    path.parent()?
+        .components()
+        .find_map(|dir| spec_named(spec_names, &dir.as_os_str().to_string_lossy()))
 }
 
 /// Generate a conventional commit message for a package's changes.
@@ -1866,6 +1869,74 @@ mod tests {
             infer_package_name(Path::new("fnm/init.fish"), &spec_names_in(&root)),
             Some("fnm".to_string())
         );
+    }
+
+    // A package's sources can sit any number of directories below its own, and
+    // a directory among them can have another package's name.
+    #[test]
+    fn a_nested_dotfile_source_belongs_to_the_outermost_package_named() {
+        let specs = BTreeSet::from(["nvim", "lua", "gemrc"].map(String::from));
+        for (path, package) in [
+            ("packages/nvim/init.lua", Some("nvim")),
+            ("packages/nvim/lua/init.lua", Some("nvim")),
+            ("packages/nvim/lua/plugins/ui.lua", Some("nvim")),
+            ("packages/Nvim/lua/init.lua", Some("nvim")),
+            ("packages/lua/init.lua", Some("lua")),
+            ("packages/nvim/lang/settings.yml", Some("nvim")),
+            ("dotfiles/gemrc/conf/rc", Some("gemrc")),
+            ("packages/editors/nvim/init.lua", Some("nvim")),
+            ("packages/editors/nvim/lang/init.lua", Some("nvim")),
+            ("nvim/lang/init.lua", Some("nvim")),
+            ("docs/nvim/lang/notes.md", Some("nvim")),
+            ("docs/guide/notes.md", None),
+            ("packages/notes.md", None),
+            // A file's own name is not a directory above it.
+            ("packages/nvim", None),
+        ] {
+            assert_eq!(
+                infer_package_name(Path::new(path), &specs).as_deref(),
+                package,
+                "{path}"
+            );
+        }
+    }
+
+    // A change to a nested source is a dotfile change, so a pull that brings
+    // one tells the user to run apply.
+    #[test]
+    fn a_nested_dotfile_change_is_detected() {
+        let specs = BTreeSet::from(["nvim".to_string()]);
+        let changed = |path: &str| {
+            [crate::git::ChangedFile {
+                path: PathBuf::from(path),
+                change_type: ChangeType::Modified,
+            }]
+        };
+
+        assert!(has_dotfile_changes(
+            &changed("packages/nvim/lua/init.lua"),
+            &specs
+        ));
+        assert!(!has_dotfile_changes(&changed("docs/lua/init.lua"), &specs));
+    }
+
+    // A nested source is committed with the rest of its package, and nothing is
+    // left ungrouped.
+    #[test]
+    fn a_nested_source_is_committed_with_its_package() {
+        let specs = BTreeSet::from(["nvim".to_string()]);
+        let paths = ["packages/nvim.yml", "packages/nvim/lua/init.lua"];
+        let changes = paths
+            .map(|path| crate::git::PathChange::new(path, ChangeType::Added, false))
+            .to_vec();
+
+        let (commits, warnings) =
+            group_changes_by_package(changes, &PushOptions::default(), &specs);
+
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].name, "nvim");
+        assert_eq!(commits[0].files, paths.map(PathBuf::from));
     }
 
     #[test]
