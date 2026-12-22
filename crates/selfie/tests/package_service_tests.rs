@@ -1264,7 +1264,11 @@ mod recommends_after_the_root_stops_loading {
             self.inner.save_package(package, path)
         }
 
-        fn create_package(&self, package: &Package, path: &Path) -> Result<(), PackageRepoError> {
+        fn create_package(
+            &self,
+            package: &Package,
+            path: &Path,
+        ) -> Result<selfie::package::port::Created, PackageRepoError> {
             self.inner.create_package(package, path)
         }
 
@@ -4288,9 +4292,14 @@ mod a_spec_path_taken_during_create {
     }
 
     async fn create_with(plant: Plant) -> Created {
+        create_with_plant_named("myapp.yml", plant).await
+    }
+
+    // As `create_with`, with the plant at `file` in the spec's directory.
+    async fn create_with_plant_named(file: &str, plant: Plant) -> Created {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("myapp.yml");
-        let fs = PlantsBeforeWrite::new(&path, plant);
+        let fs = PlantsBeforeWrite::new(&path, plant).landing_at(&dir.path().join(file));
         let service = create_service_with_fs_and_runner(
             service_test_config_with_dir(dir.path()),
             fs.clone(),
@@ -4345,6 +4354,45 @@ mod a_spec_path_taken_during_create {
             created.fs.planted_inode(),
             Some(std::fs::symlink_metadata(&created.path).unwrap().ino()),
             "the planted spec was replaced by a file with the same bytes"
+        );
+    }
+
+    // A spec for the same name under the other extension leaves the created spec's
+    // own path free, so both are on disk. The create fails, naming both and
+    // saying which one it wrote.
+    #[tokio::test]
+    async fn a_sibling_claiming_the_name_fails_the_create_and_both_are_kept() {
+        let created =
+            create_with_plant_named("myapp.yaml", Plant::File("name: someone-elses\n", 0o644))
+                .await;
+
+        let Some(OperationResult::Failure(failure)) = get_operation_result(&created.events) else {
+            panic!("a claimed name fails the create: {:?}", created.events);
+        };
+        assert_eq!(
+            failure.to_string(),
+            format!(
+                "The spec was saved at {}, but another file claims its name: Multiple packages \
+                 found with name `myapp` in path {}: myapp.yaml, myapp.yml. Names are compared \
+                 ignoring case, and `.yml` and `.yaml` name the same package, so these files all \
+                 claim one name. Rename or remove all but one.",
+                created.path.display(),
+                created.path.parent().unwrap().display()
+            )
+        );
+        let sibling = created.path.with_extension("yaml");
+        let OperationFailure::NameShared { shared, track } = failure else {
+            panic!("got {failure:?}");
+        };
+        assert_eq!(
+            shared.conflicting_paths,
+            [sibling.clone(), created.path.clone()]
+        );
+        assert_eq!((&shared.written, track), (&created.path, &None));
+        assert!(created.path.exists(), "the created spec is gone");
+        assert_eq!(
+            std::fs::read_to_string(&sibling).unwrap(),
+            "name: someone-elses\n"
         );
     }
 

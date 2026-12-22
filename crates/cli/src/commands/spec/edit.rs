@@ -111,8 +111,9 @@ fn editor_success_message(
 ///
 /// # Errors
 ///
-/// The [`Exit`] when the spec was not created: its path is taken, its name
-/// is, the user did not confirm, or the create failed.
+/// The [`Exit`] when there is no spec to open: its path is taken, its name is,
+/// the user did not confirm, or the create failed. A create that fails because
+/// another file took the name meanwhile leaves the spec it wrote in place.
 async fn create_for_edit(
     service: &impl SpecService,
     repo: &impl PackageRepository,
@@ -428,6 +429,43 @@ mod tests {
             "{:?}",
             display.printed()
         );
+    }
+
+    // A create that finds another file of the name returns no path to open, and
+    // leaves the spec it wrote and the other file as they are.
+    #[tokio::test]
+    async fn a_created_spec_that_shares_its_name_is_not_opened() {
+        const SIBLING: &str = "name: someone-elses\n";
+        let (temp, packages, config, _) = empty_packages(test_common::TEST_ENV);
+        let written = packages.join("fresh.yml");
+        let sibling = packages.join("fresh.yaml");
+        let planting =
+            test_common::PlantsBeforeWrite::new(&written, test_common::Plant::File(SIBLING, 0o644))
+                .landing_at(&sibling);
+        let service = test_common::create_service_with_fs_and_runner(
+            test_common::test_config_with_sibling_dirs(temp.path(), test_common::TEST_ENV),
+            planting,
+            test_common::FakeCommandRunner::new(),
+        );
+        let repo = common::create_package_repository(&config);
+        let display =
+            DisplayManager::new(false).answering(vec![crate::display_manager::answer(true)]);
+
+        let created = create_for_edit(&service, &repo, "fresh", &config, &display).await;
+
+        assert_eq!(created, Err(Exit::Failed));
+        let printed = display.printed();
+        let saved = format!("The spec was saved at {}, but", written.display());
+        assert!(
+            printed.iter().any(|(_, line)| line.contains(&saved)),
+            "{printed:?}"
+        );
+        assert!(
+            fs::read_to_string(&written)
+                .unwrap()
+                .contains("name: fresh")
+        );
+        assert_eq!(fs::read_to_string(&sibling).unwrap(), SIBLING);
     }
 
     // A name the spec-name rule refuses is refused before the question is asked,

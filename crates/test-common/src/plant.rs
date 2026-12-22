@@ -65,6 +65,8 @@ pub type Stamp = (u64, SystemTime);
 #[derive(Clone, Debug)]
 pub struct PlantsBeforeWrite {
     target: PathBuf,
+    // Where the plant lands: `target`, unless `landing_at` moved it.
+    plant_at: PathBuf,
     plant: Option<Plant>,
     vanish: bool,
     planted: Arc<AtomicBool>,
@@ -157,6 +159,14 @@ impl PlantsBeforeWrite {
         self
     }
 
+    /// Put the plant at `path` instead of at the target. It still appears just
+    /// before the first write to the target.
+    #[must_use]
+    pub fn landing_at(mut self, path: &Path) -> Self {
+        self.plant_at = path.to_path_buf();
+        self
+    }
+
     /// Whether the plant was made, so a test can confirm the write was reached.
     #[must_use]
     pub fn planted(&self) -> bool {
@@ -182,6 +192,7 @@ impl PlantsBeforeWrite {
     fn with(target: &Path, plant: Option<Plant>) -> Self {
         Self {
             target: target.to_path_buf(),
+            plant_at: target.to_path_buf(),
             plant,
             vanish: false,
             planted: Arc::default(),
@@ -264,6 +275,7 @@ impl PlantsBeforeWrite {
         if path != self.target || self.planted.swap(true, SeqCst) {
             return;
         }
+        let path = self.plant_at.as_path();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         match plant {
             Plant::File(content, mode) => {

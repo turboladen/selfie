@@ -214,9 +214,13 @@ pub trait DotfileService: Send + Sync {
     ///
     /// The writes are ordered so a failure leaves nothing to clean up: a refused
     /// copy writes no spec, and a spec that cannot be saved has the copy removed
-    /// again. An unwritable deploy state is the one exception and the only partial
-    /// outcome — the copy and the entry are correct, the failure names both, and an
-    /// apply records the deployment. A second call is refused: the spec is there.
+    /// again. There are two partial outcomes. When the deploy state cannot be
+    /// written, the copy and the entry are correct, the failure names both, and an
+    /// apply records the deployment. When another spec takes `name` while this one
+    /// is written, the copy stays, because either spec may use it, and so does any
+    /// spec that was written; the failure says what is there. The deployment is not
+    /// recorded, and an apply records it once one file claims the name. A second
+    /// call is refused: the spec is there.
     ///
     /// # Errors
     ///

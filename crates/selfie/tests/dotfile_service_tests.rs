@@ -22436,8 +22436,8 @@ mod an_appearing_target_is_kept {
 
     // The spec a new standalone track writes is checked absent too. One that
     // appears before the spec lands is kept byte for byte, the track fails
-    // saying something appeared there, and the copy track made is removed. The
-    // copy's directory stays, empty, as on every failed save.
+    // saying something appeared there, and the copy stays, because the spec now in
+    // place may use it.
     #[tokio::test]
     async fn track_keeps_a_spec_that_appears_where_its_spec_goes() {
         use std::os::unix::fs::MetadataExt as _;
@@ -22475,10 +22475,7 @@ mod an_appearing_target_is_kept {
         // refusal must not advise removing it.
         assert!(!failure.contains("Remove it first"), "{failure}");
         let copy = dirs.dotfiles_dir.join("gemrc").join("gemrc");
-        assert!(
-            failure.contains(&format!("The copy at '{}' was removed.", copy.display())),
-            "{failure}"
-        );
+        assert!(failure.ends_with(&kept(&copy)), "{failure}");
 
         assert_eq!(
             std::fs::read_to_string(&spec).unwrap(),
@@ -22489,14 +22486,132 @@ mod an_appearing_target_is_kept {
             Some(std::fs::symlink_metadata(&spec).unwrap().ino()),
             "the planted spec was replaced by a file with the same bytes"
         );
-        assert_eq!(
-            std::fs::read_dir(dirs.dotfiles_dir.join("gemrc"))
-                .unwrap()
-                .count(),
-            0,
-            "the copy's directory must be left empty"
-        );
+        assert!(copy.exists(), "a copy the spec in place may use is gone");
         assert!(!recorded(&dirs, &target), "a refused track was recorded");
+    }
+
+    // What a failed track says of a copy it leaves for a spec in place.
+    fn kept(copy: &Path) -> String {
+        format!(
+            "The copy at '{}' was kept, because something else may use it. Remove it if \
+             nothing does.",
+            copy.display()
+        )
+    }
+
+    // A link at the spec's path can name a spec that uses the copy, so the copy
+    // stays for one as it does for a file.
+    #[tokio::test]
+    async fn track_keeps_its_copy_when_a_link_appears_where_its_spec_goes() {
+        let dirs = TestDirs::new();
+        let target = dirs.target_dir.join("gemrc");
+        std::fs::write(&target, "gem: --no-document").unwrap();
+        let spec = dirs.dotfiles_dir.join("gemrc.yml");
+        let fs = PlantsBeforeWrite::new(&spec, Plant::DanglingLink);
+
+        let service = dirs.service_with_repository_fs(fs);
+        let events = track_events(&service, "gemrc", target.to_str().unwrap()).await;
+
+        let copy = dirs.dotfiles_dir.join("gemrc").join("gemrc");
+        let failure = failure_message(&events);
+        assert!(failure.contains("it is a symlink"), "{failure}");
+        assert!(failure.ends_with(&kept(&copy)), "{failure}");
+        assert!(spec.is_symlink() && copy.exists());
+    }
+
+    // A spec for the same name under another spelling can appear while the track
+    // writes its own. Nothing is taken back, whichever file sorts first, and the
+    // failure names both. The other spec may use the copy, as this one does.
+    #[tokio::test]
+    async fn track_keeps_everything_when_another_file_claims_the_name() {
+        const SIBLING: &str =
+            "name: gemrc\ndotfiles:\n  - source: gemrc/gemrc\n    target: ~/.gemrc\n";
+        for (name, listed) in [
+            ("gemrc", "gemrc.yaml, gemrc.yml"),
+            ("Gemrc", "Gemrc.yml, gemrc.yaml"),
+        ] {
+            let dirs = TestDirs::new();
+            let target = dirs.target_dir.join("gemrc");
+            std::fs::write(&target, "gem: --no-document").unwrap();
+            let spec = dirs.dotfiles_dir.join(format!("{name}.yml"));
+            let sibling = dirs.dotfiles_dir.join("gemrc.yaml");
+            let fs =
+                PlantsBeforeWrite::new(&spec, Plant::File(SIBLING, 0o644)).landing_at(&sibling);
+
+            let service = dirs.service_with_repository_fs(fs);
+            let events = track_events(&service, name, target.to_str().unwrap()).await;
+
+            let copy = dirs.dotfiles_dir.join(name).join("gemrc");
+            assert_eq!(
+                failure_message(&events),
+                format!(
+                    "The spec was saved at {}, but another file claims its name: Multiple packages \
+                     found with name `gemrc` in path {}: {listed}. Names are compared ignoring \
+                     case, and `.yml` and `.yaml` name the same package, so these files all claim \
+                     one name. Rename or remove all but one. {} The \
+                     deployment was not recorded. Once one file claims the name, record the \
+                     deployment with: selfie apply {name}",
+                    spec.display(),
+                    dirs.dotfiles_dir.display(),
+                    kept(&copy)
+                )
+            );
+            assert!(std::fs::read_to_string(&spec).unwrap().contains("source:"));
+            assert_eq!(std::fs::read_to_string(&sibling).unwrap(), SIBLING);
+            assert!(copy.exists(), "{name}: a copy a spec uses is gone");
+            assert!(!recorded(&dirs, &target), "a failed track was recorded");
+
+            // The apply it names records the deployment once one file is left.
+            std::fs::remove_file(&sibling).unwrap();
+            collect_events(
+                dirs.service_with_fs(selfie::fs::RealFileSystem, FakeCommandRunner::new())
+                    .apply_all(ApplyOptions::default())
+                    .await,
+            )
+            .await;
+            assert!(
+                recorded(&dirs, &target),
+                "{name}: the apply recorded nothing"
+            );
+        }
+    }
+
+    // The copy of a file only its owner can access is committed with the repository,
+    // so a track that leaves one for another spec warns about it like any other.
+    #[tokio::test]
+    async fn an_owner_only_copy_kept_for_another_spec_is_warned_about() {
+        const OTHER: &str = "name: gemrc\n";
+        for (appears, says) in [
+            ("gemrc.yml", "'. If its copy is still at '"),
+            ("gemrc.yaml", "'. Its copy at '"),
+        ] {
+            for (mode, warnings) in [(0o600, 1), (0o644, 0)] {
+                let dirs = TestDirs::new();
+                let target = dirs.target_dir.join("gemrc");
+                std::fs::write(&target, "gem: --no-document").unwrap();
+                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+                let spec = dirs.dotfiles_dir.join("gemrc.yml");
+                let fs = PlantsBeforeWrite::new(&spec, Plant::File(OTHER, 0o644))
+                    .landing_at(&dirs.dotfiles_dir.join(appears));
+
+                let service = dirs.service_with_repository_fs(fs);
+                let events = track_events(&service, "gemrc", target.to_str().unwrap()).await;
+
+                let copy = dirs.dotfiles_dir.join("gemrc").join("gemrc");
+                assert!(failure_message(&events).contains(&kept(&copy)));
+                assert!(copy.exists());
+                let expected = format!(
+                    "Only you can access '{}{says}{}'",
+                    target.display(),
+                    copy.display()
+                );
+                let warned = warning_messages(&events)
+                    .iter()
+                    .filter(|message| message.starts_with(&expected))
+                    .count();
+                assert_eq!(warned, warnings, "{appears} {mode:o}: {events:?}");
+            }
+        }
     }
 
     #[tokio::test]

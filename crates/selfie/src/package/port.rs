@@ -107,14 +107,17 @@ pub trait PackageRepository: Send + Sync {
     /// atomically, something appearing in a short window just before the write
     /// may still be replaced.
     ///
+    /// `Ok` says the package was written, and [`Created`] whether its name is its
+    /// own.
+    ///
     /// # Errors
     ///
-    /// [`PackageRepoError::Occupied`] if a file or directory is at `path`. A
-    /// symlink, fifo, socket or device node there is refused as
-    /// [`PackageRepoError::UnwritablePath`]. A package carrying keys selfie does
-    /// not model is refused as [`Self::save_package`] refuses it, in the same
-    /// words, which speak of a rewrite. Otherwise as [`Self::save_package`].
-    fn create_package(&self, package: &Package, path: &Path) -> Result<(), PackageRepoError>;
+    /// The package was not written. [`PackageRepoError::Occupied`] if a file or
+    /// directory is at `path`. A symlink, fifo, socket or device node there is
+    /// refused as [`PackageRepoError::UnwritablePath`]. A package carrying keys
+    /// selfie does not model is refused as [`Self::save_package`] refuses it, in the
+    /// same words, which speak of a rewrite. Otherwise as [`Self::save_package`].
+    fn create_package(&self, package: &Package, path: &Path) -> Result<Created, PackageRepoError>;
 
     /// Delete the definition file `package` was loaded from, if it still holds
     /// what was loaded. Irreversible, so confirm with the user first, and pass
@@ -183,6 +186,50 @@ impl MockPackageRepository {
             .returning(|| Ok(ListPackagesOutput(Vec::new())));
         repo.expect_directory_identity().return_const(None);
         repo
+    }
+}
+
+/// What [`PackageRepository::create_package`] found once it had written a spec.
+///
+/// The spec is on disk either way, so nothing it refers to may be removed.
+#[derive(Debug, Clone)]
+#[must_use]
+pub enum Created {
+    /// No other file was seen to claim the name.
+    Alone,
+    /// Several files claim the name.
+    NameShared(SharedName),
+}
+
+/// A spec selfie wrote whose name another file of its directory claims too.
+///
+/// Its sentence says that the spec was saved and where, then names every
+/// claimant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedName {
+    /// The spec name the files claim.
+    pub name: String,
+    /// The spec selfie wrote.
+    pub written: PathBuf,
+    /// The directory the claimants are in.
+    pub directory: PathBuf,
+    /// Every file claiming the name, `written` among them, sorted.
+    pub conflicting_paths: Vec<PathBuf>,
+}
+
+crate::parts::display_from_parts!(SharedName);
+
+impl Composed for SharedName {
+    fn parts(&self) -> Parts<'_> {
+        Parts::new()
+            .text("The spec was saved at ")
+            .path(&self.written)
+            .text(", but another file claims its name: ")
+            .append(ambiguous_name_parts(
+                &self.name,
+                &self.directory,
+                &self.conflicting_paths,
+            ))
     }
 }
 

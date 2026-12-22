@@ -15,9 +15,10 @@ use crate::{
     package::{
         GetPackage, Package, SpecOrigin,
         port::{
-            ListPackagesOutput, PackageError, PackageListError, PackageParseError,
+            Created, ListPackagesOutput, PackageError, PackageListError, PackageParseError,
             PackageParseKind, PackageRepoError, PackageRepository, RefusedChange, RefusedSpecFile,
-            SymlinkReason, UnreadableSpecFile, UntrustedLevel, UntrustedLevels, UnwritableReason,
+            SharedName, SymlinkReason, UnreadableSpecFile, UntrustedLevel, UntrustedLevels,
+            UnwritableReason,
         },
     },
     parts::Composed,
@@ -235,6 +236,35 @@ impl<F: FileSystem> YamlPackageRepository<F> {
         }
 
         Ok(package_files.swap_remove(0))
+    }
+
+    // Whether the spec just written at `path` shares its name with another file.
+    //
+    // A file with the other extension or another case can appear after the caller's
+    // name check, and the write refuses only its own path. Nothing is removed. The
+    // other file may be a second create that would remove its own in turn, and a
+    // spec already on disk may be edited or referred to. A listing that fails cannot
+    // show a second file.
+    fn created_at(&self, path: &Path) -> Created {
+        let Some(Err(PackageRepoError::PackageError(error))) =
+            crate::package::spec_name_of(path).map(|name| self.resolve(&name))
+        else {
+            return Created::Alone;
+        };
+        match *error {
+            PackageError::MultiplePackagesFound {
+                name,
+                packages_path,
+                conflicting_paths,
+                ..
+            } => Created::NameShared(SharedName {
+                name,
+                written: path.to_path_buf(),
+                directory: packages_path,
+                conflicting_paths,
+            }),
+            _ => Created::Alone,
+        }
     }
 
     // The only read of a package file in the crate, and the only place the
@@ -545,9 +575,9 @@ impl<F: FileSystem> PackageRepository for YamlPackageRepository<F> {
 
     // `IfPresent::Keep` is the whole mechanism: the rename into place refuses an
     // existing name, within that variant's guarantee per volume.
-    fn create_package(&self, package: &Package, path: &Path) -> Result<(), PackageRepoError> {
+    fn create_package(&self, package: &Package, path: &Path) -> Result<Created, PackageRepoError> {
         match self.write_package(package, path, Over::Nothing)? {
-            Placed::Written => Ok(()),
+            Placed::Written => Ok(self.created_at(path)),
             Placed::Kept => Err(PackageRepoError::Occupied {
                 path: path.to_path_buf(),
             }),
@@ -2529,10 +2559,15 @@ environments:
                 .times(1)
                 .withf(move |_, _, if_present| *if_present == expected)
                 .returning(|_, _, _| Ok(Placed::Written));
+            // A create lists the directory again for another file of the name.
+            let listed = package_path.clone();
+            fs.expect_list_directory()
+                .times(usize::from(create))
+                .returning(move |_| Ok(vec![listed.clone()]));
 
             let repo = YamlPackageRepository::new(fs, package_dir, SpecOrigin::PackageDirectory);
             let result = if create {
-                repo.create_package(&package, &package_path)
+                repo.create_package(&package, &package_path).map(drop)
             } else {
                 repo.save_package(&package, &package_path)
             };
@@ -2669,14 +2704,76 @@ environments:
         let repo =
             YamlPackageRepository::new(RealFileSystem, package_dir, SpecOrigin::PackageDirectory);
 
-        repo.create_package(&empty_package("app", &path), &path)
-            .expect("an absent path must be created");
+        let created = repo.create_package(&empty_package("app", &path), &path);
+        assert!(matches!(created, Ok(Created::Alone)), "{created:?}");
 
         assert!(
             std::fs::read_to_string(&path)
                 .unwrap()
                 .contains("name: app")
         );
+    }
+
+    // A create reports the clash when one listing after the write shows several files
+    // of its name, and names each. It removes none, whichever sorts first and however a
+    // volume spells the new file: a removal has no expectation here and would fail.
+    #[test]
+    fn a_created_spec_that_shares_its_name_stays_and_every_file_is_named() {
+        for (listed, clash) in [
+            (&["app.yml"][..], false),
+            // Alone under another spelling, it is still the only file of the name.
+            (&["App.yml"], false),
+            (&["app.yml", "other.yml"], false),
+            (&["app.yaml", "app.yml"], true),
+            (&["App.yaml", "app.yml"], true),
+            (&["app.YML", "app.yaml"], true),
+            (&["APP.yml", "app.yaml", "app.yml"], true),
+        ] {
+            let mut fs = MockFileSystem::default();
+            fs.mock_directories_exist();
+            let package_dir = PathBuf::from("/test/packages");
+            let path = package_dir.join("app.yml");
+            let files: Vec<PathBuf> = listed.iter().map(|file| package_dir.join(file)).collect();
+            fs.expect_write_file_no_follow()
+                .times(1)
+                .returning(|_, _, _| Ok(Placed::Written));
+            let answer = files.clone();
+            fs.expect_list_directory()
+                .times(1)
+                .returning(move |_| Ok(answer.clone()));
+
+            let result = YamlPackageRepository::new(fs, package_dir, SpecOrigin::PackageDirectory)
+                .create_package(&empty_package("app", &path), &path);
+
+            let named = match &result {
+                Ok(Created::Alone) => None,
+                Ok(Created::NameShared(shared)) => {
+                    assert_eq!(shared.written, path, "{listed:?}");
+                    Some(&shared.conflicting_paths)
+                }
+                Err(other) => panic!("{listed:?}: {other:?}"),
+            };
+            assert_eq!(named, clash.then_some(&files), "{listed:?}");
+        }
+    }
+
+    // A listing that fails after the write cannot show a second file.
+    #[test]
+    fn a_created_spec_stands_when_the_directory_cannot_be_listed_again() {
+        let mut fs = MockFileSystem::default();
+        fs.mock_directories_exist();
+        let package_dir = PathBuf::from("/test/packages");
+        let path = package_dir.join("app.yml");
+        fs.mock_write_file_no_follow(&path);
+        fs.expect_list_directory().times(1).returning(|_| {
+            Err(FileSystemError::IoError(
+                std::io::Error::from(std::io::ErrorKind::PermissionDenied).into(),
+            ))
+        });
+
+        let created = YamlPackageRepository::new(fs, package_dir, SpecOrigin::PackageDirectory)
+            .create_package(&empty_package("app", &path), &path);
+        assert!(matches!(created, Ok(Created::Alone)), "{created:?}");
     }
 
     // A create runs the rewrite guards too, before anything is written.
