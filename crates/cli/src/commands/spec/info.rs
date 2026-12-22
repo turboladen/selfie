@@ -49,13 +49,6 @@ pub(crate) async fn handle_info(
                     }
                     true // Handled
                 }
-                PackageEvent::EnvironmentStatusChecked {
-                    environment_status, ..
-                } => {
-                    let table = create_environment_table(environment_status);
-                    display.println(shown!("\n{}", table));
-                    true // Handled
-                }
                 PackageEvent::Completed {
                     result: OperationResult::Success(_),
                     ..
