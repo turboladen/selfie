@@ -1015,6 +1015,12 @@ conflict alone; to accept it, run `selfie apply` in a terminal. For any other co
 the diff, with whatever stands before an `@` in a URL or an address shown as `***` and the middle of
 a long diff cut out.
 
+**Limits.** selfie judges "only you can access" by the file's own permission bits, here and wherever
+these docs say it. With a umask of `077` every file you create counts, secret or not. A `0644` file
+inside a `0700` directory does not count, though nobody else can reach it. Git does not record mode
+`0600`, so a file that a clone or a pull writes has your usual permissions: on that machine it
+deploys as an ordinary file, its diffs are shown, and `selfie sync push` does not warn about it.
+
 A repository-file target that selfie cannot read is not a conflict, and it is not empty. That
 includes a target behind a parent directory selfie is not allowed to search, or below a symlink
 loop: selfie cannot tell what is there, so it does not write there. selfie refuses the entry with a
