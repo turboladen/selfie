@@ -18,6 +18,7 @@ use selfie::package::event::{
 };
 use selfie::package::event::{OperationFailure, OperationSuccess, UncheckedSource, UnknownStatus};
 use selfie::package::port::{PackageParseError, PackageParseKind};
+use selfie::parts::without_final_line_breaks;
 use selfie::sync_service::port::PackageValidationIssue;
 use selfie::validation::{ValidationIssue, ValidationLevel};
 use selfie::yaml::SourceLocation;
@@ -43,19 +44,11 @@ pub(crate) fn location(at: Option<SourceLocation>) -> Option<Name> {
 
 // Shows a command a spec runs as its author wrote it, less the line breaks a
 // YAML block scalar leaves at its end, which would show as empty lines under
-// it. The blank lines inside it stay, since a heredoc may need them.
+// it. The blank lines inside it stay, since a heredoc may need them. The breaks
+// are removed from the raw text, since the escape shows a `\r` as text and a
+// `\r\n` then no longer reads as a line break.
 fn command(text: Option<&str>) -> Option<Command> {
     text.map(|text| Command::written(without_final_line_breaks(text)))
-}
-
-// The breaks are removed from the raw text, since the escape shows a `\r` as
-// text and a `\r\n` then no longer reads as a line break. Only a `\r` right
-// before a `\n` goes with it: a `\r` that ends no line is part of what runs.
-fn without_final_line_breaks(mut text: &str) -> &str {
-    while let Some(rest) = text.strip_suffix('\n') {
-        text = rest.strip_suffix('\r').unwrap_or(rest);
-    }
-    text
 }
 
 /// An operation, as a run's header and its error summary name it.

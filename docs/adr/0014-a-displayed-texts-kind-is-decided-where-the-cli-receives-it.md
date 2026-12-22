@@ -26,6 +26,8 @@ Amended 2026-11-12: §2.2 lists no sentence the CLI composes from a library valu
 Amended 2026-11-19: §4.2 has `SafeTable` wrap a line too wide for its column, so its pieces keep the
 continuation indent.
 
+Amended 2026-12-22: §9 has a spec's command leave out the line breaks at its end.
+
 ## Context
 
 `selfie-cli` prints text from outside selfie: spec, package and environment names, paths, spec
@@ -345,8 +347,8 @@ writer escapes every escape sequence (§1.8).
    |                   | subcommand or `mkdir -p --`, and one or two operands                         |
    | `Foreign(..)`     | text another program or library wrote that can quote a value selfie cannot   |
    |                   | pull out as a part of its own, such as git's error                           |
-   | `SpecCommand(..)` | a command a spec's author wrote, bounded to the length a diagnostic keeps,   |
-   |                   | both ends kept                                                               |
+   | `SpecCommand(..)` | a command a spec's author wrote, without the line breaks at its end, bounded |
+   |                   | to the length a diagnostic keeps, both ends kept                             |
 
    A foreign part's `ForeignText` and a spec command's `SpecCommandText` are built only in
    `selfie::parts`, by the builders that take what feeds each, so the compiler keeps any other code
@@ -378,18 +380,19 @@ writer escapes every escape sequence (§1.8).
    inside a nested cause stays a `Path`. A value that is not `Composed` enters as one `Text`.
 4. The CLI renders a `Parts` in one function in `sentence.rs`, and shows a `Composed` value by
    rendering its parts: `Text` as `Prose`, `Name` as `Name`, `Path` as `DisplayPath`, `SpecCommand`
-   as a written `Command` on one line (§5.4), `Foreign` as one `Name` for each of its lines, so its
-   line breaks stay and the rest of each line takes the strict set, and `Command` as a `Command` of
-   selfie's `Literal` words and the part's shell word, with the program's words from an exhaustive
-   match. A command that shows any character escaped is followed by a note under the line that holds
-   it, which ends at the first line break after the command or at the end of the sentence: §5.5's
-   note for a character the strict set escapes, and the command as shown for a control character
-   such as a line feed or a tab, which the command already shows escaped and so does not run as
-   shown. A value whose parts can hold a command therefore ends the line it is shown on. A sentence
-   that ends in a `Text` leaves out the line breaks at its end, as `message` does, before escaping.
-   The match has no catch-all, so a new part fails to compile until the CLI says how to show it. A
-   `Composed` type is not a `Sentence` (§2.2), so `sentence()` refuses it at compile time, and a
-   source rule (§7.4) keeps every `Composed` type off the list of `Sentence`s.
+   as a written `Command` on one line (§5.4), without the line breaks at its end, which its part
+   leaves out (§9.1), `Foreign` as one `Name` for each of its lines, so its line breaks stay and the
+   rest of each line takes the strict set, and `Command` as a `Command` of selfie's `Literal` words
+   and the part's shell word, with the program's words from an exhaustive match. A command that
+   shows any character escaped is followed by a note under the line that holds it, which ends at the
+   first line break after the command or at the end of the sentence: §5.5's note for a character the
+   strict set escapes, and the command as shown for a control character such as a line feed or a
+   tab, which the command already shows escaped and so does not run as shown. A value whose parts
+   can hold a command therefore ends the line it is shown on. A sentence that ends in a `Text`
+   leaves out the line breaks at its end, as `message` does, before escaping. The match has no
+   catch-all, so a new part fails to compile until the CLI says how to show it. A `Composed` type is
+   not a `Sentence` (§2.2), so `sentence()` refuses it at compile time, and a source rule (§7.4)
+   keeps every `Composed` type off the list of `Sentence`s.
 5. A `Command` part is a `SuggestedCommand`, built only by its three constructors.
    `SuggestedCommand::apply` quotes a name as one shell word, after `--` when it starts with a dash,
    through `selfie::fs::shell_operand`; `make_directory` quotes a path through

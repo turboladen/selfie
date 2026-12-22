@@ -32,7 +32,8 @@ pub enum Part<'a> {
 }
 
 /// A command a spec's author wrote, as a sentence carries it: shell text of any
-/// shape, bounded to the length a diagnostic keeps of it.
+/// shape, without the line breaks at its end, bounded to the length a
+/// diagnostic keeps of it.
 ///
 /// Built only inside `selfie`, and always bounded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +48,7 @@ impl SpecCommandText {
 
     // `command`, bounded to its `share` of a sentence's bound.
     pub(crate) fn within(command: &str, share: usize) -> Self {
+        let command = without_final_line_breaks(command);
         Self(crate::commands::BoundedText::text_within(command, share).into_string())
     }
 
@@ -63,6 +65,17 @@ impl SpecCommandText {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// `command` without the line breaks at its end, `\n` or `\r\n`, which a YAML
+/// block scalar leaves there. A `\r` that no `\n` follows is part of what runs,
+/// so it stays.
+#[must_use]
+pub fn without_final_line_breaks(mut command: &str) -> &str {
+    while let Some(rest) = command.strip_suffix('\n') {
+        command = rest.strip_suffix('\r').unwrap_or(rest);
+    }
+    command
 }
 
 /// Text another program or library wrote, as a sentence carries it.
@@ -614,6 +627,25 @@ mod tests {
         }
         let whole = Parts::new().spec_command(&format!("{}é{}", "a".repeat(999), "b".repeat(3000)));
         assert!(!whole.to_string().contains('\u{FFFD}'));
+    }
+
+    // A command loses every line break at its end before it is bounded, whole
+    // or cut to a share, and keeps the ones inside it and a carriage return
+    // that ends no line.
+    #[test]
+    fn a_spec_command_loses_its_final_line_breaks() {
+        let shown = |command: &str| Parts::new().spec_command(command).to_string();
+
+        assert_eq!(shown("false\n"), "false");
+        assert_eq!(shown("false\r\n\n"), "false");
+        assert_eq!(shown("a\n\nb\n"), "a\n\nb");
+        assert_eq!(shown("false\r"), "false\r");
+
+        // Five characters fit a share of six only without the line breaks, and
+        // there are enough of those that a cut would save more than its marker.
+        let ending = format!("false{}", "\n".repeat(200));
+        let shared = Parts::new().spec_command_within(&ending, 6);
+        assert_eq!(shared.to_string(), "false");
     }
 
     // Each part is written as it is, with nothing escaped and nothing between

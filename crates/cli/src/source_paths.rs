@@ -4,6 +4,7 @@ use crate::terminal_text::{Command, Shown, lit, noted, shown};
 use std::path::Path;
 
 use selfie::package::event::{BaseKind, DotfileSource, RepoPath};
+use selfie::parts::without_final_line_breaks;
 
 use crate::display_manager::{Channel, DisplayManager, DisplayPath, shorten_path};
 
@@ -89,9 +90,10 @@ impl SourceText {
     }
 }
 
-/// Returns a command source, which shows `command` on one line.
+/// Returns a command source, which shows `command` on one line, without the line
+/// breaks at its end.
 pub(crate) fn command_source(command: &str) -> SourceText {
-    SourceText::Command(Command::one_line(command))
+    SourceText::Command(Command::one_line(without_final_line_breaks(command)))
 }
 
 /// `source` as its line shows it, printing its base directory's line first on
@@ -255,6 +257,20 @@ mod tests {
                 "Dotfiles: /r/d".to_string(),
                 "Packages: /r/p".to_string()
             ]
+        );
+    }
+
+    // A block-scalar command's final line break is no part of what a line shows,
+    // and gives it no note. A line break inside the command stays, escaped.
+    #[test]
+    fn a_command_source_ends_at_its_text() {
+        let shown = |command: &str| relative_text(&DotfileSource::Command(command.to_string()));
+
+        assert_eq!(shown("echo hi\n").text().to_string(), "command: echo hi");
+        assert_eq!(shown("echo hi\n").note(), None);
+        assert_eq!(
+            shown("echo a\necho b\r\n").text().to_string(),
+            r"command: echo a\necho b"
         );
     }
 
