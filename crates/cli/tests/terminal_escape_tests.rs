@@ -663,8 +663,8 @@ fn a_refusal_names_its_target_as_a_path() {
     }
 }
 
-// A failed write names the directory it could not write in as a path, so a
-// U+200B in it shows escaped on the error line.
+// A failed write names its package, its entry's target and the directory it
+// could not write in, so a U+200B in either path shows escaped on the error line.
 #[cfg(unix)]
 #[test]
 fn a_failed_write_names_its_path_as_a_path() {
@@ -698,7 +698,8 @@ fn a_failed_write_names_its_path_as_a_path() {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(
-        stderr.lines().any(|line| line.contains("Failed to write")
+        stderr.lines().any(|line| line
+            .contains(r"'pk' dotfile '~/r\u{200b}o/rc': Failed to write: ")
             && line.contains(r"r\u{200b}o/rc: cannot create a temporary file in ")
             && line.ends_with(r"r\u{200b}o: Permission denied (os error 13)")),
         "{stderr}"
@@ -1997,6 +1998,69 @@ fn a_failed_write_names_only_its_escaped_target_and_directory() {
     assert!(!line.contains('\u{2800}'), "{line:?}");
     assert!(!line.contains(".selfie-"), "{line}");
     assert!(!line.contains(" at path "), "{line}");
+}
+
+// A block-scalar command's final line break is no part of the command a failure
+// shows: an install that failed, a check that says not installed after one and
+// a check that timed out each name it without a `\n`. A command that reads as
+// written then gets no `Escaped` line, and one that does not gets a note that
+// ends where the command does.
+#[test]
+fn a_block_scalar_command_in_a_failure_ends_at_its_text() {
+    let temp = setup_default_test_config();
+    let spec = |name: &str, install: &str, check: &str| {
+        format!(
+            "name: {name}\nenvironments:\n  {SELFIE_ENV}:\n    install: |\n      {install}\n    \
+             check: |\n      {check}\n"
+        )
+    };
+    hostile_package_directory(
+        &temp,
+        &[
+            ("fails.yml", &spec("fails", "false", "false")),
+            ("absent.yml", &spec("absent", "true", "false")),
+            ("slow.yml", &spec("slow", "true", "sleep 5")),
+            ("noted.yml", &spec("noted", "false #\u{200B}f", "false")),
+        ],
+    );
+    common::set_one_second_timeout(&temp);
+
+    let cases: [(&[&str], &str); 4] = [
+        (
+            &["package", "install", "fails"],
+            "Command `false` failed with exit code 1",
+        ),
+        (
+            &["package", "install", "absent"],
+            "its check command `false` still says it is not installed",
+        ),
+        (
+            &["package", "check", "slow"],
+            "`sleep 5` timed out after 1 second",
+        ),
+        (
+            &["package", "install", "noted"],
+            "Command `false #\u{200B}f` failed with exit code 1",
+        ),
+    ];
+    for (args, sentence) in cases {
+        let printed = printed(&temp, args);
+        assert!(printed.contains(sentence), "{args:?}: {printed}");
+        assert!(!printed.contains(r"\n"), "{args:?}: {printed}");
+        let notes: Vec<&str> = printed
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("Escaped: "))
+            .collect();
+        if args.contains(&"noted") {
+            assert!(!notes.is_empty(), "{printed}");
+            assert!(
+                notes.iter().all(|note| *note == r"false #\u{200b}f"),
+                "{notes:?}"
+            );
+        } else {
+            assert!(notes.is_empty(), "{args:?}: {printed}");
+        }
+    }
 }
 
 // A spec's command inside a failure shows on its line as written, so it still

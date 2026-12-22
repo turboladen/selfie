@@ -102,7 +102,7 @@ impl SafeTable {
 
     // A table fitted to `width` columns rather than to a terminal.
     #[cfg(test)]
-    fn with_width(mut self, width: u16) -> Self {
+    pub(crate) fn with_width(mut self, width: u16) -> Self {
         self.style.set_width(width);
         self
     }
@@ -111,6 +111,25 @@ impl SafeTable {
     pub(crate) fn use_stderr(&mut self) -> &mut Self {
         self.style.use_stderr();
         self
+    }
+
+    /// Returns the columns a line in the second of this table's two columns has
+    /// before it wraps, with the first column as wide as its widest line so far,
+    /// or `None` when the table is fitted to no terminal.
+    pub(crate) fn second_column_room(&self) -> Option<usize> {
+        // The three borders, and the space on each side of either column.
+        const FRAME: usize = 7;
+        let first = self
+            .header
+            .iter()
+            .chain(&self.rows)
+            .filter_map(|cells| cells.first())
+            .flat_map(|cell| cell.lines())
+            .map(console::measure_text_width)
+            .max()
+            .unwrap_or(0);
+        let table = usize::from(self.style.width()?);
+        Some(table.saturating_sub(first + FRAME))
     }
 
     /// Set the header row.

@@ -98,6 +98,81 @@ fn apply_prints_a_failed_resolve_as_an_error() {
     assert!(!target.exists(), "nothing is written for a failed resolve");
 }
 
+// The line for each kind of failed entry names the package once, and the target
+// once as the spec spells it. Either the library's sentence names the target or
+// the CLI adds it. Each kind runs with an absolute target, which its error
+// repeats, and with one under `~`, which a write's error does not.
+#[cfg(unix)]
+#[test]
+fn the_line_of_a_failed_entry_names_its_target_once() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let source = "source: rc";
+    let secret = "command: \"echo x\"";
+    // The sentence's start, where the content comes from, and the entry's file.
+    let kinds = [
+        ("Failed to write: ", source, "shut/new"),
+        ("Failed to tighten permissions: ", secret, "shut/lax"),
+        (
+            "Failed to resolve ",
+            "command: \"exit 1\"",
+            "open/unresolved",
+        ),
+        ("Failed to keep a copy of ", source, "open/edited"),
+    ];
+    for absolute in [true, false] {
+        for (sentence, content, file) in kinds {
+            let temp = setup_default_test_config();
+            let root = temp.path();
+            let (shut, state) = (root.join("shut"), root.join("state"));
+            for dir in [&shut, &root.join("open"), &state] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            std::fs::write(shut.join("lax"), "x\n").unwrap();
+            std::fs::set_permissions(shut.join("lax"), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+            std::fs::write(root.join("open/edited"), "edited\n").unwrap();
+            // A file where the copies go, so no copy can be kept.
+            std::fs::write(state.join("backups"), "").unwrap();
+            std::fs::write(root.join("packages/rc"), "x\n").unwrap();
+            let target = if absolute {
+                root.join(file).display().to_string()
+            } else {
+                format!("~/{file}")
+            };
+            std::fs::write(
+                root.join("packages/pk.yaml"),
+                format!(
+                    "name: pk\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n\
+                     dotfiles:\n  - {content}\n    target: \"{target}\"\n"
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o555)).unwrap();
+            // Root ignores the mode, so a write there would not fail.
+            if std::fs::write(shut.join("probe"), "x").is_ok() {
+                return;
+            }
+
+            let output = sandboxed_command(&temp)
+                .args(["apply", "--yes", "--state-directory"])
+                .arg(&state)
+                .output()
+                .unwrap();
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+
+            let lines: Vec<&str> = stderr
+                .lines()
+                .filter(|line| line.contains(sentence))
+                .collect();
+            assert_eq!(lines.len(), 1, "{sentence}{target}:\n{stderr}");
+            assert_eq!(lines[0].matches(&target).count(), 1, "{}", lines[0]);
+            assert_eq!(lines[0].matches("'pk'").count(), 1, "{}", lines[0]);
+        }
+    }
+}
+
 // A secret-bearing conflict with no terminal to ask on is left alone, and the run
 // says only a terminal can accept it: `--yes` does not.
 #[test]

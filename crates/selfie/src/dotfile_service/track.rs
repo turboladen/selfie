@@ -102,6 +102,8 @@ fn tracked_elsewhere_refusal(target: &str, trackers: &[Tracker]) -> Message {
             .path(tracker.spec_path.as_path())
             .text(")")
     });
+    // The command ends the sentence with nothing around it: its quoted target
+    // can hold any delimiter, a backtick included.
     let remedy = match trackers {
         [
             Tracker {
@@ -110,9 +112,8 @@ fn tracked_elsewhere_refusal(target: &str, trackers: &[Tracker]) -> Message {
                 ..
             },
         ] if let Some(command) = SuggestedCommand::track_dotfile(spec_name, target) => Parts::new()
-            .text("Track it there with `")
-            .command(command)
-            .text("`, or remove that entry first."),
+            .text("Remove that entry first, or track it there with: ")
+            .command(command),
         _ => Parts::new().text("Remove the entry from the spec that should not deploy it first."),
     };
     Parts::new()

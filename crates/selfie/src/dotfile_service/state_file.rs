@@ -637,10 +637,9 @@ impl Composed for DeployStateFailure {
             } => {
                 // A name holding NUL has no shell word, so no command is offered.
                 let remedy = SuggestedCommand::apply(name).map_or_else(Parts::new, |command| {
-                    Parts::new().text(" Run `").command(command).text(
-                        "` once the state file can be written, and it records the \
-                         deployment.",
-                    )
+                    Parts::new()
+                        .text(" Once the state file can be written, record the deployment with: ")
+                        .command(command)
                 });
                 parts
                     .text("Tracked '")
@@ -993,21 +992,25 @@ mod tests {
         };
 
         assert!(
-            remedy("my app").contains("Run `selfie apply 'my app'` once"),
+            remedy("my app").ends_with("record the deployment with: selfie apply 'my app'"),
             "{}",
             remedy("my app")
         );
         assert!(
-            remedy("-x").contains("Run `selfie apply -- -x` once"),
+            remedy("-x").ends_with("record the deployment with: selfie apply -- -x"),
             "{}",
             remedy("-x")
         );
         assert!(
-            remedy("tool").contains("Run `selfie apply tool` once"),
+            remedy("tool").ends_with("record the deployment with: selfie apply tool"),
             "{}",
             remedy("tool")
         );
-        assert!(!remedy("a\0b").contains("Run `"), "{}", remedy("a\0b"));
+        assert!(
+            !remedy("a\0b").contains("selfie apply"),
+            "{}",
+            remedy("a\0b")
+        );
     }
 
     // A filesystem on which the state directory is a directory. Every test whose

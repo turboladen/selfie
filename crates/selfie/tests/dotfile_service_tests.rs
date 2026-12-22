@@ -23778,8 +23778,8 @@ mod track_sentences {
             once,
             format!(
                 "Cannot track '{t}': package 'bat' ({}) already deploys it, and two specs \
-                 deploying one file are both refused by apply. Track it there with `selfie \
-                 package track-dotfile bat '{t}'`, or remove that entry first.",
+                 deploying one file are both refused by apply. Remove that entry first, or \
+                 track it there with: selfie package track-dotfile bat '{t}'",
                 bat.display()
             )
         );

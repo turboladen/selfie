@@ -93,7 +93,7 @@ const STATE_VALUES: &[&str] = &[
     "Stopped with nothing written. The deploy state cannot be written: the state directory '/s/state' does not accept a new file (permission denied). Make it writable, or point state_directory elsewhere",
     "Stopped after failing to record '/s/target' in the deploy state; the next run re-evaluates it once the state can be written",
     "Nothing was tracked. The deploy state cannot be written: the state directory '/s/state' does not accept a new file (permission denied). Make it writable, or point state_directory elsewhere",
-    "Tracked '/s/target': the copy at '/s/copy' and the entry in '/s/tool.yml' are written. The deployment was not recorded: Cannot write deploy state '/s/deploy-state.yml': IO error: /s/deploy-state.yml: permission denied. Run `selfie apply tool` once the state file can be written, and it records the deployment.",
+    "Tracked '/s/target': the copy at '/s/copy' and the entry in '/s/tool.yml' are written. The deployment was not recorded: Cannot write deploy state '/s/deploy-state.yml': IO error: /s/deploy-state.yml: permission denied. Once the state file can be written, record the deployment with: selfie apply tool",
 ];
 
 const CAUSES: &[&str] = &[
