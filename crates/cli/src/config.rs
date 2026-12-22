@@ -10,8 +10,8 @@
 //! 2. Configuration file settings
 //! 3. Default values (lowest priority)
 
-use crate::terminal_text::{DisplayPath, Name, Shown, lit, shown};
-use std::path::PathBuf;
+use crate::terminal_text::{DisplayPath, Literal, Name, Shown, lit, shown};
+use std::{collections::HashMap, path::PathBuf};
 
 use selfie::{
     config::{
@@ -20,7 +20,7 @@ use selfie::{
     },
     fs::FileSystem,
 };
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 
 use crate::{cli::ClapCli, display_manager::DisplayManager};
 
@@ -82,20 +82,35 @@ impl ConfigNotice {
         }
     }
 
-    /// A `cli:` section that is present but cannot be read.
+    /// A `cli:` section that is present but cannot be read, for `fault`.
     ///
     /// Not fatal: the library loaded the file, so the run is usable with default
     /// CLI settings.
-    fn unreadable_cli_section(error: &impl crate::sentence::Sentence) -> Self {
+    fn unreadable_cli_section(
+        error: &impl crate::sentence::Sentence,
+        fault: &CliSectionFault,
+    ) -> Self {
+        let suggestion = match fault {
+            CliSectionFault::NotAMapping => lit!(
+                "Make `cli:` a mapping, for example `cli:` followed by an indented `verbose: true`."
+            )
+            .into(),
+            CliSectionFault::Mistyped(first, rest) => {
+                let names = rest.iter().fold(shown!("`{}`", first), |names, name| {
+                    shown!("{} and `{}`", names, name)
+                });
+                shown!("Set {} to `true` or `false`.", names)
+            }
+            CliSectionFault::Other => {
+                lit!("Check the `cli:` section against the configuration guide.").into()
+            }
+        };
         Self {
             message: shown!(
                 "The `cli:` section could not be read ({}). Selfie used the default CLI settings.",
                 crate::received::sentence(error)
             ),
-            suggestion: lit!(
-                "Make `cli:` a mapping, for example `cli:` followed by an indented `verbose: true`."
-            )
-            .into(),
+            suggestion,
         }
     }
 }
@@ -133,8 +148,8 @@ pub(crate) fn print_config_notices(notices: &[ConfigNotice], display: &DisplayMa
 
 /// The `cli:` section, parsed from the text the library already read.
 ///
-/// Returns the defaults and a notice when the section is present but is not a
-/// mapping.
+/// Returns the defaults and a notice when the section is present but cannot be
+/// read.
 pub(crate) fn cli_section(loaded: &LoadedConfig) -> CliSectionLoad {
     match loaded.cli_section::<CliSection>() {
         Ok(Some(section)) => CliSectionLoad {
@@ -148,9 +163,78 @@ pub(crate) fn cli_section(loaded: &LoadedConfig) -> CliSectionLoad {
         Ok(None) => CliSectionLoad::default(),
         Err(error) => CliSectionLoad {
             section: CliSection::default(),
-            notices: vec![ConfigNotice::unreadable_cli_section(&error)],
+            notices: vec![ConfigNotice::unreadable_cli_section(
+                &error,
+                &cli_section_fault(loaded),
+            )],
         },
     }
+}
+
+/// Why a `cli:` section cannot be read.
+enum CliSectionFault {
+    /// The section is a list or a single value.
+    NotAMapping,
+    /// These settings are not `true` or `false`.
+    Mistyped(Literal, Vec<Literal>),
+    /// The section is a mapping with something else wrong, such as a key that is
+    /// not text.
+    Other,
+}
+
+/// Why the `cli:` section of `loaded`, which could not be read, cannot be.
+fn cli_section_fault(loaded: &LoadedConfig) -> CliSectionFault {
+    // The parse failure gives a location and a type but no key, and stops at the
+    // first bad value. Each setting is therefore read on its own, by the same
+    // reader, so this cannot blame a value the section's own read accepts.
+    #[derive(Deserialize)]
+    struct Verbose {
+        #[serde(default, rename = "verbose")]
+        _value: bool,
+    }
+    #[derive(Deserialize)]
+    struct UseColors {
+        #[serde(default, rename = "use_colors")]
+        _value: bool,
+    }
+
+    // Asked as what the section is, because a mapping whose key is not text
+    // does not read as a mapping of anything.
+    if loaded.cli_section::<Vec<IgnoredAny>>().is_ok() || loaded.cli_section::<String>().is_ok() {
+        return CliSectionFault::NotAMapping;
+    }
+    // Such a key stops every read below, whatever the settings hold.
+    if loaded.cli_section::<HashMap<String, IgnoredAny>>().is_err() {
+        return CliSectionFault::Other;
+    }
+
+    // Names every field, so a setting added to the section does not compile
+    // until it is named here, and is an unused variable until it is listed.
+    let CliSection {
+        verbose,
+        use_colors,
+    } = CliSection::default();
+    let mut found = [
+        mistyped::<Verbose>(loaded, lit!("verbose"), verbose),
+        mistyped::<UseColors>(loaded, lit!("use_colors"), use_colors),
+    ]
+    .into_iter()
+    .flatten();
+    match found.next() {
+        Some(first) => CliSectionFault::Mistyped(first, found.collect()),
+        None => CliSectionFault::Other,
+    }
+}
+
+// `setting`, when the `cli:` section does not read as `Only`, which holds that
+// setting alone. `_default` is there for its type: the advice for a mistyped
+// setting is `true` or `false`, which fits only a `bool`.
+fn mistyped<Only: serde::de::DeserializeOwned>(
+    loaded: &LoadedConfig,
+    setting: Literal,
+    _default: bool,
+) -> Option<Literal> {
+    loaded.cli_section::<Only>().is_err().then_some(setting)
 }
 
 /// Complete CLI configuration: library config + CLI-specific settings.
