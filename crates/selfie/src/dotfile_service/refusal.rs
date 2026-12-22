@@ -319,10 +319,13 @@ pub(super) fn classify_write(
 }
 
 /// What a target holds, from one read of it.
+#[derive(Clone)]
 pub(super) struct TargetContent {
     pub(super) bytes: Vec<u8>,
     /// Who could reach the file the bytes came from.
     pub(super) access: TargetAccess,
+    /// That file's execute bits.
+    pub(super) execute: ExecuteBits,
 }
 
 /// The content of a target an entry may go on to compare (`None` for nothing there),
@@ -337,8 +340,16 @@ pub(super) fn readable_or_refusal(
 ) -> Result<Option<TargetContent>, Refusal> {
     Err(match state {
         TargetState::Absent => return Ok(None),
-        TargetState::Readable { bytes, access, .. } => {
-            return Ok(Some(TargetContent { bytes, access }));
+        TargetState::Readable {
+            bytes,
+            access,
+            execute,
+        } => {
+            return Ok(Some(TargetContent {
+                bytes,
+                access,
+                execute,
+            }));
         }
         TargetState::BelowNonDirectory { parent } => {
             below_non_directory_refusal(source, target, parent.as_deref())

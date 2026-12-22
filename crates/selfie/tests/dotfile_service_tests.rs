@@ -24619,25 +24619,64 @@ mod execute_bits_follow_the_file {
         }
     }
 
-    // An existing target keeps its mode, an owner-only source or not.
+    // Writing an owner-only source to a target others can reach makes it owner-only,
+    // keeping its own owner's execute bit, and says so once. A target that is
+    // owner-only already keeps its mode, and a shared source changes nothing.
     #[tokio::test]
-    async fn an_owner_only_source_leaves_an_existing_targets_mode_alone() {
+    async fn an_owner_only_source_tightens_an_existing_shared_target() {
+        for (source_mode, mode, left, said) in [
+            (0o600, 0o644, 0o600, 1),
+            (0o600, 0o755, 0o700, 1),
+            (0o700, 0o640, 0o600, 1),
+            (0o600, 0o400, 0o400, 0),
+            (0o600, 0o700, 0o700, 0),
+            (0o644, 0o644, 0o644, 0),
+        ] {
+            let dirs = TestDirs::new();
+            let (source, target) = script_package(&dirs);
+            chmod(&source, 0o644);
+            collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+            chmod(&target, mode);
+
+            std::fs::write(&source, "changed\n").unwrap();
+            chmod(&source, source_mode);
+            let events =
+                collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+
+            assert_eq!(
+                std::fs::read_to_string(&target).unwrap(),
+                "changed\n",
+                "{events:?}"
+            );
+            assert_eq!(mode_of(&target), left, "{source_mode:o} over {mode:o}");
+            let warned = warning_messages(&events)
+                .iter()
+                .filter(|message| {
+                    **message
+                        == format!(
+                            "Only you can access '{}' now, as only you can access its source. \
+                             Others could before.",
+                            target.display()
+                        )
+                })
+                .count();
+            assert_eq!(warned, said, "{source_mode:o} over {mode:o}: {events:?}");
+        }
+    }
+
+    // A target that already matches is not written, so its mode stays.
+    #[tokio::test]
+    async fn an_owner_only_source_leaves_a_matching_target_alone() {
         let dirs = TestDirs::new();
         let (source, target) = script_package(&dirs);
         chmod(&source, 0o644);
         collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
-        chmod(&target, 0o640);
-
-        std::fs::write(&source, "changed\n").unwrap();
+        chmod(&target, 0o644);
         chmod(&source, 0o600);
+
         let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
 
-        assert_eq!(
-            std::fs::read_to_string(&target).unwrap(),
-            "changed\n",
-            "{events:?}"
-        );
-        assert_eq!(mode_of(&target), 0o640);
+        assert_eq!(mode_of(&target), 0o644, "{events:?}");
     }
 
     #[tokio::test]

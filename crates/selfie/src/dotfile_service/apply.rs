@@ -607,9 +607,9 @@ where
                 let source_checksum = compute_checksum(source_content.as_bytes());
 
                 let access = current.as_ref().map(|current| current.access);
-                let current = current.map(|current| current.bytes);
+                let bytes = current.as_ref().map(|current| current.bytes.as_slice());
                 let target_exists = current.is_some();
-                let target_checksum = current.as_deref().map(compute_checksum).unwrap_or_default();
+                let target_checksum = bytes.map(compute_checksum).unwrap_or_default();
 
                 // State is keyed by the expanded target, the one path that has one
                 // file and one checksum however many sources name it.
@@ -644,7 +644,7 @@ where
                 // the one write below carries it out, so the two ways to reach a write
                 // cannot count or record it differently.
                 let decided = match decision {
-                    DeployDecision::Deploy => Decided::Now(current.as_deref()),
+                    DeployDecision::Deploy => Decided::Now(current.as_ref()),
                     DeployDecision::Skip(reason) => {
                         // Record an untracked but in-sync entry so future runs see no
                         // drift. A symlinked target never reaches here: the
@@ -708,9 +708,7 @@ where
                         //
                         // An absent target decides `Deploy`, so a conflict always has
                         // bytes; the default is never reached.
-                        let render = || {
-                            conflict_report(current.as_deref().unwrap_or_default(), access, &unit)
-                        };
+                        let render = || conflict_report(bytes.unwrap_or_default(), access, &unit);
                         // Rendered at most once. A declined conflict reaches the
                         // resolver branch and then the reported-conflict branch, and
                         // both read the report.
@@ -726,7 +724,7 @@ where
                         // skipped -- leaving the summary at zero conflicts. The preview
                         // someone runs to see what `--yes` would overwrite is the one
                         // place that count has to be right.
-                        let mut decided = Decided::Now(current.as_deref());
+                        let mut decided = Decided::Now(current.as_ref());
                         let mut declined = false;
                         let accept = if options.dry_run {
                             false

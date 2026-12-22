@@ -21,7 +21,7 @@ use crate::{
         ConflictDiff, ConflictReport, DotfileSource, EntryOperation, EventSender, FailedOperation,
         OwnerOnlyDiff, OwnerOnlySide, Refusal, RepoPath,
     },
-    parts::Composed as _,
+    parts::{Composed as _, Message, Parts},
 };
 
 use super::apply::EntryOutcome;
@@ -67,9 +67,9 @@ pub(super) struct DeployUnit<'a> {
 /// answer is still current when the write comes.
 #[derive(Clone, Copy)]
 pub(super) enum Decided<'a> {
-    /// Nothing waited between the decision and the write: these are the bytes
-    /// the write replaces, `None` for a target that was absent.
-    Now(Option<&'a [u8]>),
+    /// Nothing waited between the decision and the write: this is what the write
+    /// replaces, `None` for a target that was absent.
+    Now(Option<&'a TargetContent>),
     /// An interactive resolver's prompt ran in between, for as long as the user
     /// took, so the target is looked at and read again before the write.
     BeforePrompt,
@@ -285,7 +285,8 @@ async fn perform_deploy<F: FileSystem>(
             return Wrote::Refused;
         }
     };
-    let (if_present, during) = if_present(current.as_deref());
+    let bytes = current.as_ref().map(|current| current.bytes.as_slice());
+    let (if_present, during) = if_present(bytes);
 
     // `kept` is `Some` only for the entry that actually made the copy, so only it
     // prunes, and only once the write below has landed.
@@ -301,7 +302,7 @@ async fn perform_deploy<F: FileSystem>(
         // Two entries can name one target -- an apply covers every package, and
         // the only same-target check anywhere looks inside a single package.
         Some(existing) => (existing.clone(), None),
-        None => match keep_current(filesystem, unit, current.as_deref(), former) {
+        None => match keep_current(filesystem, unit, bytes, former) {
             Ok(kept) => {
                 let path = kept.as_ref().map(|kept| kept.path().to_path_buf());
                 // Recorded before the write, not after: a copy that was made and a
@@ -326,19 +327,28 @@ async fn perform_deploy<F: FileSystem>(
     // otherwise land wherever the link points, which may be a path chosen by
     // whoever planted it.
     // A target created here takes the source's execute bits, so a script in the
-    // repository deploys runnable. An existing target keeps its own mode.
+    // repository deploys runnable. An existing target keeps its own mode, except that
+    // one others can reach is made owner-only by an owner-only source, which may hold a
+    // credential. One that is owner-only already keeps its mode, 0400 included.
     //
-    // One created from an owner-only source is owner-only, since the source may hold
-    // a credential. That writer replaces a link rather than refusing it, but only a
-    // target read as absent takes it, whose write keeps whatever has appeared.
-    let written = match (&if_present, unit.source_access) {
-        (IfPresent::Keep, TargetAccess::OwnerOnly) => filesystem.write_file_private_executable(
+    // The private writer replaces a link rather than refusing it, but neither
+    // `if_present` made above lets it: a link that has appeared is kept.
+    let private = match (&current, unit.source_access) {
+        (_, TargetAccess::Shared) => None,
+        (None, TargetAccess::OwnerOnly) => Some(unit.source_execute),
+        (Some(current), TargetAccess::OwnerOnly) => match current.access {
+            TargetAccess::OwnerOnly => None,
+            TargetAccess::Shared => Some(current.execute),
+        },
+    };
+    let written = match private {
+        Some(execute) => filesystem.write_file_private_executable(
             unit.target_path,
             unit.source_content.as_bytes(),
             if_present,
-            OwnerExecute::of(unit.source_execute),
+            OwnerExecute::of(execute),
         ),
-        _ => filesystem.write_file_no_follow_executable(
+        None => filesystem.write_file_no_follow_executable(
             unit.target_path,
             unit.source_content.as_bytes(),
             if_present,
@@ -401,7 +411,21 @@ async fn perform_deploy<F: FileSystem>(
             backup.as_deref(),
         )
         .await;
+    if private.is_some() && current.is_some() {
+        sender
+            .send_composed_warning(tightened_warning(unit.target_path))
+            .await;
+    }
     Wrote::Written
+}
+
+/// The warning that a write took other users' access to a target away.
+fn tightened_warning(target: &TargetPath) -> Message {
+    Parts::new()
+        .text("Only you can access '")
+        .path(target.path())
+        .text("' now, as only you can access its source. Others could before.")
+        .into()
 }
 
 /// How a write treats what is at its target when it lands, given what the last
@@ -463,15 +487,16 @@ fn last_read<'d, F: FileSystem>(
     filesystem: &F,
     unit: &DeployUnit<'_>,
     decided: Decided<'d>,
-) -> Result<Option<Cow<'d, [u8]>>, Refusal> {
+) -> Result<Option<Cow<'d, TargetContent>>, Refusal> {
     match decided {
         Decided::Now(current) => Ok(current.map(Cow::Borrowed)),
         // Read again rather than reuse the bytes the decision was made from: the
         // earlier read is what the user was shown, and this one is what the write
         // is about to destroy. Copying the first would keep bytes that are still
         // reachable and lose the ones that are not.
-        Decided::BeforePrompt => read_again(filesystem, unit)
-            .map(|current| current.map(|current| Cow::Owned(current.bytes))),
+        Decided::BeforePrompt => {
+            read_again(filesystem, unit).map(|current| current.map(Cow::Owned))
+        }
     }
 }
 
