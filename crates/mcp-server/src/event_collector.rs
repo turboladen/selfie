@@ -4864,7 +4864,7 @@ mod tests {
     #[test]
     fn a_failed_recommend_carries_its_failures_sentence() {
         let failure =
-            OperationFailure::from(selfie::package::port::PackageError::PackageAlreadyExists {
+            OperationFailure::from(selfie::package::port::PackageError::PackagePathOccupied {
                 name: "b".to_string(),
                 file_path: "/p\u{200B}k/b.yml".into(),
             });

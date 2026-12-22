@@ -3500,7 +3500,6 @@ impl OperationFailure {
                     | crate::package::port::PackageError::ParseError { .. }
                     | crate::package::port::PackageError::UnreadableFile { .. }
                     | crate::package::port::PackageError::UnusableName { .. }
-                    | crate::package::port::PackageError::PackageAlreadyExists { .. }
                     | crate::package::port::PackageError::PackagePathOccupied { .. }
             )
         )
@@ -5707,7 +5706,7 @@ mod tests {
             message: crate::parts::Parts::new().text("no shell").into(),
         });
         let error = UnknownStatus::Error(
-            crate::package::port::PackageError::PackageAlreadyExists {
+            crate::package::port::PackageError::PackagePathOccupied {
                 name: "dep".to_string(),
                 file_path: "/p/dep.yml".into(),
             }
@@ -7145,7 +7144,6 @@ mod tests {
                 | PackageError::ParseError { .. }
                 | PackageError::UnreadableFile { .. }
                 | PackageError::UnusableName { .. }
-                | PackageError::PackageAlreadyExists { .. }
                 | PackageError::PackagePathOccupied { .. } => "package",
             }
         }
@@ -7670,7 +7668,7 @@ mod tests {
         let named: Vec<(OperationFailure, &[&str])> = vec![
             (
                 OperationFailure::Package(
-                    crate::package::port::PackageError::PackageAlreadyExists {
+                    crate::package::port::PackageError::PackagePathOccupied {
                         name: "a\u{200B}b".to_string(),
                         file_path: "/p\u{200B}k/a.yml".into(),
                     },

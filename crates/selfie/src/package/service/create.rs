@@ -68,10 +68,10 @@ where
                 ),
             ))
             .await;
-        // A distinct variant from `PackageAlreadyExists`: the name really is
-        // free, and reporting that the package exists would send someone
-        // looking for a spec that answers to it. Consumers that only see the
-        // error -- the MCP server among them -- get the accurate reason.
+        // The name really is free, so the error says only that the path is taken.
+        // Reporting that the package exists would send someone looking for a spec
+        // that answers to it. Consumers that only see the error, the MCP server
+        // among them, get the accurate reason.
         return OperationResult::Failure(
             crate::package::port::PackageError::PackagePathOccupied {
                 name: package_name,

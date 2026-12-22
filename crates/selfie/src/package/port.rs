@@ -568,7 +568,6 @@ impl PackageRepoError {
                 | PackageError::NoCheckCommand { .. }
                 | PackageError::NoInstallCommand { .. }
                 // Raised by `spec create`, never by a lookup.
-                | PackageError::PackageAlreadyExists { .. }
                 | PackageError::PackagePathOccupied { .. } => None,
             },
             // A missing package directory holds no file to lose, and the write
@@ -1204,9 +1203,6 @@ pub enum PackageError {
         other_envs_with_check: Vec<String>,
     },
 
-    /// A package with the specified name already exists
-    PackageAlreadyExists { name: String, file_path: PathBuf },
-
     /// The write path for a new package is occupied, though the name is free
     PackagePathOccupied { name: String, file_path: PathBuf },
 
@@ -1284,11 +1280,6 @@ impl Composed for PackageError {
                 .text(" in environment `")
                 .name(environment)
                 .text("`"),
-            Self::PackageAlreadyExists { name, file_path } => Parts::new()
-                .text("Package `")
-                .name(name)
-                .text("` already exists at ")
-                .path(file_path),
             Self::PackagePathOccupied { name, file_path } => Parts::new()
                 .text("Cannot create `")
                 .name(name)
@@ -2013,7 +2004,7 @@ mod tests {
             }),
             PackageRepoError::IoError(Arc::new(std::io::Error::other("save"))),
             PackageRepoError::Unserializable(crate::yaml::SerializeFailure::Value),
-            package_error(PackageError::PackageAlreadyExists {
+            package_error(PackageError::PackagePathOccupied {
                 name: "dep".to_string(),
                 file_path: "/packages/dep.yml".into(),
             }),
@@ -2564,13 +2555,6 @@ mod conflicting_path_tests {
                 ),
             ),
             (
-                PackageError::PackageAlreadyExists {
-                    name: name.to_string(),
-                    file_path: file(),
-                },
-                format!("Package `{name}` already exists at /p\u{200B}k/a.yml"),
-            ),
-            (
                 PackageError::PackagePathOccupied {
                     name: name.to_string(),
                     file_path: file(),
@@ -2640,7 +2624,6 @@ mod conflicting_path_tests {
             vec![name(e), name(n)],
             vec![name(e), name(n), name(r)],
             vec![name(n), name(e)],
-            vec![name(n), path(file)],
             vec![name(n), path(file)],
             vec![name(n), name(e)],
             vec![name(n), name(e), name(r)],
