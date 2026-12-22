@@ -9,7 +9,7 @@
 // `dirs.package_dir`.
 
 use selfie::package::SpecOrigin;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use futures::StreamExt;
 use tempfile::TempDir;
@@ -25,6 +25,7 @@ use selfie::{
         state::DeployState,
     },
     fs::RealFileSystem,
+    namespace::{NameLocation, NamespaceValidationError},
     package::{
         event::{
             Condition, ConflictReport, EntryOperation, LinkAtTarget, Location, OperationFailure,
@@ -52,6 +53,20 @@ impl Privilege for RunningAs {
 // Collect all events from an event stream
 async fn collect_events(stream: selfie::package::event::EventStream) -> Vec<PackageEvent> {
     stream.collect::<Vec<_>>().await
+}
+
+// Track `target` as the standalone dotfile `name`, which no spec claims yet, and
+// collect every event of the run.
+async fn track_events(
+    service: &impl DotfileService,
+    name: &str,
+    target: &str,
+) -> Vec<PackageEvent> {
+    let stream = service
+        .track_standalone(name, target)
+        .await
+        .expect("the name is free");
+    collect_events(stream).await
 }
 
 // Extract the operation result from collected events
@@ -2014,12 +2029,7 @@ async fn track_keeps_a_record_another_run_saved_since_the_load() {
     let overlap = overlapping_runs(&dirs);
     let service = dirs.service_with_fs(overlap.fs.clone(), FakeCommandRunner::new());
 
-    let events = collect_events(
-        service
-            .track_standalone("myapp", target.to_str().unwrap())
-            .await,
-    )
-    .await;
+    let events = track_events(&service, "myapp", target.to_str().unwrap()).await;
 
     assert!(
         overlap.fs.rewritten(),
@@ -4118,10 +4128,7 @@ async fn test_track_standalone_creates_spec_and_copies_file() {
     std::fs::write(&target_file, "format = \"$all\"").unwrap();
 
     let service = dirs.service_with_dotfiles();
-    let stream = service
-        .track_standalone("starship", target_file.to_str().unwrap())
-        .await;
-    let events = collect_events(stream).await;
+    let events = track_events(&service, "starship", target_file.to_str().unwrap()).await;
 
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
@@ -4163,12 +4170,7 @@ async fn a_tracked_gitignore_is_copied_under_a_name_git_does_not_read() {
     std::fs::write(&target_file, "*.log\n").unwrap();
 
     let service = dirs.service_with_dotfiles();
-    let events = collect_events(
-        service
-            .track_standalone("fish", target_file.to_str().unwrap())
-            .await,
-    )
-    .await;
+    let events = track_events(&service, "fish", target_file.to_str().unwrap()).await;
     assert!(
         matches!(
             get_operation_result(&events),
@@ -4206,12 +4208,7 @@ async fn a_renamed_copy_that_collides_says_why_its_name_differs() {
     std::fs::write(&target_file, "target/\n").unwrap();
 
     let service = dirs.service_with_dotfiles();
-    let events = collect_events(
-        service
-            .track_standalone("git", target_file.to_str().unwrap())
-            .await,
-    )
-    .await;
+    let events = track_events(&service, "git", target_file.to_str().unwrap()).await;
     let failure = match get_operation_result(&events) {
         Some(OperationResult::Failure(failure)) => failure.to_string(),
         other => panic!("expected a refusal, got: {other:?}"),
@@ -4233,10 +4230,7 @@ async fn test_track_standalone_fails_when_target_missing() {
     let dirs = TestDirs::new();
     let service = dirs.service_with_dotfiles();
 
-    let stream = service
-        .track_standalone("missing", "/nonexistent/file.toml")
-        .await;
-    let events = collect_events(stream).await;
+    let events = track_events(&service, "missing", "/nonexistent/file.toml").await;
 
     let result = get_operation_result(&events).expect("Should have a Completed event");
     assert!(
@@ -4257,12 +4251,7 @@ async fn track_standalone_refuses_a_missing_dotfiles_directory_and_does_not_crea
     let service = dirs.service_with_dotfiles();
     std::fs::remove_dir_all(&dirs.dotfiles_dir).unwrap();
 
-    let events = collect_events(
-        service
-            .track_standalone("starship", target_file.to_str().unwrap())
-            .await,
-    )
-    .await;
+    let events = track_events(&service, "starship", target_file.to_str().unwrap()).await;
 
     let message = failure_message(&events);
     assert!(
@@ -4279,55 +4268,86 @@ async fn track_standalone_refuses_a_missing_dotfiles_directory_and_does_not_crea
     );
 }
 
-// A symlink loop is a path nothing is known about, and it refuses. Two sentences
-// it must not get: "does not exist", which carries a `mkdir -p` hint that cannot
-// work on a path already there, and "could not be listed", which claims a
-// directory is there hiding entries when no such thing has been established.
-//
-// The wording is asserted, not only the refusal. Every state refuses, so a test
-// checking that a refusal happened cannot tell the states apart, and this one
-// could not before: it named a classification its assertions never reached.
+// Why `service` refuses to track `target` as a standalone dotfile named `name`
+// before the run starts.
+async fn name_refusal(
+    service: impl DotfileService,
+    name: &str,
+    target: &Path,
+) -> NamespaceValidationError {
+    match service
+        .track_standalone(name, target.to_str().unwrap())
+        .await
+    {
+        Err(refusal) => refusal,
+        Ok(stream) => panic!(
+            "'{name}' must be refused, got: {:?}",
+            collect_events(stream).await
+        ),
+    }
+}
+
+// A symlink loop is a path nothing is known about, so whether the name is free is
+// unknown too. "could not be listed" would claim a directory is there hiding
+// entries, which nothing established, so the whole sentence is asserted.
 #[tokio::test]
 async fn track_standalone_reports_a_symlink_loop_dotfiles_directory_as_unknown() {
     let dirs = TestDirs::new();
     let target_file = dirs.target_dir.join("starship.toml");
     std::fs::write(&target_file, "format = \"$all\"").unwrap();
-    let service = dirs.service_with_dotfiles();
     std::fs::remove_dir_all(&dirs.dotfiles_dir).unwrap();
     std::os::unix::fs::symlink(&dirs.dotfiles_dir, &dirs.dotfiles_dir).unwrap();
 
-    let events = collect_events(
-        service
-            .track_standalone("starship", target_file.to_str().unwrap())
-            .await,
-    )
-    .await;
+    let refusal = name_refusal(dirs.service_with_dotfiles(), "starship", &target_file).await;
 
-    let message = failure_message(&events);
     assert!(
-        message.contains("Cannot track a standalone dotfile"),
+        matches!(
+            refusal,
+            NamespaceValidationError::DotfilesDirectoryUnreadable(_)
+        ),
+        "{refusal:?}"
+    );
+    let message = refusal.to_string();
+    assert!(
+        message.starts_with("cannot tell whether the name is already taken: ")
+            && message.contains("could not be checked"),
         "got: {message}"
     );
+    assert!(!message.contains("could not be listed"), "got: {message}");
     assert!(
-        message.contains("could not be checked"),
-        "a loop is a path nothing is known about, got: {message}"
+        std::fs::symlink_metadata(&dirs.dotfiles_dir)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "nothing may be written in the directory's place"
     );
-    assert!(
-        !message.contains("could not be listed"),
-        "nothing established that a directory is there, got: {message}"
-    );
-    assert!(
-        !message.contains("mkdir -p"),
-        "a path that is already there offers no hint that cannot work, got: {message}"
-    );
-    assert!(
-        !dirs.dotfiles_dir.join("starship.yml").exists(),
-        "nothing must be written when the directory cannot be checked"
-    );
-    assert!(
-        !dirs.dotfiles_dir.join("starship").exists(),
-        "nothing must be written when the directory cannot be listed"
-    );
+}
+
+// A package's name is taken whatever its file's extension, and whether or not it
+// parses. The refusal comes from the service, so no adapter can leave it out, and
+// nothing is copied.
+#[tokio::test]
+async fn track_standalone_refuses_a_name_a_package_claims() {
+    for body in ["name: bat\n", "name: [unterminated\n"] {
+        let dirs = TestDirs::new();
+        let package = dirs.package_dir.join("bat.yaml");
+        std::fs::write(&package, body).unwrap();
+        let target = dirs.target_dir.join("config");
+        std::fs::write(&target, "--theme=ansi").unwrap();
+
+        let refusal = name_refusal(dirs.service_with_dotfiles(), "bat", &target).await;
+
+        let NamespaceValidationError::Conflict(conflict) = refusal else {
+            panic!("a taken name is a conflict, got {refusal:?}");
+        };
+        assert_eq!(conflict.found_in, NameLocation::Packages);
+        assert_eq!(conflict.paths(), [package]);
+        assert_eq!(
+            std::fs::read_dir(&dirs.dotfiles_dir).unwrap().count(),
+            0,
+            "nothing may be written"
+        );
+    }
 }
 
 #[tokio::test]
@@ -4818,10 +4838,10 @@ async fn a_tracked_target_under_home_is_recorded_relative_to_it() {
     std::fs::create_dir_all(target_file.parent().unwrap()).unwrap();
     std::fs::write(&target_file, "font-size = 13").unwrap();
 
-    let events = collect_events(
-        dirs.service_with_home(&home)
-            .track_standalone("ghostty", target_file.to_str().unwrap())
-            .await,
+    let events = track_events(
+        &dirs.service_with_home(&home),
+        "ghostty",
+        target_file.to_str().unwrap(),
     )
     .await;
 
@@ -4942,10 +4962,10 @@ async fn a_tracked_target_outside_home_keeps_its_absolute_path() {
     let elsewhere = dirs.state_dir.join("nginx.conf");
     std::fs::write(&elsewhere, "worker_processes 1;").unwrap();
 
-    let events = collect_events(
-        dirs.service_with_home(&dirs.target_dir)
-            .track_standalone("nginx", elsewhere.to_str().unwrap())
-            .await,
+    let events = track_events(
+        &dirs.service_with_home(&dirs.target_dir),
+        "nginx",
+        elsewhere.to_str().unwrap(),
     )
     .await;
 
@@ -9417,10 +9437,10 @@ mod symlink_consistency {
         let target = dirs.target_dir.join("config.toml");
         std::os::unix::fs::symlink(&destination, &target).unwrap();
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("myapp", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "myapp",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -9446,10 +9466,10 @@ mod symlink_consistency {
         let target = dirs.target_dir.join("config.toml");
         std::os::unix::fs::symlink(&destination, &target).unwrap();
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("myapp", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "myapp",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -9487,10 +9507,10 @@ mod symlink_consistency {
         let target = dirs.target_dir.join("config.toml");
         std::os::unix::fs::symlink(dirs.target_dir.join("never_created"), &target).unwrap();
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("myapp", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "myapp",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -9665,10 +9685,10 @@ mod target_rule {
     async fn tracking_a_relative_target_is_refused() {
         let dirs = TestDirs::new();
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("myapp", "relative/config.toml")
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "myapp",
+            "relative/config.toml",
         )
         .await;
 
@@ -9697,10 +9717,10 @@ mod target_rule {
     async fn a_refused_relative_track_writes_nothing() {
         let dirs = TestDirs::new();
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("myapp", "relative/config.toml")
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "myapp",
+            "relative/config.toml",
         )
         .await;
 
@@ -9728,12 +9748,8 @@ mod target_rule {
     async fn tracking_a_named_user_target_is_refused() {
         let dirs = TestDirs::new();
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("myapp", "~alice/config.toml")
-                .await,
-        )
-        .await;
+        let events =
+            track_events(&dirs.service_with_dotfiles(), "myapp", "~alice/config.toml").await;
 
         let message = failure_message(&events);
         assert!(
@@ -10009,10 +10025,10 @@ mod deploy_state_diagnostics {
         std::fs::write(&target, "format = \"$all\"").unwrap();
         corrupt_the_state_file(&dirs);
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("starship", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "starship",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -11404,7 +11420,7 @@ mod irregular_targets {
         let service = dirs.service_with_dotfiles();
         let tracked = target.to_str().unwrap().to_string();
         let events = within_deadline(DEADLINE, move || async move {
-            collect_events(service.track_standalone("myapp", &tracked).await).await
+            track_events(&service, "myapp", &tracked).await
         })
         .expect("track must not block on a fifo target");
 
@@ -11732,10 +11748,10 @@ mod repository_writes_do_not_follow_symlinks {
         let source = dirs.dotfiles_dir.join("gemrc").join("gemrc");
         let destination = planted_link_to(&dirs.target_dir, &source);
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("gemrc", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "gemrc",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -11821,10 +11837,10 @@ mod repository_writes_do_not_follow_symlinks {
         let target = dirs.target_dir.join("gemrc");
         std::fs::write(&target, "gem: --no-document").unwrap();
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("gemrc", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "gemrc",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -12108,10 +12124,10 @@ mod running_under_sudo {
         let target = dirs.target_dir.join("starship.toml");
         std::fs::write(&target, "format = \"$all\"\n").unwrap();
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("starship", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "starship",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -12811,10 +12827,10 @@ mod target_classification {
         // refuses a file another spec deploys before it looks at what is there.
         let untracked = dirs.target_dir.join("other.toml");
         std::fs::create_dir_all(untracked.join("inner")).unwrap();
-        let track = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("other", untracked.to_str().unwrap())
-                .await,
+        let track = track_events(
+            &dirs.service_with_dotfiles(),
+            "other",
+            untracked.to_str().unwrap(),
         )
         .await;
         let message = failure_message(&track);
@@ -15290,12 +15306,7 @@ mod track_entry_points_agree {
 
     // Both entry points' rendered failure for `target`, standalone first.
     async fn both_failures(dirs: &TestDirs, target: &str) -> (String, String) {
-        let standalone = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("fresh", target)
-                .await,
-        )
-        .await;
+        let standalone = track_events(&dirs.service_with_dotfiles(), "fresh", target).await;
         let for_package = collect_events(
             dirs.service_with_dotfiles()
                 .track_for_package("bat", target)
@@ -15385,10 +15396,10 @@ mod track_entry_points_agree {
                     .await,
             )
             .await,
-            collect_events(
-                dirs.service_with_dotfiles()
-                    .track_standalone("fresh", target.to_str().unwrap())
-                    .await,
+            track_events(
+                &dirs.service_with_dotfiles(),
+                "fresh",
+                target.to_str().unwrap(),
             )
             .await,
         ] {
@@ -15404,76 +15415,44 @@ mod track_entry_points_agree {
         }
     }
 
-    // A file already at the path a new standalone track would write is refused,
-    // naming the path it checked.
+    // Whatever is at the path a new standalone track would write claims its name,
+    // a spec that does not parse and a dangling link included. The refusal names
+    // the path, and the copy is not written.
     #[tokio::test]
-    async fn a_spec_already_at_the_path_is_refused_by_name_and_path() {
-        let dirs = TestDirs::new();
-        std::fs::create_dir_all(&dirs.dotfiles_dir).unwrap();
-        let spec = dirs.dotfiles_dir.join("fresh.yml");
-        std::fs::write(&spec, "name: [unterminated\n").unwrap();
-        let target = dirs.target_dir.join("config");
-        std::fs::write(&target, "--theme=ansi").unwrap();
+    async fn anything_at_the_spec_path_claims_the_name() {
+        for dangling in [false, true] {
+            let dirs = TestDirs::new();
+            let spec = dirs.dotfiles_dir.join("fresh.yml");
+            if dangling {
+                std::os::unix::fs::symlink(dirs.dotfiles_dir.join("nowhere.yml"), &spec).unwrap();
+            } else {
+                std::fs::write(&spec, "name: [unterminated\n").unwrap();
+            }
+            let target = dirs.target_dir.join("config");
+            std::fs::write(&target, "--theme=ansi").unwrap();
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("fresh", target.to_str().unwrap())
-                .await,
-        )
-        .await;
+            let refusal = name_refusal(dirs.service_with_dotfiles(), "fresh", &target).await;
 
-        let failure = failure_message(&events);
-        assert!(
-            failure.contains(&format!(
-                "Something is already at {}, where the spec for 'fresh' would be written",
-                spec.display()
-            )),
-            "{failure}"
-        );
-        // Refused before the copy: nothing was written, so there is nothing to
-        // have removed.
-        assert!(
-            !dirs.dotfiles_dir.join("fresh").exists(),
-            "the copy was written"
-        );
-        assert!(!failure.contains("was removed"), "{failure}");
-    }
-
-    // A dangling link at the new spec's path takes it as surely as a file does,
-    // and is refused before the copy is written.
-    #[tokio::test]
-    async fn a_dangling_link_at_the_spec_path_is_refused_before_any_write() {
-        let dirs = TestDirs::new();
-        let spec = dirs.dotfiles_dir.join("fresh.yml");
-        std::os::unix::fs::symlink(dirs.dotfiles_dir.join("nowhere.yml"), &spec).unwrap();
-        let target = dirs.target_dir.join("config");
-        std::fs::write(&target, "--theme=ansi").unwrap();
-
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("fresh", target.to_str().unwrap())
-                .await,
-        )
-        .await;
-
-        let failure = failure_message(&events);
-        assert!(
-            failure.starts_with(&format!(
-                "Something is already at {}, where the spec for 'fresh' would be written",
-                spec.display()
-            )),
-            "{failure}"
-        );
-        assert!(
-            !dirs.dotfiles_dir.join("fresh").exists(),
-            "the copy was written"
-        );
-        assert!(
-            std::fs::symlink_metadata(&spec)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+            assert_eq!(
+                refusal.to_string(),
+                format!(
+                    "A dotfile spec named 'fresh' already exists ({}).",
+                    spec.display()
+                ),
+                "dangling={dangling}"
+            );
+            assert!(
+                !dirs.dotfiles_dir.join("fresh").exists(),
+                "the copy was written"
+            );
+            assert_eq!(
+                std::fs::symlink_metadata(&spec)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                dangling
+            );
+        }
     }
 
     // The control: with a target both entry points accept, both succeed. Without
@@ -15490,10 +15469,10 @@ mod track_entry_points_agree {
         std::fs::write(&packaged, "key = 1").unwrap();
 
         for events in [
-            collect_events(
-                dirs.service_with_dotfiles()
-                    .track_standalone("fresh", standalone.to_str().unwrap())
-                    .await,
+            track_events(
+                &dirs.service_with_dotfiles(),
+                "fresh",
+                standalone.to_str().unwrap(),
             )
             .await,
             collect_events(
@@ -15598,10 +15577,10 @@ mod a_failed_spec_save_strands_nothing {
             return;
         };
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("gemrc", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "gemrc",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -15671,10 +15650,10 @@ mod an_unrecorded_track_names_what_it_wrote {
         let target = dirs.target_dir.join("starship.toml");
         std::fs::write(&target, "format = \"$all\"").unwrap();
 
-        let events = collect_events(
-            track_whose_save_fails(&dirs)
-                .track_standalone("starship", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &track_whose_save_fails(&dirs),
+            "starship",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -15714,10 +15693,10 @@ mod an_unrecorded_track_names_what_it_wrote {
         let target = dirs.target_dir.join("starship.toml");
         std::fs::write(&target, "format = \"$all\"").unwrap();
 
-        let events = collect_events(
-            track_whose_save_fails(&dirs)
-                .track_standalone("starship", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &track_whose_save_fails(&dirs),
+            "starship",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -17645,10 +17624,10 @@ mod one_directory_configured_as_both {
         let tracked = dirs.target_dir.join(".gemrc");
         std::fs::write(&tracked, "x").unwrap();
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("gemrc", tracked.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "gemrc",
+            tracked.to_str().unwrap(),
         )
         .await;
 
@@ -17681,10 +17660,10 @@ mod one_directory_configured_as_both {
         std::fs::write(&tracked, "x").unwrap();
 
         let listed = collect_events(dirs.service_with_dotfiles().list().await).await;
-        let tracking = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("gemrc", tracked.to_str().unwrap())
-                .await,
+        let tracking = track_events(
+            &dirs.service_with_dotfiles(),
+            "gemrc",
+            tracked.to_str().unwrap(),
         )
         .await;
 
@@ -18390,10 +18369,10 @@ mod track_refuses_another_specs_file {
             "dotfiles:\n  - source: ruby/gemrc\n    target: \"~/.gemrc\"\n",
         );
 
-        let events = collect_events(
-            dirs.service_with_home(&home)
-                .track_standalone("gemrc", file.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_home(&home),
+            "gemrc",
+            file.to_str().unwrap(),
         )
         .await;
 
@@ -18452,12 +18431,7 @@ mod track_refuses_another_specs_file {
         let file = home.join(".gemrc");
         std::fs::write(&file, "gem: --no-document").unwrap();
         let service = dirs.service_with_home(&home);
-        let first = collect_events(
-            service
-                .track_standalone("gemrc", file.to_str().unwrap())
-                .await,
-        )
-        .await;
+        let first = track_events(&service, "gemrc", file.to_str().unwrap()).await;
         assert!(
             matches!(
                 get_operation_result(&first),
@@ -18466,22 +18440,15 @@ mod track_refuses_another_specs_file {
             "{first:?}"
         );
 
-        let again = collect_events(
-            service
-                .track_standalone("gemrc", file.to_str().unwrap())
-                .await,
-        )
-        .await;
+        let refusal = name_refusal(service, "gemrc", &file).await;
 
-        let failure = failure_message(&again);
-        assert!(
-            failure.contains(&format!(
-                "Something is already at {}",
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "A dotfile spec named 'gemrc' already exists ({}).",
                 dirs.dotfiles_dir.join("gemrc.yml").display()
-            )),
-            "{failure}"
+            )
         );
-        assert!(!failure.contains("already deploys it"), "{failure}");
     }
 
     // A name several files claim leaves none of them used, but any of them may
@@ -18500,10 +18467,10 @@ mod track_refuses_another_specs_file {
             .unwrap();
         }
 
-        let events = collect_events(
-            dirs.service_with_home(&home)
-                .track_standalone("gemrc", file.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_home(&home),
+            "gemrc",
+            file.to_str().unwrap(),
         )
         .await;
 
@@ -18539,10 +18506,10 @@ mod track_refuses_another_specs_file {
         .unwrap();
         std::fs::remove_dir_all(&dirs.package_dir).unwrap();
 
-        let events = collect_events(
-            dirs.service_with_home(&home)
-                .track_standalone("gemrc", file.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_home(&home),
+            "gemrc",
+            file.to_str().unwrap(),
         )
         .await;
 
@@ -18568,12 +18535,8 @@ mod track_refuses_another_specs_file {
             "dotfiles:\n  - source: ruby/rc\n    target: \"~/my rc\"\n",
         );
 
-        let events = collect_events(
-            dirs.service_with_home(&home)
-                .track_standalone("rc", file.to_str().unwrap())
-                .await,
-        )
-        .await;
+        let events =
+            track_events(&dirs.service_with_home(&home), "rc", file.to_str().unwrap()).await;
 
         let failure = failure_message(&events);
         assert!(
@@ -18637,10 +18600,10 @@ mod track_refuses_another_specs_file {
         std::fs::write(&file, "gem: --no-document").unwrap();
         std::fs::write(dirs.package_dir.join("broken.yml"), "{{{\n").unwrap();
 
-        let events = collect_events(
-            dirs.service_with_home(&home)
-                .track_standalone("gemrc", file.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_home(&home),
+            "gemrc",
+            file.to_str().unwrap(),
         )
         .await;
 
@@ -18870,10 +18833,10 @@ mod recorded_package {
         let target = dirs.target_dir.join("starship.toml");
         std::fs::write(&target, "format = \"$all\"").unwrap();
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("StarShip", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "StarShip",
+            target.to_str().unwrap(),
         )
         .await;
         assert!(
@@ -18900,10 +18863,10 @@ mod recorded_package {
         let dirs = TestDirs::new();
         let standalone = dirs.target_dir.join("starship.toml");
         std::fs::write(&standalone, "format = \"$all\"").unwrap();
-        collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("starship", standalone.to_str().unwrap())
-                .await,
+        track_events(
+            &dirs.service_with_dotfiles(),
+            "starship",
+            standalone.to_str().unwrap(),
         )
         .await;
 
@@ -19394,10 +19357,10 @@ mod orphans {
         let dirs = TestDirs::new();
         let rc = dirs.target_dir.join("starship.toml");
         std::fs::write(&rc, "format").unwrap();
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("starship", rc.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "starship",
+            rc.to_str().unwrap(),
         )
         .await;
         assert!(
@@ -19431,7 +19394,7 @@ mod orphans {
             } else {
                 path.to_string()
             };
-            let events = collect_events(service.track_standalone(name, &path).await).await;
+            let events = track_events(&service, name, &path).await;
             assert!(
                 matches!(
                     get_operation_result(&events),
@@ -19856,10 +19819,10 @@ mod orphans {
         let dirs = TestDirs::new();
         let rc = dirs.target_dir.join("starship.toml");
         std::fs::write(&rc, "format").unwrap();
-        collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("starship", rc.to_str().unwrap())
-                .await,
+        track_events(
+            &dirs.service_with_dotfiles(),
+            "starship",
+            rc.to_str().unwrap(),
         )
         .await;
         assert!(recorded(&dirs, &rc.display().to_string()));
@@ -20817,10 +20780,10 @@ mod a_state_directory_that_refuses_new_files {
         std::fs::create_dir_all(dirs.dotfiles_dir.join("starship")).unwrap();
         std::fs::write(dirs.dotfiles_dir.join("starship/starship.toml"), "x").unwrap();
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("starship", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "starship",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -20845,10 +20808,10 @@ mod a_state_directory_that_refuses_new_files {
             return;
         };
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("starship", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "starship",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -21960,10 +21923,10 @@ mod an_appearing_target_is_kept {
         let source = dirs.dotfiles_dir.join("gemrc").join("gemrc");
         let fs = PlantsBeforeWrite::new(&source, Plant::File("SOMEONE ELSE'S\n", 0o644));
 
-        let events = collect_events(
-            dirs.service_with_fs(fs.clone(), FakeCommandRunner::new())
-                .track_standalone("gemrc", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_fs(fs.clone(), FakeCommandRunner::new()),
+            "gemrc",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -22000,10 +21963,10 @@ mod an_appearing_target_is_kept {
         let spec = dirs.dotfiles_dir.join("gemrc.yml");
         let fs = PlantsBeforeWrite::new(&spec, Plant::File("name: someone-elses\n", 0o644));
 
-        let events = collect_events(
-            dirs.service_with_repository_fs(fs.clone())
-                .track_standalone("gemrc", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_repository_fs(fs.clone()),
+            "gemrc",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -22905,12 +22868,7 @@ mod collisions_with_unreadable_specs {
         let file = dirs.target_dir.join("tracked.conf");
         std::fs::write(&file, "T").unwrap();
 
-        let events = collect_events(
-            dirs.service()
-                .track_standalone("trk", file.to_str().unwrap())
-                .await,
-        )
-        .await;
+        let events = track_events(&dirs.service(), "trk", file.to_str().unwrap()).await;
 
         let this = "for an entry deploying this file";
         assert_eq!(
@@ -23758,10 +23716,10 @@ mod track_sentences {
 
     async fn standalone(dirs: &TestDirs, name: &str, target: &std::path::Path) -> String {
         failure_message(
-            &collect_events(
-                dirs.service_with_dotfiles()
-                    .track_standalone(name, target.to_str().unwrap())
-                    .await,
+            &track_events(
+                &dirs.service_with_dotfiles(),
+                name,
+                target.to_str().unwrap(),
             )
             .await,
         )
@@ -23906,25 +23864,15 @@ mod track_sentences {
         assert_eq!(sentences, expected);
     }
 
-    // A spec path or a copy path something already holds, and a name that cannot
-    // be a spec's.
+    // A copy path something already holds, and a name that cannot be a spec's.
     #[tokio::test]
-    async fn an_occupied_path_or_an_invalid_name_is_worded_whole() {
+    async fn an_occupied_copy_path_or_an_invalid_name_is_worded_whole() {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("cfg");
         std::fs::write(&target, "x").unwrap();
-        std::fs::write(dirs.dotfiles_dir.join("taken.yml"), "x").unwrap();
         std::fs::create_dir_all(dirs.dotfiles_dir.join("occ")).unwrap();
         std::fs::write(dirs.dotfiles_dir.join("occ").join("cfg"), "x").unwrap();
 
-        assert_eq!(
-            standalone(&dirs, "taken", &target).await,
-            format!(
-                "Something is already at {}, where the spec for 'taken' would be written. Remove \
-                 it first or choose a different name.",
-                dirs.dotfiles_dir.join("taken.yml").display()
-            )
-        );
         assert_eq!(
             standalone(&dirs, "occ", &target).await,
             format!(
@@ -24226,10 +24174,10 @@ mod execute_bits_follow_the_file {
         std::fs::write(&target, "#!/bin/sh\necho hello\n").unwrap();
         chmod(&target, 0o755);
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("hello", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "hello",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -24253,10 +24201,10 @@ mod execute_bits_follow_the_file {
         std::fs::write(&target, "key = 1\n").unwrap();
         chmod(&target, 0o644);
 
-        let events = collect_events(
-            dirs.service_with_dotfiles()
-                .track_standalone("config", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_dotfiles(),
+            "config",
+            target.to_str().unwrap(),
         )
         .await;
 
@@ -24281,10 +24229,10 @@ mod execute_bits_follow_the_file {
         chmod(&target, from);
         let fs = test_common::PlantsBeforeWrite::chmodded_after_first_read(&target, to);
 
-        let events = collect_events(
-            dirs.service_with_fs(fs.clone(), FakeCommandRunner::new())
-                .track_standalone("hello", target.to_str().unwrap())
-                .await,
+        let events = track_events(
+            &dirs.service_with_fs(fs.clone(), FakeCommandRunner::new()),
+            "hello",
+            target.to_str().unwrap(),
         )
         .await;
 

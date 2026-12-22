@@ -16,8 +16,7 @@ use selfie::{
     dotfile_service::port::ApplyOptions,
     fs::RealFileSystem,
     package::{
-        EnvironmentConfig, Package, PackageService, SpecOrigin, SpecService,
-        event::PackageUpdateFields, repository::yaml::YamlPackageRepository,
+        EnvironmentConfig, Package, PackageService, SpecService, event::PackageUpdateFields,
     },
     sync_service::{ConfirmedCommit, PushOptions, SyncService},
 };
@@ -25,7 +24,7 @@ use serde::Deserialize;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::event_collector;
-use crate::services::{ServiceSet, dotfiles_repository};
+use crate::services::ServiceSet;
 
 pub struct SelfieServer<S: ServiceSet> {
     /// Supplies each request's services, bound to its token.
@@ -312,24 +311,6 @@ impl<S: ServiceSet> SelfieServer<S> {
             ),
         );
 
-        // Check for namespace conflicts across packages/ and dotfiles/ directories
-        let pkg_repo = YamlPackageRepository::new(
-            RealFileSystem,
-            self.config().package_directory().clone(),
-            SpecOrigin::PackageDirectory,
-        );
-        // A dotfiles directory that is genuinely not there holds no names. One that
-        // will not read is a different answer, and the check refuses on it rather
-        // than reporting the name free.
-        let dotfiles_repo = dotfiles_repository(self.config());
-        if let Err(e) = selfie::namespace::validate_unique_name(
-            &params.package,
-            &pkg_repo,
-            Some(&dotfiles_repo),
-        ) {
-            return namespace_refusal(e, NameCheck::SpecCreate);
-        }
-
         let file_path = self
             .config()
             .package_directory()
@@ -345,7 +326,10 @@ impl<S: ServiceSet> SelfieServer<S> {
             file_path,
         );
 
-        let stream = self.service.create(package).await;
+        let stream = match self.service.create(package).await {
+            Ok(stream) => stream,
+            Err(e) => return namespace_refusal(e, NameCheck::SpecCreate),
+        };
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
     }
@@ -734,23 +718,14 @@ Rows are in package-name order, as `selfie package list` prints them."
     ) -> Result<CallToolResult, McpError> {
         use selfie::dotfile_service::port::DotfileService;
 
-        // Namespace validation — prevent conflicts with existing packages
-        let pkg_repo = YamlPackageRepository::new(
-            RealFileSystem,
-            self.config().package_directory().to_owned(),
-            SpecOrigin::PackageDirectory,
-        );
-        let dotfiles_repo = dotfiles_repository(self.config());
-        if let Err(e) =
-            selfie::namespace::validate_unique_name(&params.name, &pkg_repo, Some(&dotfiles_repo))
-        {
-            return namespace_refusal(e, NameCheck::DotfilesTrack);
-        }
-
-        let stream = self
+        let stream = match self
             .dotfile_service
             .track_standalone(&params.name, &params.file)
-            .await;
+            .await
+        {
+            Ok(stream) => stream,
+            Err(e) => return namespace_refusal(e, NameCheck::DotfilesTrack),
+        };
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
     }
@@ -1006,10 +981,12 @@ mod sync_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::LiveServices;
+    use crate::services::{LiveServices, dotfiles_repository};
     use selfie::{
         commands::ShellCommandRunner,
-        package::{repository::yaml::YamlPackageRepository, service::PackageServiceImpl},
+        package::{
+            SpecOrigin, repository::yaml::YamlPackageRepository, service::PackageServiceImpl,
+        },
     };
 
     // The server selfie-mcp runs.
@@ -1498,6 +1475,45 @@ mod tests {
         let data = refusal.data.expect("the refusal carries data");
         let claimant = packages.join("bat.yml").display().to_string();
         assert_eq!(data["conflicting_paths"], serde_json::json!([claimant]));
+    }
+
+    // A track under a package's name names the file that holds it, with the
+    // remedy a track has, and copies nothing.
+    #[tokio::test]
+    async fn dotfiles_track_names_the_file_that_holds_the_name() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let packages = temp.path().join("packages");
+        let dotfiles = temp.path().join("dotfiles");
+        std::fs::create_dir_all(&packages).unwrap();
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        write_spec(&packages, "bat", "test");
+        let file = temp.path().join("batrc");
+        std::fs::write(&file, "a\n").unwrap();
+        let server = server_over(&packages, Some(&dotfiles));
+
+        let Err(refusal) = server
+            .selfie_dotfiles_track(Parameters(TrackDotfileParam {
+                name: "bat".to_string(),
+                file: file.display().to_string(),
+            }))
+            .await
+        else {
+            panic!("a taken name is refused");
+        };
+
+        let claimant = packages.join("bat.yml").display().to_string();
+        assert_eq!(
+            refusal.message,
+            format!(
+                "'bat' is already a package ({claimant}). Use selfie_package_track_dotfile to \
+                 track a file for it, or choose a different name."
+            )
+        );
+        assert_eq!(
+            refusal.data,
+            Some(serde_json::json!({ "conflicting_paths": [claimant] }))
+        );
+        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 0);
     }
 
     // A package's name gets the remedy for the tool that asked: an update for

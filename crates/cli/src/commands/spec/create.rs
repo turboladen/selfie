@@ -44,7 +44,7 @@ pub(crate) async fn handle_create(
         return refuse_interactive(display, &PromptFailure::NoTerminal);
     }
 
-    // Create repository for name validation (UI flow decisions)
+    // Loads the package a taken name belongs to, so it can be offered for editing.
     let repo = common::create_package_repository(config);
 
     // Asked first, so the name checked below is the one the spec is written
@@ -62,7 +62,7 @@ pub(crate) async fn handle_create(
     };
 
     // Get a valid package name or handle existing package scenarios
-    let package_name = match get_valid_package_name(package_name, &repo, config, display) {
+    let package_name = match get_valid_package_name(package_name, service, &repo, display) {
         Ok(PackageNameResult::CreateNew(name)) => name,
         Ok(PackageNameResult::EditExisting(path)) => {
             display.print_run_note(shown!(
@@ -91,11 +91,11 @@ pub(crate) async fn handle_create(
         create_basic_package(&package_name, config)
     };
 
-    let (created_name, file_path, created_exit) = match write_spec(service, package, display).await
-    {
-        Ok(created) => created,
-        Err(exit) => return exit,
-    };
+    let (created_name, file_path, created_exit) =
+        match write_spec(service, &package_name, package, display).await {
+            Ok(created) => created,
+            Err(exit) => return exit,
+        };
 
     if !interactive {
         display.print_info(lit!(
@@ -153,7 +153,7 @@ pub(crate) async fn handle_create(
 
 /// Write `package` through the service, printing what the run reports, and
 /// return the name and path the spec was created under, with how the create
-/// scored.
+/// scored. `name` is the one `package` is written under, for a refusal to name.
 ///
 /// # Errors
 ///
@@ -162,10 +162,17 @@ pub(crate) async fn handle_create(
 /// [`Exit::Clean`] or [`Exit::Found`] returns `Ok` with that score.
 pub(super) async fn write_spec(
     service: &impl SpecService,
+    name: &str,
     package: selfie::package::Package,
     display: &DisplayManager,
 ) -> Result<(String, PathBuf, Exit), Exit> {
-    let event_stream = service.create(package).await;
+    let event_stream = match service.create(package).await {
+        Ok(event_stream) => event_stream,
+        Err(error) => {
+            display.print_error(name_check_refusal(name, &error));
+            return Err(Exit::Failed);
+        }
+    };
 
     // The name and path the library created the spec under. The name is the
     // file's, which the library judges the spec by.
@@ -249,21 +256,16 @@ enum Existing {
 
 fn get_valid_package_name(
     initial_name: &str,
+    service: &impl SpecService,
     repo: &impl PackageRepository,
-    config: &CliConfig,
     display: &DisplayManager,
 ) -> Result<PackageNameResult, Exit> {
     let mut current_name = initial_name.to_string();
     let mut retry_count = 0;
 
-    // A dotfiles directory that is genuinely not there holds no names. One that
-    // will not read cannot answer, and the check refuses on it rather than letting
-    // a spec be created beside a name that may already exist.
-    let dotfiles_repo = common::create_dotfiles_repository(config);
-
     loop {
-        // Check namespace conflict (packages + dotfiles directories)
-        match namespace::validate_unique_name(&current_name, repo, Some(&dotfiles_repo)) {
+        // Asked ahead of the create, so a taken name can be asked for again.
+        match service.check_new_name(&current_name) {
             // Not a retry with a different name: the directory is the problem, not
             // the name, so prompting again would ask the user to guess their way
             // past an unreadable directory.
@@ -760,8 +762,10 @@ mod tests {
             )
             .unwrap();
         }
-        let config = CliConfig::wrap_for_test(test_config_with_dir(&packages));
-        let service = test_common::create_test_service_with_config(test_config_with_dir(&packages));
+        let selfie_config =
+            test_common::test_config_with_sibling_dirs(temp.path(), test_common::TEST_ENV);
+        let service = test_common::create_test_service_with_config(selfie_config.clone());
+        let config = CliConfig::wrap_for_test(selfie_config);
         (temp, packages, config, service)
     }
 
@@ -1266,6 +1270,7 @@ mod tests {
         };
 
         let mut service = MockSpecService::new();
+        service.expect_check_new_name().returning(|_| Ok(()));
         service.expect_create().returning(|_| {
             Box::pin(async {
                 let events = vec![PackageEvent::Canceled {
@@ -1279,7 +1284,7 @@ mod tests {
                     },
                     reason: "Ctrl+C".to_string(),
                 }];
-                Box::pin(futures::stream::iter(events)) as EventStream
+                Ok(Box::pin(futures::stream::iter(events)) as EventStream)
             })
         });
         let (_temp, _packages, config, _service) = packages_holding(&[]);
@@ -1288,6 +1293,43 @@ mod tests {
         let exit = handle_create(&service, "fresh", &config, &display, false).await;
 
         assert_eq!(exit, Exit::Canceled, "{:?}", display.printed());
+    }
+
+    // A name taken after the prompt's check is refused by the create itself, in
+    // the words `spec edit` uses, and the run fails.
+    #[tokio::test]
+    async fn a_name_the_create_refuses_is_reported_and_fails() {
+        use selfie::{
+            namespace::{NameLocation, NamespaceConflict},
+            package::service::MockSpecService,
+        };
+
+        let mut service = MockSpecService::new();
+        service.expect_check_new_name().returning(|_| Ok(()));
+        service.expect_create().returning(|_| {
+            Box::pin(async {
+                let conflict = NamespaceConflict::new(
+                    "fresh",
+                    NameLocation::Dotfiles,
+                    vec!["/d/fresh.yml".into()],
+                );
+                Err(conflict.expect("one claimant").into())
+            })
+        });
+        let (_temp, _packages, config, _service) = packages_holding(&[]);
+        let display = DisplayManager::new(false);
+
+        let exit = handle_create(&service, "fresh", &config, &display, false).await;
+
+        assert_eq!(exit, Exit::Failed);
+        let printed = display.printed();
+        let lines: Vec<&str> = printed.iter().map(|(_, line)| line.as_str()).collect();
+        assert_eq!(
+            lines,
+            [
+                "A dotfile spec named 'fresh' already exists (/d/fresh.yml). Choose a different name."
+            ]
+        );
     }
 
     // Cancel at the "already exists" menu writes nothing and exits as a
@@ -1659,9 +1701,11 @@ mod tests {
                 std::fs::write(packages.join(file), body).unwrap();
             }
             let config = CliConfig::wrap_for_test(test_config_with_dir(&packages));
+            let service =
+                test_common::create_test_service_with_config(test_config_with_dir(&packages));
             let repo = common::create_package_repository(&config);
             let display = DisplayManager::new(false);
-            let _ = get_valid_package_name("twin", &repo, &config, &display);
+            let _ = get_valid_package_name("twin", &service, &repo, &display);
             display
                 .printed()
                 .iter()
@@ -1698,7 +1742,7 @@ mod tests {
 
         let package = create_basic_package("test-package", &config);
 
-        let stream = service.create(package).await;
+        let stream = service.create(package).await.expect("the name is free");
         let result = collect_result(stream).await.unwrap();
 
         match result {
@@ -1734,7 +1778,7 @@ mod tests {
             temp_dir.path().join("bar.yml"),
         );
 
-        let mut stream = service.create(package).await;
+        let mut stream = service.create(package).await.expect("the name is free");
         let mut completed = None;
         while let Some(event) = stream.next().await {
             if let PackageEvent::Completed {
@@ -1768,12 +1812,14 @@ mod tests {
         let service = test_common::create_test_service(&temp_dir);
         let package = create_basic_package("existing-pkg", &config);
 
-        let stream = service.create(package).await;
-        let result = collect_result(stream).await.unwrap();
-
+        let Err(refusal) = service.create(package).await else {
+            panic!("Expected a refusal for an existing package");
+        };
         assert!(
-            matches!(result, OperationResult::Failure(_)),
-            "Expected failure for existing package"
+            refusal
+                .to_string()
+                .starts_with("'existing-pkg' is already a package"),
+            "{refusal}"
         );
     }
 
@@ -1789,7 +1835,7 @@ mod tests {
         assert!(package.environments().contains_key("production"));
         assert!(!package.environments().contains_key("default"));
 
-        let stream = service.create(package).await;
+        let stream = service.create(package).await.expect("the name is free");
         let result = collect_result(stream).await.unwrap();
 
         match result {
@@ -1808,7 +1854,7 @@ mod tests {
 
         let package = create_basic_package("file-check", &config);
 
-        let stream = service.create(package).await;
+        let stream = service.create(package).await.expect("the name is free");
         let result = collect_result(stream).await.unwrap();
 
         assert!(matches!(result, OperationResult::Success(_)));

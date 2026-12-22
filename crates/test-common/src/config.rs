@@ -45,6 +45,19 @@ pub fn test_config_with_dir_and_env<P: AsRef<Path>>(
         .build()
 }
 
+/// Creates a test configuration whose spec directories are `packages` and
+/// `dotfiles`, side by side under `root`. Creates neither directory.
+pub fn test_config_with_sibling_dirs<P: AsRef<Path>>(root: P, environment: &str) -> SelfieConfig {
+    // The dotfiles directory is named because a test service over a config that
+    // leaves it out reads one inside the package directory, while the CLI's own
+    // lookups read the config's default. Named, both read the same one.
+    SelfieConfigBuilder::default()
+        .environment(environment)
+        .package_directory(root.as_ref().join("packages"))
+        .dotfiles_directory(root.as_ref().join("dotfiles"))
+        .build()
+}
+
 /// Creates a test configuration for service layer tests with the correct "test" environment.
 /// Used primarily in service integration tests with temporary directories.
 pub fn service_test_config_with_dir<P: AsRef<Path>>(package_dir: P) -> SelfieConfig {

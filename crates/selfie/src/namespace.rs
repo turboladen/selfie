@@ -217,10 +217,10 @@ impl From<NamespaceConflict> for NamespaceValidationError {
 /// A package directory with nothing at its path, and a dotfiles directory that is
 /// genuinely not there, hold no names, so neither is an error: `Ok(())` says the
 /// name is free, and the caller may create it.
-pub fn validate_unique_name(
+pub(crate) fn validate_unique_name(
     name: &str,
     package_repo: &impl PackageRepository,
-    dotfiles_repo: Option<&impl PackageRepository>,
+    dotfiles_repo: &impl PackageRepository,
 ) -> Result<(), NamespaceValidationError> {
     // The package directory. Nothing at its path holds no names, and the first save
     // creates it, so the dotfiles directory is still asked. A file or a dangling link
@@ -238,28 +238,18 @@ pub fn validate_unique_name(
     // The dotfiles directory. A failed listing here must not be swallowed: answering
     // "the name is free" for a directory selfie could not read lets the caller create
     // a spec beside one that may already carry the name.
-    if let Some(dotfiles) = dotfiles_repo {
-        match dotfiles.find_package_files(name) {
-            Ok(files) => {
-                if let Some(conflict) = NamespaceConflict::new(name, NameLocation::Dotfiles, files)
-                {
-                    return Err(conflict.into());
-                }
-            }
-            Err(error) => {
-                // Nothing that can hold a spec is at the path, so it holds no names
-                // and this one is free. Every other state may be hiding a spec that
-                // already carries it, and the error words which and names the
-                // directory, so nothing is re-derived here.
-                if error.is_absent() {
-                    return Ok(());
-                }
-                return Err(NamespaceValidationError::DotfilesDirectoryUnreadable(error));
-            }
-        }
+    match dotfiles_repo.find_package_files(name) {
+        Ok(files) => match NamespaceConflict::new(name, NameLocation::Dotfiles, files) {
+            Some(conflict) => Err(conflict.into()),
+            None => Ok(()),
+        },
+        // Nothing that can hold a spec is at the path, so it holds no names and this
+        // one is free. Every other state may be hiding a spec that already carries
+        // it, and the error words which and names the directory, so nothing is
+        // re-derived here.
+        Err(error) if error.is_absent() => Ok(()),
+        Err(error) => Err(NamespaceValidationError::DotfilesDirectoryUnreadable(error)),
     }
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -286,7 +276,7 @@ mod tests {
             .expect_find_package_files()
             .returning(|_| Ok(vec![]));
 
-        let result = validate_unique_name("new-pkg", &package_repo, Some(&dotfiles_repo));
+        let result = validate_unique_name("new-pkg", &package_repo, &dotfiles_repo);
         assert!(result.is_ok());
     }
 
@@ -342,8 +332,9 @@ mod tests {
             ])
         });
 
-        let result =
-            validate_unique_name("existing", &package_repo, None::<&MockPackageRepository>);
+        // The package directory answers first, so the dotfiles directory, which has
+        // no expectation here, is not asked.
+        let result = validate_unique_name("existing", &package_repo, &MockPackageRepository::new());
         // Every file claiming the name is named, so removing one does not lead
         // to a second refusal for a file never mentioned.
         assert!(matches!(
@@ -371,7 +362,7 @@ mod tests {
             .expect_find_package_files()
             .returning(|_| Ok(vec![PathBuf::from("/dotfiles/existing.yaml")]));
 
-        let result = validate_unique_name("existing", &package_repo, Some(&dotfiles_repo));
+        let result = validate_unique_name("existing", &package_repo, &dotfiles_repo);
         assert!(matches!(
             result,
             Err(NamespaceValidationError::Conflict(NamespaceConflict {
@@ -380,18 +371,6 @@ mod tests {
                 ..
             })) if *paths == [PathBuf::from("/dotfiles/existing.yaml")]
         ));
-    }
-
-    #[test]
-    fn test_no_dotfiles_repo_is_ok() {
-        let mut package_repo = MockPackageRepository::new();
-        package_repo
-            .expect_find_package_files()
-            .returning(|_| Ok(vec![]));
-
-        let no_dotfiles: Option<&MockPackageRepository> = None;
-        let result = validate_unique_name("new-pkg", &package_repo, no_dotfiles);
-        assert!(result.is_ok());
     }
 
     // The first package anyone creates has no package directory to list yet, and the
@@ -410,7 +389,7 @@ mod tests {
             .expect_find_package_files()
             .returning(|_| Ok(vec![]));
 
-        let result = validate_unique_name("foo", &package_repo, Some(&dotfiles_repo));
+        let result = validate_unique_name("foo", &package_repo, &dotfiles_repo);
         assert!(result.is_ok(), "got {result:?}");
     }
 
@@ -430,7 +409,7 @@ mod tests {
             .expect_find_package_files()
             .returning(|_| Ok(vec![PathBuf::from("/dotfiles/foo.yaml")]));
 
-        let result = validate_unique_name("foo", &package_repo, Some(&dotfiles_repo));
+        let result = validate_unique_name("foo", &package_repo, &dotfiles_repo);
         assert!(
             matches!(
                 result,
@@ -461,7 +440,7 @@ mod tests {
             .expect_find_package_files()
             .returning(|_| Ok(vec![]));
 
-        let result = validate_unique_name("foo", &package_repo, Some(&dotfiles_repo));
+        let result = validate_unique_name("foo", &package_repo, &dotfiles_repo);
         let Err(error @ NamespaceValidationError::PackageDirectoryUnreadable(_)) = result else {
             panic!("expected the lookup to fail, got {result:?}");
         };
@@ -493,7 +472,7 @@ mod tests {
             .expect_find_package_files()
             .returning(|_| Ok(vec![]));
 
-        let result = validate_unique_name("foo", &package_repo, Some(&dotfiles_repo));
+        let result = validate_unique_name("foo", &package_repo, &dotfiles_repo);
         let Err(error @ NamespaceValidationError::PackageDirectoryUnreadable(_)) = result else {
             panic!("expected the lookup to fail, got {result:?}");
         };
@@ -522,7 +501,7 @@ mod tests {
             ))
         });
 
-        let result = validate_unique_name("foo", &package_repo, Some(&dotfiles_repo));
+        let result = validate_unique_name("foo", &package_repo, &dotfiles_repo);
         assert!(result.is_ok());
     }
 
@@ -546,7 +525,7 @@ mod tests {
             ))
         });
 
-        let result = validate_unique_name("foo", &package_repo, Some(&dotfiles_repo));
+        let result = validate_unique_name("foo", &package_repo, &dotfiles_repo);
 
         let Err(NamespaceValidationError::DotfilesDirectoryUnreadable(error)) = result else {
             panic!("expected a refusal, got {result:?}");
@@ -580,7 +559,7 @@ mod tests {
                 ))
             });
 
-        let result = validate_unique_name("foo", &package_repo, Some(&dotfiles_repo));
+        let result = validate_unique_name("foo", &package_repo, &dotfiles_repo);
 
         let Err(NamespaceValidationError::DotfilesDirectoryUnreadable(error)) = result else {
             panic!("expected a refusal, got {result:?}");
@@ -617,7 +596,7 @@ mod tests {
                 ))
             });
 
-        let result = validate_unique_name("foo", &package_repo, Some(&dotfiles_repo));
+        let result = validate_unique_name("foo", &package_repo, &dotfiles_repo);
 
         let Err(NamespaceValidationError::DotfilesDirectoryUnreadable(error)) = result else {
             panic!("expected a refusal, got {result:?}");

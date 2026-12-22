@@ -311,14 +311,21 @@ pub(crate) async fn handle_track_standalone(
     display: &DisplayManager,
     cancellation_token: CancellationToken,
 ) -> Exit {
-    // Ahead of building the service, so a run under sudo prints only the
-    // refusal, not the "Started" message the service would emit first.
+    // Ahead of the service, so a run under sudo prints only the refusal. The
+    // service checks the name first, reading both spec directories, and emits a
+    // "Started" message before it refuses.
     if let Some(exit) = refuse_under_sudo(config, display) {
         return exit;
     }
 
     let service = create_dotfile_service(config, cancellation_token);
-    let event_stream = service.track_standalone(name, file).await;
+    let event_stream = match service.track_standalone(name, file).await {
+        Ok(event_stream) => event_stream,
+        Err(e) => {
+            display.print_error(name_check_message(name, &e));
+            return Exit::Failed;
+        }
+    };
 
     let processor = EventProcessor::new(display.clone());
     let display_for_handler = display.clone();

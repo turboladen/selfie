@@ -2452,6 +2452,7 @@ mod validate_all_covers_standalone_specs {
     // `spec validate <name>` does: a collision the write brings in is refused, and
     // one the file already had is reported.
     mod writes {
+        use selfie::namespace::{NameLocation, NamespaceValidationError};
         use selfie::package::{
             DotfileEntry, PackageBuilder, SpecOrigin,
             event::{AddEnvironment, PackageUpdateFields, SpecWrite, ValidationIssueData},
@@ -2760,7 +2761,13 @@ mod validate_all_covers_standalone_specs {
             write_standalone(&dirs.dotfiles, "gem", "");
             let package = a_package(&dirs, "alpha", "~/.gemrc");
 
-            let events = collect_events(dirs.service().create(package).await).await;
+            let events = collect_events(
+                dirs.service()
+                    .create(package)
+                    .await
+                    .expect("the name is free"),
+            )
+            .await;
 
             let issues = refused(&events, SpecWrite::Create);
             assert!(names_alpha_and_gem(&collisions(&issues)), "{issues:?}");
@@ -2770,19 +2777,115 @@ mod validate_all_covers_standalone_specs {
             );
         }
 
-        // Once packages/gem.yml exists, collection sets the standalone `gem` aside,
-        // so the two never deploy together.
+        // A standalone spec's name is taken for a package too, whichever extension
+        // the standalone file has. The refusal comes from the service, so no
+        // adapter can leave it out.
         #[tokio::test]
-        async fn creating_a_package_named_like_a_standalone_spec_does_not_collide_with_it() {
+        async fn creating_a_package_named_like_a_standalone_spec_is_refused() {
             let dirs = dirs();
             write_standalone(&dirs.dotfiles, "gem", "");
+            std::fs::rename(
+                dirs.dotfiles.join("gem.yml"),
+                dirs.dotfiles.join("gem.yaml"),
+            )
+            .unwrap();
             let package = a_package(&dirs, "gem", "~/.gemrc");
 
-            let events = collect_events(dirs.service().create(package).await).await;
+            let Err(NamespaceValidationError::Conflict(conflict)) =
+                dirs.service().create(package).await
+            else {
+                panic!("a taken name is a conflict");
+            };
+
+            assert_eq!(conflict.found_in, NameLocation::Dotfiles);
+            assert_eq!(conflict.paths(), [dirs.dotfiles.join("gem.yaml")]);
+            assert!(
+                !dirs.packages.join("gem.yml").exists(),
+                "nothing was written"
+            );
+        }
+
+        // A package spec that does not parse holds its name, so a create writes no
+        // second spec beside it.
+        #[tokio::test]
+        async fn creating_a_package_beside_one_that_does_not_parse_is_refused() {
+            let dirs = dirs();
+            let broken = dirs.packages.join("gem.yaml");
+            std::fs::write(&broken, "name: [unclosed\n").unwrap();
+            let package = a_package(&dirs, "gem", "~/.gemrc");
+
+            let Err(NamespaceValidationError::Conflict(conflict)) =
+                dirs.service().create(package).await
+            else {
+                panic!("a taken name is a conflict");
+            };
+
+            assert_eq!(conflict.found_in, NameLocation::Packages);
+            assert_eq!(conflict.paths(), [broken]);
+            assert!(
+                !dirs.packages.join("gem.yml").exists(),
+                "nothing was written"
+            );
+        }
+
+        // Every later command finds a spec by its file name, so that is the name a
+        // create checks: `bar.yml` for a package called `gem` collides with an
+        // existing `bar`, and writing it would leave two files claiming `bar`.
+        #[tokio::test]
+        async fn a_create_checks_the_file_name_not_the_name_field() {
+            let dirs = dirs();
+            let existing = dirs.packages.join("bar.yaml");
+            std::fs::write(&existing, "name: bar\n").unwrap();
+            let package = PackageBuilder::default()
+                .name("gem")
+                .environment("test", |b| b.install("true"))
+                .path(dirs.packages.join("bar.yml"))
+                .build();
+
+            let Err(NamespaceValidationError::Conflict(conflict)) =
+                dirs.service().create(package).await
+            else {
+                panic!("a taken name is a conflict");
+            };
+
+            assert_eq!(conflict.name, "bar");
+            assert_eq!(conflict.paths(), [existing]);
+            assert!(
+                !dirs.packages.join("bar.yml").exists(),
+                "nothing was written"
+            );
+        }
+
+        // A package directory that does not exist yet holds no name, and the save
+        // creates it. Refusing would leave a fresh machine unable to create its
+        // first package.
+        #[tokio::test]
+        async fn a_create_makes_the_package_directory_that_is_not_there() {
+            let dirs = dirs();
+            std::fs::remove_dir(&dirs.packages).unwrap();
+            let package = a_package(&dirs, "gem", "~/.gemrc");
+
+            let stream = dirs.service().create(package).await;
+            let events = collect_events(stream.expect("the name is free")).await;
 
             assert_successful_operation(&events);
             assert!(dirs.packages.join("gem.yml").exists());
-            assert_eq!(reported(&events, "gem"), Vec::new());
+        }
+
+        // The check a caller makes ahead of a create gives the create's answer, for
+        // a free name and for a taken one.
+        #[tokio::test]
+        async fn the_check_ahead_of_a_create_answers_as_the_create_does() {
+            let dirs = dirs();
+            write_standalone(&dirs.dotfiles, "gem", "");
+            let service = dirs.service();
+
+            assert!(service.check_new_name("free").is_ok());
+            let asked = service.check_new_name("gem").unwrap_err().to_string();
+            let Err(refused) = service.create(a_package(&dirs, "gem", "~/.gemrc")).await else {
+                panic!("a taken name is refused");
+            };
+            assert_eq!(asked, refused.to_string());
         }
 
         // An update and a create name the members in collection order too, the
@@ -2799,7 +2902,13 @@ mod validate_all_covers_standalone_specs {
             );
 
             let package = a_package(&dirs, "mmm", "~/.gemrc");
-            let events = collect_events(dirs.service().create(package).await).await;
+            let events = collect_events(
+                dirs.service()
+                    .create(package)
+                    .await
+                    .expect("the name is free"),
+            )
+            .await;
             assert_eq!(
                 collisions(&refused(&events, SpecWrite::Create)),
                 [(
@@ -4192,7 +4301,7 @@ mod a_spec_path_taken_during_create {
             .environment("test", |b| b.install("true"))
             .path(&path)
             .build();
-        let events = collect_events(service.create(package).await).await;
+        let events = collect_events(service.create(package).await.expect("the name is free")).await;
         assert!(
             fs.planted(),
             "control: the spec write was reached and the plant made"
