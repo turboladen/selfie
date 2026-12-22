@@ -59,13 +59,27 @@ impl<S: ServiceSet> Clone for SelfieServer<S> {
     }
 }
 
+// Every struct below refuses a field it does not name, nested ones included:
+// serde drops an unknown one, so a misspelled `dry_run` would deploy for real.
+
+/// The arguments of a tool that takes none. A call that passes one is refused.
+// A tool method without a `Parameters` argument accepts and ignores anything,
+// so each tool that takes no arguments takes this. `properties` is spelled out
+// because schemars leaves an empty one off, and some clients require it.
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("properties" = {}))]
+pub struct NoParams {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PackageNameParam {
     /// Name of the package
     pub package: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct InstallParam {
     /// Name of the package to install
     pub package: String,
@@ -75,6 +89,7 @@ pub struct InstallParam {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CreateParam {
     /// Name of the new package
     pub package: String,
@@ -100,6 +115,7 @@ pub struct CreateParam {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateParam {
     /// Name of the package to update
     pub package: String,
@@ -136,6 +152,7 @@ pub struct UpdateParam {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AddEnvironmentParam {
     /// Environment name
     pub name: String,
@@ -156,18 +173,21 @@ pub struct AddEnvironmentParam {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct BatchUpdateParam {
     /// List of package updates to apply
     pub updates: Vec<UpdateParam>,
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RemoveParam {
     /// Name of the package to remove
     pub package: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ListParam {
     /// Show all packages regardless of environment
     #[serde(default)]
@@ -175,6 +195,7 @@ pub struct ListParam {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ApplyParam {
     /// Specific package or config name (deploys all if omitted)
     #[serde(default)]
@@ -199,6 +220,7 @@ pub struct ApplyParam {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TrackDotfileParam {
     /// Name for the new standalone dotfile spec
     pub name: String,
@@ -210,6 +232,7 @@ pub struct TrackDotfileParam {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PackageTrackDotfileParam {
     /// Name of the existing package to add the dotfile to
     pub package: String,
@@ -221,6 +244,7 @@ pub struct PackageTrackDotfileParam {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SyncPushParam {
     /// Create a single commit for all changes instead of per-package
     #[serde(default)]
@@ -509,7 +533,7 @@ impl<S: ServiceSet> SelfieServer<S> {
         name = "selfie_spec_list",
         description = "List all specs for the current environment with name, description, and environments. A spec that loaded but that 'selfie apply' would refuse in the current environment, such as one whose `environments:` a misspelled or anchor-named key shadows, is left out of the specs and listed in the summary's `refused` array with `package`, `path`, `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\", one row per file of a name several spec files claim; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason`. A spec that could not be loaded is reported as structured fields — `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching. Fast — no commands executed."
     )]
-    async fn spec_list(&self) -> Result<CallToolResult, McpError> {
+    async fn spec_list(&self, _: Parameters<NoParams>) -> Result<CallToolResult, McpError> {
         let stream = SpecService::list(&*self.service, false).await;
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
@@ -519,7 +543,7 @@ impl<S: ServiceSet> SelfieServer<S> {
         name = "selfie_spec_validate_all",
         description = "Validate all spec files for correctness: the package specs and the standalone dotfile specs in the dotfiles directory, read as 'selfie apply' reads them. A name several files claim fails the run and is reported as a `package_refused` row with `package`, `paths` (every file claiming the name), `kind` \"ambiguous_name\" and `reason`. A dotfiles directory that cannot be listed fails the run with a warning naming it. Returns per-spec validation issues at three levels: errors, warnings, and informational notices. An issue's `category` is \"required_field\", \"invalid_value\", \"environment\", \"command_syntax\", \"url_format\", \"path_format\", \"dependency\" or \"advisory\"; branch on it. Each issue carries a `level` field — do not filter on the word 'error' or 'warning' alone, or you will drop the notice reporting that 'selfie apply' executes commands for a package's dotfiles. An issue's place in the file is `line` and `column`, both null when it has none. Each `validation_result` row carries the spec's own `outcome`: \"clean\", \"found\" (warnings) or \"failed\" (errors). A spec that could not be loaded is reported as structured fields — `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching. A run whose specs have warnings but no errors is a successful call with status 'found'. A run with a spec that has errors, a spec file that could not be loaded, or a name several files claim is an error result with status 'failed', whose message counts each. Each package spec the run validates is also resolved as 'selfie package install' resolves it, in every environment it declares: a dependency cycle, including one through recommends, a missing dependency, or a dependency with no entry for that environment is an error, and a recommend install would skip is a warning, each with category \"dependency\". Fast — no commands executed."
     )]
-    async fn spec_validate_all(&self) -> Result<CallToolResult, McpError> {
+    async fn spec_validate_all(&self, _: Parameters<NoParams>) -> Result<CallToolResult, McpError> {
         let stream = SpecService::validate_all(&*self.service).await;
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
@@ -557,7 +581,7 @@ impl<S: ServiceSet> SelfieServer<S> {
         name = "selfie_package_audit_all",
         description = "Audit all packages for the current environment for installation source conflicts. Returns per-package audit results. A package with no audit command is skipped. An `audit_result` row for an audit whose command could not run keeps `status` \"with errors\" and adds why: `kind` is \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\" or \"result_unreadable\"; `reason` says it in prose, and `working_directory` names the directory for \"working_directory_unusable\". For a timeout, `timeout_seconds` and `limit` say how long the command ran and which limit stopped it, which here is always \"total\". Each is null otherwise, including a row for a spec selfie could not load or an environment the spec does not configure, whose `details.error` says why; branch on `kind`. A conflict, or a package nothing provides, anywhere in the run is a successful call with status 'found'. An audit that could not run comes back as an ERROR result with status 'failed', and a spec left out (one that could not be loaded, or that selfie will not read) as an ERROR result with status 'refused' and a `refused` count. A spec selfie will not read is reported, before any audit runs, as a `package_refused` row per package, with `package`, `paths` (its spec file, or every loaded file claiming the name), `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\", for a name several spec files claim where one of them failed to parse or declares dotfiles for this environment, as apply refuses it; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason` (prose, shared by every package refused for it). Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call. A spec that could not be loaded is reported as structured fields — `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching."
     )]
-    async fn package_audit_all(&self) -> Result<CallToolResult, McpError> {
+    async fn package_audit_all(&self, _: Parameters<NoParams>) -> Result<CallToolResult, McpError> {
         let stream = self.service.audit_all().await;
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
@@ -618,7 +642,7 @@ Rows are in package-name order, as `selfie package list` prints them."
         name = "selfie_config_get",
         description = "Get the current selfie configuration including environment, package directory, dotfiles directory, state directory, and settings. `dotfiles_directory` and `state_directory` are the paths in effect: the configured one, or the default when none is set (beside the package directory, and `~/.local/state/selfie`). Both are reported whether or not a directory is at them; the dotfile tools say what is at a configured one when it is not a directory. `state_directory` is selfie's own and is created on the first write that needs it, whether configured or defaulted. `state_directory` is null when neither a setting nor a home directory gives it a value, or when the configured value is not an absolute path. `shell_fallback` is null when selfie runs commands with the shell `SHELL` names; otherwise it names that shell (`shell`, null when `SHELL` is unset or empty) and says which commands run with `/bin/sh -l` instead: every command for `kind` `unsupported` or `unset`, and only those producing dotfile content for `content_unsupported`."
     )]
-    async fn config_get(&self) -> Result<CallToolResult, McpError> {
+    async fn config_get(&self, _: Parameters<NoParams>) -> Result<CallToolResult, McpError> {
         let config_data = serde_json::json!({
             "environment": self.config().environment(),
             "package_directory": self.config().package_directory().display().to_string(),
@@ -689,7 +713,10 @@ Rows are in package-name order, as `selfie package list` prints them."
         name = "selfie_dotfiles_list",
         description = "List the dotfile mappings `selfie apply` would use, with package name, environment (null for shared entries, or the environment name for environment-specific ones), target, and where the content comes from. `kind` is one of \"file\" (a repository file, given in `source`), \"template\" (a repository file in `source` rendered by substituting the named values in `vars`), \"command\" (the whole file is the stdout of `command`), or \"invalid\". For template and command entries only the var names and the command string are returned — never a resolved value, and no command is executed. If `dotfiles_directory` is set and no directory is at that path, a `warning` row says what is there instead — nothing, a file, a symlink whose destination is gone, or a path running through a non-directory — and the call carries on without standalone dotfiles. A dotfiles directory that is there and cannot be read, or whose path cannot be classified at all, fails the call: a `warning` row names it, and the result is an ERROR with status 'failure', since the listing would be missing every standalone dotfile. A package directory that cannot be read fails it too. A spec whose top level or any environment selfie will not trust, or a package spec that declares no environment, is left out of the entries and listed in the row's `refused` array with `package`, `path`, `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\", one row per file of a name several spec files claim, since none of them deploys; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason`. A listing with any `refused` row, or a spec that does not parse, is a successful call with status 'found' and `outcome` \"found\", with the package in `unanswered`, and it still lists everything it could read. An invalid entry in a spec it could read stays a row with status 'success'. A spec this tool could not load is reported as a `spec_skipped` row carrying its `kind`, `path` and `line`/`column`, the same shape every other tool uses. Branch on `kind`; `reason` is prose for display, not for matching. Fast — no commands executed."
     )]
-    async fn selfie_dotfiles_list(&self) -> Result<CallToolResult, McpError> {
+    async fn selfie_dotfiles_list(
+        &self,
+        _: Parameters<NoParams>,
+    ) -> Result<CallToolResult, McpError> {
         use selfie::dotfile_service::port::DotfileService;
 
         let stream = self.dotfile_service.list().await;
@@ -701,7 +728,10 @@ Rows are in package-name order, as `selfie package list` prints them."
         name = "selfie_dotfiles_drift",
         description = "Check deployed dotfiles for drift between repo sources and targets. Returns per-file drift status: each drifted target is a `dotfile_drift_detected` row whose `drift_type` is \"repo_changed\", \"target_changed\", \"both_changed\" or \"not_tracked\". A check that found drift or an orphan, or that warned it could not judge a recorded target for orphans, is a successful call with status 'found' and `outcome` \"found\", and `unjudged_count` counts the targets it could not judge. When no package deploys anything in this environment there is nothing to judge: the warning still names the recorded targets, and the status stays 'success'. A check that found none of these has status 'success'. If drift refuses to check something — a spec it could not load (reported as a `spec_skipped` row), a name several spec files in one directory claim where one of them failed to parse or has dotfiles for this environment (a name claimed only by install-only files is left to `selfie_package_install`, and a `dotfiles/` file under a name `packages/` claims only warns), a package apply would refuse whole (reported before any entry is checked as a `package_refused` row per package, with `package`, `paths` (its spec file, or every file claiming the name), `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\"; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason` (prose, shared by every package refused for it)), an entry apply would refuse (including two or more entries, of one spec or of several, that deploy to the same target), a source that escapes the package directory or cannot be read, a target that is a symlink (whether or not its content matches), a fifo, socket or device node, a directory, below a component that is not a directory (`condition` \"not_a_directory\", rather than `not_tracked` drift), or that cannot be read (each reported as a `dotfile_refused` row with no drift row, and left out of the total), or a dotfiles directory that cannot be read or cannot be classified — the call comes back as an ERROR result with status 'refused' and a non-zero `refused` count, even though the rest of the check ran. Each refused entry is a `dotfile_refused` row with `package`, `spec_target` (the target as the package file spells it), `condition` (what selfie found: \"collision\", \"invalid_entry\", \"target_rule\", \"escapes\", \"symlink\", \"irregular\", \"directory\", \"not_a_directory\", \"absent\", \"unreadable\", \"undetermined\" or \"earlier_program_failed\"; branch on it), `location` (where it found it: \"entry\", \"source\", \"template\", \"target\" or \"above_target\") and `message` (prose for display). A secret-bearing entry (a `command`, or a `source` with `vars`) is reported as a `dotfile_skipped` row with `reason` \"unverifiable\" (and null `commands` and `link`) and counted in the result's `unverified_count` field; it is unverifiable by design, is not a refusal, and does not make the result an error. If `dotfiles_directory` is set and no directory is at that path, a `warning` row says what is there instead — nothing, a file, a symlink whose destination is gone, or a path running through a non-directory — and the call carries on without standalone dotfiles. A spec that could not be loaded is reported as structured fields — `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching. A deploy state file that exists but cannot be read, is empty, or does not parse is reported as a `warning` row and the check carries on as though nothing had been deployed, so every entry then shows as untracked. A file selfie deployed that no entry deploys to any more in this environment is reported as a `dotfile_orphaned` row with `source`, `target` and `package` (null when the record does not name one) and counted in the result's `orphan_count`; it is neither drift nor a refusal, and selfie never deletes it. The same file under another spelling (a symlinked directory, or a case-only change on a case-insensitive volume) is not an orphan. When selfie cannot see every entry (a spec it could not load or use, a package it refused, a dotfiles directory it could not read or that is missing, no home directory, or no package deploying anything in this environment), orphans are not judged and a `warning` row names the reason, so an `orphan_count` of 0 then means unjudged, not none. Targets are not compared with a spec file selfie could not load, one of several spec files claiming one name, or a dotfiles directory it could not read, so one `warning` row names every one (as `packages/<file>`, `dotfiles/<file>` or \"the dotfiles directory\"), unless no package deploys anything in this environment. A result that completed carries `steps`, `{completed, total}`, the operation's step count; no message carries a count, and a result with status 'failure' carries none. Every row that names a dotfile's source (`dotfile_deploying`, `dotfile_deployed`, `dotfile_skipped`, `dotfile_conflict` and `dotfile_orphaned`) carries `kind`: \"file\", \"template\", \"command\" or \"recorded\" (an old record naming no base directory). The kind says which of the other source fields apply: `source` is the file's full path, with a template's var names, or the command; `base` (\"packages\" or \"dotfiles\") and `relative_path` give the file relative to the directory it was read from, and `vars` lists a template's var names. An orphan's full path joins its recorded path to the directory configured now, so after `package_directory` or `dotfiles_directory` changes it names the new one; an orphan whose record names no base directory has a null `source` and gives `recorded_source`, the spelling the record holds."
     )]
-    async fn selfie_dotfiles_drift(&self) -> Result<CallToolResult, McpError> {
+    async fn selfie_dotfiles_drift(
+        &self,
+        _: Parameters<NoParams>,
+    ) -> Result<CallToolResult, McpError> {
         use selfie::dotfile_service::port::DotfileService;
         let stream = self.dotfile_service.check_drift().await;
         let result = event_collector::collect_events(stream).await;
@@ -753,7 +783,10 @@ Rows are in package-name order, as `selfie package list` prints them."
         name = "selfie_sync_status",
         description = "Get git repository status and dotfile drift summary. Returns uncommitted changes, remote tracking state, and drifted dotfiles. The `sync_repo_status` row counts each changed path once by what pushing it would record: `added_count` (on disk and not in the last commit), `modified_count` and `deleted_count` (gone from disk) sum to the number of changed paths, and `staged_count` counts the changed paths that are staged, a staged deletion included, apart from that sum. Everything the drift check warned about (`warning` rows), every package it refused whole (`package_refused` rows), every entry it refused (`dotfile_refused` rows, with `package`, `spec_target`, `condition`, `location` and `message`, as selfie_dotfiles_drift describes them) and every spec it could not load (`spec_skipped` rows) is included ahead of the summary, in the order drift reported them; those rows limit what the summary covers. The one exception is selfie_dotfiles_drift's `warning` row naming the specs no target was compared with: it names what `spec_skipped` and `refused_count` already cover, so it is neither included nor counted. Which targets drifted is included, but not the drift type of each; selfie_dotfiles_drift reports that per entry. The `sync_drift_summary` row carries `refused_count`, what the drift check refused to check, including each spec it could not load, and `warned`, the count of warnings that named work the check could not complete, one for each `warning` row, each `package_refused` row and each `dotfile_refused` row, including the \"Drift check failed\" warning status sends when the check fails outright; a non-zero value in either means the summary covers less than the repository. It also carries `unverified_count`, the secret-bearing entries drift reported without verifying, since checking one would run its commands; they are unverifiable by design and do not make the summary incomplete. `total_deployed` counts only entries that were compared. `orphan_count` counts orphaned targets, which are neither drift nor a gap in the check, `unjudged_count` counts recorded targets the check could not judge for orphans, and `drift_outcome` is the drift check's own verdict: \"clean\", \"found\" (drift, an orphan, or an unjudged target found) or \"failed\" (it refused something, failed, or reported no result). A failed git step's result carries `step` and `kind`, as selfie_sync_pull's does."
     )]
-    async fn selfie_sync_status(&self) -> Result<CallToolResult, McpError> {
+    async fn selfie_sync_status(
+        &self,
+        _: Parameters<NoParams>,
+    ) -> Result<CallToolResult, McpError> {
         let stream = self.sync_service.status().await;
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
@@ -761,7 +794,7 @@ Rows are in package-name order, as `selfie package list` prints them."
 
     #[tool(
         name = "selfie_sync_push",
-        description = "Commit changed package specs and dotfile sources, then push to the remote. Creates one commit per changed package by default; use batch=true for a single commit, or 'messages' for custom per-package messages. Each commit records only the files in its group: anything else the user had staged stays staged and uncommitted. Commits are signed when the repository's git configuration says to; git hooks do not run. Files are staged as `git add` stages them, so the repository's filters apply. Stops at the first package it cannot stage or commit and pushes nothing: during a merge, rebase or similar git operation or with unresolved conflicts it stages nothing of that package, while a commit failing after staging, such as on a signing error, leaves that package's files staged. Packages committed before it stay committed locally and are pushed by the next call. A package whose files match the last commit gets no commit and a warning, and the push goes on. When a changed spec fails validation, the error result also carries `failures`: one per file, with `path` and `issues`, each issue with `level`, `category`, `field`, `message`, `suggestion`, `line` and `column`. Its `category` is a validation category or \"name_collision\", \"file_error\", \"parse_error\" or \"apply_refusal\". A failed git step's result carries `step`, such as \"push\", and `kind`, git's error as a label: \"push_rejected\" means the remote has commits this machine lacks; selfie_sync_pull only fast-forwards, so it refuses while this machine has commits of its own, and the user has to merge or rebase with git before pushing again. A git error before any commit is made carries `kind` too, such as \"not_a_repo\", but no `step`; a validation or privilege refusal carries no `kind`."
+        description = "Commit changed package specs and dotfile sources, then push to the remote. There is no dry run; selfie_sync_status reports what has changed without writing anything. Creates one commit per changed package by default; use batch=true for a single commit, or 'messages' for custom per-package messages. Each commit records only the files in its group: anything else the user had staged stays staged and uncommitted. Commits are signed when the repository's git configuration says to; git hooks do not run. Files are staged as `git add` stages them, so the repository's filters apply. Stops at the first package it cannot stage or commit and pushes nothing: during a merge, rebase or similar git operation or with unresolved conflicts it stages nothing of that package, while a commit failing after staging, such as on a signing error, leaves that package's files staged. Packages committed before it stay committed locally and are pushed by the next call. A package whose files match the last commit gets no commit and a warning, and the push goes on. When a changed spec fails validation, the error result also carries `failures`: one per file, with `path` and `issues`, each issue with `level`, `category`, `field`, `message`, `suggestion`, `line` and `column`. Its `category` is a validation category or \"name_collision\", \"file_error\", \"parse_error\" or \"apply_refusal\". A failed git step's result carries `step`, such as \"push\", and `kind`, git's error as a label: \"push_rejected\" means the remote has commits this machine lacks; selfie_sync_pull only fast-forwards, so it refuses while this machine has commits of its own, and the user has to merge or rebase with git before pushing again. A git error before any commit is made carries `kind` too, such as \"not_a_repo\", but no `step`; a validation or privilege refusal carries no `kind`."
     )]
     async fn selfie_sync_push(
         &self,
@@ -827,7 +860,7 @@ Rows are in package-name order, as `selfie package list` prints them."
         name = "selfie_sync_pull",
         description = "Fetch and fast-forward merge from remote. Refuses if anything is staged, a staged deletion included, and refuses when this machine has commits the remote lacks, since it only fast-forwards. Staged changes refuse with `kind` \"staged_changes\" and `step` \"check_status\", and commits of its own with `kind` \"diverged\" and `step` \"fast_forward\"; the `error` is the same sentence the CLI prints. A failed git step's result carries `step`, such as \"fetch\", and `kind`, git's error as a label, such as \"operation_failed\"."
     )]
-    async fn selfie_sync_pull(&self) -> Result<CallToolResult, McpError> {
+    async fn selfie_sync_pull(&self, _: Parameters<NoParams>) -> Result<CallToolResult, McpError> {
         let stream = self.sync_service.pull().await;
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
@@ -968,6 +1001,9 @@ fn push_error_json(error: &selfie::sync_service::SyncError) -> serde_json::Value
     }
     data
 }
+
+#[cfg(test)]
+mod argument_tests;
 
 #[cfg(test)]
 mod cancellation_tests;
@@ -1615,7 +1651,7 @@ mod tests {
         }
         let server = server_over(&packages, Some(&dotfiles));
 
-        let result = server.selfie_dotfiles_list().await.unwrap();
+        let result = server.selfie_dotfiles_list(no_params()).await.unwrap();
 
         let json = tool_json(&result);
         assert_eq!(result.is_error, Some(true), "got {json}");
@@ -2402,6 +2438,10 @@ mod tests {
         assert_eq!(batch, serde_json::Value::Array(single));
     }
 
+    pub(super) fn no_params() -> Parameters<NoParams> {
+        Parameters(NoParams {})
+    }
+
     // The JSON a tool returned.
     pub(super) fn tool_json(result: &CallToolResult) -> serde_json::Value {
         let text = &result.content[0]
@@ -2432,7 +2472,7 @@ mod tests {
         std::fs::write(dotfiles.join("good.yaml"), "name: good\nenvironments: [\n").unwrap();
 
         let server = server_over(&packages, Some(&dotfiles));
-        let json = tool_json(&server.spec_validate_all().await.unwrap());
+        let json = tool_json(&server.spec_validate_all(no_params()).await.unwrap());
 
         let mut types: Vec<&str> = json["data"]
             .as_array()
@@ -2485,7 +2525,7 @@ mod tests {
         let dotfiles = temp.path().join("elsewhere");
 
         let server = server_over(&packages, Some(&dotfiles));
-        let json = tool_json(&server.config_get().await.unwrap());
+        let json = tool_json(&server.config_get(no_params()).await.unwrap());
 
         assert_eq!(
             json["dotfiles_directory"].as_str(),
@@ -2503,7 +2543,7 @@ mod tests {
         std::fs::create_dir_all(&packages).unwrap();
 
         let server = server_over(&packages, None);
-        let json = tool_json(&server.config_get().await.unwrap());
+        let json = tool_json(&server.config_get(no_params()).await.unwrap());
 
         assert_eq!(
             json["dotfiles_directory"].as_str(),
@@ -2522,7 +2562,7 @@ mod tests {
         let state = temp.path().join("state");
 
         let server = server_with(&packages, None, Some(&state));
-        let json = tool_json(&server.config_get().await.unwrap());
+        let json = tool_json(&server.config_get(no_params()).await.unwrap());
 
         assert_eq!(
             json["state_directory"].as_str(),
@@ -2540,7 +2580,7 @@ mod tests {
         std::fs::create_dir_all(&packages).unwrap();
 
         let server = server_with(&packages, None, None);
-        let json = tool_json(&server.config_get().await.unwrap());
+        let json = tool_json(&server.config_get(no_params()).await.unwrap());
 
         let reported = json["state_directory"]
             .as_str()
@@ -2562,7 +2602,7 @@ mod tests {
         let server = server_running(&packages, None, None, |config| {
             ShellCommandRunner::login_shell_with(Some(shell.into()), config.command_timeout())
         });
-        tool_json(&server.config_get().await.unwrap())
+        tool_json(&server.config_get(no_params()).await.unwrap())
     }
 
     // An assistant rarely sees this server's stderr, so the shell selfie
@@ -2600,7 +2640,7 @@ mod tests {
             None,
             Some(std::path::Path::new("relative/state")),
         );
-        let json = tool_json(&server.config_get().await.unwrap());
+        let json = tool_json(&server.config_get(no_params()).await.unwrap());
 
         assert!(
             json["state_directory"].is_null(),
@@ -2622,7 +2662,7 @@ mod tests {
         let dotfiles = temp.path().join("missing-dotfiles");
 
         let server = server_over(&packages, Some(&dotfiles));
-        let json = tool_json(&server.selfie_dotfiles_list().await.unwrap());
+        let json = tool_json(&server.selfie_dotfiles_list(no_params()).await.unwrap());
 
         let warnings: Vec<&str> = json["data"]
             .as_array()
@@ -2728,7 +2768,7 @@ mod tests {
         let (temp, packages, dotfiles) = two_unreadable_specs();
         let server = server_with(&packages, Some(&dotfiles), Some(&temp.path().join("state")));
 
-        let json = tool_json(&server.selfie_dotfiles_drift().await.unwrap());
+        let json = tool_json(&server.selfie_dotfiles_drift(no_params()).await.unwrap());
 
         assert_eq!(
             row_types(&json),
@@ -2757,7 +2797,7 @@ mod tests {
         assert!(init.success());
         let server = server_with(&packages, Some(&dotfiles), Some(&temp.path().join("state")));
 
-        let json = tool_json(&server.selfie_sync_status().await.unwrap());
+        let json = tool_json(&server.selfie_sync_status(no_params()).await.unwrap());
 
         assert_eq!(
             row_types(&json),
@@ -2884,7 +2924,7 @@ mod tests {
         .unwrap();
 
         let server = server_over(&packages, None);
-        let json = tool_json(&server.selfie_dotfiles_list().await.unwrap());
+        let json = tool_json(&server.selfie_dotfiles_list(no_params()).await.unwrap());
 
         assert!(
             json.to_string().contains("Anchors are legal here"),
@@ -2912,7 +2952,7 @@ mod tests {
         .unwrap();
 
         let server = server_over(&packages, None);
-        let json = tool_json(&server.selfie_dotfiles_list().await.unwrap());
+        let json = tool_json(&server.selfie_dotfiles_list(no_params()).await.unwrap());
 
         assert_eq!(json["result"]["status"], "found", "{json}");
         assert_eq!(json["result"]["outcome"], "found", "{json}");
@@ -2933,7 +2973,7 @@ mod tests {
         std::fs::write(packages.join("broken.yml"), "name: [unterminated\n").unwrap();
 
         let server = server_over(&packages, None);
-        let json = tool_json(&server.selfie_dotfiles_list().await.unwrap());
+        let json = tool_json(&server.selfie_dotfiles_list(no_params()).await.unwrap());
 
         assert_eq!(json["result"]["status"], "found", "{json}");
         assert_eq!(
@@ -2962,7 +3002,7 @@ mod tests {
         )
         .unwrap();
 
-        let json = tool_json(&server.selfie_dotfiles_list().await.unwrap());
+        let json = tool_json(&server.selfie_dotfiles_list(no_params()).await.unwrap());
 
         let list = json["data"]
             .as_array()

@@ -128,6 +128,14 @@ field the update wrote or one the save would refuse; nothing is written then. Se
 | ------------------- | ------------------------- |
 | `selfie_config_get` | Get current configuration |
 
+## Unknown arguments
+
+A tool call that names an argument the tool does not have is refused before anything runs, so a
+misspelled `dry_run` deploys nothing. That covers the objects inside an argument too, such as each
+entry of `updates` in `selfie_spec_update_batch`, and the tools that take no arguments. The error
+result names the argument it did not know and the ones the tool accepts, and every tool's input
+schema sets `additionalProperties` to `false`.
+
 ## What AI Assistants Can Do
 
 With these tools, an AI assistant can:
@@ -150,5 +158,3 @@ server lets a running call finish for up to five seconds before it stops the cal
 
 selfie-mcp uses stdio transport (stdin/stdout for the MCP JSON-RPC protocol). Diagnostic logs go to
 stderr at WARN level. Set `RUST_LOG=selfie_mcp=debug` for verbose logging.
-
-Saved package files are automatically formatted with `dprint fmt` if dprint is installed.
