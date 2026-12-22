@@ -186,9 +186,10 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
             true
         }
 
-        // Suppress the generic "Sync status complete" completion message
+        // The rows above are the answer, so the completion prints no line. A
+        // failed one still fails the run: the verdict is read before this handler.
         PackageEvent::Completed {
-            result: OperationResult::Success(OperationSuccess::Generic(_)),
+            result: OperationResult::Success(OperationSuccess::SyncStatusReported { .. }),
             ..
         } => true,
 
