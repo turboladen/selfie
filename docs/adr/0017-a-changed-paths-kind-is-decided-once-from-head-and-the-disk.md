@@ -10,6 +10,11 @@ Refines [0016](0016-sync-stages-with-git-and-commits-only-the-paths-it-names-nat
 and the commit are unchanged, and this record decides which paths they are handed and what each one
 is.
 
+Refined by
+[0018](0018-sync-covers-the-spec-directories-and-a-files-place-below-one-names-its-package.md),
+which limits the paths to those below the spec directories, and replaces `Modified` for a path HEAD
+and the disk have and the index lacks.
+
 ## Context
 
 `GitSyncProvider::repo_status` describes the repository's changes as four lists: `modified`,
@@ -156,8 +161,7 @@ spellings are two files with two identities, so they stay two groups.
   status and keeps its own four states.
 - What `sync push` does with a file removed from the index with `git rm --cached` and left on disk.
   Under this record it is `Modified` and staged, so a push stages it again and reports nothing to
-  commit, and when `.gitignore` matches it, staging fails. That needs a decision of its own about
-  whether sync honors an index-only removal.
+  commit, and when `.gitignore` matches it, staging fails. 0018 decides what sync does instead.
 - Submodules. A submodule's path is classified like any other, and nothing here inspects its
   contents. Files written where HEAD has a submodule are `Added`.
 
