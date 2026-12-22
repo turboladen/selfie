@@ -12,7 +12,9 @@ use crate::event_processor::Exit;
 use crate::formatters::selfie_command;
 
 use crate::commands::common;
-use crate::commands::spec::create::{create_basic_package, name_check_refusal, write_spec};
+use crate::commands::spec::create::{
+    Answers, create_basic_package, name_check_refusal, write_spec,
+};
 
 pub(crate) async fn handle_edit(
     service: &impl SpecService,
@@ -175,7 +177,7 @@ async fn create_for_edit(
     confirm_new_package(package_name, display)?;
     display.print_run_note(shown!("Creating new package '{}'", Name::new(package_name)));
 
-    write_spec(service, package_name, package, display)
+    write_spec(service, package_name, package, Answers::Unjudged, display)
         .await
         .map(|(_, path, created_exit)| (path, created_exit))
 }

@@ -3,9 +3,10 @@ use selfie::{
     namespace::{self, NamespaceValidationError},
     package::{
         EnvironmentConfig, Environments, SpecService,
-        event::{OperationResult, OperationSuccess, PackageEvent},
+        event::{OperationResult, OperationSuccess, PackageEvent, ValidationIssueData},
         port::PackageRepository,
     },
+    validation::ValidationErrorCategory,
 };
 use std::path::PathBuf;
 use tracing::info;
@@ -21,6 +22,7 @@ use crate::{
 };
 
 use crate::commands::common;
+use crate::commands::validation_display::print_issues;
 
 const MAX_NAME_RETRIES: usize = 3;
 
@@ -91,8 +93,13 @@ pub(crate) async fn handle_create(
         create_basic_package(&package_name, config)
     };
 
+    let answers = if interactive {
+        Answers::Judged
+    } else {
+        Answers::Unjudged
+    };
     let (created_name, file_path, created_exit) =
-        match write_spec(service, &package_name, package, display).await {
+        match write_spec(service, &package_name, package, answers, display).await {
             Ok(created) => created,
             Err(exit) => return exit,
         };
@@ -151,9 +158,20 @@ pub(crate) async fn handle_create(
     }
 }
 
+/// Whether prompts showed the issues of a spec's homepage and commands before
+/// the spec was written.
+#[derive(Clone, Copy)]
+pub(super) enum Answers {
+    /// Each came from a prompt, which showed its issues.
+    Judged,
+    /// No prompt asked for them.
+    Unjudged,
+}
+
 /// Write `package` through the service, printing what the run reports, and
 /// return the name and path the spec was created under, with how the create
 /// scored. `name` is the one `package` is written under, for a refusal to name.
+/// The issues of [`Answers::Judged`] answers are not printed again.
 ///
 /// # Errors
 ///
@@ -164,6 +182,7 @@ pub(super) async fn write_spec(
     service: &impl SpecService,
     name: &str,
     package: selfie::package::Package,
+    answers: Answers,
     display: &DisplayManager,
 ) -> Result<(String, PathBuf, Exit), Exit> {
     let event_stream = match service.create(package).await {
@@ -197,10 +216,20 @@ pub(super) async fn write_spec(
             } => {
                 // The spec is still written, and the answer on stdout is that it was
                 // created, so the issues go to stderr.
-                crate::commands::validation_display::print_issues(
-                    display,
-                    &validation_result.issues,
-                );
+                let mut issues = validation_result.issues.clone();
+                match answers {
+                    // Only a homepage's and a command's own checks give these two
+                    // categories, and the prompts run both.
+                    Answers::Judged => issues.retain(|issue| {
+                        !matches!(
+                            issue.category,
+                            ValidationErrorCategory::UrlFormat
+                                | ValidationErrorCategory::CommandSyntax
+                        )
+                    }),
+                    Answers::Unjudged => {}
+                }
+                print_issues(display, &issues);
                 true
             }
             _ => false, // Default handling for everything else
@@ -502,9 +531,8 @@ fn print_answer_issues(
     display: &DisplayManager,
     issues: &[selfie::validation::ValidationIssue],
 ) -> bool {
-    let shown: Vec<selfie::package::event::ValidationIssueData> =
-        issues.iter().map(Into::into).collect();
-    crate::commands::validation_display::print_issues(display, &shown);
+    let shown: Vec<ValidationIssueData> = issues.iter().map(Into::into).collect();
+    print_issues(display, &shown);
     issues
         .iter()
         .any(|issue| issue.level() == selfie::validation::ValidationLevel::Error)
@@ -858,6 +886,51 @@ mod tests {
         assert_eq!(written, vec!["fresh.yml".to_string()]);
         let spec = std::fs::read_to_string(packages.join("fresh.yml")).unwrap();
         assert!(spec.contains("name: fresh"), "{spec}");
+    }
+
+    // A warning a prompt showed for an answer is not printed again when the spec
+    // is written, for the homepage and for each command, while one no prompt
+    // showed still is: here, that the current environment is not in the spec.
+    #[tokio::test]
+    async fn a_warning_shown_at_a_prompt_is_not_printed_again_after_the_write() {
+        use crate::display_manager::answer;
+
+        let (_temp, packages, config, service) = packages_holding(&[]);
+        let display = DisplayManager::new(false).answering(vec![
+            answer("fresh".to_string()),
+            answer("ftp://example.com".to_string()), // homepage
+            answer(String::new()),                   // description
+            answer("elsewhere".to_string()),
+            answer("echo 'open".to_string()),  // install
+            answer(true),                      // keep it?
+            answer("echo `date`".to_string()), // check
+            answer(true),                      // keep it?
+            answer(false),                     // another environment?
+            answer(false),                     // open the editor now?
+        ]);
+
+        let exit = handle_create(&service, "arg", &config, &display, true).await;
+
+        assert_eq!(exit, Exit::Clean, "{:?}", display.printed());
+        assert!(packages.join("fresh.yml").exists());
+        for field in [
+            "homepage:",
+            "environments.elsewhere.install:",
+            "environments.elsewhere.check:",
+        ] {
+            assert_eq!(
+                lines_containing(&display, &format!("WARN {field}")),
+                1,
+                "{field}: {:?}",
+                display.printed()
+            );
+        }
+        assert_eq!(
+            lines_containing(&display, "environments: "),
+            1,
+            "{:?}",
+            display.printed()
+        );
     }
 
     // A name the spec-name rule refuses is refused at its prompt and asked for
