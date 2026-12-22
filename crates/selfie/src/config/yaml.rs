@@ -992,6 +992,33 @@ mod tests {
         }
 
         #[test]
+        fn a_quoted_value_is_text_and_not_a_number_or_a_boolean() {
+            for (setting, reason) in [
+                (
+                    "command_timeout: \"60\"",
+                    "a value is not a valid u64 at line 3, column 18",
+                ),
+                (
+                    "max_concurrency: '4'",
+                    "a value is not a valid u64 at line 3, column 18",
+                ),
+                (
+                    "stop_on_error: \"true\"",
+                    "a value is not a valid boolean at line 3, column 16",
+                ),
+            ] {
+                let result = load(&format!(
+                    "environment: test-env\npackage_directory: /test/packages\n{setting}\n"
+                ));
+
+                let Err(ConfigLoadError::Parse { failure, .. }) = result else {
+                    panic!("{setting} must be refused, got {result:?}");
+                };
+                assert_eq!(failure.to_string(), reason, "{setting}");
+            }
+        }
+
+        #[test]
         fn a_numeric_looking_environment_is_kept_as_written() {
             let loaded = load("environment: 010\npackage_directory: \"/test/packages\"\n").unwrap();
 

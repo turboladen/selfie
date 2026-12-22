@@ -433,8 +433,8 @@ mod tests {
     use crate::package::SpecOrigin;
 
     // The construct that fails the re-read while the package itself still
-    // parses: `serde_json::Value` has no key for a mapping keyed by a sequence.
-    const UNREADABLE_TOP_LEVEL: &str = "extra:\n  ? [a, b]\n  : v\n";
+    // parses: serde-saphyr refuses a `!!timestamp` tag when it is given no type to read.
+    const UNREADABLE_TOP_LEVEL: &str = "description: !!timestamp zz\n";
 
     // The kind of each reason in `refusal`, in order.
     fn kinds(refusal: &super::SpecRefusal) -> Vec<crate::package::event::RefusalKind> {

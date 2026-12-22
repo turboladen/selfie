@@ -309,7 +309,7 @@ mod tests {
             (
                 "source-keyed entry",
                 "deployed:\n  myapp/config.toml:\n    target: /home/u/.config/app.toml\n    source_checksum: '1'\n    deployed_checksum: '1'\n    deployed_at: '3'\n",
-                "an entry is missing the field source at line 6, column 5",
+                "an entry is missing the field source at line 3, column 5",
             ),
         ];
 

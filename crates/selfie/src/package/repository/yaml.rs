@@ -2716,7 +2716,7 @@ environments:
     // already have destroyed the user's text.
     #[test]
     fn save_package_refuses_a_file_whose_top_level_could_not_be_read() {
-        let yaml = "name: creds\nextra:\n  ? [a, b]\n  : v\nenvironments:\n  work:\n    install: \"echo i\"\n";
+        let yaml = "name: creds\ndescription: !!timestamp zz\nenvironments:\n  work:\n    install: \"echo i\"\n";
         let mut package: Package = crate::yaml::parse(yaml).expect("fixture must parse");
         package.set_source(
             PathBuf::from("/test/packages/creds.yml"),
@@ -2920,7 +2920,7 @@ environments:
     #[test]
     fn save_package_reports_an_environment_key_ahead_of_an_unread_top_level() {
         let package = loaded(
-            "name: creds\nextra:\n  ? [a, b]\n  : v\nenvironments:\n  work:\n    install: \"echo \
+            "name: creds\ndescription: !!timestamp zz\nenvironments:\n  work:\n    install: \"echo \
              i\"\n    audt: \"brew audit myapp\"\n",
         );
         let (repo, package_path) = refusing_repo();
@@ -3004,7 +3004,7 @@ environments:
     #[test]
     fn save_package_names_entry_keys_and_an_unread_top_level() {
         let package = loaded(
-            "name: creds\nextra:\n  ? [a, b]\n  : v\nenvironments:\n  work:\n    install: \
+            "name: creds\ndescription: !!timestamp zz\nenvironments:\n  work:\n    install: \
              \"echo i\"\ndotfiles:\n  - source: a.tpl\n    target: ~/.a\n    var:\n      k: v\n",
         );
         let (repo, package_path) = refusing_repo();
@@ -3174,7 +3174,7 @@ environments:
             assert_eq!(err.to_string(), expected);
         }
 
-        let unread = loaded(&format!("name: creds\nextra:\n  ? [a, b]\n  : v\n{env}"));
+        let unread = loaded(&format!("name: creds\ndescription: !!timestamp zz\n{env}"));
         let (repo, package_path) = refusing_repo();
         let message = repo
             .save_package(&unread, &package_path)

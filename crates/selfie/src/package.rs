@@ -758,7 +758,7 @@ fn describe_unknown_key_in<F: KnownFields>(key: &str) -> crate::parts::Parts<'_>
 /// here means the two views of the file disagree.
 pub(crate) fn parse_top_level(
     raw_yaml: &str,
-) -> Result<HashMap<String, serde_json::Value>, crate::yaml::ParseFailure> {
+) -> Result<HashMap<String, serde::de::IgnoredAny>, crate::yaml::ParseFailure> {
     // Not a workaround: serde-saphyr answers an empty map for empty input today.
     // It does not document that, and the answer decides whether apply warns about
     // an empty file, so it is pinned here rather than inherited.
@@ -766,10 +766,12 @@ pub(crate) fn parse_top_level(
         return Ok(HashMap::new());
     }
 
-    // `serde_json::Value` is the "any value" container because serde-saphyr has
-    // none of its own. Only keys are inspected, so the values need no fidelity —
-    // and a YAML value it cannot hold, such as a mapping keyed by a sequence, is
-    // what makes this parse fail where the package's own parse succeeded.
+    // Only the keys are inspected, so the values are read as `IgnoredAny`, which
+    // holds nothing. A type that holds values would refuse the ones it has no room
+    // for, and so refuse the package: `serde_json::Value` cannot hold an integer
+    // wider than 64 bits or a mapping keyed by a sequence. What still fails here
+    // is a value serde-saphyr refuses to read without a type to read it as, such
+    // as `description: !!timestamp zz`, which the package reads as text.
     crate::yaml::parse(raw_yaml)
 }
 
@@ -2526,12 +2528,11 @@ vars: {}
         );
     }
 
-    // A package file whose top level parses as a package but not into
-    // `serde_json::Value`, which has no key for a mapping keyed by a sequence.
+    // A package file whose top level parses as a package and not on the second
+    // read. The package reads the tagged value as text, and the second read gives
+    // serde-saphyr no type, so it refuses the tag.
     const YAML_THAT_CANNOT_BE_RE_READ: &str = r#"name: myapp
-extra:
-  ? [a, b]
-  : v
+description: !!timestamp zz
 environments:
   test:
     install: "echo hi"
@@ -2542,6 +2543,46 @@ environments:
             TopLevelKeys::Checked(keys) => keys,
             other => panic!("expected Checked, got {other:?}"),
         }
+    }
+
+    // A value the package reads as text must not cost it the key check, however
+    // little of it a number could hold. Each fixture parses as a package first, so
+    // a failure here is the second read refusing what the first accepted.
+    #[test]
+    fn a_value_too_wide_for_a_number_leaves_the_top_level_checked() {
+        for wide in [
+            "123456789012345678901",
+            "-123456789012345678901",
+            "0x0123456789abcdef0123",
+        ] {
+            for field in [
+                format!("description: {wide}\n"),
+                format!(
+                    "dotfiles:\n  - source: a\n    target: ~/a\n    vars: {{account: {wide}}}\n"
+                ),
+                format!("_account: &account {wide}\n"),
+            ] {
+                let yaml = format!("name: myapp\n{field}");
+                crate::yaml::parse::<Package>(&yaml).expect("fixture must parse as a package");
+
+                assert!(checked_keys(&yaml).is_empty(), "{yaml}");
+            }
+        }
+    }
+
+    // A nested key that is not text is no reason to skip the top level's own keys.
+    #[test]
+    fn a_mapping_keyed_by_a_sequence_leaves_the_top_level_checked() {
+        let keys = checked_keys("name: myapp\nextra:\n  ? [a, b]\n  : v\n");
+
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        assert!(
+            keys[0]
+                .message
+                .to_string()
+                .contains("unknown field 'extra'"),
+            "{keys:?}"
+        );
     }
 
     // Derived from raw YAML, sorted, and already worded for the top level.

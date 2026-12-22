@@ -10709,8 +10709,8 @@ dotfiles:
 mod top_level_key_refusals {
     use super::*;
 
-    // Parses as a package, and not at all into the map the key check reads: a
-    // mapping keyed by a sequence has no `serde_json::Value` to be read into.
+    // Parses as a package, whose description is text, and not on the read the
+    // key check makes, which gives serde-saphyr no type to read a `!!timestamp` value as.
     // The `dotfiles:` entry is what makes the refusal cost something visible:
     // an entry that would otherwise have deployed.
     fn package_that_cannot_be_re_read(dirs: &TestDirs, target: &std::path::Path) {
@@ -10722,9 +10722,7 @@ mod top_level_key_refusals {
             "myapp",
             &format!(
                 r#"name: myapp
-extra:
-  ? [a, b]
-  : v
+description: !!timestamp zz
 dotfiles:
   - source: "myapp/config.toml"
     target: "{}"
@@ -10958,9 +10956,7 @@ dotfiles:
             "myapp",
             &format!(
                 r#"name: myapp
-extra:
-  ? [a, b]
-  : v
+description: !!timestamp zz
 dotfiles:
   - source: "myapp/shared.conf"
     target: "{0}"
@@ -11001,9 +10997,7 @@ environments:
             &dirs.package_dir,
             "myapp",
             r#"name: myapp
-extra:
-  ? [a, b]
-  : v
+description: !!timestamp zz
 environments:
   test:
     install: "echo installed"
@@ -11220,9 +11214,7 @@ environments:
             "myapp",
             &format!(
                 r#"name: myapp
-extra:
-  ? [a, b]
-  : v
+description: !!timestamp zz
 environments:
   test:
     install: "echo installed"
