@@ -62,13 +62,44 @@ enum ConfigScope {
 }
 
 impl ConfigScope {
-    // Have `git` read the configuration this scope names.
+    // Have `git` read the configuration this scope names, in the repository its
+    // directory is in.
     fn apply(self, git: &mut Command) {
-        if self == Self::Isolated {
-            isolated_environment(git);
+        match self {
+            Self::User => {
+                for variable in REPOSITORY_VARIABLES {
+                    git.env_remove(variable);
+                }
+            }
+            Self::Isolated => isolated_environment(git),
         }
     }
 }
+
+// The variables that point git at a repository, or at another index, working
+// tree or object store than the repository's own. A git hook runs its programs
+// with some of them set, naming the hook's repository. Selfie's repository is
+// the one its directories are in, so no git it runs may follow them, and
+// `user_options` has gix ignore them too: staging in one index and committing
+// from another records the named files as removed.
+//
+// They are what `git rev-parse --local-env-vars` lists, which git itself clears
+// before it runs in another repository, without the `GIT_CONFIG*` ones. Those
+// carry the user's settings, such as a credential helper given with `-c`.
+const REPOSITORY_VARIABLES: [&str; 12] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
 
 // The one recipe for an isolated git: start from an empty environment, so
 // nothing the caller exports reaches git (an outer git's `GIT_DIR` or `-c`
@@ -139,11 +170,31 @@ fn is_no_repository(error: &gix::Error, path: &Path) -> bool {
         || !path.is_dir()
 }
 
-// `gix::discover`, reading only the repository's own configuration when
-// `scope` is isolated.
+// These options read the user's configuration, and none of the variables that
+// name a repository.
+//
+// `gix::discover` does not look at `GIT_DIR`, but the repository it opens takes
+// its working tree and index from `GIT_WORK_TREE` and `GIT_INDEX_FILE`. gix turns
+// those off in options copied for use with another repository, and keeps the
+// variables that say who commits and when. The copy has no trust of its own, so
+// gix opens the repository with the trust its discovery found. The replacement
+// object variables, which `REPOSITORY_VARIABLES` names too, are permitted apart.
+fn user_options(options: &gix::open::Options) -> gix::open::Options {
+    let mut options = options.clone_without_trust();
+    options.permissions.env.objects = gix::sec::Permission::Deny;
+    options
+}
+
+// This is `gix::discover` without the variables that name a repository. It reads
+// only the repository's own configuration when `scope` is isolated.
 fn discover(scope: ConfigScope, path: &Path) -> Result<gix::Repository, gix::Error> {
     match scope {
-        ConfigScope::User => gix::discover(path),
+        ConfigScope::User => {
+            gix::ThreadSafeRepository::discover_opts(path, Default::default(), |options, _| {
+                user_options(&options)
+            })
+            .map(Into::into)
+        }
         ConfigScope::Isolated => {
             gix::ThreadSafeRepository::discover_opts(path, Default::default(), |_, _| {
                 gix::open::Options::isolated()
@@ -1122,6 +1173,23 @@ mod tests {
         configure_identity(&path);
         git(&path, &["commit", "--allow-empty", "-m", "initial"]).unwrap();
         (temp, path)
+    }
+
+    // git's own list decides which variables name a repository, so one it adds
+    // fails here until selfie clears it too. An older git lists fewer.
+    #[test]
+    fn every_variable_git_ties_to_a_repository_is_cleared() {
+        let (_temp, path) = init_repo();
+
+        let listed = git(&path, &["rev-parse", "--local-env-vars"]).unwrap();
+
+        assert!(listed.lines().any(|name| name == "GIT_DIR"), "{listed}");
+        for name in listed
+            .lines()
+            .filter(|name| !name.starts_with("GIT_CONFIG"))
+        {
+            assert!(REPOSITORY_VARIABLES.contains(&name), "{name}");
+        }
     }
 
     // ─── parse_diff_line tests ──────────────────────────────────────────────
