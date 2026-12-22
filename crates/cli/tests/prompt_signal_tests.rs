@@ -19,7 +19,7 @@ use std::{
 
 use common::{
     CANCELED, CLEAN, FAILED, SELFIE_ENV, sandboxed_std_command, setup_default_test_config,
-    setup_test_config_with_state_directory,
+    setup_test_config_with_state_directory, write_package,
 };
 use nix::{
     fcntl::{FcntlArg, OFlag, fcntl},
@@ -167,6 +167,13 @@ impl Drop for PtyRun {
 }
 
 impl Finished {
+    // The rows of the screen the run left behind.
+    fn rows(&self) -> Vec<String> {
+        let mut screen = vt100::Parser::new(24.try_into().unwrap(), 80.try_into().unwrap(), 0);
+        screen.process(self.output.as_bytes());
+        screen.screen().rows(0, 80).collect()
+    }
+
     // The terminal is usable again: cooked mode, and the cursor dialoguer hid
     // shown again.
     fn assert_terminal_restored(&self) {
@@ -527,20 +534,198 @@ fn a_control_typed_at_a_text_prompt_is_neither_shown_nor_kept() {
             finished.output
         );
     }
-    let mut screen = vt100::Parser::new(24.try_into().unwrap(), 80.try_into().unwrap(), 0);
-    screen.process(finished.output.as_bytes());
-    let description = screen
-        .screen()
-        .rows(0, 80)
-        .find(|row| row.contains("Description"))
-        .unwrap_or_default();
-    assert!(
-        description.ends_with("okk"),
-        "{:?}",
-        screen.screen().contents()
-    );
+    let rows = finished.rows();
+    let description = rows.iter().find(|row| row.contains("Description")).unwrap();
+    assert!(description.ends_with("okk"), "{rows:?}");
     let spec = std::fs::read_to_string(temp.path().join("packages/fresh.yml")).unwrap();
     assert!(spec.contains("okk"), "{spec}");
+}
+
+// A sandbox whose one package installs with a command that asks for a password
+// on its terminal, as `sudo` does, and writes the answer it reads to `got`.
+fn password_package() -> (TempDir, PathBuf) {
+    let temp = setup_default_test_config();
+    write_package(
+        &temp,
+        "locked",
+        r#"printf 'Password: ' > /dev/tty; IFS= read -r pw < /dev/tty; printf %s "$pw" > got"#,
+        Some("test -f got"),
+        &[],
+    );
+    let got = temp.path().join("packages/got");
+    (temp, got)
+}
+
+fn install_locked(temp: &TempDir) -> PtyRun {
+    let mut run = PtyRun::spawn(temp, &["--no-color", "package", "install", "locked"]);
+    run.wait_for_text("Password: ");
+    run
+}
+
+// The install ended as canceled with the terminal cooked, showed nothing of the
+// `@#` typed at its question, and handed the command no answer in `got`.
+fn assert_canceled_unanswered(finished: &Finished, got: &Path) {
+    assert_eq!(finished.code, Some(CANCELED), "{}", finished.output);
+    assert!(finished.cooked, "the terminal was left raw");
+    assert!(
+        !finished.output.contains(['@', '#']),
+        "{:?}",
+        finished.output
+    );
+    assert!(!exists(got), "the canceled install got an answer");
+}
+
+// A pasted password reaches the prompt over many reads, and the terminal echoes
+// nothing between them. Its two characters appear in nothing else the run
+// writes, so one echoed byte fails the test. The command receiving the whole
+// paste is the control.
+//
+// A reader that turns echo back on between keys does so for microseconds, which
+// few bytes land in, so the terminal's settings are watched after each byte too.
+#[test]
+fn a_paste_at_a_hidden_prompt_is_never_echoed() {
+    let (temp, got) = password_package();
+    let secret = "@#@@##".repeat(100);
+    let mut run = install_locked(&temp);
+    run.wait_for_raw_mode();
+
+    let mut echoing = 0;
+    for byte in secret.bytes() {
+        run.master.write_all(&[byte]).unwrap();
+        let typed = Instant::now();
+        while typed.elapsed() < Duration::from_micros(100) {
+            if run.terminal_flags().contains(LocalFlags::ECHO) {
+                echoing += 1;
+            }
+        }
+        run.drain();
+    }
+    run.master.write_all(b"\r").unwrap();
+    let finished = run.finish();
+
+    assert_eq!(finished.code, Some(CLEAN), "{}", finished.output);
+    assert_eq!(std::fs::read_to_string(&got).unwrap(), secret);
+    assert_eq!(echoing, 0, "the terminal echoed between keys");
+    let echoed = finished.output.matches(['@', '#']).count();
+    assert_eq!(
+        echoed, 0,
+        "{echoed} characters of the password were echoed: {:?}",
+        finished.output
+    );
+    assert!(finished.cooked, "the terminal was left raw");
+}
+
+// A hidden prompt keeps the characters a text prompt keeps, and the line it
+// leaves on screen names the question and hides the answer.
+#[test]
+fn a_control_typed_at_a_hidden_prompt_is_neither_shown_nor_kept() {
+    let (temp, got) = password_package();
+    let mut run = install_locked(&temp);
+
+    run.type_keys("@\u{9b}\u{202e}#\r".as_bytes());
+    let finished = run.finish();
+
+    assert_eq!(finished.code, Some(CLEAN), "{}", finished.output);
+    assert_eq!(std::fs::read_to_string(&got).unwrap(), "@#");
+    for typed in ['@', '#', '\u{9b}', '\u{202e}'] {
+        assert!(
+            !finished.output.contains(typed),
+            "{typed:?} reached the terminal: {:?}",
+            finished.output
+        );
+    }
+    let asked: Vec<String> = finished
+        .rows()
+        .into_iter()
+        .filter(|row| row.contains("Password"))
+        .collect();
+    assert_eq!(asked, ["Password: [hidden]"]);
+}
+
+// Ctrl+U takes back a mistyped password and Ctrl+W its last word, so the command
+// receives only what was typed after them.
+#[test]
+fn erase_keys_correct_a_hidden_answer() {
+    for (keys, expected) in [
+        (&b"wrnog\x15right\r"[..], "right"),
+        (b"two wrnog\x17right\r", "two right"),
+    ] {
+        let (temp, got) = password_package();
+        let mut run = install_locked(&temp);
+
+        run.type_keys(keys);
+        let finished = run.finish();
+
+        assert_eq!(finished.code, Some(CLEAN), "{}", finished.output);
+        assert_eq!(std::fs::read_to_string(&got).unwrap(), expected);
+    }
+}
+
+// A second line pasted at a hidden prompt is not typed into the shown prompt
+// after it: it is neither on screen nor in that prompt's answer.
+//
+// The paste is one write, so all of it has arrived when Enter is read. A paste
+// the terminal delivers in pieces can still leave a later piece for the next
+// prompt, which this does not cover.
+#[test]
+fn a_second_pasted_line_does_not_reach_the_next_prompt() {
+    let temp = setup_default_test_config();
+    write_package(
+        &temp,
+        "locked",
+        "printf 'Password: ' > /dev/tty; IFS= read -r pw < /dev/tty; \
+         printf 'Go on? [y/N] ' > /dev/tty; IFS= read -r ok < /dev/tty; \
+         printf '%s,%s' \"$pw\" \"$ok\" > got",
+        Some("test -f got"),
+        &[],
+    );
+    let mut run = install_locked(&temp);
+
+    run.type_keys(b"first\r@#@#\r");
+    run.wait_for_text("Go on?");
+    run.type_keys(b"y\r");
+    let finished = run.finish();
+
+    assert_eq!(finished.code, Some(CLEAN), "{}", finished.output);
+    let got = std::fs::read_to_string(temp.path().join("packages/got")).unwrap();
+    assert_eq!(got, "first,y");
+    assert!(
+        !finished.output.contains(['@', '#']),
+        "{:?}",
+        finished.output
+    );
+}
+
+// Ctrl+C at a hidden prompt cancels the run and hands the command no answer. It
+// ends the question's line once, so what the run says next is on the next row.
+#[test]
+fn ctrl_c_typed_at_a_hidden_prompt_cancels_the_install() {
+    let (temp, got) = password_package();
+    let mut run = install_locked(&temp);
+
+    run.type_keys(b"@#\x03");
+    let finished = run.finish();
+
+    assert_canceled_unanswered(&finished, &got);
+    let rows = finished.rows();
+    let asked = rows
+        .iter()
+        .position(|row| row.starts_with("Password:"))
+        .unwrap();
+    assert!(rows[asked + 1].contains("canceled"), "{rows:?}");
+}
+
+// A signal ends a hidden prompt too, with part of the answer typed.
+#[test]
+fn a_signal_at_a_hidden_prompt_cancels_the_install() {
+    let (temp, got) = password_package();
+    let mut run = install_locked(&temp);
+    run.type_keys(b"@#");
+
+    run.signal(Signal::SIGINT);
+    let finished = run.finish();
+
+    assert_canceled_unanswered(&finished, &got);
 }
 
 // apply asks about a conflict on a thread of its own, which a signal never

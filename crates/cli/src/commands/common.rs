@@ -150,7 +150,8 @@ fn terminal_prompts(display: DisplayManager) -> PromptHandler {
             // dialoguer waits on the terminal, so it reads off the async threads.
             let asked = tokio::task::spawn_blocking(move || display.terminal_question(&prompt));
             match asked.await {
-                Ok(Ok(text)) => Some(TerminalAnswer::new(text)),
+                // Moved, so the answer is never copied into a second buffer.
+                Ok(Ok(mut text)) => Some(TerminalAnswer::new(std::mem::take(&mut *text))),
                 // The command fails as unanswered whatever the reason, so the
                 // reason is logged here, where it is known.
                 Ok(Err(failure)) => {

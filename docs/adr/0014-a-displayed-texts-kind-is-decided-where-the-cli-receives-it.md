@@ -269,7 +269,11 @@ when it is pasted.
    other way — so a line break and a tab are dropped with the guard set, while a character that
    renders as nothing is kept. It reads keys through console with the terminal's input held raw for
    the whole line, so nothing typed during a redraw is echoed, and keys typed past Enter are left
-   for the next prompt. A menu's filter (`FuzzySelect`) still echoes what is typed into it.
+   for the next prompt. A hidden answer, such as the password a command asks for, goes through the
+   same reader, which then writes nothing for a key. When a hidden prompt ends, input that has
+   arrived and not been read is discarded, because the rest of a paste may be secret too and the
+   next prompt or the shell would show it. A part of the paste that arrives later is not caught. A
+   menu's filter (`FuzzySelect`) still echoes what is typed into it.
 
 ### 7. The remaining guarantees are checked, not trusted
 
