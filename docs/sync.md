@@ -12,6 +12,11 @@ the repo by walking up from `package_directory`, and by nothing else: it ignores
 `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the other variables that point git at a repository, so a sync
 run from another repository's git hook still syncs your packages.
 
+`selfie sync push` honors `GIT_AUTHOR_*` and `GIT_COMMITTER_*` as git does, including when it runs
+from another repository's hook. Git sets `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL` and `GIT_AUTHOR_DATE`
+for its commit hooks, so a push from one records the author and date of the commit that triggered
+it.
+
 ```bash
 cd ~/selfie-packages
 git init
