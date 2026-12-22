@@ -743,6 +743,65 @@ fn a_flag_that_is_not_absolute_is_refused_naming_the_flag() {
     }
 }
 
+// A `~/` target under a HOME that is not absolute is refused naming HOME's value,
+// by every command that would act on the target. The last case is a target a spec
+// already tracks, which the CLI answers itself.
+#[test]
+fn a_tilde_target_under_a_relative_home_is_refused_naming_home() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir_all(root.join(".config/selfie")).unwrap();
+    fs::create_dir_all(root.join("packages")).unwrap();
+    fs::create_dir_all(root.join("dotfiles")).unwrap();
+    fs::write(
+        root.join(".config/selfie/config.yaml"),
+        format!(
+            "environment: {SELFIE_ENV}\npackage_directory: {0}/packages\n\
+             dotfiles_directory: {0}/dotfiles\nstate_directory: {0}/state\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("packages/rc"), "x\n").unwrap();
+    fs::write(
+        root.join("packages/app.yml"),
+        format!(
+            "name: app\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n\
+             dotfiles:\n  - source: rc\n    target: ~/.apprc\n"
+        ),
+    )
+    .unwrap();
+
+    for args in [
+        &["apply"][..],
+        &["dotfiles", "drift"][..],
+        &["dotfiles", "track", "new", "~/.newrc"][..],
+        &["package", "track-dotfile", "app", "~/.newrc"][..],
+        &["track", "~/.apprc"][..],
+    ] {
+        let output = sandboxed_command(&temp)
+            .env("HOME", "h")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.code(), Some(FAILED), "{args:?}: {text}");
+        assert!(
+            text.contains(
+                "target starts with '~/', which cannot be expanded: Home directory 'h' is not an \
+                 absolute path"
+            ),
+            "{args:?}: {text}"
+        );
+    }
+}
+
 // A dotfiles directory the user set is held to the same rule, and stops every
 // command, as the package directory does, even one that reads no standalone
 // dotfiles. HOME names a directory that does not exist, so `~` cannot expand.

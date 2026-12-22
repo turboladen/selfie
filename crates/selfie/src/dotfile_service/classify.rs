@@ -233,7 +233,7 @@ pub(super) fn plan_entry<'e, H: HomeDir + ?Sized>(
     // surprising and potentially dangerous; a `~user/…` one names a home directory
     // selfie does not resolve.
     let target = deploy_target(home, entry.target())
-        .map_err(|rejection| target_refusal(entry.target(), rejection))?;
+        .map_err(|rejection| target_refusal(entry.target(), &rejection))?;
 
     let (event_source, content) = match content {
         ContentSource::RepoFile(source) => {

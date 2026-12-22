@@ -1204,7 +1204,12 @@ impl Package {
             issues.push(ValidationIssue::error_at(
                 ValidationErrorCategory::InvalidValue,
                 &format!("{field}.target"),
-                crate::validation::IssueMessage::Text(format!("Dotfile {}", rejection.message())),
+                crate::validation::IssueMessage::Message(
+                    Parts::new()
+                        .text("Dotfile ")
+                        .append(rejection.parts())
+                        .into(),
+                ),
                 Some(rejection.suggestion()),
                 target_loc,
             ));

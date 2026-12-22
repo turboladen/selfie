@@ -544,10 +544,10 @@ pub(super) fn readable_target<F: FileSystem>(
 // The frame for a target refused by the rule, which `classify_entry` gives for
 // apply and drift alike. `TargetRejection` supplies the words; this supplies the
 // frame.
-pub(super) fn target_refusal(target: &str, rejection: TargetRejection) -> Refusal {
+pub(super) fn target_refusal(target: &str, rejection: &TargetRejection) -> Refusal {
     Refusal::found(
         (Condition::TargetRule, Location::Entry),
-        skipping(target).text(rejection.message()),
+        skipping(target).append(rejection.parts()),
     )
 }
 
@@ -900,14 +900,14 @@ mod tests {
              error: permission denied. No command was run."
         );
         assert_eq!(
-            target_refusal("my app/creds", TargetRejection::Relative)
+            target_refusal("my app/creds", &TargetRejection::Relative)
                 .message
                 .to_string(),
             "Skipping 'my app/creds': target path is not absolute; it must be absolute or start \
              with '~/'"
         );
         assert_eq!(
-            target_refusal("~other/creds", TargetRejection::NamedUserHome)
+            target_refusal("~other/creds", &TargetRejection::NamedUserHome)
                 .message
                 .to_string(),
             "Skipping '~other/creds': target uses the '~user' form; selfie does not resolve \
@@ -1024,7 +1024,7 @@ mod tests {
                 vec![SRC, T],
             ),
             (
-                target_refusal(T, TargetRejection::Relative).message,
+                target_refusal(T, &TargetRejection::Relative).message,
                 vec![T],
             ),
         ];

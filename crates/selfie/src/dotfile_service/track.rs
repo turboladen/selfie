@@ -384,15 +384,15 @@ fn spec_save_failure(error: &PackageRepoError, copy: &Path, removal: &CopyRemova
 // The same rule refused at track time, where it is a failure rather than a
 // skipped entry and the remedy is worth stating -- the user is standing at the
 // path they named and can retype it. Sibling of `track_refusal` above.
-fn track_target_refusal(target: &str, rejection: TargetRejection) -> Message {
-    // The stop between the two belongs here rather than on `message()`: that one
+fn track_target_refusal(target: &str, rejection: &TargetRejection) -> Message {
+    // The stop between the two belongs here rather than in its sentence: that one
     // also reads mid-sentence after "Dotfile " and "Skipping 'X': ", where a
     // trailing period would be wrong.
     Parts::new()
         .text("Cannot track '")
         .path(Path::new(target))
         .text("': ")
-        .text(rejection.message())
+        .append(rejection.parts())
         .text(". ")
         .text(rejection.suggestion())
         .into()
@@ -581,7 +581,7 @@ where
     let expanded_target = match deploy_target(filesystem, target_path) {
         Ok(path) => path,
         Err(rejection) => {
-            return track_failed(track_target_refusal(target_path, rejection));
+            return track_failed(track_target_refusal(target_path, &rejection));
         }
     };
 
@@ -1540,7 +1540,7 @@ mod tests {
         assert_eq!(
             values(&track_target_refusal(
                 "t\u{200B}",
-                TargetRejection::Relative
+                &TargetRejection::Relative
             )),
             ["t\u{200B}"]
         );

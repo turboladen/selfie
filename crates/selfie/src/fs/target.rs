@@ -7,7 +7,8 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::fs::filesystem::{FileSystem, FileSystemError};
+use crate::fs::filesystem::{EnvironmentDirectory, FileSystem, FileSystemError};
+use crate::parts::{Composed, Message, Parts};
 use crate::paths::{Parent, normalize_path, normalize_with};
 
 /// The user's home directory, and nothing else.
@@ -231,29 +232,27 @@ pub(crate) fn repository_path(path: &Path) -> TargetPath {
 /// The three causes are not all decidable at the same time, which is deliberate:
 /// [`of`](TargetRejection::of) reads the target as written and so can run
 /// offline, while [`NoHome`](TargetRejection::NoHome) depends on the machine and
-/// can only be seen after expansion. They render through the same two methods
-/// because they answer the same user question.
+/// can only be seen after expansion. They render alike because they answer the
+/// same user question.
 ///
-/// Read it through [`message`](Self::message) and
-/// [`suggestion`](Self::suggestion) — it implements neither `Display` nor
-/// `Error`, deliberately.
-// That is a departure from this repository's `thiserror` convention, and it is
-// the point: a caller that could format this directly would, and each of the
-// four sites needs the words in a different frame — with a field path and a
-// suggestion in the validator, after `"Skipping 'X': "` in a warning, after
-// `"Cannot track 'X': "` in a failure. Going through the two methods is what
-// keeps those four in step. It also keeps a `{:?}` of an error out of
-// user-facing text, which the failure types on this path must avoid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Its sentence says what is wrong, phrased to read after `"Dotfile "`, after
+/// `"Skipping 'X': "` and after `"Cannot track 'X': "` alike: it starts
+/// lowercase with the subject it is about and ends without punctuation. What to
+/// do about it is [`suggestion`](Self::suggestion), so a caller that shows both
+/// supplies the stop between them.
+// Not an `Error`: every caller puts the sentence in a frame of its own, and an
+// `Error` would reach a user bare through `?`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetRejection {
     /// `~user/...`. Selfie does not resolve another user's home directory.
     NamedUserHome,
     /// Neither absolute nor `~/`-relative.
     Relative,
-    /// `~/...`, but the home directory could not be determined. Machine state
-    /// rather than a defect in the spec, and so never produced by
-    /// [`of`](TargetRejection::of).
-    NoHome,
+    /// `~/...`, but there is no usable home directory to expand it against, for
+    /// the reason held. Machine state rather than a defect in the spec, and so
+    /// never produced by [`of`](TargetRejection::of).
+    // A `Message` and not the `FileSystemError` it words, which has no equality.
+    NoHome(Message),
 }
 
 impl TargetRejection {
@@ -282,30 +281,9 @@ impl TargetRejection {
         Some(Self::Relative)
     }
 
-    /// What is wrong, phrased to read after `"Dotfile "`, after
-    /// `"Skipping 'X': "` and after `"Cannot track 'X': "` alike.
-    ///
-    /// Lowercase and starting with the subject it is about for that reason: one
-    /// string serves the validator, the runtime warnings and the track failures,
-    /// which is what stops the four wordings drifting apart again. It carries no
-    /// trailing punctuation, so a caller joining it to
-    /// [`suggestion`](Self::suggestion) supplies the stop itself.
-    #[must_use]
-    pub fn message(self) -> &'static str {
-        match self {
-            Self::NamedUserHome => {
-                "target uses the '~user' form; selfie does not resolve another user's home directory"
-            }
-            Self::Relative => "target path is not absolute; it must be absolute or start with '~/'",
-            Self::NoHome => {
-                "target starts with '~/' but the home directory could not be determined"
-            }
-        }
-    }
-
     /// What to write instead.
     #[must_use]
-    pub fn suggestion(self) -> &'static str {
+    pub fn suggestion(&self) -> &'static str {
         match self {
             Self::NamedUserHome => {
                 "Use '~/…' for your own home directory, or an absolute path like '/etc/config'."
@@ -314,7 +292,29 @@ impl TargetRejection {
                 "Use '~/.config/file' for a path under your home directory, or an absolute path \
                  like '/etc/config'."
             }
-            Self::NoHome => "Set HOME, or write the target as an absolute path.",
+            Self::NoHome(_) => {
+                "Set HOME to an absolute path, or write the target as an absolute path."
+            }
+        }
+    }
+}
+
+crate::parts::display_from_parts!(TargetRejection);
+
+impl Composed for TargetRejection {
+    fn parts(&self) -> Parts<'_> {
+        let parts = Parts::new();
+        match self {
+            Self::NamedUserHome => parts.text(
+                "target uses the '~user' form; selfie does not resolve another user's home \
+                 directory",
+            ),
+            Self::Relative => {
+                parts.text("target path is not absolute; it must be absolute or start with '~/'")
+            }
+            Self::NoHome(cause) => parts
+                .text("target starts with '~/', which cannot be expanded: ")
+                .append(cause.parts()),
         }
     }
 }
@@ -351,7 +351,17 @@ pub fn deploy_target<H: HomeDir + ?Sized>(
     let path = expand_target_path(home, target);
 
     if !path.path().is_absolute() {
-        return Err(TargetRejection::NoHome);
+        // The expansion answers a path either way, so the home directory is asked
+        // again for what was wrong with it. One that is given and still leaves
+        // the target relative is itself relative.
+        let cause = home.home().map_or_else(
+            |error| error,
+            |path| FileSystemError::NotAbsolute {
+                of: EnvironmentDirectory::Home,
+                path,
+            },
+        );
+        return Err(TargetRejection::NoHome(cause.parts().into()));
     }
 
     Ok(path)
@@ -611,10 +621,39 @@ mod tests {
     // absolute describes a rule their input appears to satisfy.
     #[test]
     fn a_tilde_target_with_no_home_directory_is_refused() {
+        let rejection = deploy_target(&no_home(), "~/.gemrc").unwrap_err();
         assert_eq!(
-            deploy_target(&no_home(), "~/.gemrc"),
-            Err(TargetRejection::NoHome)
+            rejection.to_string(),
+            "target starts with '~/', which cannot be expanded: IO error: no home"
         );
+    }
+
+    // A home directory that is not absolute is named, and as a path, so the CLI
+    // escapes it, whether the file system refuses it or hands it back.
+    #[test]
+    fn a_tilde_target_under_a_relative_home_names_the_home_directory() {
+        struct RefusedHome;
+        impl HomeDir for RefusedHome {
+            fn home(&self) -> Result<PathBuf, FileSystemError> {
+                Err(FileSystemError::NotAbsolute {
+                    of: EnvironmentDirectory::Home,
+                    path: "h".into(),
+                })
+            }
+        }
+
+        for rejection in [
+            deploy_target(&RefusedHome, "~/.gemrc").unwrap_err(),
+            deploy_target(&KnownHome("h".into()), "~/.gemrc").unwrap_err(),
+        ] {
+            let message = Message::from(rejection.parts());
+            assert_eq!(
+                message.to_string(),
+                "target starts with '~/', which cannot be expanded: Home directory 'h' is not an \
+                 absolute path"
+            );
+            assert_eq!(crate::parts::values_of(&message), ["h"]);
+        }
     }
 
     #[test]
@@ -663,7 +702,7 @@ mod tests {
     // with `~` -- so a message that does that has to fail here.
     #[test]
     fn the_named_user_refusal_does_not_restate_the_absoluteness_rule() {
-        let message = TargetRejection::NamedUserHome.message();
+        let message = TargetRejection::NamedUserHome.to_string();
         assert!(message.contains("~user"), "got: {message}");
         assert!(!message.contains("is not absolute"), "got: {message}");
         assert!(!message.contains("must be absolute"), "got: {message}");

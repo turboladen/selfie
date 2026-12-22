@@ -201,14 +201,14 @@ fn report_existing_tracker(
                 "'{}' is tracked in spec '{}', but {}",
                 DisplayPath::new(target),
                 Name::new(spec_name),
-                crate::received::message(rejection.message())
+                crate::received::composed(&rejection)
             ));
             // `NoHome` is the machine's state rather than the spec's: that entry
             // is correct and editing it would break a spec that works everywhere
             // else, so it keeps the rule's own advice. The other two are defects
             // in a file the user can open, and the path to open is what they
             // need rather than advice on choosing a target.
-            if matches!(rejection, selfie::fs::TargetRejection::NoHome) {
+            if matches!(rejection, selfie::fs::TargetRejection::NoHome(_)) {
                 display.print_suggestion(crate::received::message(rejection.suggestion()));
             } else {
                 display.print_suggestion(shown!(
