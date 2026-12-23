@@ -379,23 +379,6 @@ fn single_command_issues(command: &str, field_name: &str) -> Vec<ValidationIssue
         ));
     }
 
-    // Check for invalid redirections
-    for redirect in &[">", ">>", "<"] {
-        if command.contains(&format!("{redirect} "))
-            && !command.contains(&format!("{redirect} /"))
-            && !command.contains(&format!("{redirect} ~/"))
-        {
-            issues.push(ValidationIssue::warning(
-                ValidationErrorCategory::CommandSyntax,
-                field_name,
-                crate::validation::IssueMessage::Text(format!(
-                    "Potential invalid redirection with {redirect}"
-                )),
-                Some("Ensure the redirection path is valid and absolute."),
-            ));
-        }
-    }
-
     // Check for command injection risks with backticks
     if command.contains('`') {
         issues.push(ValidationIssue::warning(
@@ -2645,6 +2628,19 @@ dotfiles:
                 "{command}: {:?}",
                 syntax_issues(command)
             );
+        }
+    }
+
+    // A redirect to a relative path or a variable is valid shell.
+    #[test]
+    fn a_redirect_draws_no_syntax_issue() {
+        for command in ["echo x > out.txt", "echo x >> $GITHUB_PATH", "cat < input"] {
+            let package = PackageBuilder::default()
+                .name("test-package")
+                .environment("test-env", |b| b.install(command))
+                .build();
+            let issues = package.validate_command_syntax();
+            assert!(issues.is_empty(), "{command}: {issues:?}");
         }
     }
 
