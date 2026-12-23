@@ -92,6 +92,7 @@ fn render_listing(data: &DotfileListData, config: &CliConfig, display: &DisplayM
         lit!("Environment"),
         lit!("Content"),
         lit!("Target"),
+        lit!("Mode"),
     ]);
 
     let mut total = 0;
@@ -102,6 +103,10 @@ fn render_listing(data: &DotfileListData, config: &CliConfig, display: &DisplayM
                 scope.map_or_else(|| lit!("(shared)").into(), |scope| Name::new(scope).into()),
                 source_cell(entry).into(),
                 shorten_path(entry.target()).into(),
+                entry
+                    .mode()
+                    .map_or_else(Shown::default, |mode| Name::new(&mode.to_string()).into())
+                    .into(),
             ]);
             total += 1;
         }

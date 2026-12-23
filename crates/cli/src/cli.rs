@@ -495,7 +495,7 @@ pub(crate) enum DotfilesSubcommands {
     /// Shows all dotfile mappings (source → target) from both the packages
     /// directory and the standalone dotfiles directory. A secret-bearing
     /// entry's content is never resolved here: only its var names or command
-    /// string are shown, never a value.
+    /// string are shown, never a value. An entry with a `mode` shows it.
     ///
     /// Example: `selfie dotfiles list`
     List,

@@ -2050,6 +2050,10 @@ The list shows what `selfie apply` would use, and says what apply says about the
 spec whose name a package spec also has is left out with apply's warning, and every file of a name
 several files claim is a refused row.
 
+The `Mode` column holds the entry's [`mode`](#the-mode-of-a-target), and is empty for an entry
+without one. An entry is [private](#private-entries) when that mode is owner-only, or when its
+content comes from `command` or `vars`.
+
 ### Tracking New Files
 
 Start tracking an existing config file so it can be deployed to other machines:
