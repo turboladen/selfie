@@ -16,6 +16,7 @@ use crate::{
         resolve::{escaping_template_refusal, read_template},
     },
     fs::{
+        extent::RepositoryDirectories,
         filesystem::{FileSystem, FileSystemError, repository_read_refusal},
         target::{HomeDir, TargetPath, deploy_target, repository_path},
     },
@@ -32,8 +33,8 @@ use crate::{
 
 use super::refusal::{
     Link, TargetContent, TargetGuard, Unrun, guard_refusal, guard_target, guarded, link_at,
-    located, path_state_refusal, readable_target, refusal_for, repository_condition, skipping,
-    skipping_in, target_refusal, unreadable_target_refusal,
+    located, path_state_refusal, readable_target, refusal_for, repository_condition,
+    repository_place_refusal, skipping, skipping_in, target_refusal, unreadable_target_refusal,
 };
 
 /// An entry that passed every check decidable before its content is read or
@@ -82,6 +83,17 @@ pub(super) struct SecretEntry<'e> {
 pub(super) enum Purpose {
     Deploy,
     Check,
+}
+
+impl Purpose {
+    // Only a deploy would have run a command or written a credential, so only it
+    // says it did not.
+    fn unrun(self) -> Unrun {
+        match self {
+            Self::Deploy => Unrun::UNRUN,
+            Self::Check => Unrun::NOTHING,
+        }
+    }
 }
 
 /// The home directory, looked up once for a whole run.
@@ -277,7 +289,8 @@ pub(super) fn plan_entry<'e, H: HomeDir + ?Sized>(
 ///
 /// Reads what is at the target and, for a template entry, the template; runs no
 /// command. `base_dir` is the directory of the package file the entry came from,
-/// and an entry among `collisions` is refused.
+/// and an entry among `collisions` is refused. So is a secret-bearing entry whose
+/// target lies in `repository`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn classify_entry<'e, F: FileSystem>(
     filesystem: &F,
@@ -285,6 +298,7 @@ pub(super) fn classify_entry<'e, F: FileSystem>(
     source_base: Option<&SourceBase>,
     scoped: ScopedEntry<'e>,
     collisions: &PackageCollisions<'_>,
+    repository: &RepositoryDirectories,
     purpose: Purpose,
 ) -> Result<Classified<'e>, Refusal> {
     let entry = scoped.entry;
@@ -338,6 +352,14 @@ pub(super) fn classify_entry<'e, F: FileSystem>(
                 Purpose::Deploy => deployable_secret_target(filesystem, entry.target(), &target)?,
                 Purpose::Check => checkable_secret_target(filesystem, entry.target(), &target)?,
             };
+            // Asked with or without a link at the target: the replacement lands
+            // beside the link, in the same directory.
+            let place = repository.locate(filesystem, &target);
+            if let Some(refusal) =
+                repository_place_refusal(entry.target(), &target, &place, purpose.unrun())
+            {
+                return Err(refusal);
+            }
 
             Ok(Classified::SecretBearing(SecretEntry {
                 entry,
@@ -554,15 +576,7 @@ fn pre_command_refusal<F: FileSystem>(
     path: &TargetPath,
     purpose: Purpose,
 ) -> Option<Refusal> {
-    // Only a deploy would have run a command or written a credential, so only it
-    // says it did not.
-    let extra = match purpose {
-        Purpose::Deploy => Unrun {
-            unwritten: ", so selfie will not write a credential there",
-            unrun: " No command was run.",
-        },
-        Purpose::Check => Unrun::NOTHING,
-    };
+    let extra = purpose.unrun();
     // One question, so a directory that appears between two stats cannot be missed.
     // Its absent reasons tell an empty path from one below a regular file or a
     // dangling link, where nothing can be and no write can land.

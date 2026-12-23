@@ -1,7 +1,9 @@
+pub mod extent;
 pub mod filesystem;
 pub mod real;
 pub mod target;
 
+pub use self::extent::{InRepository, RepositoryDirectories, RepositoryPlace, Unplaced};
 pub use self::filesystem::FileSystem;
 pub use self::filesystem::FileSystemError;
 pub use self::filesystem::{

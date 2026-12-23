@@ -50,8 +50,9 @@ A refusal's kind is a **condition**, plus **where** it was found:
 ```rust
 pub struct Refusal { pub condition: Condition, pub at: Location, pub message: String }
 pub enum Location { Entry, Source, Template, Target, AboveTarget }
-pub enum Condition { Collision, InvalidEntry, TargetRule, Escapes, Symlink, Irregular, Directory,
-                     NotADirectory, Absent, Unreadable, Undetermined, EarlierProgramFailed }
+pub enum Condition { Collision, InvalidEntry, TargetRule, Escapes, InRepository, Symlink, Irregular,
+                     Directory, NotADirectory, Absent, Unreadable, Undetermined,
+                     EarlierProgramFailed }
 ```
 
 A condition names what is there, wherever it is found. A directory given as a source is `Directory`

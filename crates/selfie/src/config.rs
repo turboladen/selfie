@@ -89,6 +89,15 @@ impl SelfieConfig {
             .unwrap_or_else(|| default_dotfiles_directory(&self.package_directory))
     }
 
+    /// The two directories that decide what is in the repository.
+    #[must_use]
+    pub fn repository_directories(&self) -> crate::fs::RepositoryDirectories {
+        crate::fs::RepositoryDirectories {
+            packages: self.package_directory.clone(),
+            dotfiles: self.dotfiles_directory(),
+        }
+    }
+
     /// The configured directory that `base` names.
     #[must_use]
     pub(crate) fn directory_of(&self, base: crate::package::event::BaseKind) -> PathBuf {

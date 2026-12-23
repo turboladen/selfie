@@ -12,6 +12,7 @@ use std::{
 
 use crate::{
     fs::{
+        extent::RepositoryPlace,
         filesystem::{
             AbsentReason, DirectoryState, ExecuteBits, FileSystem, FileSystemError, OpenRefusal,
             RepositoryRead, TargetAccess, TargetRead,
@@ -467,6 +468,18 @@ impl Unrun {
         unwritten: "",
         unrun: "",
     };
+
+    /// No credential was written. For a refusal after the commands ran.
+    pub(super) const UNWRITTEN: Self = Self {
+        unwritten: ", so selfie will not write a credential there",
+        unrun: "",
+    };
+
+    /// No command was run, and so no credential was written.
+    pub(super) const UNRUN: Self = Self {
+        unrun: " No command was run.",
+        ..Self::UNWRITTEN
+    };
 }
 
 // The refusal for what stands in the way of a file at `target`. The condition comes
@@ -551,6 +564,43 @@ pub(super) fn unreadable_target_refusal(
         then_unrun(message, unrun)
     };
     Refusal::found(located(condition, Location::Target), message)
+}
+
+/// The refusal of the secret-bearing entry `source` for where a write to `target`
+/// would land, saying `extra`, or `None` when that is outside the repository. A place that could not be found out is refused too.
+pub(super) fn repository_place_refusal(
+    source: &str,
+    target: &TargetPath,
+    place: &RepositoryPlace,
+    extra: Unrun,
+) -> Option<Refusal> {
+    let Unrun { unwritten, unrun } = extra;
+    let (found, message) = match place {
+        RepositoryPlace::Outside => return None,
+        RepositoryPlace::Inside(inside) => (
+            (Condition::InRepository, Location::Target),
+            then_unrun(
+                skipping(source).append(inside.parts()).text(unwritten),
+                unrun,
+            )
+            .text(" ")
+            .text(inside.remedy()),
+        ),
+        RepositoryPlace::Unknown(why) => (
+            (Condition::Undetermined, Location::Target),
+            then_unrun(
+                skipping(source)
+                    .text("selfie could not determine whether ")
+                    .append(the_target(target))
+                    .text("is in the repository")
+                    .text(unwritten),
+                unrun,
+            )
+            .text(" The check failed with: ")
+            .append(why.parts()),
+        ),
+    };
+    Some(Refusal::found(found, message))
 }
 
 // Ends the sentence `parts` holds with its stop and puts `unrun` after it. Every
@@ -720,11 +770,6 @@ mod tests {
         Arc::new(io::Error::from(kind))
     }
 
-    const DEPLOY: Unrun = Unrun {
-        unwritten: ", so selfie will not write a credential there",
-        unrun: " No command was run.",
-    };
-
     // A write's refusal for each error the writer can give, whole.
     #[test]
     fn a_refused_write_is_worded_whole() {
@@ -865,7 +910,7 @@ mod tests {
         assert_eq!(
             message(
                 DirectoryState::Unlistable(io(io::ErrorKind::PermissionDenied)),
-                DEPLOY
+                Unrun::UNRUN
             ),
             "Skipping 'app/my creds': a directory is at the target '/home/u/my app/creds', and \
              a file cannot replace a directory. Remove it or point the entry somewhere else. No \
@@ -877,7 +922,7 @@ mod tests {
              app, which is not a directory."
         );
         assert_eq!(
-            message(below(), DEPLOY),
+            message(below(), Unrun::UNRUN),
             "Skipping 'app/my creds': the target '/home/u/my app/creds' is below /home/u/my \
              app, which is not a directory, so selfie will not write a credential there. No \
              command was run."
@@ -891,7 +936,10 @@ mod tests {
              check failed with: IO error: other error"
         );
         assert_eq!(
-            message(DirectoryState::Unknown(io(io::ErrorKind::Other)), DEPLOY),
+            message(
+                DirectoryState::Unknown(io(io::ErrorKind::Other)),
+                Unrun::UNRUN
+            ),
             "Skipping 'app/my creds': selfie could not determine what is at the target, so \
              selfie will not write a credential there. No command was run. The check failed \
              with: IO error: other error"
@@ -923,7 +971,7 @@ mod tests {
                 SOURCE,
                 &pinned_target(),
                 &OpenRefusal::Unreadable(io(io::ErrorKind::PermissionDenied)),
-                DEPLOY.unrun,
+                Unrun::UNRUN.unrun,
             )
             .message
             .to_string(),
@@ -988,7 +1036,7 @@ mod tests {
                 .message
         };
         let in_the_way = |state: DirectoryState| {
-            path_state_refusal(SRC, &target, &state, DEPLOY)
+            path_state_refusal(SRC, &target, &state, Unrun::UNRUN)
                 .expect("refused")
                 .message
         };
@@ -1050,7 +1098,7 @@ mod tests {
                     SRC,
                     &target,
                     &OpenRefusal::Unreadable(io(io::ErrorKind::PermissionDenied)),
-                    DEPLOY.unrun,
+                    Unrun::UNRUN.unrun,
                 )
                 .message,
                 vec![SRC, T],

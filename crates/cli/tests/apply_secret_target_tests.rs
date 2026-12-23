@@ -5,7 +5,9 @@ pub mod common;
 
 use std::os::unix::fs::PermissionsExt as _;
 
-use common::{CLEAN, FAILED, SELFIE_ENV, sandboxed_command, setup_default_test_config};
+use common::{
+    CLEAN, FAILED, FOUND, SELFIE_ENV, git, git_output, sandboxed_command, setup_default_test_config,
+};
 
 // `--yes` accepts conflicts, and never one over a target selfie could not read. A
 // credential there may be the only copy, and nothing about it is recorded, so an
@@ -248,4 +250,343 @@ fn a_plain_apply_names_a_deployed_secret_target_without_its_content() {
         out.stdout
     );
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "resolvedvalue");
+}
+
+// Everything `output` printed, as its words. A table wraps its cells, so a sentence
+// is looked for without the layout.
+fn words(output: &std::process::Output) -> String {
+    let all = [&output.stdout[..], &output.stderr[..]].concat();
+    String::from_utf8_lossy(&all)
+        .split_whitespace()
+        .filter(|word| !["\u{2502}", "\u{2506}"].contains(word))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// The target is below a symlink loop, so where it lands cannot be found out. Apply
+// refuses it, and validate says so without failing a spec that has nothing wrong.
+#[test]
+fn a_secret_whose_place_is_unknown_is_a_warning_to_validate() {
+    let temp = setup_default_test_config();
+    let root = temp.path();
+    std::fs::create_dir_all(root.join(".config")).unwrap();
+    std::os::unix::fs::symlink(root.join(".config/foo"), root.join(".config/foo")).unwrap();
+    std::fs::write(
+        root.join("packages/foo.yaml"),
+        format!(
+            "name: foo\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\ndotfiles:\n  \
+             - command: \"touch ~/ran\"\n    target: ~/.config/foo/token\n"
+        ),
+    )
+    .unwrap();
+
+    let output = sandboxed_command(&temp).arg("apply").output().unwrap();
+    assert_eq!(output.status.code(), Some(FAILED), "{output:?}");
+    assert!(!root.join("ran").exists());
+
+    let output = sandboxed_command(&temp)
+        .args(["spec", "validate", "foo"])
+        .output()
+        .unwrap();
+    let all = words(&output);
+    assert_eq!(output.status.code(), Some(FOUND), "{all}");
+    assert!(all.contains("selfie could not determine whether"), "{all}");
+    assert!(
+        all.contains("so apply will not write a credential there"),
+        "{all}"
+    );
+}
+
+// Apply refuses the entry when `~` cannot be expanded, so validation says so. A
+// target refused for its text alone has an error of its own, and no warning with it.
+#[test]
+fn a_secret_whose_home_cannot_be_expanded_is_a_warning_to_validate() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().display();
+    std::fs::create_dir_all(temp.path().join(".config/selfie")).unwrap();
+    std::fs::create_dir_all(temp.path().join("packages")).unwrap();
+    // Nothing here needs a home directory but the target.
+    std::fs::write(
+        temp.path().join(".config/selfie/config.yaml"),
+        format!(
+            "environment: {SELFIE_ENV}\npackage_directory: {root}/packages\n\
+             dotfiles_directory: {root}/dotfiles\nstate_directory: {root}/state\n"
+        ),
+    )
+    .unwrap();
+    let run = |target: &str, args: &[&str]| {
+        std::fs::write(
+            temp.path().join("packages/foo.yaml"),
+            format!(
+                "name: foo\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\ndotfiles:\n  \
+                 - command: \"echo x\"\n    target: {target}\n"
+            ),
+        )
+        .unwrap();
+        let output = sandboxed_command(&temp)
+            .env("HOME", "h")
+            .current_dir(temp.path())
+            .args(args)
+            .output()
+            .unwrap();
+        (output.status.code(), words(&output))
+    };
+    let reason = "target starts with '~/', which cannot be expanded: Home directory 'h' is not \
+                  an absolute path";
+    let warning = "selfie could not determine whether the target";
+
+    let (code, all) = run("~/token", &["apply"]);
+    assert_eq!(code, Some(FAILED), "{all}");
+    assert!(all.contains(reason), "{all}");
+
+    let (code, all) = run("~/token", &["spec", "validate", "foo"]);
+    assert_eq!(code, Some(FOUND), "{all}");
+    assert!(
+        all.contains(&format!("{warning} '~/token' is in the repository")),
+        "{all}"
+    );
+    assert!(all.contains(reason), "{all}");
+
+    let (code, all) = run("token", &["spec", "validate", "foo"]);
+    assert_eq!(code, Some(FAILED), "{all}");
+    assert!(!all.contains(warning), "{all}");
+}
+
+// GNU stow's default layout: `~/.config/foo` is a link to the package's own
+// directory, so a credential deployed below it would be a file of the repository,
+// which the next push publishes. Every command that looks at the entry refuses it,
+// and none runs its command, which would leave a marker.
+#[test]
+fn a_secret_below_a_link_into_the_repository_is_refused_by_every_command() {
+    let marker = "touch ~/ran && echo token";
+    let forms = [
+        format!("- command: \"{marker}\"\n    target: ~/.config/foo/token"),
+        format!(
+            "- source: foo/conf\n    target: ~/.config/foo/conf\n    vars:\n      token: \
+             \"{marker}\""
+        ),
+    ];
+    for form in forms {
+        let temp = setup_default_test_config();
+        let root = temp.path();
+        let stored = root.join("packages/foo");
+        std::fs::create_dir_all(&stored).unwrap();
+        std::fs::write(stored.join("conf"), "token = {{ token }}\n").unwrap();
+        std::fs::create_dir_all(root.join(".config")).unwrap();
+        std::os::unix::fs::symlink(&stored, root.join(".config/foo")).unwrap();
+        std::fs::write(
+            root.join("packages/foo.yaml"),
+            format!(
+                "name: foo\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\ndotfiles:\n  \
+                 {form}\n"
+            ),
+        )
+        .unwrap();
+
+        let commands: [&[&str]; 6] = [
+            &["apply"],
+            &["apply", "--yes"],
+            &["apply", "--dry-run"],
+            &["dotfiles", "drift"],
+            &["spec", "validate", "foo"],
+            &["spec", "validate", "--all"],
+        ];
+        for args in commands {
+            let output = sandboxed_command(&temp).args(args).output().unwrap();
+            let all = words(&output);
+            assert_eq!(output.status.code(), Some(FAILED), "{args:?}:\n{all}");
+            assert!(
+                all.contains("Point the entry's target outside it"),
+                "{args:?}:\n{all}"
+            );
+            // Drift would have written nothing in any case, so it does not say so.
+            assert_eq!(
+                all.contains("will not write a credential there"),
+                args != ["dotfiles", "drift"],
+                "{args:?}:\n{all}"
+            );
+            assert!(!root.join("ran").exists(), "{args:?} ran the command");
+            let names: Vec<_> = std::fs::read_dir(&stored)
+                .unwrap()
+                .map(|file| file.unwrap().file_name())
+                .collect();
+            assert_eq!(names, ["conf"], "{args:?} wrote into the repository");
+            assert_eq!(
+                std::fs::read_to_string(stored.join("conf")).unwrap(),
+                "token = {{ token }}\n",
+                "{args:?} replaced the template"
+            );
+        }
+
+        // The control: with a real directory there instead, the entry deploys.
+        std::fs::remove_file(root.join(".config/foo")).unwrap();
+        for args in [&["spec", "validate", "foo"][..], &["apply"]] {
+            let output = sandboxed_command(&temp).args(args).output().unwrap();
+            assert_eq!(output.status.code(), Some(CLEAN), "{args:?}: {output:?}");
+        }
+        assert!(
+            root.join("ran").exists(),
+            "the control must run the command"
+        );
+        assert!(!stored.join("token").exists());
+    }
+}
+
+// A home directory that is the git repository holding the packages, pushed to a bare
+// remote, with `files` in it and a secret entry whose target is `~/etc/token`.
+fn home_repository(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let temp = setup_default_test_config();
+    let home = temp.path();
+    std::fs::create_dir_all(home.join("etc")).unwrap();
+    std::fs::write(
+        home.join("packages/foo.yaml"),
+        format!(
+            "name: foo\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\ndotfiles:\n  \
+             - command: \"touch ~/ran && echo inert-credential\"\n    target: ~/etc/token\n"
+        ),
+    )
+    .unwrap();
+    git(home, &["init", "-q", "-b", "main"]);
+    // Not in a `.gitignore`, so that each case says all that one holds.
+    std::fs::create_dir_all(home.join(".git/info")).unwrap();
+    std::fs::write(home.join(".git/info/exclude"), "/remote.git/\n/ran\n").unwrap();
+    for (file, text) in files {
+        let file = home.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    for (key, value) in [
+        ("user.email", "t@t.example"),
+        ("user.name", "t"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(home, &["config", key, value]);
+    }
+    git(home, &["add", "-A"]);
+    git(home, &["commit", "-q", "-m", "init"]);
+    git(home, &["init", "-q", "--bare", "remote.git"]);
+    let remote = home.join("remote.git");
+    git(home, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(home, &["push", "-q", "-u", "origin", "main"]);
+    temp
+}
+
+// The sandboxed binary, with the home's own `.gitconfig` read when it has one.
+fn with_user_git_config(temp: &tempfile::TempDir) -> assert_cmd::Command {
+    let mut command = sandboxed_command(temp);
+    let config = temp.path().join(".gitconfig");
+    if config.exists() {
+        command.env("GIT_CONFIG_GLOBAL", config);
+    }
+    command
+}
+
+// Push a change to the spec, so that there is something to commit, and return every
+// path the remote then holds.
+fn push_a_change(temp: &tempfile::TempDir) -> String {
+    let spec = temp.path().join("packages/foo.yaml");
+    let text = std::fs::read_to_string(&spec).unwrap();
+    std::fs::write(&spec, format!("{text}description: changed\n")).unwrap();
+    let output = with_user_git_config(temp)
+        .args(["sync", "push", "--yes"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(CLEAN), "{output:?}");
+    let remote = temp.path().join("remote.git");
+    assert!(
+        git_output(&remote, &["show", "main:packages/foo.yaml"]).contains("changed"),
+        "the push must have published something"
+    );
+    git_output(&remote, &["ls-tree", "-r", "--name-only", "main"])
+}
+
+// Each place git reads ignore rules from. The last two are the global excludes
+// file at its default path and where `core.excludesFile` puts it.
+#[test]
+fn a_secret_git_ignores_deploys_and_is_not_pushed() {
+    let info = "/remote.git/\n/ran\n/etc/token\n.selfie-*\n";
+    for files in [
+        &[(".gitignore", "/etc/token\n.selfie-*\n")][..],
+        &[("etc/.gitignore", "*\n")],
+        &[(".git/info/exclude", info)],
+        &[(".config/git/ignore", "token\n.selfie-*\n")],
+        &[
+            (".gitconfig", "[core]\n\texcludesFile = ~/global-ignore\n"),
+            ("global-ignore", "token\n.selfie-*\n"),
+        ],
+    ] {
+        let temp = home_repository(files);
+        for args in [
+            &["spec", "validate", "foo"][..],
+            &["dotfiles", "drift"],
+            &["apply"],
+        ] {
+            let output = with_user_git_config(&temp).args(args).output().unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(CLEAN),
+                "{files:?} {args:?}: {output:?}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("etc/token")).unwrap(),
+            "inert-credential\n",
+            "{files:?}"
+        );
+
+        let published = push_a_change(&temp);
+        assert!(!published.contains("etc/token"), "{files:?}: {published}");
+    }
+}
+
+// The control has no rule at all. With only the target ignored, the temporary file it
+// is written through could be pushed. A later rule can take a path back out, and git
+// commits a file it tracks whatever the rules say.
+#[test]
+fn a_secret_git_could_commit_is_refused() {
+    for (files, tracked) in [
+        (&[][..], false),
+        (&[(".gitignore", "token\n")], false),
+        (&[(".gitignore", "token\n.selfie-*\n!/etc/token\n")], false),
+        (
+            &[
+                (".gitignore", "token\n.selfie-*\n"),
+                ("etc/.gitignore", "!token\n"),
+            ],
+            false,
+        ),
+        (&[(".gitignore", "token\n.selfie-*\n")], true),
+    ] {
+        let temp = home_repository(files);
+        let home = temp.path();
+        if tracked {
+            std::fs::write(home.join("etc/token"), "before\n").unwrap();
+            git(home, &["add", "--force", "etc/token"]);
+            git(home, &["commit", "-q", "-m", "track it"]);
+        }
+        for args in [
+            &["apply"][..],
+            &["apply", "--yes"],
+            &["dotfiles", "drift"],
+            &["spec", "validate", "foo"],
+        ] {
+            let output = sandboxed_command(&temp).args(args).output().unwrap();
+            let all = words(&output);
+            assert_eq!(
+                output.status.code(),
+                Some(FAILED),
+                "{files:?} {args:?}: {all}"
+            );
+            assert!(
+                all.contains(
+                    "have git ignore and not track both the target and '.selfie-*', the temporary \
+                     file selfie writes beside it, or move your packages"
+                ),
+                "{files:?} {args:?}: {all}"
+            );
+        }
+        assert!(!home.join("ran").exists(), "{files:?}");
+        let left = std::fs::read_to_string(home.join("etc/token")).ok();
+        assert_eq!(left.as_deref(), tracked.then_some("before\n"), "{files:?}");
+    }
 }

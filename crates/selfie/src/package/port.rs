@@ -11,7 +11,10 @@ use std::{
 };
 
 use crate::{
-    fs::{DirectoryState, FileSystem, filesystem::FileSystemError},
+    fs::{
+        DirectoryState, FileSystem, RepositoryDirectories, RepositoryPlace, TargetPath,
+        filesystem::FileSystemError,
+    },
     package::{GetPackage, Package},
     parts::{Composed, Message, Parts},
 };
@@ -166,6 +169,16 @@ pub trait PackageRepository: Send + Sync {
     /// each was configured. `None` says nothing about another repository.
     fn directory_identity(&self) -> Option<crate::fs::FileIdentity>;
 
+    /// Where a file written at `target` would land, relative to the repository
+    /// that holds `directories`. Reads no file and writes nothing.
+    ///
+    /// For a validation that must say what `selfie apply` would refuse.
+    fn locate_in_repository(
+        &self,
+        directories: &RepositoryDirectories,
+        target: &TargetPath,
+    ) -> RepositoryPlace;
+
     /// The home directory dotfile targets expand against, as the repository's
     /// file system reports it.
     ///
@@ -185,7 +198,16 @@ impl MockPackageRepository {
         repo.expect_list_packages()
             .returning(|| Ok(ListPackagesOutput(Vec::new())));
         repo.expect_directory_identity().return_const(None);
-        repo
+        repo.with_targets_outside()
+    }
+
+    // Answers where a target lands, for a run that validates a spec with entries.
+    pub(crate) fn with_targets_outside(mut self) -> Self {
+        self.expect_home_directory()
+            .returning(|| Ok(PathBuf::from("/home/u")));
+        self.expect_locate_in_repository()
+            .returning(|_, _| RepositoryPlace::Outside);
+        self
     }
 }
 

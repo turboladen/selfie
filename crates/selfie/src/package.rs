@@ -123,6 +123,18 @@ pub enum ContentSource<'a> {
     Provider(&'a str),
 }
 
+impl ContentSource<'_> {
+    /// Whether deploying this content runs commands and writes a credential.
+    // Matched without a wildcard, so a new kind of content has to answer.
+    #[must_use]
+    pub fn is_secret_bearing(&self) -> bool {
+        match self {
+            Self::RepoFile(_) => false,
+            Self::Template { .. } | Self::Provider(_) => true,
+        }
+    }
+}
+
 /// Where an entry's content comes from, as `selfie dotfiles list` and the MCP
 /// server's human-readable fallback say it. Apply's events carry a
 /// [`DotfileSource`](event::DotfileSource), which words it the same way.

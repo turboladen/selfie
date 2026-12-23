@@ -96,6 +96,7 @@ where
 
     // Asked once, so every package compares targets against the same home.
     let home = ResolvedHome::of(filesystem);
+    let repository = config.repository_directories();
     let across = CrossSpecCollisions::of(
         catalog.packages.iter().map(|package| {
             (
@@ -158,6 +159,7 @@ where
                 source_base.as_ref(),
                 *scoped,
                 &collisions,
+                &repository,
                 Purpose::Check,
             ) {
                 Ok(Classified::RepoFile(repo)) => repo,

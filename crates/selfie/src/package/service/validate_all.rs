@@ -114,7 +114,7 @@ where
         } else {
             repo
         };
-        let mut issues = super::validate::all_issues(package, source, environment);
+        let mut issues = super::validate::all_issues(package, source, config);
         issues.extend(across.remove(package.path()).unwrap_or_default());
         let validation_issues = super::validate::issue_payload(&issues);
 

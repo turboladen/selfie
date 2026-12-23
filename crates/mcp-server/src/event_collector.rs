@@ -1972,6 +1972,7 @@ mod tests {
             Condition::InvalidEntry => "invalid_entry",
             Condition::TargetRule => "target_rule",
             Condition::Escapes => "escapes",
+            Condition::InRepository => "in_repository",
             Condition::Symlink => "symlink",
             Condition::Irregular => "irregular",
             Condition::Directory => "directory",

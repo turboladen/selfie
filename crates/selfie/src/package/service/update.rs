@@ -247,7 +247,7 @@ where
     // anyway; the refusal then names the field path and the expected keys, before
     // the file is touched. An error on any other field was there before the update,
     // so it is reported and does not hold up a fix to a different field.
-    let issues = all_issues(&package, repo, config.environment());
+    let issues = all_issues(&package, repo, config);
     // A collision with another spec stops the update when the update brought it in,
     // and is reported when the file had it already, whichever field it is on.
     let across = match collisions_with_other_specs(

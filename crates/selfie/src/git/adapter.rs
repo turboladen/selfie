@@ -205,6 +205,73 @@ fn discover(scope: ConfigScope, path: &Path) -> Result<gix::Repository, gix::Err
     }
 }
 
+// The resolved root of the repository's work tree, or `None` for a bare one.
+fn work_tree_root(repo: &gix::Repository) -> Option<PathBuf> {
+    repo.workdir()
+        .map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
+}
+
+/// The resolved root of the git work tree around `directory`, which is the one a
+/// sync of `directory` commits to. `None` when no repository is around it, or only
+/// a bare one.
+///
+/// # Errors
+///
+/// What went wrong when a repository was found and could not be opened.
+pub(crate) fn work_tree_around(directory: &Path) -> Result<Option<PathBuf>, BoundedText> {
+    match discover(ConfigScope::User, directory) {
+        Ok(repo) => Ok(work_tree_root(&repo)),
+        Err(error) if is_no_repository(&error, directory) => Ok(None),
+        Err(error) => Err(BoundedText::of(&error)),
+    }
+}
+
+/// Whether a sync of `work_tree` could commit a file at `file`, which need not exist:
+/// the index has the path, or no ignore rule covers it in each spelling git may use.
+///
+/// # Errors
+///
+/// What went wrong when the repository, its index or its ignore rules could not be
+/// read.
+// A sync stages what gix's status lists, with a `git add` that is not forced, so an
+// ignored path reaches a commit only through the index. The rules are gix's own, as
+// that status applies them: `.gitignore` files, `info/exclude` and `core.excludesFile`.
+pub(crate) fn could_commit(work_tree: &Path, file: &Path) -> Result<bool, BoundedText> {
+    let relative = file
+        .strip_prefix(work_tree)
+        .map_err(|e| BoundedText::of(&e))?;
+    let path = gix::path::into_bstr(relative).map_err(|e| BoundedText::of(&e))?;
+    let repo = discover(ConfigScope::User, work_tree).map_err(|e| BoundedText::of(&e))?;
+    let index = repo.index_or_empty().map_err(|e| BoundedText::of(&e))?;
+    // Without regard to case or normalization, since a volume can take a tracked file
+    // for this one when its name differs only that way.
+    let name = path.to_string();
+    let tracked = index.entries().iter().any(|entry| {
+        caseless::canonical_caseless_match_str(&entry.path(&index).to_string(), &name)
+    });
+    if tracked {
+        return Ok(true);
+    }
+    let source = gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped;
+    let mut excludes = repo
+        .excludes(&index, None, source)
+        .map_err(|e| BoundedText::of(&e))?;
+    // Under `core.precomposeUnicode`, as git sets it on macOS, git matches the rules
+    // against the precomposed path, and otherwise against the path as it is. Both have
+    // to be ignored, so that the answer holds whichever git does.
+    let precomposed = gix::utils::str::precompose_path(relative.into());
+    for spelling in [relative, &precomposed] {
+        let ignored = excludes
+            .at_path(spelling, Some(gix::index::entry::Mode::FILE))
+            .map_err(|e| BoundedText::of(&e))?
+            .is_excluded();
+        if !ignored {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Shorthand for creating a [`GitSyncError::OperationFailed`] from any error.
 fn git_sync_err(operation: &'static str, e: impl std::fmt::Display) -> GitSyncError {
     GitSyncError::OperationFailed {
@@ -775,10 +842,8 @@ impl GitStatusProvider for GixGitAdapter {
             }
         };
 
-        let workdir = repo
-            .workdir()
+        let workdir = work_tree_root(&repo)
             .ok_or_else(|| GitStatusError::StatusError(BoundedText::of(&"bare repository")))?;
-        let workdir = std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
 
         let raw = collect_raw_status(&repo)
             .map_err(|e| GitStatusError::StatusError(BoundedText::of(&e)))?;
@@ -817,14 +882,10 @@ impl GitSyncProvider for GixGitAdapter {
     fn discover_repo(&self, path: &Path) -> Result<RepoInfo, GitSyncError> {
         let repo = open_repo(self.scope, path)?;
 
-        let root = repo
-            .workdir()
-            .ok_or_else(|| GitSyncError::OperationFailed {
-                operation: "discover repository",
-                message: BoundedText::of(&"bare repository"),
-            })?
-            .to_path_buf();
-        let root = std::fs::canonicalize(&root).unwrap_or(root);
+        let root = work_tree_root(&repo).ok_or_else(|| GitSyncError::OperationFailed {
+            operation: "discover repository",
+            message: BoundedText::of(&"bare repository"),
+        })?;
 
         // Get branch name via git CLI (more reliable across gix versions)
         let branch = run_git(

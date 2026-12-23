@@ -2,8 +2,11 @@
 //! Helps break down the pieces of running the `package validate` command.
 //!
 
+use std::path::Path;
+
 use crate::{
     config::SelfieConfig,
+    fs::{RepositoryPlace, TargetRejection, deploy_target},
     package::{
         Package,
         collect::{
@@ -15,13 +18,15 @@ use crate::{
             ValidationIssueData, ValidationResultData,
         },
         port::PackageRepository,
-        service::ProgressTracker,
+        service::{ProgressTracker, info::RepoHome},
         validate::{
             CrossSpecCollision, asked_environments, cross_spec_collisions,
             unreadable_template_issue, validate_template_vars,
         },
     },
-    validation::{ValidationIssue, ValidationIssues},
+    parts::{Composed as _, Message, Parts},
+    validation::{ValidationErrorCategory, ValidationIssue, ValidationIssues},
+    yaml::SourceLocation,
 };
 
 /// Check every templated dotfile's placeholders against its declared bindings.
@@ -45,14 +50,100 @@ where
         .collect()
 }
 
-/// Every issue a package has: the offline checks plus the template checks that
-/// need the repository to read a file.
-pub(super) fn all_issues<PR>(package: &Package, repo: &PR, environment: &str) -> ValidationIssues
+/// The issues of the secret-bearing entries of `package` that apply refuses here for
+/// where their target is: an error for one in the repository, and a warning for one
+/// that cannot be placed. Runs no command.
+///
+/// Judged in the configured environment alone, since where a target lands is a fact
+/// about this machine.
+fn secrets_in_repository<PR>(
+    package: &Package,
+    repo: &PR,
+    config: &SelfieConfig,
+) -> Vec<ValidationIssue>
 where
     PR: PackageRepository,
 {
-    let mut issues = package.validate(environment).issues().all_issues().to_vec();
+    let home = RepoHome(repo);
+    let directories = config.repository_directories();
+    package
+        .effective_dotfiles(&home, Some(config.environment()))
+        .into_iter()
+        .filter(|scoped| {
+            // An entry with no usable content source has an error of its own.
+            scoped
+                .entry
+                .content_source()
+                .is_ok_and(|content| content.is_secret_bearing())
+        })
+        .filter_map(|scoped| {
+            let field = format!("{}.target", scoped.field());
+            let location = SourceLocation::from_location(scoped.entry.target_location());
+            // A state of the machine or its disk that may pass, and not a fault of the
+            // spec.
+            let unplaced = |target: &Path, why: Parts<'_>| {
+                ValidationIssue::warning_at(
+                    ValidationErrorCategory::InvalidValue,
+                    &field,
+                    Message::from(
+                        Parts::new()
+                            .text("selfie could not determine whether the target '")
+                            .path(target)
+                            .text(
+                                "' is in the repository, so apply will not write a credential \
+                                 there: ",
+                            )
+                            .append(why),
+                    ),
+                    None,
+                    location,
+                )
+            };
+            let spelled = scoped.entry.target();
+            let target = match deploy_target(&home, spelled) {
+                Ok(target) => target,
+                Err(rejection @ TargetRejection::NoHome(_)) => {
+                    return Some(unplaced(Path::new(spelled), rejection.parts()));
+                }
+                // Refused for its text alone, which has an error of its own.
+                Err(TargetRejection::NamedUserHome | TargetRejection::Relative) => return None,
+            };
+            match repo.locate_in_repository(&directories, &target) {
+                RepositoryPlace::Outside => None,
+                RepositoryPlace::Inside(inside) => Some(ValidationIssue::error_at(
+                    ValidationErrorCategory::InvalidValue,
+                    &field,
+                    Message::from(
+                        inside
+                            .parts()
+                            .text(", so apply will not write a credential there"),
+                    ),
+                    Some(inside.remedy()),
+                    location,
+                )),
+                RepositoryPlace::Unknown(why) => Some(unplaced(target.path(), why.parts())),
+            }
+        })
+        .collect()
+}
+
+/// Every issue a package has: the offline checks plus the checks that need the
+/// repository to look at the disk.
+pub(super) fn all_issues<PR>(
+    package: &Package,
+    repo: &PR,
+    config: &SelfieConfig,
+) -> ValidationIssues
+where
+    PR: PackageRepository,
+{
+    let mut issues = package
+        .validate(config.environment())
+        .issues()
+        .all_issues()
+        .to_vec();
     issues.extend(validate_package_templates(package, repo));
+    issues.extend(secrets_in_repository(package, repo, config));
     issues.into()
 }
 
@@ -317,8 +408,7 @@ where
     // Step 2: Validate the package for the current environment
     progress.next(sender, "Validating package definition").await;
 
-    let environment = config.environment();
-    let mut issues = all_issues(&package_blob.package, source, environment);
+    let mut issues = all_issues(&package_blob.package, source, config);
     // The spec is judged against the others as `--all` judges every spec, and
     // only its own collisions are attached.
     // A spec that cannot be placed is compared with nothing, and still has its own
@@ -510,7 +600,7 @@ pub(super) mod tests {
             .path("/dotfiles/gem.yml")
             .origin(SpecOrigin::DotfilesDirectory)
             .build();
-        let mut repo = MockPackageRepository::new();
+        let mut repo = MockPackageRepository::new().with_targets_outside();
         repo.expect_get_package().returning(move |_| {
             Ok(GetPackage::from_existing(
                 alpha.clone(),
@@ -592,7 +682,7 @@ pub(super) mod tests {
             }
             .into())
         });
-        let mut dotfiles_repo = MockPackageRepository::new();
+        let mut dotfiles_repo = MockPackageRepository::new().with_targets_outside();
         dotfiles_repo
             .expect_get_package()
             .return_once(move |_| Ok(GetPackage::from_existing(gem, "/dotfiles/gem.yml".into())));

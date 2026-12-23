@@ -862,11 +862,12 @@ pub trait FileSystem: Send + Sync {
     /// Resolve a path to its canonical form: absolute, with symlinks and `.`/`..`
     /// resolved.
     ///
-    /// **Never call this on a deploy target.** Resolving a link hands the caller
-    /// the destination, so an onward writer sees an ordinary file and every
-    /// symlink guarantee in this port is forfeited — and forfeited precisely when
-    /// the call *succeeds*. Targets travel as [`TargetPath`], which cannot be
-    /// resolved, for that reason.
+    /// **Never write, read or remove a deploy target through the result.**
+    /// Resolving a link hands the caller the destination, so an onward writer sees
+    /// an ordinary file and every symlink guarantee in this port is forfeited — and
+    /// forfeited precisely when the call *succeeds*. Targets travel as
+    /// [`TargetPath`], which cannot be resolved, for that reason. A target may be
+    /// resolved only to compare where it is, with the result then dropped.
     ///
     /// # Errors
     ///
@@ -877,8 +878,9 @@ pub trait FileSystem: Send + Sync {
     /// The identity of the file at `path`, following links. Two paths answering
     /// equal identities name one file, however each is spelled or mounted.
     ///
-    /// For configured repository directories. **Never call this on a deploy
-    /// target**: it follows links, so it answers for whatever a link points to.
+    /// It follows links, so it answers for whatever a link points to. Ask it of a
+    /// configured repository directory or a directory above a deploy target, to
+    /// compare the two, and **never of a deploy target itself**.
     ///
     /// On a file system that does not report stable inode numbers, such as some
     /// FUSE, virtiofs and NFS mounts, two different files can share an identity
@@ -889,6 +891,25 @@ pub trait FileSystem: Send + Sync {
     /// [`FileSystemError`] if the path does not exist, permission is denied on
     /// any component, or any other IO error occurs.
     fn identity(&self, path: &Path) -> Result<FileIdentity, FileSystemError>;
+
+    /// The resolved root of the git work tree that the existing `directory` is in,
+    /// which is the one a sync of it commits to. `None` when it is in none.
+    ///
+    /// # Errors
+    ///
+    /// [`FileSystemError`] if a repository was found and could not be opened.
+    fn git_work_tree(&self, directory: &Path) -> Result<Option<PathBuf>, FileSystemError>;
+
+    /// Whether a sync of `work_tree` could commit a file at `file`, which need not
+    /// exist: git tracks that path, or does not ignore it.
+    ///
+    /// `work_tree` is a root [`git_work_tree`](Self::git_work_tree) gave, and `file` a
+    /// path below it with every link above it resolved.
+    ///
+    /// # Errors
+    ///
+    /// [`FileSystemError`] if git's index or ignore rules could not be read.
+    fn git_could_commit(&self, work_tree: &Path, file: &Path) -> Result<bool, FileSystemError>;
 
     /// The current user's configuration directory, by platform convention —
     /// `~/.config` on Unix-like systems.

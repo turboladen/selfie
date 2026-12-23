@@ -324,10 +324,9 @@ pub(super) async fn check<F: FileSystem>(
 }
 
 /// `target` with every link and `.`/`..` resolved, or `None` if it cannot be.
-// The port forbids canonicalizing a deploy target, because a writer handed the
-// result writes through the links it resolved. This is the one exception, and it
-// holds only while the result is compared and dropped: nothing written, read or
-// removed may take its path from here.
+// The port allows resolving a deploy target only to compare where it is, because a
+// writer handed the result writes through the links it resolved. The result is
+// compared and dropped: nothing written, read or removed may take its path from here.
 fn resolved_for_comparison<F: FileSystem>(filesystem: &F, target: &str) -> Option<PathBuf> {
     filesystem.canonicalize(Path::new(target)).ok()
 }
