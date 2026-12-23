@@ -5,6 +5,7 @@ paths:
   - "crates/selfie/src/package/service/audit.rs"
   - "crates/selfie/src/package/service/install.rs"
   - "crates/selfie/src/package/service/steps.rs"
+  - "crates/selfie/src/commands/clean.rs"
   - "crates/selfie/src/commands/redact.rs"
   - "crates/selfie/src/commands/runner.rs"
   - "crates/selfie/src/commands/terminal.rs"
@@ -14,6 +15,7 @@ paths:
   - "crates/cli/src/commands/track.rs"
   - "crates/cli/src/display_manager.rs"
   - "crates/cli/src/event_processor.rs"
+  - "crates/cli/src/terminal_text.rs"
   - "crates/mcp-server/src/**/*.rs"
 ---
 
@@ -99,12 +101,12 @@ Test egress at the **boundary**, not by listing known paths:
   - **`CommandFailure::ExecutionFailed` carries both pipes, each a `BoundedText`, and so do
     `CommandFailure::InstallTimedOut`, the install stopped by its timeout, and
     `OperationFailure::NotInstalledAfterInstall`, the install whose check still says no.** Each
-    reaches every adapter, the MCP transcript included. The last 1000 bytes of each pipe, once URL
-    credentials are redacted, are always forwarded, so a short failing command that echoed a token
-    outside a URL forwards it whole. For a timed-out install they are the last 1000 decoded bytes,
-    and nothing is forwarded when the relay did not finish, since that timeout is reported with no
-    pipes. That is the maintainer's ruling for install commands, whose output the terminal already
-    shows.
+    reaches every adapter, the MCP transcript included. The last 1000 bytes of each pipe, once
+    cleaned and redacted, are always forwarded, so a short failing command that echoed a token in
+    neither of the two shapes below forwards it whole. For a timed-out install they are the last
+    1000 decoded bytes, and nothing is forwarded when the relay did not finish, since that timeout
+    is reported with no pipes. That is the maintainer's ruling for install commands, whose output
+    the terminal already shows.
   - **Only `OperationFailure::command_failed(&StreamedOutput)`,
     `OperationFailure::not_installed_after_install(.., &StreamedOutput)` and
     `OperationFailure::install_timed_out(.., StreamedTail)` build them, from an install's output.**
@@ -114,7 +116,7 @@ Test egress at the **boundary**, not by listing known paths:
     returns a `StreamedExit`, which no failure constructor takes, so streaming some other command
     through the public trait does not produce forwardable output either; the `compile_fail` doctests
     on `StreamedOutput` hold that. Neither the runner nor the relay holds more than the two ends of
-    each pipe: each keeps them in a `TailWindows`, which holds at most about 8 KB per pipe however
+    each pipe: each keeps them in a `TailWindows`, which holds at most about 12 KB per pipe however
     long the command runs. The redaction runs ahead of the windows, on the bytes as they arrive,
     because a window's edge can fall inside a URL and drop its `@`. The runner's windows take the
     command's bytes before any decoding, so `ExecutionFailed`'s bound counts those bytes as the
@@ -134,10 +136,10 @@ Test egress at the **boundary**, not by listing known paths:
   provider run with a verbose flag can echo secret material to stderr. Every failure's sentence
   names the package file's own `command:` string only as a `SpecCommandText` part, which bounds it.
   That part is not redacted, since the command is the user's own words. `BoundedText` in
-  `commands/runner.rs` is the one bound, and it redacts URL credentials before it cuts. It is `pub`
-  and re-exported as `selfie::commands::BoundedText`, so the CLI and the MCP server can construct
-  one — this rule is followable from every crate it is scoped to. Call `BoundedText::bound` rather
-  than deciding a limit per site. What it _enforces_ is uneven, and the difference is the part worth
+  `commands/runner.rs` is the one bound, and it cleans and redacts before it cuts. It is `pub` and
+  re-exported as `selfie::commands::BoundedText`, so the CLI and the MCP server can construct one —
+  this rule is followable from every crate it is scoped to. Call `BoundedText::bound` rather than
+  deciding a limit per site. What it _enforces_ is uneven, and the difference is the part worth
   knowing:
   - **`CommandFailure::ExecutionFailed`'s and `CommandFailure::InstallTimedOut`'s `stdout` and
     `stderr` and the resolve path's `RunFailure::Exited` are compiler-enforced.** Their type is
@@ -150,12 +152,12 @@ Test egress at the **boundary**, not by listing known paths:
     the site to check when adding a failure exit.
   - **Each path's bound counts what that path was given, never the length of the string it
     returns.** `BoundedText::bound` (`ExecutionFailed`, `NotInstalledAfterInstall`,
-    `RunFailure::Exited`) counts the command's bytes after redaction and before decoding. Invalid
-    UTF-8 decodes lossily, and each bad byte becomes a 3-byte `U+FFFD`, so 2000 bytes of binary
-    stderr yield about 6000 bytes of text. A timed-out install's tail is bounded by the streaming
-    relay, which receives text already decoded, so it counts redacted, decoded bytes. For invalid
-    UTF-8 that keeps fewer of the command's bytes than `bound` would, never more. Each elision
-    marker names a count in its own path's unit.
+    `RunFailure::Exited`) counts the command's bytes after cleaning and redaction and before
+    decoding. Invalid UTF-8 decodes lossily, and each bad byte becomes a 3-byte `U+FFFD`, so 2000
+    bytes of binary stderr yield about 6000 bytes of text. A timed-out install's tail is bounded by
+    the streaming relay, which receives text already decoded, so it counts redacted, decoded bytes.
+    For invalid UTF-8 that keeps fewer of the command's bytes than `bound` would, never more. Each
+    elision marker names a count in its own path's unit.
   - **It keeps both ends, not a prefix.** The surviving 2000 bytes are split between the head and
     the tail, with the elided byte count named in between, because a failing command puts its
     diagnosis last. That means **the last bytes of each pipe it forwards always survive** — a leak
@@ -166,54 +168,78 @@ Test egress at the **boundary**, not by listing known paths:
     sentence and the MCP failure's `command` field carry it bounded, through `command_bounded`. A
     check or list row's `command` and `AuditResultData`'s `audit_command` reach the MCP JSON raw —
     do not read the bullet above as a claim that they are bounded.
-- **Streamed command output reaches every adapter's event stream, and each adapter decides who sees
-  it.** `execute_command_streaming` sends every chunk of an install command's stdout **and** stderr
-  as `PackageEvent::Info`, on success and on failure alike, unbounded and unredacted. The CLI shows
-  them as the command wrote them, control characters aside: every line under `--verbose`, the latest
-  one beside the spinner on a terminal, and a failed step's last ten. The MCP server drops them in
-  `event_to_json`'s exhaustive match, so an MCP client sees an install's output only in a failure's
-  bounded pipes. The relay also keeps the first and last window of each pipe, and nothing else, for
-  the failure of an install that times out. Only the adapter enforces that: a new adapter, or an MCP
+- **Streamed command output reaches every adapter's event stream raw, and each adapter decides who
+  sees it.** `execute_command_streaming` sends every chunk of an install command's stdout **and**
+  stderr as `PackageEvent::Info`, on success and on failure alike, unbounded and unredacted. A chunk
+  ends wherever the read did, so it cannot be redacted alone. The CLI joins the chunks into lines,
+  cuts a line that is too long where `LineCut::of` says, and shows only `Output`s: every line under
+  `--verbose`, the latest one beside the spinner on a terminal, and a failed step's last ten. The
+  MCP server drops them in `event_to_json`'s exhaustive match, so an MCP client sees an install's
+  output only in a failure's bounded pipes. Only the adapter enforces that: a new adapter, or an MCP
   path that bypasses `collect_events`, must decide again. The `tracing` mirror in `send_info`
   records the pipe and the decoded text's length, never the text. A dotfile provider does not use
   this path; the resolve path runs its own non-streaming execution.
-- **`BoundedText` redacts the userinfo of every URL it recognizes, then bounds.** A remote URL can
-  carry a credential in its userinfo, and a command that cannot reach the remote names that URL in
-  the failure — git's `could not read Password for 'http://<token>@host'`. That reaches an AI
-  transcript through any MCP tool that reports a failure, `selfie_sync_push` and `selfie_sync_pull`
-  included. The redaction is `Redactor` in `commands/redact.rs`. Every constructor of `BoundedText`
-  goes through it, so there is none that only bounds, and git's errors carry the same type:
-  `GitSyncError::OperationFailed`'s `message` and `GitStatusError::StatusError`. Never build
-  deployed content from a `BoundedText`, since it alters the text. Four things about it are worth
-  knowing before extending it:
-  - **It redacts both halves of the userinfo, not just the password.** A personal access token is
-    normally the _username_: `https://ghp_…@host/repo.git`. `gix::Url`'s redacting `Display` blanks
-    only the password — verified in `gix-url/src/impls.rs`, and warned about in that crate's own
-    docs — so reaching for it here produces a fix that passes a `user:pass` test and leaks every
-    token. Do not swap the hand-rolled redaction for it.
-  - **Redaction runs before the bound, and the order is load-bearing.** `BoundedText` elides the
-    middle; a cut falling inside a URL strands `https://user:TOK` in the kept head with no `@` left
-    to anchor on, so bounding first can _manufacture_ a leak. The comment that records this is in
-    `BoundedText::redacted_ends`, and `a_credential_across_the_cut_is_redacted_before_the_bound`
-    pins it. The same trap applies to any earlier cut: `TailWindows` redacts ahead of its windows,
-    and `keep_last` in `commands/terminal.rs`, which keeps the last 4096 bytes a command wrote to
-    its terminal, redacts the word its cut falls in.
-  - **It covers URLs, not credentials.** A token outside a userinfo — a `GIT_TRACE` header dump, a
-    credential-helper echo, `?access_token=<token>` — is not redacted, and deliberately so: matching
-    known token prefixes is an allowlist that fails open for every provider not on it while looking
-    complete. Some URL shapes are missed too, among them an authority after a path separator, and a
-    URL with JSON-escaped slashes, `https:\/\/<token>@host` (selfie-2jh7). The precise uncovered set
-    is the `# Not covered` list on `Redactor`; keep it accurate rather than aspirational.
-  - **Text that never becomes a `BoundedText` is not redacted.** Four known exits show a command's
-    text as written, a URL credential included:
-    - A failed install step's last ten lines, which `DisplayManager::end_waiting` prints without
-      `--verbose`, on a pipe as well as on a terminal, so a CI log gets them. `FailedStep::unshown`
-      then leaves those lines out of the redacted report, so for a short stderr the unredacted copy
-      is the only one printed.
-    - An install's output as it runs: every line under `--verbose`, and the spinner's latest line.
-    - A question a command asks on its terminal while someone can answer it. `TerminalPrompt`
-      carries it raw; the `CommandError::InputRequired` that reports an unanswered one is redacted.
-    - The sources a successful audit prints, in the terminal and in the MCP JSON (selfie-d14j).
+
+## Redacting a command's output
+
+ADR 0019 is the decision, and the table under "Credentials in command output" in
+`docs/package-files.md` is the rule by example, which `the_documented_table_is_the_rule` reads.
+Neither list is repeated here: change the rule, the table and the ADR together.
+
+- **Two shapes are hidden, and nothing else**: what stands before the `@` in a URL's authority, and
+  the user of a `user@host:path`. The user name goes with the password, since a personal access
+  token is normally the _username_. This covers shapes, not credentials, so a bare token shows, and
+  so does a URL with JSON-escaped slashes (selfie-2jh7). Do not add known token prefixes: that is an
+  allowlist, which fails open for every provider not on it while looking complete.
+- **`gix::url` is a test oracle and must not decide.** It refuses a URL with an invalid byte, a `%`
+  with no digits after it, or a quote after its port, which is how git prints one, so a rule that
+  asked it first would show each of those. `a_credential_that_a_url_parser_finds_is_hidden` holds
+  the rule to whatever it does find, and `a_credential_that_a_url_parser_misses_is_hidden` holds the
+  difference. `gix::Url`'s redacting `Display` is no substitute either: it blanks only the password.
+- **Clean before redacting.** An escape sequence inside `https://` or before an `@` hides the
+  credential from the rule and not from a reader. `Redactor` in `commands/redact.rs` runs the
+  `Cleaner` itself, so no caller can do the two in the other order. The cleaner leaves no control
+  character but a line break, a carriage return or a tab, whatever the bytes are, and removing a
+  part never joins the bytes around it into a character. Judge what a command printed (blank, equal
+  to a name) only after cleaning it: a line that holds only a color reset is not empty before.
+- **Redact before bounding, or before any other cut.** A cut inside a URL strands `https://user:TOK`
+  with no `@` left to find, so cutting first can _manufacture_ a leak. `BoundedText::redacted_ends`
+  does it in that order, and `a_credential_across_the_cut_is_redacted_before_the_bound` pins it.
+  `TailWindows`, and `LastBytes` in `commands/terminal.rs`, sit behind a `Redactor` for the same
+  reason. Text that is still arriving is cut only where `LineCut::of` says.
+- **Pick the constructor by what the text is.** Each one redacts, so none only bounds:
+  - `BoundedText::bound` for a command's bytes, and `BoundedText::of` for an error or other
+    `Display` value, git's included.
+  - `BoundedText::of_diff` for a unified diff of a dotfile, and only for that. It escapes control
+    characters where the others remove them.
+  - `RedactedText::new` for one whole line that is not bounded, such as an audit's source.
+  - `TerminalPrompt::new` for a question a command asks on its terminal.
+  - `redact_urls` for a `String` that no type protects. Prefer the types.
+
+  Never build deployed content from any of these, since they alter the text.
+- **A diff sent over MCP hides more.** `redact_diff_line` hides everything before an `@` in a word,
+  because `proxy = alice:<password>@proxy.corp:8080` is an ordinary line of a dotfile. It looks in
+  the cleaned text and in the raw line, and replaces what it finds in the **raw** line, mapped back
+  through `CleanLine`'s `origins`. Do not return the cleaned text: a diff must show the control
+  characters its files hold, as escapes, or a reader approves content they never saw.
+- **The CLI builds an `Output` only from the library's `RedactedText`.** `on_screen` in
+  `terminal_text.rs` takes nothing else, and the `PARSER` rule in `crates/cli/tests/source_rules.rs`
+  keeps a second escape parser out of the CLI. A second one reads some sequence differently, and
+  that difference is where a credential shows.
+
+These still show text without redaction. Check the list before adding to it:
+
+- `PackageEvent::Info`, to any adapter that reads it, as above.
+- The path `which` prints, which `find_executable_path` keeps as `executable_path`. An "already
+  installed" result names it in the terminal and in the MCP `message`, and a debug event repeats it.
+- A conflict's diff in the terminal, which is the user's own files, with control characters escaped.
+  `ConflictDiff::as_str` is the raw text for that; its `Display` is the redacted one, for MCP. A
+  diff for a secret-bearing entry or an owner-only file shows only when the user asks the prompt to
+  reveal it.
+- The commands a package file spells, which are the user's own words.
+
+## Entries that hold a secret
+
 - **`auto_accept` must not apply to secret-bearing entries.** Their conflicts are always reported
   and skipped without an interactive resolver. Default-false is not the same as cannot-be-set-true,
   and MCP exposes it as a caller-settable parameter.
