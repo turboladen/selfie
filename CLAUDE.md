@@ -7,6 +7,8 @@ machines and operating systems.
 
 ```bash
 just check                                     # Run every CI gate, in order (see below)
+just ci                                        # The same gates without writing, plus hack: run it before a push
+just coverage                                  # Line coverage summary (cargo-llvm-cov); local, about weekly
 just test-lib                                  # Test library only, the canonical form
 just test-cli                                  # Test the CLI and selfie-escape
 just test-mcp                                  # Test MCP server only

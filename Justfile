@@ -437,3 +437,17 @@ docs:
 # Check for outdated dependencies
 outdated:
     cargo outdated
+
+# Every gate CI runs, without writing (`just check` runs `fmt`, which rewrites files)
+ci: fmt-check typos clippy docs-check build test hack
+    @echo "All CI gates passed."
+
+# Line coverage of the workspace tests, as a summary table (`cargo install cargo-llvm-cov`).
+# Builds into the test directory like `just test`. Run it locally about weekly; not in CI.
+[positional-arguments]
+coverage *args:
+    {{ use_test_dir }}; cargo llvm-cov --workspace --summary-only "$@"
+
+# The same coverage as an HTML report under the test target directory
+coverage-html:
+    {{ use_test_dir }}; cargo llvm-cov --workspace --html
