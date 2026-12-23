@@ -4,9 +4,10 @@ use selfie::package::SpecOrigin;
 use selfie::package::event::{
     AuditResult, CheckFailure, CommandFailure, ConflictReport, Coverage, DotfileSource,
     EnvironmentStatus, EventStream, Gap, LinkAtTarget, NoSuchPackageReason, OperationFailure,
-    OperationInfo, OperationResult, Outcome, OwnerOnlySide, PackageEvent, SkipReason,
+    OperationInfo, OperationResult, Outcome, PackageEvent, SkipReason,
 };
 use selfie::parts::SuggestedCommand;
+use selfie::sync_service::PrivateBecause;
 use selfie::validation::ValidationErrorCategory;
 use serde_json::Value;
 
@@ -353,6 +354,12 @@ pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
     {
         result_data["unjudged_count"] = (*unjudged_count).into();
     }
+    if let Some(OperationResult::Success(
+        selfie::package::event::OperationSuccess::DotfileTracked { mode, .. },
+    )) = &final_result
+    {
+        result_data["mode"] = serde_json::json!(mode);
+    }
     // The step count is a field because no message carries one. A failure has
     // no count to give.
     if let Some(OperationResult::Success(s)) = &final_result
@@ -403,6 +410,7 @@ pub(crate) fn dotfile_entry_json(
         "package": package,
         "environment": scope,
         "target": entry.target(),
+        "mode": entry.mode().map(|mode| mode.to_string()),
     });
     let map = value.as_object_mut().expect("constructed as an object");
 
@@ -478,6 +486,7 @@ fn skip_reason_fields(mut row: Value, reason: &SkipReason) -> Value {
         SkipReason::UpToDate
         | SkipReason::InSync
         | SkipReason::PermissionsTightened
+        | SkipReason::ModeOnly
         | SkipReason::DryRun
         | SkipReason::Unverifiable => (Value::Null, Value::Null),
     };
@@ -858,8 +867,7 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
         )),
         // A conflict carries its diff, or its line counts in `hidden` and why its
         // content is left out. Each is null in the other. An assistant's
-        // transcript leaves this machine, so a target only its owner can reach
-        // sends no content.
+        // transcript leaves this machine, so a private entry sends no content.
         PackageEvent::DotfileConflict {
             source,
             target,
@@ -869,21 +877,13 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
         } => {
             let (diff, hidden) = match detail {
                 ConflictReport::Diff(diff) => (Value::from(diff.to_string()), Value::Null),
-                ConflictReport::OwnerOnly {
-                    owner_only,
+                ConflictReport::Private {
                     diff: _,
                     resolved_lines,
                     current_lines,
                 } => (
                     Value::Null,
-                    hidden_content(
-                        match owner_only {
-                            OwnerOnlySide::Target => "owner_only_target",
-                            OwnerOnlySide::RepositoryFile => "owner_only_source",
-                        },
-                        *resolved_lines,
-                        *current_lines,
-                    ),
+                    hidden_content("private_entry", *resolved_lines, *current_lines),
                 ),
                 ConflictReport::Hidden {
                     resolved_lines,
@@ -905,13 +905,53 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
             ))
         }
         // `drift_type` stays the bare classification an assistant can match on.
+        // Null when only the mode differs, as `mode` is when only the content does.
         PackageEvent::DotfileDriftDetected {
-            target, drift_type, ..
+            target,
+            drift_type,
+            mode,
+            ..
         } => Some(serde_json::json!({
             "type": "dotfile_drift_detected",
             "target": target,
-            "drift_type": label(drift_type),
+            "drift_type": drift_type.as_ref().map(label),
+            "mode": mode.map(|difference| serde_json::json!({
+                "found": difference.found,
+                "wanted": difference.wanted,
+            })),
         })),
+        PackageEvent::DotfileModeSet {
+            source,
+            target,
+            difference,
+            dry_run,
+            ..
+        } => Some(with_source(
+            serde_json::json!({
+                "type": "dotfile_mode_set",
+                "target": target,
+                "found": difference.found,
+                "wanted": difference.wanted,
+                "dry_run": dry_run,
+            }),
+            source,
+        )),
+        PackageEvent::DotfileModePending {
+            source,
+            target,
+            difference,
+            until,
+            ..
+        } => Some(with_source(
+            serde_json::json!({
+                "type": "dotfile_mode_pending",
+                "target": target,
+                "found": difference.found,
+                "wanted": difference.wanted,
+                "until": <&str>::from(until),
+            }),
+            source,
+        )),
         PackageEvent::DotfileOrphaned {
             source,
             target,
@@ -944,7 +984,8 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
             upstream,
             pulls_from,
             push,
-            owner_only,
+            private_files,
+            unread_specs,
             ..
         } => {
             let mut row = serde_json::json!({
@@ -956,10 +997,30 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
                 "deleted_count": deleted_count,
                 "staged_count": staged_count,
                 "upstream": upstream.label(),
-                "owner_only_files": owner_only
+                "private_files": private_files
                     .iter()
-                    .map(|file| file.display().to_string())
+                    .map(|file| {
+                        let (reason, refusal) = match &file.because {
+                            PrivateBecause::OwnerOnlyMode => ("private_entry", None),
+                            PrivateBecause::Refused(refusal) => {
+                                ("refused_entry", Some(refusal.to_string()))
+                            }
+                        };
+                        serde_json::json!({
+                            "path": file.path.display().to_string(),
+                            "reason": reason,
+                            "refusal": refusal,
+                        })
+                    })
                     .collect::<Vec<_>>(),
+                "unread_specs": unread_specs.as_ref().map(|unread| serde_json::json!({
+                    "paths": unread
+                        .specs()
+                        .iter()
+                        .map(|spec| spec.display().to_string())
+                        .collect::<Vec<_>>(),
+                    "message": unread.sentence().to_string(),
+                })),
             });
             // The counts are left out when there was nothing to count against,
             // so a missing upstream cannot be read as zero commits ahead.
@@ -1365,7 +1426,7 @@ mod tests {
         OperationFailure, OperationInfo, OperationSuccess, RefusalKind, RepoPath, StepCount,
         metadata::OperationType,
     };
-    use selfie::package::event::{ConflictDiff, OwnerOnlyDiff};
+    use selfie::package::event::{ConflictDiff, PrivateDiff};
     use std::time::Instant;
     use uuid::Uuid;
 
@@ -1751,7 +1812,7 @@ mod tests {
     // A drift row is the target and its bare classification, and nothing else an
     // assistant might read as an explanation.
     #[tokio::test]
-    async fn a_drift_row_carries_the_target_and_its_type_only() {
+    async fn a_drift_row_carries_the_target_its_type_and_its_mode_only() {
         let events = vec![
             PackageEvent::DotfileDriftDetected {
                 operation_info: test_op_info(),
@@ -1765,7 +1826,8 @@ mod tests {
                     },
                 ),
                 target: "/home/u/.gitconfig".to_string(),
-                drift_type: DriftType::RepoChanged,
+                drift_type: Some(DriftType::RepoChanged),
+                mode: None,
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
@@ -1786,7 +1848,7 @@ mod tests {
             .collect();
         assert_eq!(
             keys,
-            std::collections::BTreeSet::from(["drift_type", "target", "type"]),
+            std::collections::BTreeSet::from(["drift_type", "mode", "target", "type"]),
             "row: {row}"
         );
     }
@@ -1806,6 +1868,7 @@ mod tests {
             SkipReason::UpToDate => "up_to_date",
             SkipReason::InSync => "in_sync",
             SkipReason::PermissionsTightened => "permissions_tightened",
+            SkipReason::ModeOnly => "mode_only",
             SkipReason::DryRun => "dry_run",
             SkipReason::SecretDryRun { .. } => "secret_dry_run",
             SkipReason::Unverifiable => "unverifiable",
@@ -1816,6 +1879,7 @@ mod tests {
                 SkipReasonDiscriminants::UpToDate => SkipReason::UpToDate,
                 SkipReasonDiscriminants::InSync => SkipReason::InSync,
                 SkipReasonDiscriminants::PermissionsTightened => SkipReason::PermissionsTightened,
+                SkipReasonDiscriminants::ModeOnly => SkipReason::ModeOnly,
                 SkipReasonDiscriminants::DryRun => SkipReason::DryRun,
                 SkipReasonDiscriminants::SecretDryRun => SkipReason::SecretDryRun {
                     commands: 1,
@@ -1828,6 +1892,7 @@ mod tests {
         let cases = [
             (SkipReason::UpToDate, "up_to_date", Value::Null, Value::Null),
             (SkipReason::InSync, "in_sync", Value::Null, Value::Null),
+            (SkipReason::ModeOnly, "mode_only", Value::Null, Value::Null),
             (
                 SkipReason::PermissionsTightened,
                 "permissions_tightened",
@@ -1914,13 +1979,83 @@ mod tests {
                     },
                 ),
                 target: "/home/u/.batrc".to_string(),
-                drift_type: drift.clone(),
+                drift_type: Some(drift.clone()),
+                mode: None,
             }];
 
             let result = collect_events(Box::pin(stream::iter(events))).await;
 
             assert_eq!(result.data["data"][0]["drift_type"], label, "{drift:?}");
         }
+    }
+
+    // The modes are text, as a spec spells them. A drift row for content alone has a
+    // null `mode`, and one for the mode alone a null `drift_type`.
+    #[tokio::test]
+    async fn a_mode_reaches_an_assistant_as_the_spec_spells_it() {
+        let difference = selfie::package::event::ModeDifference {
+            found: "0644".parse().unwrap(),
+            wanted: "0600".parse().unwrap(),
+        };
+        let drifted = |drift_type, mode| PackageEvent::DotfileDriftDetected {
+            operation_info: test_op_info(),
+            source: package_file("bat/config"),
+            target: "/home/u/.batrc".to_string(),
+            drift_type,
+            mode,
+        };
+        let set = |dry_run| PackageEvent::DotfileModeSet {
+            operation_info: test_op_info(),
+            source: package_file("bat/config"),
+            target: "/home/u/.batrc".to_string(),
+            difference,
+            dry_run,
+        };
+        let events = vec![
+            drifted(None, Some(difference)),
+            drifted(Some(DriftType::TargetChanged), None),
+            set(false),
+            set(true),
+            PackageEvent::DotfileModePending {
+                operation_info: test_op_info(),
+                source: package_file("bat/config"),
+                target: "/home/u/.batrc".to_string(),
+                difference,
+                until: selfie::package::event::PendingUntil::ContentSettled,
+            },
+        ];
+
+        let result = collect_events(Box::pin(stream::iter(events))).await;
+
+        let rows = &result.data["data"];
+        assert_eq!(
+            rows[0],
+            serde_json::json!({
+                "type": "dotfile_drift_detected",
+                "target": "/home/u/.batrc",
+                "drift_type": null,
+                "mode": { "found": "0644", "wanted": "0600" },
+            })
+        );
+        assert_eq!(rows[1]["mode"], Value::Null);
+        assert_eq!(rows[1]["drift_type"], "target_changed");
+        for (row, dry_run) in [(&rows[2], false), (&rows[3], true)] {
+            assert_eq!(row["type"], "dotfile_mode_set");
+            assert_eq!(row["target"], "/home/u/.batrc");
+            assert_eq!(
+                (&row["found"], &row["wanted"]),
+                (&"0644".into(), &"0600".into())
+            );
+            assert_eq!(row["dry_run"], dry_run);
+            assert_eq!(row["kind"], "file");
+        }
+        assert_eq!(rows[4]["type"], "dotfile_mode_pending");
+        assert_eq!(rows[4]["until"], "content_settled");
+        assert_eq!(
+            (&rows[4]["target"], &rows[4]["found"], &rows[4]["wanted"]),
+            (&"/home/u/.batrc".into(), &"0644".into(), &"0600".into())
+        );
+        assert_eq!(rows[4]["kind"], "file");
     }
 
     // Every dotfile row says what kind of source it names, as the library
@@ -2065,7 +2200,7 @@ mod tests {
         }
     }
 
-    // A secret-bearing conflict, and one whose target only its owner can reach,
+    // The conflict of an entry that runs commands, and of any other private one,
     // carry line counts and the reason, and no diff; any other repository file's
     // carries its diff and no counts.
     #[tokio::test]
@@ -2085,9 +2220,8 @@ mod tests {
                 resolved_lines: 1,
                 current_lines: 12,
             }),
-            conflict(ConflictReport::OwnerOnly {
-                owner_only: OwnerOnlySide::Target,
-                diff: OwnerOnlyDiff::new("-token\n".to_string()),
+            conflict(ConflictReport::Private {
+                diff: PrivateDiff::new("-token\n".to_string()),
                 resolved_lines: 3,
                 current_lines: 4,
             }),
@@ -2113,7 +2247,7 @@ mod tests {
         assert_eq!(
             rows[2]["hidden"],
             serde_json::json!({
-                "reason": "owner_only_target",
+                "reason": "private_entry",
                 "message": "auto_accept has no effect on this conflict. Only the user can accept it, by \
                     running `selfie apply` in a terminal.",
                 "resolved_lines": 3,
@@ -2704,6 +2838,8 @@ mod tests {
     // apart from them.
     #[tokio::test]
     async fn sync_repo_status_carries_the_counts_by_kind() {
+        use selfie::sync_service::{PrivateFile, UnreadSpecs};
+
         let events = vec![
             PackageEvent::SyncRepoStatus {
                 operation_info: test_op_info(),
@@ -2723,7 +2859,21 @@ mod tests {
                     unborn: false,
                 },
                 pulls_from: None,
-                owner_only: vec![std::path::PathBuf::from("bat/netrc")],
+                private_files: [
+                    ("bat/netrc", PrivateBecause::OwnerOnlyMode),
+                    (
+                        "bat/token",
+                        PrivateBecause::Refused(selfie::parts::Message::of(
+                            &selfie::fs::InvalidMode::Number,
+                        )),
+                    ),
+                ]
+                .map(|(path, because)| PrivateFile {
+                    path: path.into(),
+                    because,
+                })
+                .into(),
+                unread_specs: UnreadSpecs::of(vec!["fd.yml".into()]),
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
@@ -2735,6 +2885,7 @@ mod tests {
 
         let row = &result.data["data"][0];
         assert_eq!(row["type"], "sync_repo_status");
+        let why = "'mode' is a number without quotes, which YAML does not read as octal digits";
         assert_eq!(
             (
                 &row["added_count"],
@@ -2745,8 +2896,20 @@ mod tests {
             (&1.into(), &2.into(), &3.into(), &4.into())
         );
         assert_eq!(
-            row["owner_only_files"],
-            serde_json::json!(["bat/netrc"]),
+            row["private_files"],
+            serde_json::json!([
+                { "path": "bat/netrc", "reason": "private_entry", "refusal": null },
+                { "path": "bat/token", "reason": "refused_entry", "refusal": why },
+            ]),
+            "{row}"
+        );
+        assert_eq!(
+            row["unread_specs"],
+            serde_json::json!({
+                "paths": ["fd.yml"],
+                "message": "Could not read all of the spec 'fd.yml', so selfie cannot tell whether the \
+                            changed files below its directory are private.",
+            }),
             "{row}"
         );
         assert_eq!(

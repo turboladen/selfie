@@ -287,6 +287,7 @@ use std::{
 use futures::Stream;
 
 use crate::commands::runner::TimedOut;
+use crate::fs::FileMode;
 use crate::parts::{Composed, Message, Parts};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -1106,12 +1107,14 @@ impl EventSender {
         .await;
     }
 
-    /// Send a dotfile-drift-detected event
+    /// Send a dotfile-drift-detected event for an entry whose content or mode
+    /// drifted.
     pub(crate) async fn send_dotfile_drift_detected(
         &self,
         source: &DotfileSource,
         target: impl fmt::Display,
-        drift_type: DriftType,
+        drift_type: Option<DriftType>,
+        mode: Option<ModeDifference>,
     ) {
         let operation_info = self.touch_operation_info();
         self.send(PackageEvent::DotfileDriftDetected {
@@ -1119,6 +1122,45 @@ impl EventSender {
             source: source.clone(),
             target: target.to_string(),
             drift_type,
+            mode,
+        })
+        .await;
+    }
+
+    /// Send a dotfile-mode-set event, `dry_run` for a mode only previewed.
+    pub(crate) async fn send_dotfile_mode_set(
+        &self,
+        source: &DotfileSource,
+        target: impl fmt::Display,
+        difference: ModeDifference,
+        dry_run: bool,
+    ) {
+        let operation_info = self.touch_operation_info();
+        self.send(PackageEvent::DotfileModeSet {
+            operation_info,
+            source: source.clone(),
+            target: target.to_string(),
+            difference,
+            dry_run,
+        })
+        .await;
+    }
+
+    /// Send a dotfile-mode-pending event.
+    pub(crate) async fn send_dotfile_mode_pending(
+        &self,
+        source: &DotfileSource,
+        target: impl fmt::Display,
+        difference: ModeDifference,
+        until: PendingUntil,
+    ) {
+        let operation_info = self.touch_operation_info();
+        self.send(PackageEvent::DotfileModePending {
+            operation_info,
+            source: source.clone(),
+            target: target.to_string(),
+            difference,
+            until,
         })
         .await;
     }
@@ -1473,6 +1515,8 @@ pub enum OperationSuccess {
         source_path: std::path::PathBuf,
         /// The original target path being tracked
         target_path: String,
+        /// The entry's `mode`, which an entry already there keeps
+        mode: Option<FileMode>,
         /// Whether the file was already tracked (no-op)
         was_already_tracked: bool,
         environment: String,
@@ -2543,6 +2587,7 @@ impl Composed for OperationSuccess {
                 name,
                 target_path,
                 was_already_tracked,
+                mode,
                 ..
             } => {
                 let lead = if *was_already_tracked {
@@ -2555,7 +2600,10 @@ impl Composed for OperationSuccess {
                     .path(std::path::Path::new(target_path))
                     .text("' in spec '")
                     .name(name)
-                    .text("'")
+                    .text(match mode {
+                        Some(mode) => format!("' with mode {mode}"),
+                        None => "'".to_string(),
+                    })
             }
             OperationSuccess::SyncPushComplete { commits_pushed, .. } => {
                 let Some(count) = commits_pushed else {
@@ -4094,15 +4142,45 @@ pub enum PackageEvent {
         entries: Vec<PlannedEntry>,
     },
 
-    /// Drift detected between deployed file and repo source
+    /// An apply gave a target that was already there the mode its entry names, or a
+    /// dry run found that it would. Follows the event saying what became of the
+    /// target's content, if anything did.
+    DotfileModeSet {
+        operation_info: OperationInfo,
+        source: DotfileSource,
+        target: String,
+        difference: ModeDifference,
+        /// Whether the mode was only previewed.
+        dry_run: bool,
+    },
+
+    /// An apply, or a dry run of one, withheld from a target whose content it did not
+    /// settle the permissions its entry's mode gives and the target does not. `until`
+    /// says what gives them. Follows the entry's own event, and the [`DotfileModeSet`]
+    /// for the permissions the run took away, if any; `difference.found` is the mode
+    /// after that.
+    ///
+    /// [`DotfileModeSet`]: Self::DotfileModeSet
+    DotfileModePending {
+        operation_info: OperationInfo,
+        source: DotfileSource,
+        target: String,
+        difference: ModeDifference,
+        until: PendingUntil,
+    },
+
+    /// Drift detected between deployed file and repo source, in its content, its
+    /// mode or both. One event per entry.
     DotfileDriftDetected {
         operation_info: OperationInfo,
         /// The repository file the target was compared against.
         source: DotfileSource,
         target: String,
         /// How the target and its source have moved since selfie last deployed
-        /// it.
-        drift_type: DriftType,
+        /// it. `None` when only the mode differs.
+        drift_type: Option<DriftType>,
+        /// How the target's mode differs from the one its entry names.
+        mode: Option<ModeDifference>,
     },
 
     /// Post-install note to display to user
@@ -4134,10 +4212,12 @@ pub enum PackageEvent {
         /// Where a push sends the branch. Unless that is the upstream, `upstream`
         /// says nothing of the commits waiting to be pushed.
         push: crate::git::PushDestination,
-        /// Changed files that only their owner can access, relative to
-        /// `repo_root`. Each may hold a credential, and a push would send its
-        /// content to the remote.
-        owner_only: Vec<std::path::PathBuf>,
+        /// Changed files that a private entry of some spec copies. Each may hold a
+        /// credential, and a push would send its content to the remote.
+        private_files: Vec<crate::sync_service::port::PrivateFile>,
+        /// The specs that did not load, so `private_files` may be missing some.
+        /// `None` when no changed file could be theirs.
+        unread_specs: Option<crate::sync_service::port::UnreadSpecs>,
     },
 
     /// Dotfile drift summary for sync status command
@@ -4765,6 +4845,55 @@ impl std::fmt::Display for DriftType {
     }
 }
 
+/// A target's mode and the one its entry names, which differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModeDifference {
+    /// The mode the target had.
+    pub found: FileMode,
+    /// The mode the entry names.
+    pub wanted: FileMode,
+}
+
+impl ModeDifference {
+    /// The difference between `found` and `wanted`, or `None` when they are the same.
+    #[must_use]
+    pub fn between(found: FileMode, wanted: FileMode) -> Option<Self> {
+        (found != wanted).then_some(Self { found, wanted })
+    }
+
+    /// The change as a step that gives no permission and one that takes none away.
+    #[must_use]
+    pub fn steps(self) -> ModeSteps {
+        let kept = self.found.common(self.wanted);
+        ModeSteps {
+            removal: Self::between(self.found, kept),
+            addition: Self::between(kept, self.wanted),
+        }
+    }
+}
+
+/// What a target's withheld permissions wait for.
+///
+/// Converts to a label for an adapter: `"conflict_resolved"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
+pub enum PendingUntil {
+    /// The target's conflict is resolved.
+    ConflictResolved,
+    /// An apply gets the entry's content and settles it against the target's: the
+    /// commands behind it failed, or a dry run did not run them.
+    ContentSettled,
+}
+
+/// A change of mode in two steps, each `None` when it would change nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ModeSteps {
+    /// Takes permissions away and gives none.
+    pub removal: Option<ModeDifference>,
+    /// Follows the removal, giving permissions and taking none away.
+    pub addition: Option<ModeDifference>,
+}
+
 /// A dotfile entry a run is about to walk, as its events will name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedEntry {
@@ -4784,15 +4913,12 @@ pub enum ConflictReport {
     /// A unified diff from the target to the repository file. Empty when the
     /// two sides decode to the same text, which two different binary files can.
     Diff(ConflictDiff),
-    /// A repository file's conflict where only its owner can reach the target or the
-    /// repository file, whose content may therefore be a credential. A consumer
-    /// whose output goes beyond the user's own terminal should show the counts and
-    /// not the diff.
-    OwnerOnly {
-        /// Which of the two files only its owner can reach.
-        owner_only: OwnerOnlySide,
+    /// The conflict of a private entry that copies a repository file, whose content
+    /// may be a credential. A consumer whose output goes beyond the user's own
+    /// terminal should show the counts and not the diff.
+    Private {
         /// The diff [`Diff`](Self::Diff) would hold.
-        diff: OwnerOnlyDiff,
+        diff: PrivateDiff,
         /// Lines in the repository file.
         resolved_lines: usize,
         /// Lines in the target as it is.
@@ -4808,16 +4934,7 @@ pub enum ConflictReport {
     },
 }
 
-/// Which file of a conflict only its owner can reach.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OwnerOnlySide {
-    /// The target. The repository file may be owner-only as well.
-    Target,
-    /// The repository file, and not the target.
-    RepositoryFile,
-}
-
-/// The diff of two files that others than their owner can reach.
+/// The diff of an entry that is not private.
 ///
 /// [`Display`](fmt::Display) replaces what stands before an `@`, which may be a
 /// credential, with `***`, writes control characters as escapes, and cuts out the
@@ -4845,14 +4962,14 @@ impl fmt::Display for ConflictDiff {
     }
 }
 
-/// A diff holding the content of a file only its owner can reach.
+/// The diff of a private entry.
 ///
 /// [`Debug`] leaves the content out, and there is no `Display`.
 #[derive(Clone, PartialEq, Eq)]
-pub struct OwnerOnlyDiff(String);
+pub struct PrivateDiff(String);
 
-impl OwnerOnlyDiff {
-    /// Mark `diff` as holding such a file's content.
+impl PrivateDiff {
+    /// Mark `diff` as a private entry's.
     #[must_use]
     pub fn new(diff: String) -> Self {
         Self(diff)
@@ -4865,9 +4982,9 @@ impl OwnerOnlyDiff {
     }
 }
 
-impl fmt::Debug for OwnerOnlyDiff {
+impl fmt::Debug for PrivateDiff {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("OwnerOnlyDiff(<hidden>)")
+        f.write_str("PrivateDiff(<hidden>)")
     }
 }
 
@@ -4880,8 +4997,7 @@ impl fmt::Display for ConflictReport {
         let count = |n: usize| format!("{n} {}", crate::pluralize(n, "line", "lines"));
         match self {
             Self::Diff(diff) => fmt::Display::fmt(diff, f),
-            Self::OwnerOnly {
-                owner_only,
+            Self::Private {
                 diff: _,
                 resolved_lines,
                 current_lines,
@@ -4889,13 +5005,9 @@ impl fmt::Display for ConflictReport {
                 f,
                 "  target exists and differs from the repository file\n\n  \
                  repository file : {}\n  current target  : {}\n  \
-                 (content hidden, since only {} owner can access it)",
+                 (content hidden, since the entry's mode makes it private)",
                 count(*resolved_lines),
                 count(*current_lines),
-                match owner_only {
-                    OwnerOnlySide::Target => "the target's",
-                    OwnerOnlySide::RepositoryFile => "the repository file's",
-                },
             ),
             // Says that nothing is kept, because every other overwrite selfie
             // performs does keep a copy. A user who has seen that line elsewhere
@@ -4934,6 +5046,9 @@ pub enum SkipReason {
     /// permissions were rewritten, to owner-only with the owner execute bit the
     /// entry carries.
     PermissionsTightened,
+    /// The target already held what would be written, and only its mode differs from
+    /// the one the entry names. The mode change is reported next.
+    ModeOnly,
     /// A dry run: the repository file would have been written.
     DryRun,
     /// A dry run of a secret-bearing entry: nothing ran, so its content and
@@ -5069,7 +5184,7 @@ impl FailedOperation {
                 EntryOperation::Resolve => "Failed to resolve its content",
                 EntryOperation::Backup => "Failed to keep a copy of it before overwriting it",
                 EntryOperation::Write => "Failed to write",
-                EntryOperation::PermissionFix => "Failed to tighten permissions",
+                EntryOperation::PermissionFix => "Failed to set its mode",
             })
             .text(": ")
             .append(self.error.parts());
@@ -5097,7 +5212,8 @@ pub enum EntryOperation {
     Backup,
     /// Writing the target.
     Write,
-    /// Narrowing an in-sync secret-bearing target's permissions to owner-only.
+    /// Giving a target the mode its entry names, or narrowing an in-sync
+    /// secret-bearing target's to owner-only.
     PermissionFix,
 }
 
@@ -5137,6 +5253,7 @@ impl Composed for SkipReason {
         match self {
             Self::UpToDate => Parts::new().text("already up to date"),
             Self::InSync => Parts::new().text("already in sync"),
+            Self::ModeOnly => Parts::new().text("content already up to date"),
             Self::PermissionsTightened => {
                 Parts::new().text("already in sync (permissions set to owner-only)")
             }
@@ -6516,6 +6633,7 @@ mod tests {
         let cases = [
             (SkipReason::UpToDate, "already up to date"),
             (SkipReason::InSync, "already in sync"),
+            (SkipReason::ModeOnly, "content already up to date"),
             (
                 SkipReason::PermissionsTightened,
                 "already in sync (permissions set to owner-only)",
@@ -7115,6 +7233,7 @@ mod tests {
                     name: name(),
                     source_path: path(),
                     target_path: "~/.pkg".to_string(),
+                    mode: None,
                     was_already_tracked: false,
                     environment: env(),
                     steps_completed: steps,

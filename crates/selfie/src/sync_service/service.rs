@@ -29,8 +29,8 @@ use crate::{
 
 use super::port::{
     BLANK_COMMIT_MESSAGE, BeforeAsking, ConfirmedCommit, GitFailure, GitStep, NotARepository,
-    PendingCommit, PrepareResult, PushMode, PushOptions, PushWarning, SyncError, SyncService,
-    is_blank_message,
+    PendingCommit, PrepareResult, PrivateBecause, PrivateFile, PushMode, PushOptions, PushWarning,
+    SyncError, SyncService, UnreadSpecs, is_blank_message,
 };
 
 /// Concrete implementation of [`SyncService`].
@@ -192,11 +192,18 @@ where
                 }
             };
 
-            let owner_only = owner_only_files(
-                &crate::fs::RealFileSystem,
+            let fs = crate::fs::RealFileSystem;
+            let PrivateFiles {
+                files: private_files,
+                unread: unread_specs,
+            } = SpecDirectories::resolve(
+                &fs,
                 &repo_info.root,
-                repo_status.changes.iter().map(|change| &change.path),
-            );
+                config.package_directory(),
+                &config.dotfiles_directory(),
+            )
+            .read()
+            .private_among(&fs, repo_status.changes.iter().map(|change| &change.path));
             sender
                 .send(PackageEvent::SyncRepoStatus {
                     operation_info: sender.operation_info(),
@@ -209,7 +216,8 @@ where
                     upstream,
                     pulls_from: repo_info.pulls_from,
                     push,
-                    owner_only,
+                    private_files,
+                    unread_specs,
                 })
                 .await;
 
@@ -445,9 +453,9 @@ where
                 message,
                 files,
             }];
-            warnings.extend(owner_only_warning(
+            warnings.extend(private_warnings(
                 &crate::fs::RealFileSystem,
-                &repo_info.root,
+                &specs,
                 &commits,
             ));
             if let Some(branch) = ask_about {
@@ -470,9 +478,9 @@ where
         let spec_names = specs.spec_names_with(&all_changed);
         let (commits, ungrouped) = group_changes_by_package(all_changed, options, &spec_names);
         warnings.extend(ungrouped);
-        warnings.extend(owner_only_warning(
+        warnings.extend(private_warnings(
             &crate::fs::RealFileSystem,
-            &repo_info.root,
+            &specs,
             &commits,
         ));
         if let Some(branch) = ask_about
@@ -1015,7 +1023,7 @@ fn validate_changes_against<F: crate::fs::FileSystem + ?Sized>(
         .iter()
         .any(|change| change.kind != ChangeType::Deleted && spec_origin(&change.path).is_some());
     let across = if changes_a_spec {
-        collisions_across(specs, environment)
+        collisions_across(fs, specs, environment)
     } else {
         std::collections::BTreeMap::new()
     };
@@ -1053,7 +1061,7 @@ fn validate_changes_against<F: crate::fs::FileSystem + ?Sized>(
             .unwrap_or(reported)
             .to_path_buf();
 
-        let package = match load_spec(&abs_path, origin) {
+        let package = match load_spec(fs, &abs_path, origin) {
             Ok(package) => package,
             Err(issue) => {
                 failures.push(PackageValidationFailure {
@@ -1213,36 +1221,26 @@ fn group_changes_by_package(
     (commits, warnings)
 }
 
-/// The warning naming the files of `commits` that only their owner can access, if
-/// there are any.
-fn owner_only_warning<F: crate::fs::FileSystem>(
+/// The warnings about the files of `commits` that a private entry copies.
+fn private_warnings<F: crate::fs::FileSystem>(
     fs: &F,
-    repo_root: &Path,
+    specs: &SpecListing,
     commits: &[PendingCommit],
-) -> Option<PushWarning> {
-    let files = owner_only_files(
-        fs,
-        repo_root,
-        commits.iter().flat_map(|commit| &commit.files),
-    );
-    (!files.is_empty()).then_some(PushWarning::OwnerOnly { files })
-}
-
-/// Those of `files`, relative to `repo_root`, that only their owner can access.
-// A symlink is not one: git commits where it points and not the content there. Nor
-// is a file that cannot be stat'd, such as a deleted one, which has no content to
-// commit.
-fn owner_only_files<'a, F: crate::fs::FileSystem>(
-    fs: &F,
-    repo_root: &Path,
-    files: impl Iterator<Item = &'a PathBuf>,
-) -> Vec<PathBuf> {
-    files
-        .filter(|file| {
-            let path = crate::fs::target::repository_path(&repo_root.join(file));
-            matches!(fs.target_mode(&path), Ok(mode) if mode.is_private())
-        })
-        .cloned()
+) -> Vec<PushWarning> {
+    let PrivateFiles { files, unread } =
+        specs.private_among(fs, commits.iter().flat_map(|commit| &commit.files));
+    // One warning for the files of private entries, and one for each reason to refuse.
+    let mut grouped: Vec<(PrivateBecause, Vec<PathBuf>)> = Vec::new();
+    for PrivateFile { path, because } in files {
+        match grouped.iter_mut().find(|(known, _)| *known == because) {
+            Some((_, paths)) => paths.push(path),
+            None => grouped.push((because, vec![path])),
+        }
+    }
+    grouped
+        .into_iter()
+        .map(|(because, files)| PushWarning::Private { files, because })
+        .chain(unread.map(PushWarning::UnreadSpecs))
         .collect()
 }
 
@@ -1403,21 +1401,23 @@ fn spec_names(config: &SelfieConfig, repo_root: &Path) -> BTreeSet<String> {
 /// The collisions across specs among every spec `specs` lists that apply would
 /// use, keyed by the listed file each is an error on. A spec that does not load
 /// takes no part.
-fn collisions_across(
+fn collisions_across<F: crate::fs::FileSystem + ?Sized>(
+    fs: &F,
     specs: &SpecListing,
     environment: &str,
 ) -> std::collections::BTreeMap<PathBuf, Vec<crate::validation::ValidationIssue>> {
     let packages: Vec<crate::package::Package> = specs
         .table
         .used_files()
-        .filter_map(|(origin, file)| load_spec(file, origin).ok())
+        .filter_map(|(origin, file)| load_spec(fs, file, origin).ok())
         .collect();
     crate::package::validate::cross_spec_issues(&packages, environment)
 }
 
 /// The spec at `path`, read and parsed, its source set to `path` and `origin`,
 /// or the issue that refuses it when it cannot be read or parsed.
-fn load_spec(
+fn load_spec<F: crate::fs::FileSystem + ?Sized>(
+    fs: &F,
     path: &Path,
     origin: crate::package::SpecOrigin,
 ) -> Result<crate::package::Package, super::port::PackageValidationIssue> {
@@ -1431,13 +1431,8 @@ fn load_spec(
         location,
         suggestion: None,
     };
-    let content = std::fs::read_to_string(path).map_err(|e| {
-        refusal(
-            PushIssueCategory::FileError,
-            format!("failed to read: {e}"),
-            None,
-        )
-    })?;
+    let content = crate::package::repository::yaml::read_spec_file(fs, path)
+        .map_err(|e| refusal(PushIssueCategory::FileError, e.reason(), None))?;
     // The location is its own field here, so the message must not repeat it.
     // `ParseFailure` appends it when rendered, so the sentence is built from the
     // parts rather than rendered and cut back down.
@@ -1477,7 +1472,124 @@ struct SpecListing {
     table: crate::package::collect::NameTable<PathBuf>,
 }
 
+/// The changed files that private entries copy, and what may be missing from them.
+struct PrivateFiles {
+    files: Vec<PrivateFile>,
+    /// The specs selfie could not read in full, when some of the files could be theirs.
+    unread: Option<UnreadSpecs>,
+}
+
 impl SpecListing {
+    /// Those of `files`, relative to the repository's root, that a private entry of
+    /// any spec copies, in any environment, and the specs that could not say.
+    // A symlink is not one: git commits where it points and not the content there. Nor
+    // is a file that cannot be resolved, such as a deleted one, which has no content to
+    // commit.
+    fn private_among<'a, F: crate::fs::FileSystem>(
+        &self,
+        fs: &F,
+        files: impl Iterator<Item = &'a PathBuf>,
+    ) -> PrivateFiles {
+        use crate::package::SpecOrigin;
+
+        let mut files = files.peekable();
+        if files.peek().is_none() {
+            return PrivateFiles {
+                files: Vec::new(),
+                unread: None,
+            };
+        }
+
+        let SpecDirectories { repo_root, .. } = &self.directories;
+        let mut private = std::collections::HashMap::new();
+        let mut unread = Vec::new();
+        // Every file, not only those apply uses: which of several files claiming one
+        // name is meant is unknown.
+        for name in self.table.names() {
+            for origin in [SpecOrigin::PackageDirectory, SpecOrigin::DotfilesDirectory] {
+                for file in self.table.files(origin, name) {
+                    let Ok(package) = load_spec(fs, file, origin) else {
+                        unread.push(file.clone());
+                        continue;
+                    };
+                    // A misspelled key above the entries can hide some of them.
+                    if package.untrusted_keys_refusal().is_some() {
+                        unread.push(file.clone());
+                    }
+                    let directory = file.parent().unwrap_or(repo_root);
+                    for scoped in package.scoped_entries() {
+                        let Some(source) = scoped.entry.private_file() else {
+                            continue;
+                        };
+                        let Ok(path) = fs.canonicalize(&directory.join(source)) else {
+                            continue;
+                        };
+                        match scoped.entry.content_source() {
+                            // A mode that says it is private is the plainer reason of two.
+                            Ok(_) => {
+                                private.insert(path, PrivateBecause::OwnerOnlyMode);
+                            }
+                            Err(refusal) => {
+                                private.entry(path).or_insert_with(|| {
+                                    PrivateBecause::Refused(Message::of(&refusal))
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut named = Vec::new();
+        let mut unplaced = Vec::new();
+        for file in files {
+            let path = repo_root.join(file);
+            let link = fs.symlink_refusal(&crate::fs::target::repository_path(&path));
+            let Ok(resolved) = fs.canonicalize(&path) else {
+                continue;
+            };
+            if link.is_some() {
+                continue;
+            }
+            match private.get(&resolved) {
+                Some(because) => named.push(PrivateFile {
+                    path: file.clone(),
+                    because: because.clone(),
+                }),
+                None if !self.is_spec(file) => unplaced.push(path),
+                None => {}
+            }
+        }
+        // Apply refuses a source that resolves outside its spec's directory, so a spec
+        // not read in full matters only to a changed file below it.
+        unread.retain(|spec| {
+            spec.parent()
+                .is_some_and(|directory| unplaced.iter().any(|file| file.starts_with(directory)))
+        });
+        let unread = unread
+            .iter()
+            .map(|spec| spec.strip_prefix(repo_root).unwrap_or(spec).to_path_buf())
+            .collect();
+        PrivateFiles {
+            files: named,
+            unread: UnreadSpecs::of(unread),
+        }
+    }
+
+    /// Whether `path`, relative to the repository's root, is a spec by its name and
+    /// place.
+    fn is_spec(&self, path: &Path) -> bool {
+        let SpecDirectories {
+            repo_root,
+            package_dir,
+            dotfiles_dir,
+        } = &self.directories;
+        is_spec_file(path)
+            && repo_root.join(path).parent().is_some_and(|parent| {
+                parent == package_dir || dotfiles_dir.as_deref() == Some(parent)
+            })
+    }
+
     /// The folded name of every spec either directory holds.
     fn spec_names(&self) -> BTreeSet<String> {
         self.table.names().map(str::to_string).collect()
@@ -2886,7 +2998,8 @@ mod tests {
                 operation_info: test_operation_info(),
                 source: crate::package::event::DotfileSource::Recorded("bash/bashrc".to_string()),
                 target: "/home/user/.bashrc".to_string(),
-                drift_type: crate::package::event::DriftType::TargetChanged,
+                drift_type: Some(crate::package::event::DriftType::TargetChanged),
+                mode: None,
             },
             PackageEvent::Completed {
                 operation_info: test_operation_info(),
@@ -2921,7 +3034,8 @@ mod tests {
                     operation_info: test_operation_info(),
                     source: DotfileSource::Recorded("bash/bashrc".to_string()),
                     target: "/home/user/.bashrc".to_string(),
-                    drift_type: DriftType::TargetChanged,
+                    drift_type: Some(DriftType::TargetChanged),
+                    mode: None,
                 },
                 PackageEvent::Completed {
                     operation_info: test_operation_info(),
@@ -3081,11 +3195,17 @@ mod tests {
             &self,
             _: &str,
             _: &str,
+            _: crate::dotfile_service::port::TrackMode,
         ) -> Result<EventStream, crate::namespace::NamespaceValidationError> {
             unreachable!("status() does not track dotfiles")
         }
 
-        async fn track_for_package(&self, _: &str, _: &str) -> EventStream {
+        async fn track_for_package(
+            &self,
+            _: &str,
+            _: &str,
+            _: crate::dotfile_service::port::TrackMode,
+        ) -> EventStream {
             unreachable!("status() does not track dotfiles")
         }
     }
@@ -3164,11 +3284,17 @@ mod tests {
             &self,
             _: &str,
             _: &str,
+            _: crate::dotfile_service::port::TrackMode,
         ) -> Result<EventStream, crate::namespace::NamespaceValidationError> {
             unreachable!("status() does not track dotfiles")
         }
 
-        async fn track_for_package(&self, _: &str, _: &str) -> EventStream {
+        async fn track_for_package(
+            &self,
+            _: &str,
+            _: &str,
+            _: crate::dotfile_service::port::TrackMode,
+        ) -> EventStream {
             unreachable!("status() does not track dotfiles")
         }
     }
@@ -3402,11 +3528,17 @@ mod tests {
             &self,
             _: &str,
             _: &str,
+            _: crate::dotfile_service::port::TrackMode,
         ) -> Result<EventStream, crate::namespace::NamespaceValidationError> {
             unreachable!("status() does not track dotfiles")
         }
 
-        async fn track_for_package(&self, _: &str, _: &str) -> EventStream {
+        async fn track_for_package(
+            &self,
+            _: &str,
+            _: &str,
+            _: crate::dotfile_service::port::TrackMode,
+        ) -> EventStream {
             unreachable!("status() does not track dotfiles")
         }
     }
@@ -3497,11 +3629,17 @@ mod tests {
             &self,
             _: &str,
             _: &str,
+            _: crate::dotfile_service::port::TrackMode,
         ) -> Result<EventStream, crate::namespace::NamespaceValidationError> {
             unreachable!("status() does not track dotfiles")
         }
 
-        async fn track_for_package(&self, _: &str, _: &str) -> EventStream {
+        async fn track_for_package(
+            &self,
+            _: &str,
+            _: &str,
+            _: crate::dotfile_service::port::TrackMode,
+        ) -> EventStream {
             unreachable!("status() does not track dotfiles")
         }
     }
@@ -3550,11 +3688,17 @@ mod tests {
             &self,
             _: &str,
             _: &str,
+            _: crate::dotfile_service::port::TrackMode,
         ) -> Result<EventStream, crate::namespace::NamespaceValidationError> {
             unreachable!("status() does not track dotfiles")
         }
 
-        async fn track_for_package(&self, _: &str, _: &str) -> EventStream {
+        async fn track_for_package(
+            &self,
+            _: &str,
+            _: &str,
+            _: crate::dotfile_service::port::TrackMode,
+        ) -> EventStream {
             unreachable!("status() does not track dotfiles")
         }
     }
@@ -3748,11 +3892,17 @@ mod tests {
             &self,
             _: &str,
             _: &str,
+            _: crate::dotfile_service::port::TrackMode,
         ) -> Result<EventStream, crate::namespace::NamespaceValidationError> {
             unreachable!("status() does not track dotfiles")
         }
 
-        async fn track_for_package(&self, _: &str, _: &str) -> EventStream {
+        async fn track_for_package(
+            &self,
+            _: &str,
+            _: &str,
+            _: crate::dotfile_service::port::TrackMode,
+        ) -> EventStream {
             unreachable!("status() does not track dotfiles")
         }
     }
@@ -4006,6 +4156,36 @@ mod push_validation_tests {
         );
     }
 
+    // A mock that reads the specs that are on disk.
+    fn reading_specs() -> crate::fs::MockFileSystem {
+        let mut fs = crate::fs::MockFileSystem::default();
+        fs.mock_no_irregular_files();
+        fs.expect_read_file().returning(|path| {
+            std::fs::read_to_string(path).map_err(|e| crate::fs::FileSystemError::IoError(e.into()))
+        });
+        fs
+    }
+
+    // With nothing changed there is nothing to be private, so no spec is read: the mock
+    // answers no call.
+    #[test]
+    fn no_spec_is_read_when_no_file_changed() {
+        let temp = tempfile::TempDir::new().unwrap();
+        std::fs::write(temp.path().join("bat.yml"), "name: [bat\n").unwrap();
+        let specs = SpecDirectories::resolve(
+            &crate::fs::RealFileSystem,
+            temp.path(),
+            temp.path(),
+            Path::new("/nonexistent/dotfiles"),
+        )
+        .read();
+
+        let private = specs.private_among(&crate::fs::MockFileSystem::new(), [].iter());
+
+        assert!(private.files.is_empty());
+        assert!(private.unread.is_none());
+    }
+
     // The failures of a push whose spec directory holds `Foo.yml`, broken, and
     // `foo.yaml`, where git names the change `foo.yml`, as it does after a
     // case-only rename on a case-insensitive volume. `same` says whether the
@@ -4023,7 +4203,7 @@ mod push_validation_tests {
             false,
         )];
 
-        let mut fs = crate::fs::MockFileSystem::default();
+        let mut fs = reading_specs();
         fs.expect_identity().returning(move |path| {
             let inode = match path.file_name().and_then(|name| name.to_str()) {
                 Some("Foo.yml") => 1,
@@ -4088,7 +4268,7 @@ mod push_validation_tests {
             ChangeType::Modified,
             false,
         )];
-        let mut fs = crate::fs::MockFileSystem::default();
+        let mut fs = reading_specs();
         fs.expect_identity()
             .returning(|_| Err(crate::fs::FileSystemError::HomeDirNotFound));
         let specs = SpecDirectories::resolve(
@@ -4117,7 +4297,7 @@ mod push_validation_tests {
             crate::git::PathChange::new("Foo.yml", ChangeType::Modified, false),
             crate::git::PathChange::new("foo.yml", ChangeType::Added, false),
         ];
-        let mut fs = crate::fs::MockFileSystem::default();
+        let mut fs = reading_specs();
         fs.expect_identity()
             .returning(|_| Ok(crate::fs::FileIdentity::new(1, 1)));
         let specs = SpecDirectories::resolve(
@@ -4294,11 +4474,17 @@ mod credential_egress_tests {
             &self,
             _: &str,
             _: &str,
+            _: crate::dotfile_service::port::TrackMode,
         ) -> Result<EventStream, crate::namespace::NamespaceValidationError> {
             unreachable!("the push paths do not track dotfiles")
         }
 
-        async fn track_for_package(&self, _: &str, _: &str) -> EventStream {
+        async fn track_for_package(
+            &self,
+            _: &str,
+            _: &str,
+            _: crate::dotfile_service::port::TrackMode,
+        ) -> EventStream {
             unreachable!("the push paths do not track dotfiles")
         }
     }

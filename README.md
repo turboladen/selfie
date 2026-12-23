@@ -343,9 +343,9 @@ Dotfiles applied in environment 'macos': 2 deployed, 1 up to date, 0 conflict(s)
 
 An entry whose deploy selfie started and could not finish fails rather than being refused: the
 commands that produce a secret-bearing entry failed, the copy of the old target could not be kept,
-the write failed, or narrowing an in-sync secret's permissions failed. Each failure names the
-package, the entry's target and what selfie was doing, and the summary counts failures after
-refusals, only when there are some (`1 refused, 1 failed`). A failure also exits `1`.
+the write failed, or the target's mode could not be set. Each failure names the package, the entry's
+target and what selfie was doing, and the summary counts failures after refusals, only when there
+are some (`1 refused, 1 failed`). A failure also exits `1`.
 
 Whole packages are refused too, when the problem is in the file rather than in one entry: any
 unrecognized key at the top level or in the environment being used, a package file selfie could not
@@ -484,9 +484,9 @@ release contains.
 - **Package files**: create, edit, search, inspect, validate and remove.
 - **Dotfiles**: deploy, track, list and check for drift. selfie reports a file you changed as a
   conflict, with a diff, and overwrites it only when you accept that or pass `--yes`, which leaves a
-  secret-bearing file, or one only you can access, alone. It
-  [keeps a copy](docs/package-files.md#what-an-overwrite-keeps) of an ordinary dotfile's old
-  content.
+  secret-bearing file, or one whose entry is [private](docs/package-files.md#private-entries),
+  alone. It [keeps a copy](docs/package-files.md#what-an-overwrite-keeps) of an ordinary dotfile's
+  old content. An entry's `mode` sets the permissions of its target.
 - **Secrets in dotfiles**: content from a command, or from a template with named values, resolved at
   deploy time. selfie stores none of it in its state or backups.
 - **Git sync**: push with one commit per package, fast-forward pull, and status.
@@ -507,7 +507,6 @@ release contains.
   - selfie deploys by copying. It does not create symlinks, and it refuses to write through one.
   - A `source` file has to be UTF-8 text. A
     [`command` entry](docs/package-files.md#a-source-has-to-be-utf-8-text) can deploy a binary file.
-  - An entry cannot set the target's permissions.
   - Drift checks cannot verify a file whose content comes from a command.
   - selfie reports a deployed file that no entry deploys to, and never deletes it.
 - **Git sync**

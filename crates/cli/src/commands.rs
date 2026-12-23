@@ -61,8 +61,8 @@ pub(crate) async fn dispatch_command(
         ClapCommands::Sync(sync_cmd) => {
             dispatch_sync_command(&sync_cmd.command, config, &display, cancellation_token).await
         }
-        ClapCommands::Track { file } => {
-            track::handle_track(file, config, &display, cancellation_token).await
+        ClapCommands::Track { file, mode } => {
+            track::handle_track(file, mode.into(), config, &display, cancellation_token).await
         }
         ClapCommands::Config(config_cmd) => {
             dispatch_config_command(&config_cmd.command, display, fs)
@@ -167,10 +167,15 @@ async fn dispatch_package_command(
         PackageSubcommands::Status { package_name } => {
             package::status::handle_status(&service, package_name, &display).await
         }
-        PackageSubcommands::TrackDotfile { package_name, file } => {
+        PackageSubcommands::TrackDotfile {
+            package_name,
+            file,
+            mode,
+        } => {
             package::track_dotfile::handle_track_dotfile(
                 package_name,
                 file,
+                mode.into(),
                 config,
                 &display,
                 cancellation_token,
@@ -196,8 +201,16 @@ async fn dispatch_dotfiles_command(
         DotfilesSubcommands::List => {
             dotfiles::list::handle_list(config, display, cancellation_token).await
         }
-        DotfilesSubcommands::Track { name, file } => {
-            dotfiles::track::handle_track(name, file, config, display, cancellation_token).await
+        DotfilesSubcommands::Track { name, file, mode } => {
+            dotfiles::track::handle_track(
+                name,
+                file,
+                mode.into(),
+                config,
+                display,
+                cancellation_token,
+            )
+            .await
         }
     }
 }

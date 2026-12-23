@@ -113,7 +113,7 @@ fn the_line_of_a_failed_entry_opens_with_its_package_and_target() {
     // The sentence's start, where the content comes from, and the entry's file.
     let kinds = [
         ("Failed to write: ", source, "shut/new"),
-        ("Failed to tighten permissions: ", secret, "shut/lax"),
+        ("Failed to set its mode: ", secret, "shut/lax"),
         (
             "Failed to resolve its content: ",
             "command: \"exit 1\"",

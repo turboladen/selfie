@@ -16,8 +16,8 @@ use rmcp::{
 use schemars::JsonSchema;
 use selfie::{
     config::{IgnoredKey, SelfieConfig},
-    dotfile_service::port::ApplyOptions,
-    fs::RealFileSystem,
+    dotfile_service::port::{ApplyOptions, TrackMode},
+    fs::{FileMode, RealFileSystem},
     package::{
         EnvironmentConfig, Package, PackageService, SpecService, event::PackageUpdateFields,
     },
@@ -220,8 +220,8 @@ pub struct ApplyParam {
     /// a `command` or from a `source` with `vars`. Their conflicts are always
     /// reported and skipped here, whatever this is set to, because their content
     /// is a credential that was never recorded and so could not be recovered
-    /// after being overwritten. Nor does it apply to a conflict where only its owner
-    /// can access the repository file or the target, whose diff is not returned.
+    /// after being overwritten. Nor does it apply to a dotfile whose spec gives it an
+    /// owner-only `mode`, such as "0600", whose diff is not returned.
     #[serde(default)]
     pub auto_accept: bool,
 }
@@ -236,6 +236,17 @@ pub struct TrackDotfileParam {
     /// recorded as `~/…` either way, so the spec means the same file on every
     /// machine.
     pub file: String,
+    /// Octal digits, such as "0600", to write as the entry's `mode` whatever the
+    /// file's is. An owner-only one makes the entry private. When neither this nor
+    /// `no_mode` is given, the entry gets the file's own mode if only its owner can
+    /// access it, or if the umask would give a new file another mode.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Write no `mode`, whatever the file's is. The entry is then never private: a
+    /// conflict shows its content, and `auto_accept` overwrites its target. Not
+    /// with `mode`.
+    #[serde(default)]
+    pub no_mode: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -248,6 +259,17 @@ pub struct PackageTrackDotfileParam {
     /// recorded as `~/…` either way, so the spec means the same file on every
     /// machine.
     pub file: String,
+    /// Octal digits, such as "0600", to write as the entry's `mode` whatever the
+    /// file's is. An owner-only one makes the entry private. When neither this nor
+    /// `no_mode` is given, the entry gets the file's own mode if only its owner can
+    /// access it, or if the umask would give a new file another mode.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Write no `mode`, whatever the file's is. The entry is then never private: a
+    /// conflict shows its content, and `auto_accept` overwrites its target. Not
+    /// with `mode`.
+    #[serde(default)]
+    pub no_mode: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -703,7 +725,7 @@ Rows are in package-name order, as `selfie package list` prints them."
 
     #[tool(
         name = "selfie_apply_dotfiles",
-        description = "Deploy dotfiles to their target locations. Omit name to deploy all. A name is matched against package file names, ignoring case, the way selfie_package_install resolves one; a name matching no package, or naming a spec that could not be loaded, comes back as an ERROR result with status 'failure' and nothing deployed, and a `reason` field of \"not_found\", \"maybe_in_unlistable_directory\", \"maybe_in_uncheckable_directory\", \"not_loaded\" or \"ambiguous\" (several spec files, such as bat.yml and bat.yaml, claim the name, so none is used, whatever they declare; a `conflicting_paths` field lists them); branch on `reason`, not on `error`. The two directory reasons differ in what is known: \"unlistable\" means a directory is there and its entries could not be read, \"uncheckable\" means the path could not be classified at all, so whether a directory is there is unknown. Conflicts (a target that exists, is untracked by selfie, and differs from the repo source — e.g. a second machine with its own edits) are skipped and reported with a diff, never overwritten, unless you pass auto_accept=true, and auto_accept never writes through a repository-file entry's symlinked target, which is refused. A file with different content that appears at a target while apply is writing it is left in place and reported as a conflict with a `warning` row, even with auto_accept=true; the next call handles it as any existing target. On a volume or sandbox without an exclusive rename, selfie only looks once more just before writing, which narrows that window rather than closing it. Secret-bearing dotfiles — content from a `command`, or from a `source` with `vars` — are an exception: their conflicts are ALWAYS reported and skipped, auto_accept has no effect on them, and their content is never returned. A `dotfile_conflict` row carries `diff` for a repository file, with whatever stands before an `@` in a URL or an address shown as `***`, since it may be a credential (an email address or a `package@version` loses its start too), control characters shown as escapes such as `\\u{1b}`, and the middle of a long diff cut out. It carries `hidden`, `{reason, message, resolved_lines, current_lines}`, instead where the content is not returned; the other is null. `hidden.reason` is \"secret_bearing_entry\", or, since a file only its owner can access (mode 0600, for example) may hold a credential, \"owner_only_target\" when the target of a repository file is one and \"owner_only_source\" when the repository file is and its target is not; no parameter returns that diff. auto_accept has no effect on such a conflict, which is always reported and skipped: only the user can accept it, by running `selfie apply` in a terminal. The user can see the diff by running `selfie apply --dry-run --show-private-diffs`; leave that to them, since the output is the file's content. `declined` says whether an interactive resolver answered and declined the conflict; this server supplies none, so it is always false here. dry_run=true previews without running any provider command, so it cannot say whether a secret-bearing entry would change. An entry left as it is comes back as a `dotfile_skipped` row whose `reason` is \"up_to_date\", \"in_sync\", \"permissions_tightened\", \"dry_run\" or \"secret_dry_run\"; a \"secret_dry_run\" row also carries `commands`, how many commands the deploy would run, and `link`, `{kind, destination}` with `kind` \"none\" or \"symlink\" for a link the deploy would replace (`destination` null when it could not be read). Other rows carry null for both. If selfie refuses any entry — an unrecognized key, two or more entries that deploy to the same target in this environment, whether of one package or of several specs, packages or standalone dotfiles (every one of them is refused, one `dotfile_refused` row each, and none is written; applying one package by name refuses its entry when another spec deploys there too), a target it will not write to or cannot read (a repository-file entry's symlinked target is always refused, even one whose content already matches; a secret-bearing entry's link is replaced instead, and reported in a `warning` row), a source it cannot read — or, when deploying all, cannot read a dotfiles directory that is there or cannot classify the path at all, or finds several spec files in one directory claiming one name where one failed to parse or declares dotfiles for this environment (none of them deploys) or a spec file it could not load, the call comes back as an ERROR result with status 'refused' and a non-zero `refused` count, even though the rest of the run carried on; a conflict is reported instead as a conflict and is not a refusal. Each refused entry is a `dotfile_refused` row with `package`, `spec_target` (the target as the package file spells it), `condition` (what selfie found: \"collision\", \"invalid_entry\", \"target_rule\", \"escapes\", \"in_repository\" (a secret-bearing entry whose target would land in the package or dotfiles directory, or elsewhere in the git repository that holds the specs where git tracks or does not ignore the target or the '.selfie-*' temporary file written beside it), \"symlink\", \"irregular\", \"directory\", \"not_a_directory\", \"absent\", \"unreadable\", \"undetermined\" or \"earlier_program_failed\"; branch on it), `location` (where it found it: \"entry\", \"source\", \"template\", \"target\" or \"above_target\") and `message` (prose for display). An entry selfie tried to deploy where an operation it ran failed is a `dotfile_failed` row instead, with `package`, `spec_target`, `operation` (\"resolve\", \"backup\", \"write\" or \"permission_fix\"; branch on it), `error` (the error, as prose) and `message`; a run with a failed entry and no refused one comes back as an ERROR result with status 'failed'. Every apply result that completes carries both counts, `refused` and `failed`, whatever its status ('success', 'refused' or 'failed'); when both are non-zero the status is 'refused'. A run that stops early (status 'failure', as when stop_on_error stops it) or is canceled carries neither count, as it carries no `steps`. A package refused whole (an unrecognized top-level or environment key, a top level that could not be re-read, no environment declared, or a name several spec files claim) is reported before anything deploys as a `package_refused` row per package, with `package`, `paths` (its spec file, or every file claiming the name), `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\"; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason` (prose, shared by every package refused for it). With stop_on_error set, any such package stops the call before anything deploys. Once a provider command fails, later entries running the same program (the first word of a command or of a template binding, after any leading NAME=value assignments) are refused without running, each in a `dotfile_refused` row with `condition` \"earlier_program_failed\": they share one cause, such as a locked vault, and did not run, so fix that one failure rather than each entry. Entries running another program still run. If `dotfiles_directory` is set and no directory is at that path, a `warning` row says what is there instead — nothing, a file, a symlink whose destination is gone, or a path running through a non-directory — and the call carries on without standalone dotfiles. A spec that could not be loaded is reported as structured fields — `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching. A deploy state file that exists but cannot be read, is empty, or does not parse is refused: the call comes back as an ERROR result with status 'failure' whose message names the file and the remedy, and nothing is deployed; a dry run warns instead and previews against an empty state. So is a deploy state selfie cannot write: the state is written back before the call's first write of any kind (a secret-bearing file, a backup, a deployed file or a record), and when that fails the call is an ERROR result with nothing written. A call that writes nothing is not stopped by it. A dry run warns when the state directory's permissions would stop a real run, and previews. A write that fails later anyway (a full disk, for example) stops the run after that one file, and the failure names it. A file selfie deployed that no entry deploys to any more in this environment (its target changed, or its entry or package was removed) is reported as a `dotfile_orphaned` row with `source`, `target` and `package` (null when the record does not name one) and counted in the result's `orphan_count`; selfie never deletes it, and it is not an error. With a name, only that package's orphans are reported. Once such a file is gone, a non-dry run drops selfie's record of it. The same file under another spelling (a symlinked directory, or a case-only change on a case-insensitive volume) is not an orphan. When selfie cannot see every entry (a spec it could not load or use, a package it refused, a dotfiles directory it could not read or that is missing, no home directory, or no package deploying anything in this environment), orphans are not judged and a `warning` row names the reason, so an `orphan_count` of 0 then means unjudged, not none. Targets are not compared with a spec file selfie could not load, one of several spec files claiming one name, or a dotfiles directory it could not read, so a `warning` row names them: one row naming every one when deploying all (as `packages/<file>`, `dotfiles/<file>` or \"the dotfiles directory\"), or one row each, saying why, for a named package. There is no such row when nothing deploys in this environment or when stop_on_error stopped the run. A result that completed carries `steps`, `{completed, total}`, the operation's step count; no message carries a count, and a result with status 'failure' carries none. Every row that names a dotfile's source (`dotfile_deploying`, `dotfile_deployed`, `dotfile_skipped`, `dotfile_conflict` and `dotfile_orphaned`) carries `kind`: \"file\", \"template\", \"command\" or \"recorded\" (an old record naming no base directory). The kind says which of the other source fields apply: `source` is the file's full path, with a template's var names, or the command; `base` (\"packages\" or \"dotfiles\") and `relative_path` give the file relative to the directory it was read from, and `vars` lists a template's var names. An orphan's full path joins its recorded path to the directory configured now, so after `package_directory` or `dotfiles_directory` changes it names the new one; an orphan whose record names no base directory has a null `source` and gives `recorded_source`, the spelling the record holds."
+        description = "Deploy dotfiles to their target locations. Omit name to deploy all. A name is matched against package file names, ignoring case, the way selfie_package_install resolves one; a name matching no package, or naming a spec that could not be loaded, comes back as an ERROR result with status 'failure' and nothing deployed, and a `reason` field of \"not_found\", \"maybe_in_unlistable_directory\", \"maybe_in_uncheckable_directory\", \"not_loaded\" or \"ambiguous\" (several spec files, such as bat.yml and bat.yaml, claim the name, so none is used, whatever they declare; a `conflicting_paths` field lists them); branch on `reason`, not on `error`. The two directory reasons differ in what is known: \"unlistable\" means a directory is there and its entries could not be read, \"uncheckable\" means the path could not be classified at all, so whether a directory is there is unknown. Conflicts (a target that exists, is untracked by selfie, and differs from the repo source — e.g. a second machine with its own edits) are skipped and reported with a diff, never overwritten, unless you pass auto_accept=true, and auto_accept never writes through a repository-file entry's symlinked target, which is refused. A file with different content that appears at a target while apply is writing it is left in place and reported as a conflict with a `warning` row, even with auto_accept=true; the next call handles it as any existing target. On a volume or sandbox without an exclusive rename, selfie only looks once more just before writing, which narrows that window rather than closing it. Secret-bearing dotfiles — content from a `command`, or from a `source` with `vars` — are an exception: their conflicts are ALWAYS reported and skipped, auto_accept has no effect on them, and their content is never returned. A `dotfile_conflict` row carries `diff` for a repository file, with whatever stands before an `@` in a URL or an address shown as `***`, since it may be a credential (an email address or a `package@version` loses its start too), control characters shown as escapes such as `\\u{1b}`, and the middle of a long diff cut out. It carries `hidden`, `{reason, message, resolved_lines, current_lines}`, instead where the content is not returned; the other is null. `hidden.reason` is \"secret_bearing_entry\", or \"private_entry\" for a repository file whose entry in the spec has an owner-only `mode` (\"0600\", for example), since it may hold a credential; no parameter returns that diff. Only the spec decides this: an entry with no `mode` returns its diff even when the files on disk are at mode 0600. auto_accept has no effect on such a conflict, which is always reported and skipped: only the user can accept it, by running `selfie apply` in a terminal. The user can see the diff by running `selfie apply --dry-run --show-private-diffs`; leave that to them, since the output is the file's content. `declined` says whether an interactive resolver answered and declined the conflict; this server supplies none, so it is always false here. dry_run=true previews without running any provider command, so it cannot say whether a secret-bearing entry would change. An entry left as it is comes back as a `dotfile_skipped` row whose `reason` is \"up_to_date\", \"in_sync\", \"permissions_tightened\", \"mode_only\" (its content was up to date and only the mode changes, which the next row gives), \"dry_run\" or \"secret_dry_run\"; a \"secret_dry_run\" row also carries `commands`, how many commands the deploy would run, and `link`, `{kind, destination}` with `kind` \"none\" or \"symlink\" for a link the deploy would replace (`destination` null when it could not be read). Other rows carry null for both. An entry with a `mode` in its spec has that mode set on its target by every apply; when the target had another mode, a `dotfile_mode_set` row follows the entry's own row with `target`, `found` and `wanted` (octal strings such as \"0600\") and `dry_run`, true when the mode was only previewed. A conflict left in place loses at once the permissions the entry's mode does not give, reported as a `dotfile_mode_set` row, and is given none: when the mode would give some, a `dotfile_mode_pending` row with `target`, `found` (the mode it stays at), `wanted` and `until` (\"conflict_resolved\") follows, and accepting the conflict sets `wanted`. The same happens to the target of an entry whose `command` or `vars` did not run or failed, beside its `dotfile_failed` or `dotfile_refused` row and in a dry run, with \"content_settled\" as `until`. If selfie refuses any entry — an unrecognized key, two or more entries that deploy to the same target in this environment, whether of one package or of several specs, packages or standalone dotfiles (every one of them is refused, one `dotfile_refused` row each, and none is written; applying one package by name refuses its entry when another spec deploys there too), a target it will not write to or cannot read (a repository-file entry's symlinked target is always refused, even one whose content already matches; a secret-bearing entry's link is replaced instead, and reported in a `warning` row), a source it cannot read — or, when deploying all, cannot read a dotfiles directory that is there or cannot classify the path at all, or finds several spec files in one directory claiming one name where one failed to parse or declares dotfiles for this environment (none of them deploys) or a spec file it could not load, the call comes back as an ERROR result with status 'refused' and a non-zero `refused` count, even though the rest of the run carried on; a conflict is reported instead as a conflict and is not a refusal. Each refused entry is a `dotfile_refused` row with `package`, `spec_target` (the target as the package file spells it), `condition` (what selfie found: \"collision\", \"invalid_entry\", \"target_rule\", \"escapes\", \"in_repository\" (a secret-bearing entry whose target would land in the package or dotfiles directory, or elsewhere in the git repository that holds the specs where git tracks or does not ignore the target or the '.selfie-*' temporary file written beside it), \"symlink\", \"irregular\", \"directory\", \"not_a_directory\", \"absent\", \"unreadable\", \"undetermined\" or \"earlier_program_failed\"; branch on it), `location` (where it found it: \"entry\", \"source\", \"template\", \"target\" or \"above_target\") and `message` (prose for display). An entry selfie tried to deploy where an operation it ran failed is a `dotfile_failed` row instead, with `package`, `spec_target`, `operation` (\"resolve\", \"backup\", \"write\" or \"permission_fix\"; branch on it), `error` (the error, as prose) and `message`; a run with a failed entry and no refused one comes back as an ERROR result with status 'failed'. Every apply result that completes carries both counts, `refused` and `failed`, whatever its status ('success', 'refused' or 'failed'); when both are non-zero the status is 'refused'. A run that stops early (status 'failure', as when stop_on_error stops it) or is canceled carries neither count, as it carries no `steps`. A package refused whole (an unrecognized top-level or environment key, a top level that could not be re-read, no environment declared, or a name several spec files claim) is reported before anything deploys as a `package_refused` row per package, with `package`, `paths` (its spec file, or every file claiming the name), `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\"; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason` (prose, shared by every package refused for it). With stop_on_error set, any such package stops the call before anything deploys. Once a provider command fails, later entries running the same program (the first word of a command or of a template binding, after any leading NAME=value assignments) are refused without running, each in a `dotfile_refused` row with `condition` \"earlier_program_failed\": they share one cause, such as a locked vault, and did not run, so fix that one failure rather than each entry. Entries running another program still run. If `dotfiles_directory` is set and no directory is at that path, a `warning` row says what is there instead — nothing, a file, a symlink whose destination is gone, or a path running through a non-directory — and the call carries on without standalone dotfiles. A spec that could not be loaded is reported as structured fields — `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching. A deploy state file that exists but cannot be read, is empty, or does not parse is refused: the call comes back as an ERROR result with status 'failure' whose message names the file and the remedy, and nothing is deployed; a dry run warns instead and previews against an empty state. So is a deploy state selfie cannot write: the state is written back before the call's first write of any kind (a secret-bearing file, a backup, a deployed file or a record), and when that fails the call is an ERROR result with nothing written. A call that writes nothing is not stopped by it. A dry run warns when the state directory's permissions would stop a real run, and previews. A write that fails later anyway (a full disk, for example) stops the run after that one file, and the failure names it. A file selfie deployed that no entry deploys to any more in this environment (its target changed, or its entry or package was removed) is reported as a `dotfile_orphaned` row with `source`, `target` and `package` (null when the record does not name one) and counted in the result's `orphan_count`; selfie never deletes it, and it is not an error. With a name, only that package's orphans are reported. Once such a file is gone, a non-dry run drops selfie's record of it. The same file under another spelling (a symlinked directory, or a case-only change on a case-insensitive volume) is not an orphan. When selfie cannot see every entry (a spec it could not load or use, a package it refused, a dotfiles directory it could not read or that is missing, no home directory, or no package deploying anything in this environment), orphans are not judged and a `warning` row names the reason, so an `orphan_count` of 0 then means unjudged, not none. Targets are not compared with a spec file selfie could not load, one of several spec files claiming one name, or a dotfiles directory it could not read, so a `warning` row names them: one row naming every one when deploying all (as `packages/<file>`, `dotfiles/<file>` or \"the dotfiles directory\"), or one row each, saying why, for a named package. There is no such row when nothing deploys in this environment or when stop_on_error stopped the run. A result that completed carries `steps`, `{completed, total}`, the operation's step count; no message carries a count, and a result with status 'failure' carries none. Every row that names a dotfile's source (`dotfile_deploying`, `dotfile_deployed`, `dotfile_skipped`, `dotfile_conflict` and `dotfile_orphaned`) carries `kind`: \"file\", \"template\", \"command\" or \"recorded\" (an old record naming no base directory). The kind says which of the other source fields apply: `source` is the file's full path, with a template's var names, or the command; `base` (\"packages\" or \"dotfiles\") and `relative_path` give the file relative to the directory it was read from, and `vars` lists a template's var names. An orphan's full path joins its recorded path to the directory configured now, so after `package_directory` or `dotfiles_directory` changes it names the new one; an orphan whose record names no base directory has a null `source` and gives `recorded_source`, the spelling the record holds."
     )]
     async fn selfie_apply_dotfiles(
         &self,
@@ -743,7 +765,7 @@ Rows are in package-name order, as `selfie package list` prints them."
 
     #[tool(
         name = "selfie_dotfiles_drift",
-        description = "Check deployed dotfiles for drift between repo sources and targets. Returns per-file drift status: each drifted target is a `dotfile_drift_detected` row whose `drift_type` is \"repo_changed\", \"target_changed\", \"both_changed\" or \"not_tracked\". A check that found drift or an orphan, or that warned it could not judge a recorded target for orphans, is a successful call with status 'found' and `outcome` \"found\", and `unjudged_count` counts the targets it could not judge. When no package deploys anything in this environment there is nothing to judge: the warning still names the recorded targets, and the status stays 'success'. A check that found none of these has status 'success'. If drift refuses to check something — a spec it could not load (reported as a `spec_skipped` row), a name several spec files in one directory claim where one of them failed to parse or has dotfiles for this environment (a name claimed only by install-only files is left to `selfie_package_install`, and a `dotfiles/` file under a name `packages/` claims only warns), a package apply would refuse whole (reported before any entry is checked as a `package_refused` row per package, with `package`, `paths` (its spec file, or every file claiming the name), `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\"; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason` (prose, shared by every package refused for it)), an entry apply would refuse (including two or more entries, of one spec or of several, that deploy to the same target), a source that escapes the package directory or cannot be read, a target that is a symlink (whether or not its content matches), a fifo, socket or device node, a directory, below a component that is not a directory (`condition` \"not_a_directory\", rather than `not_tracked` drift), or that cannot be read (each reported as a `dotfile_refused` row with no drift row, and left out of the total), or a dotfiles directory that cannot be read or cannot be classified — the call comes back as an ERROR result with status 'refused' and a non-zero `refused` count, even though the rest of the check ran. Each refused entry is a `dotfile_refused` row with `package`, `spec_target` (the target as the package file spells it), `condition` (what selfie found: \"collision\", \"invalid_entry\", \"target_rule\", \"escapes\", \"in_repository\" (a secret-bearing entry whose target would land in the package or dotfiles directory, or elsewhere in the git repository that holds the specs where git tracks or does not ignore the target or the '.selfie-*' temporary file written beside it), \"symlink\", \"irregular\", \"directory\", \"not_a_directory\", \"absent\", \"unreadable\", \"undetermined\" or \"earlier_program_failed\"; branch on it), `location` (where it found it: \"entry\", \"source\", \"template\", \"target\" or \"above_target\") and `message` (prose for display). A secret-bearing entry (a `command`, or a `source` with `vars`) is reported as a `dotfile_skipped` row with `reason` \"unverifiable\" (and null `commands` and `link`) and counted in the result's `unverified_count` field; it is unverifiable by design, is not a refusal, and does not make the result an error. If `dotfiles_directory` is set and no directory is at that path, a `warning` row says what is there instead — nothing, a file, a symlink whose destination is gone, or a path running through a non-directory — and the call carries on without standalone dotfiles. A spec that could not be loaded is reported as structured fields — `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching. A deploy state file that exists but cannot be read, is empty, or does not parse is reported as a `warning` row and the check carries on as though nothing had been deployed, so every entry then shows as untracked. A file selfie deployed that no entry deploys to any more in this environment is reported as a `dotfile_orphaned` row with `source`, `target` and `package` (null when the record does not name one) and counted in the result's `orphan_count`; it is neither drift nor a refusal, and selfie never deletes it. The same file under another spelling (a symlinked directory, or a case-only change on a case-insensitive volume) is not an orphan. When selfie cannot see every entry (a spec it could not load or use, a package it refused, a dotfiles directory it could not read or that is missing, no home directory, or no package deploying anything in this environment), orphans are not judged and a `warning` row names the reason, so an `orphan_count` of 0 then means unjudged, not none. Targets are not compared with a spec file selfie could not load, one of several spec files claiming one name, or a dotfiles directory it could not read, so one `warning` row names every one (as `packages/<file>`, `dotfiles/<file>` or \"the dotfiles directory\"), unless no package deploys anything in this environment. A result that completed carries `steps`, `{completed, total}`, the operation's step count; no message carries a count, and a result with status 'failure' carries none. Every row that names a dotfile's source (`dotfile_deploying`, `dotfile_deployed`, `dotfile_skipped`, `dotfile_conflict` and `dotfile_orphaned`) carries `kind`: \"file\", \"template\", \"command\" or \"recorded\" (an old record naming no base directory). The kind says which of the other source fields apply: `source` is the file's full path, with a template's var names, or the command; `base` (\"packages\" or \"dotfiles\") and `relative_path` give the file relative to the directory it was read from, and `vars` lists a template's var names. An orphan's full path joins its recorded path to the directory configured now, so after `package_directory` or `dotfiles_directory` changes it names the new one; an orphan whose record names no base directory has a null `source` and gives `recorded_source`, the spelling the record holds."
+        description = "Check deployed dotfiles for drift between repo sources and targets. Returns per-file drift status: each drifted target is one `dotfile_drift_detected` row. Its `drift_type` is \"repo_changed\", \"target_changed\", \"both_changed\" or \"not_tracked\", or null when only the mode differs. Its `mode` is `{found, wanted}` (octal strings such as \"0600\") when the target's mode is not the one the entry's `mode` names, and null otherwise; an entry with no `mode` in its spec is compared by content alone. A check that found drift or an orphan, or that warned it could not judge a recorded target for orphans, is a successful call with status 'found' and `outcome` \"found\", and `unjudged_count` counts the targets it could not judge. When no package deploys anything in this environment there is nothing to judge: the warning still names the recorded targets, and the status stays 'success'. A check that found none of these has status 'success'. If drift refuses to check something — a spec it could not load (reported as a `spec_skipped` row), a name several spec files in one directory claim where one of them failed to parse or has dotfiles for this environment (a name claimed only by install-only files is left to `selfie_package_install`, and a `dotfiles/` file under a name `packages/` claims only warns), a package apply would refuse whole (reported before any entry is checked as a `package_refused` row per package, with `package`, `paths` (its spec file, or every file claiming the name), `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\"; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason` (prose, shared by every package refused for it)), an entry apply would refuse (including two or more entries, of one spec or of several, that deploy to the same target), a source that escapes the package directory or cannot be read, a target that is a symlink (whether or not its content matches), a fifo, socket or device node, a directory, below a component that is not a directory (`condition` \"not_a_directory\", rather than `not_tracked` drift), or that cannot be read (each reported as a `dotfile_refused` row with no drift row, and left out of the total), or a dotfiles directory that cannot be read or cannot be classified — the call comes back as an ERROR result with status 'refused' and a non-zero `refused` count, even though the rest of the check ran. Each refused entry is a `dotfile_refused` row with `package`, `spec_target` (the target as the package file spells it), `condition` (what selfie found: \"collision\", \"invalid_entry\", \"target_rule\", \"escapes\", \"in_repository\" (a secret-bearing entry whose target would land in the package or dotfiles directory, or elsewhere in the git repository that holds the specs where git tracks or does not ignore the target or the '.selfie-*' temporary file written beside it), \"symlink\", \"irregular\", \"directory\", \"not_a_directory\", \"absent\", \"unreadable\", \"undetermined\" or \"earlier_program_failed\"; branch on it), `location` (where it found it: \"entry\", \"source\", \"template\", \"target\" or \"above_target\") and `message` (prose for display). A secret-bearing entry (a `command`, or a `source` with `vars`) whose mode differs from its `mode` is a `dotfile_drift_detected` row with a null `drift_type`, its content not compared; any other is reported as a `dotfile_skipped` row with `reason` \"unverifiable\" (and null `commands` and `link`) and counted in the result's `unverified_count` field; it is unverifiable by design, is not a refusal, and does not make the result an error. If `dotfiles_directory` is set and no directory is at that path, a `warning` row says what is there instead — nothing, a file, a symlink whose destination is gone, or a path running through a non-directory — and the call carries on without standalone dotfiles. A spec that could not be loaded is reported as structured fields — `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching. A deploy state file that exists but cannot be read, is empty, or does not parse is reported as a `warning` row and the check carries on as though nothing had been deployed, so every entry then shows as untracked. A file selfie deployed that no entry deploys to any more in this environment is reported as a `dotfile_orphaned` row with `source`, `target` and `package` (null when the record does not name one) and counted in the result's `orphan_count`; it is neither drift nor a refusal, and selfie never deletes it. The same file under another spelling (a symlinked directory, or a case-only change on a case-insensitive volume) is not an orphan. When selfie cannot see every entry (a spec it could not load or use, a package it refused, a dotfiles directory it could not read or that is missing, no home directory, or no package deploying anything in this environment), orphans are not judged and a `warning` row names the reason, so an `orphan_count` of 0 then means unjudged, not none. Targets are not compared with a spec file selfie could not load, one of several spec files claiming one name, or a dotfiles directory it could not read, so one `warning` row names every one (as `packages/<file>`, `dotfiles/<file>` or \"the dotfiles directory\"), unless no package deploys anything in this environment. A result that completed carries `steps`, `{completed, total}`, the operation's step count; no message carries a count, and a result with status 'failure' carries none. Every row that names a dotfile's source (`dotfile_deploying`, `dotfile_deployed`, `dotfile_skipped`, `dotfile_conflict` and `dotfile_orphaned`) carries `kind`: \"file\", \"template\", \"command\" or \"recorded\" (an old record naming no base directory). The kind says which of the other source fields apply: `source` is the file's full path, with a template's var names, or the command; `base` (\"packages\" or \"dotfiles\") and `relative_path` give the file relative to the directory it was read from, and `vars` lists a template's var names. An orphan's full path joins its recorded path to the directory configured now, so after `package_directory` or `dotfiles_directory` changes it names the new one; an orphan whose record names no base directory has a null `source` and gives `recorded_source`, the spelling the record holds."
     )]
     async fn selfie_dotfiles_drift(
         &self,
@@ -757,7 +779,7 @@ Rows are in package-name order, as `selfie package list` prints them."
 
     #[tool(
         name = "selfie_dotfiles_track",
-        description = "Track a file as a standalone dotfile. Copies it into the dotfiles directory and creates a YAML spec. When only the file's owner can access it (mode 0600, for example), the copy is owner-only too and a `warning` row says its content will be committed with the repository; tell the user, since the file may hold a credential. A name another spec already claims is refused as invalid params, and the error's `data.conflicting_paths` lists every spec file claiming it. It also fails, writing nothing, when another spec, a package or a standalone dotfile, already has an entry for the file in any environment, since apply refuses two specs deploying one file; the error names that spec. A spec that could not be loaded, or one of several spec files claiming one name, may also track the file; each is named in a `warning` row and the track goes on. Fails, writing nothing, when no readable directory is at the dotfiles directory path — nothing there, something that is not a directory, a symlink whose destination is gone, or a directory whose entries cannot be read, since a directory selfie cannot read may already hold the name — or when the package directory cannot be read or something other than a directory is at its path (status 'refused' with package_directory), or when a deploy state file exists that cannot be read, is empty, or does not parse; the message names the file and the remedy. It also fails, writing nothing, when the deploy state cannot be written back before the copy is made. A spec that cannot be saved has its copy removed again, or, where that removal also fails, the failure names the file to delete. Two outcomes are partial. When another spec takes the name while this one is written, the call fails and removes nothing: the copy stays, since either spec may use it, and so does a spec that was written. If this track's spec was written, all but one of the files must be renamed or removed; the deployment is not recorded, and selfie_apply_dotfiles records it once one file claims the name. The result then carries `kind` \"name_shared\", `spec_path`, the spec this call wrote, and `conflicting_paths`, every spec file claiming the name. When the deploy state cannot be written at the end, the copy and the spec entry are in place and only the record is missing, and the failure names both files. Call selfie_apply_dotfiles to finish it; tracking again records nothing."
+        description = "Track a file as a standalone dotfile. Copies it into the dotfiles directory and creates a YAML spec. The entry gets a `mode` when only the file's owner can access it (0600, for example) or when the umask would give a new file another mode; `mode` and `no_mode` override that. The result's `mode` is the one the entry has, or null. An owner-only one makes the entry private: the copy is owner-only, and a `warning` row says its content will be committed with the repository; tell the user, since the file may hold a credential. A file already tracked is a success that changes nothing, and a failure when `mode` or `no_mode` asks for something other than what its entry has. A name another spec already claims is refused as invalid params, and the error's `data.conflicting_paths` lists every spec file claiming it. It also fails, writing nothing, when another spec, a package or a standalone dotfile, already has an entry for the file in any environment, since apply refuses two specs deploying one file; the error names that spec. A spec that could not be loaded, or one of several spec files claiming one name, may also track the file; each is named in a `warning` row and the track goes on. Fails, writing nothing, when no readable directory is at the dotfiles directory path — nothing there, something that is not a directory, a symlink whose destination is gone, or a directory whose entries cannot be read, since a directory selfie cannot read may already hold the name — or when the package directory cannot be read or something other than a directory is at its path (status 'refused' with package_directory), or when a deploy state file exists that cannot be read, is empty, or does not parse; the message names the file and the remedy. It also fails, writing nothing, when the deploy state cannot be written back before the copy is made. A spec that cannot be saved has its copy removed again, or, where that removal also fails, the failure names the file to delete. Two outcomes are partial. When another spec takes the name while this one is written, the call fails and removes nothing: the copy stays, since either spec may use it, and so does a spec that was written. If this track's spec was written, all but one of the files must be renamed or removed; the deployment is not recorded, and selfie_apply_dotfiles records it once one file claims the name. The result then carries `kind` \"name_shared\", `spec_path`, the spec this call wrote, and `conflicting_paths`, every spec file claiming the name. When the deploy state cannot be written at the end, the copy and the spec entry are in place and only the record is missing, and the failure names both files. Call selfie_apply_dotfiles to finish it; tracking again records nothing."
     )]
     async fn selfie_dotfiles_track(
         &self,
@@ -765,9 +787,10 @@ Rows are in package-name order, as `selfie package list` prints them."
     ) -> Result<CallToolResult, McpError> {
         use selfie::dotfile_service::port::DotfileService;
 
+        let mode = track_mode(params.mode.as_deref(), params.no_mode)?;
         let stream = match self
             .dotfile_service
-            .track_standalone(&params.name, &params.file)
+            .track_standalone(&params.name, &params.file, mode)
             .await
         {
             Ok(stream) => stream,
@@ -779,16 +802,17 @@ Rows are in package-name order, as `selfie package list` prints them."
 
     #[tool(
         name = "selfie_package_track_dotfile",
-        description = "Add a file to an existing package's dotfiles section. The package must already exist. When only the file's owner can access it (mode 0600, for example), the copy is owner-only too and a `warning` row says its content will be committed with the repository; tell the user, since the file may hold a credential. It fails, writing nothing, when another spec, a package or a standalone dotfile, already has an entry for the file in any environment, since apply refuses two specs deploying one file; the error names that spec. A spec that could not be loaded, or one of several spec files claiming one name, may also track the file; each is named in a `warning` row and the track goes on. Fails, writing nothing, when a deploy state file exists that cannot be read, is empty, or does not parse; the message names the file and the remedy. It also fails, writing nothing, when the deploy state cannot be written back before the copy is made. A spec that cannot be saved also writes nothing: the copy is removed again, or, where that removal also fails, the failure names the file to delete. A deploy state that cannot be written at the end is the one partial outcome — the copy and the spec entry are in place and only the record is missing, and the failure names both files. Call selfie_apply_dotfiles to finish it; tracking again records nothing."
+        description = "Add a file to an existing package's dotfiles section. The package must already exist. The entry gets a `mode` when only the file's owner can access it (0600, for example) or when the umask would give a new file another mode; `mode` and `no_mode` override that. The result's `mode` is the one the entry has, or null. An owner-only one makes the entry private: the copy is owner-only, and a `warning` row says its content will be committed with the repository; tell the user, since the file may hold a credential. A file already tracked is a success that changes nothing, and a failure when `mode` or `no_mode` asks for something other than what its entry has. It fails, writing nothing, when another spec, a package or a standalone dotfile, already has an entry for the file in any environment, since apply refuses two specs deploying one file; the error names that spec. A spec that could not be loaded, or one of several spec files claiming one name, may also track the file; each is named in a `warning` row and the track goes on. Fails, writing nothing, when a deploy state file exists that cannot be read, is empty, or does not parse; the message names the file and the remedy. It also fails, writing nothing, when the deploy state cannot be written back before the copy is made. A spec that cannot be saved also writes nothing: the copy is removed again, or, where that removal also fails, the failure names the file to delete. A deploy state that cannot be written at the end is the one partial outcome — the copy and the spec entry are in place and only the record is missing, and the failure names both files. Call selfie_apply_dotfiles to finish it; tracking again records nothing."
     )]
     async fn selfie_package_track_dotfile(
         &self,
         Parameters(params): Parameters<PackageTrackDotfileParam>,
     ) -> Result<CallToolResult, McpError> {
         use selfie::dotfile_service::port::DotfileService;
+        let mode = track_mode(params.mode.as_deref(), params.no_mode)?;
         let stream = self
             .dotfile_service
-            .track_for_package(&params.package, &params.file)
+            .track_for_package(&params.package, &params.file, mode)
             .await;
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
@@ -798,7 +822,7 @@ Rows are in package-name order, as `selfie package list` prints them."
 
     #[tool(
         name = "selfie_sync_status",
-        description = "Get git repository status and dotfile drift summary. Returns uncommitted changes, remote tracking state, and drifted dotfiles. The `sync_repo_status` row counts each changed path once by what pushing it would record: `added_count` (on disk and not in the last commit), `modified_count` and `deleted_count` (gone from disk) sum to the number of changed paths, and `staged_count` counts the changed paths that are staged, a staged deletion included, apart from that sum. Its `upstream` says whether the branch has a remote branch to sync with: \"tracked\" comes with `ahead` and `behind`, as of the last fetch or pull, since this tool does not fetch. Any other value has neither count and carries `upstream_message`, which says what to do: \"uncounted\" (the upstream is configured and `git fetch` keeps no copy of it, as in a single-branch clone) leaves selfie_sync_push and selfie_sync_pull working; \"no_upstream\" (the branch has none), \"no_remote\" (nor has the repository a remote) and \"detached_head\" (HEAD is on no branch) each make selfie_sync_pull refuse with the same label as `kind`, and the last two make selfie_sync_push refuse as well, while with \"no_upstream\" the user's git settings decide whether selfie_sync_push can push, and \"upstream_gone\" (the configured upstream was not on the remote at the last fetch) makes selfie_sync_push create it. The row has a `push` field only when the user's git settings (`branch.<name>.pushRemote`, `remote.pushDefault` or `push.default`) send a push somewhere other than the upstream. Then `ahead` counts what waits to be pushed there, not what the upstream lacks, `behind` is still about the upstream, `push_remote` and `push_branch` name where a push goes, and `upstream_remote` and `upstream_branch` name the upstream. `push` is \"counted\" when `ahead` is there. Any other value has no `ahead` and carries `push_message`: \"not_there\" (nothing here says that the remote has the branch, and selfie_sync_push creates it unless it does), \"uncounted\" (`git fetch` keeps no copy of it) and \"unresolved\" (git refuses to push under these settings, for the reason in the message, or the settings name a place nothing here knows of). Its `owner_only_files` lists the changed files that only their owner can access (mode 0600, for example): each may hold a credential, and a push sends its content to the remote, so when the list is not empty, show it to the user and ask before calling selfie_sync_push. Everything the drift check warned about (`warning` rows), every package it refused whole (`package_refused` rows), every entry it refused (`dotfile_refused` rows, with `package`, `spec_target`, `condition`, `location` and `message`, as selfie_dotfiles_drift describes them) and every spec it could not load (`spec_skipped` rows) is included ahead of the summary, in the order drift reported them; those rows limit what the summary covers. The one exception is selfie_dotfiles_drift's `warning` row naming the specs no target was compared with: it names what `spec_skipped` and `refused_count` already cover, so it is neither included nor counted. Which targets drifted is included, but not the drift type of each; selfie_dotfiles_drift reports that per entry. The `sync_drift_summary` row carries `refused_count`, what the drift check refused to check, including each spec it could not load, and `warned`, the count of warnings that named work the check could not complete, one for each `warning` row, each `package_refused` row and each `dotfile_refused` row, including the \"Drift check failed\" warning status sends when the check fails outright; a non-zero value in either means the summary covers less than the repository. It also carries `unverified_count`, the secret-bearing entries drift reported without verifying, since checking one would run its commands; they are unverifiable by design and do not make the summary incomplete. `total_deployed` counts only entries that were compared. `orphan_count` counts orphaned targets, which are neither drift nor a gap in the check, `unjudged_count` counts recorded targets the check could not judge for orphans, and `drift_outcome` is the drift check's own verdict: \"clean\", \"found\" (drift, an orphan, or an unjudged target found) or \"failed\" (it refused something, failed, or reported no result). A \"failed\" drift check makes the result an error, with `status` \"refused\" and a `refused` count when it refused something and \"failed\" otherwise, while drift alone leaves it \"success\". A failed git step's result carries `step` and `kind`, as selfie_sync_pull's does."
+        description = "Get git repository status and dotfile drift summary. Returns uncommitted changes, remote tracking state, and drifted dotfiles. The `sync_repo_status` row counts each changed path once by what pushing it would record: `added_count` (on disk and not in the last commit), `modified_count` and `deleted_count` (gone from disk) sum to the number of changed paths, and `staged_count` counts the changed paths that are staged, a staged deletion included, apart from that sum. Its `upstream` says whether the branch has a remote branch to sync with: \"tracked\" comes with `ahead` and `behind`, as of the last fetch or pull, since this tool does not fetch. Any other value has neither count and carries `upstream_message`, which says what to do: \"uncounted\" (the upstream is configured and `git fetch` keeps no copy of it, as in a single-branch clone) leaves selfie_sync_push and selfie_sync_pull working; \"no_upstream\" (the branch has none), \"no_remote\" (nor has the repository a remote) and \"detached_head\" (HEAD is on no branch) each make selfie_sync_pull refuse with the same label as `kind`, and the last two make selfie_sync_push refuse as well, while with \"no_upstream\" the user's git settings decide whether selfie_sync_push can push, and \"upstream_gone\" (the configured upstream was not on the remote at the last fetch) makes selfie_sync_push create it. The row has a `push` field only when the user's git settings (`branch.<name>.pushRemote`, `remote.pushDefault` or `push.default`) send a push somewhere other than the upstream. Then `ahead` counts what waits to be pushed there, not what the upstream lacks, `behind` is still about the upstream, `push_remote` and `push_branch` name where a push goes, and `upstream_remote` and `upstream_branch` name the upstream. `push` is \"counted\" when `ahead` is there. Any other value has no `ahead` and carries `push_message`: \"not_there\" (nothing here says that the remote has the branch, and selfie_sync_push creates it unless it does), \"uncounted\" (`git fetch` keeps no copy of it) and \"unresolved\" (git refuses to push under these settings, for the reason in the message, or the settings name a place nothing here knows of). Its `private_files` lists the changed files that may hold a credential, each with `path`, `reason` and `refusal`: \"private_entry\" when a spec's entry copies the file with an owner-only `mode` (\"0600\", for example), or \"refused_entry\" when selfie refuses the entry, for an unknown key or an invalid `mode` for example, so what it was meant to say is unknown; `refusal` then says why, and is null otherwise. A push sends the content to the remote, so when the list is not empty, show it to the user and ask before calling selfie_sync_push. `unread_specs` is null, or `{paths, message}` naming the specs that do not load when changed files below them could be private too; relay `message` and ask in the same way. Everything the drift check warned about (`warning` rows), every package it refused whole (`package_refused` rows), every entry it refused (`dotfile_refused` rows, with `package`, `spec_target`, `condition`, `location` and `message`, as selfie_dotfiles_drift describes them) and every spec it could not load (`spec_skipped` rows) is included ahead of the summary, in the order drift reported them; those rows limit what the summary covers. The one exception is selfie_dotfiles_drift's `warning` row naming the specs no target was compared with: it names what `spec_skipped` and `refused_count` already cover, so it is neither included nor counted. Which targets drifted is included, but not the drift type of each; selfie_dotfiles_drift reports that per entry. The `sync_drift_summary` row carries `refused_count`, what the drift check refused to check, including each spec it could not load, and `warned`, the count of warnings that named work the check could not complete, one for each `warning` row, each `package_refused` row and each `dotfile_refused` row, including the \"Drift check failed\" warning status sends when the check fails outright; a non-zero value in either means the summary covers less than the repository. It also carries `unverified_count`, the secret-bearing entries drift reported without verifying, since checking one would run its commands; they are unverifiable by design and do not make the summary incomplete. `total_deployed` counts only entries that were compared. `orphan_count` counts orphaned targets, which are neither drift nor a gap in the check, `unjudged_count` counts recorded targets the check could not judge for orphans, and `drift_outcome` is the drift check's own verdict: \"clean\", \"found\" (drift, an orphan, or an unjudged target found) or \"failed\" (it refused something, failed, or reported no result). A \"failed\" drift check makes the result an error, with `status` \"refused\" and a `refused` count when it refused something and \"failed\" otherwise, while drift alone leaves it \"success\". A failed git step's result carries `step` and `kind`, as selfie_sync_pull's does."
     )]
     async fn selfie_sync_status(
         &self,
@@ -811,7 +835,7 @@ Rows are in package-name order, as `selfie package list` prints them."
 
     #[tool(
         name = "selfie_sync_push",
-        description = "Commit changed package specs and dotfile sources, then push to the remote. There is no dry run; selfie_sync_status reports what has changed without writing anything, and its `owner_only_files` names the files to ask the user about before pushing. Creates one commit per changed package by default; use batch=true for a single commit, or 'messages' for custom per-package messages. A message the push could not use is refused before anything is committed, with status 'error', no `kind`, and a `message` naming the argument: 'message' without batch=true, 'messages' with it, a blank message, a name in 'messages' with nothing to commit, or 'message' with nothing to commit while commits already made wait to be pushed. When commits are waiting, that refusal says how many, and a call without the message pushes them. push_waiting=true pushes them even though 'message' goes unused, and `warnings` says it was not used; use it for a push that runs unattended, such as a scheduled one. It changes no other push and does not apply to 'messages'. With nothing to commit and nothing waiting, neither is refused: the call succeeds with status 'nothing_to_push'. Each commit records only the files in its group: anything else the user had staged stays staged and uncommitted. Commits are signed when the repository's git configuration says to; git hooks do not run. Files are staged as `git add` stages them, so the repository's filters apply. Refuses before staging anything, with `kind` \"no_remote\" or \"detached_head\", when a push has nowhere to go. A push goes where the user's git settings send it, which can be another remote than selfie_sync_pull uses, and what is waiting is counted there. When there are changes to commit and the branch has no upstream, or selfie_sync_status gives `push` as \"not_there\" or \"unresolved\", it first asks git with `git push --dry-run`, so such a push contacts the remote twice, and commits nothing with `kind` \"push_refused\" (git refuses; `message` carries its reason, which often names the command that sets an upstream, the user's to run), \"branch_not_sent\" (git would push other branches and not this one), \"push_rejected\" or \"remote_unreachable\" (the remote could not be asked). An upstream that is configured and gone from the remote is created by the push. A clean tree is pushed too when selfie_sync_status names the upstream `upstream_gone`, `uncounted` or `no_upstream`, or gives a `push` other than \"counted\", since what the remote lacks is not known. Stops at the first package it cannot stage or commit and pushes nothing: during a merge, rebase or similar git operation or with unresolved conflicts it stages nothing of that package, while a commit failing after staging, such as on a signing error, leaves that package's files staged. Packages committed before it stay committed locally, as every commit does when the push itself fails, and are pushed by the next call; leave their names out of its 'messages', since they have nothing left to commit. A package whose files match the last commit gets no commit and a warning, and the push goes on. `warnings`, present when there are any, holds sentences to relay to the user: one names every committed file that only its owner can access (mode 0600, for example), which may hold a credential, and which has been pushed when the call succeeds. A call that refuses a message commits nothing, and its warning names the files a push would commit. When a changed spec fails validation, the error result also carries `failures`: one per file, with `path` and `issues`, each issue with `level`, `category`, `field`, `message`, `suggestion`, `line` and `column`. Its `category` is a validation category or \"name_collision\", \"file_error\", \"parse_error\" or \"apply_refusal\". A failed git step's result carries `step`, such as \"push\", and `kind`, git's error as a label: \"branch_not_sent\" means `git push` succeeded without sending the current branch, whose commits stay on this machine; \"push_rejected\" means the remote has commits this machine lacks; selfie_sync_pull only fast-forwards, so it refuses while this machine has commits of its own, and the user has to merge or rebase with git before pushing again. A git error before any commit is made carries `kind` too, such as \"not_a_repo\", but no `step`; a validation or privilege refusal carries no `kind`."
+        description = "Commit changed package specs and dotfile sources, then push to the remote. There is no dry run; selfie_sync_status reports what has changed without writing anything, and its `private_files` names the files to ask the user about before pushing. Creates one commit per changed package by default; use batch=true for a single commit, or 'messages' for custom per-package messages. A message the push could not use is refused before anything is committed, with status 'error', no `kind`, and a `message` naming the argument: 'message' without batch=true, 'messages' with it, a blank message, a name in 'messages' with nothing to commit, or 'message' with nothing to commit while commits already made wait to be pushed. When commits are waiting, that refusal says how many, and a call without the message pushes them. push_waiting=true pushes them even though 'message' goes unused, and `warnings` says it was not used; use it for a push that runs unattended, such as a scheduled one. It changes no other push and does not apply to 'messages'. With nothing to commit and nothing waiting, neither is refused: the call succeeds with status 'nothing_to_push'. Each commit records only the files in its group: anything else the user had staged stays staged and uncommitted. Commits are signed when the repository's git configuration says to; git hooks do not run. Files are staged as `git add` stages them, so the repository's filters apply. Refuses before staging anything, with `kind` \"no_remote\" or \"detached_head\", when a push has nowhere to go. A push goes where the user's git settings send it, which can be another remote than selfie_sync_pull uses, and what is waiting is counted there. When there are changes to commit and the branch has no upstream, or selfie_sync_status gives `push` as \"not_there\" or \"unresolved\", it first asks git with `git push --dry-run`, so such a push contacts the remote twice, and commits nothing with `kind` \"push_refused\" (git refuses; `message` carries its reason, which often names the command that sets an upstream, the user's to run), \"branch_not_sent\" (git would push other branches and not this one), \"push_rejected\" or \"remote_unreachable\" (the remote could not be asked). An upstream that is configured and gone from the remote is created by the push. A clean tree is pushed too when selfie_sync_status names the upstream `upstream_gone`, `uncounted` or `no_upstream`, or gives a `push` other than \"counted\", since what the remote lacks is not known. Stops at the first package it cannot stage or commit and pushes nothing: during a merge, rebase or similar git operation or with unresolved conflicts it stages nothing of that package, while a commit failing after staging, such as on a signing error, leaves that package's files staged. Packages committed before it stay committed locally, as every commit does when the push itself fails, and are pushed by the next call; leave their names out of its 'messages', since they have nothing left to commit. A package whose files match the last commit gets no commit and a warning, and the push goes on. `warnings`, present when there are any, holds sentences to relay to the user: one names every committed file that a spec's entry copies with an owner-only `mode` (\"0600\", for example), which may hold a credential, and which has been pushed when the call succeeds; another does so for an entry whose `mode` is not a valid one, and another names the specs that do not load, whose files may be private too. A call that refuses a message commits nothing, and its warning names the files a push would commit. When a changed spec fails validation, the error result also carries `failures`: one per file, with `path` and `issues`, each issue with `level`, `category`, `field`, `message`, `suggestion`, `line` and `column`. Its `category` is a validation category or \"name_collision\", \"file_error\", \"parse_error\" or \"apply_refusal\". A failed git step's result carries `step`, such as \"push\", and `kind`, git's error as a label: \"branch_not_sent\" means `git push` succeeded without sending the current branch, whose commits stay on this machine; \"push_rejected\" means the remote has commits this machine lacks; selfie_sync_pull only fast-forwards, so it refuses while this machine has commits of its own, and the user has to merge or rebase with git before pushing again. A git error before any commit is made carries `kind` too, such as \"not_a_repo\", but no `step`; a validation or privilege refusal carries no `kind`."
     )]
     async fn selfie_sync_push(
         &self,
@@ -996,6 +1020,22 @@ fn namespace_refusal(
     Ok(CallToolResult::error(vec![ContentBlock::text(
         serde_json::to_string_pretty(&payload).unwrap_or_default(),
     )]))
+}
+
+/// The mode the two parameters of a track tool ask for.
+fn track_mode(mode: Option<&str>, no_mode: bool) -> Result<TrackMode, McpError> {
+    let invalid = |message: String| McpError::invalid_params(message, None);
+    match (mode, no_mode) {
+        (Some(_), true) => Err(invalid(
+            "`mode` and `no_mode` contradict each other. Give one of them.".to_string(),
+        )),
+        (Some(mode), false) => match mode.parse::<FileMode>() {
+            Ok(mode) => Ok(TrackMode::Set(mode)),
+            Err(e) => Err(invalid(format!("{e}. {}", e.suggestion()))),
+        },
+        (None, true) => Ok(TrackMode::Omit),
+        (None, false) => Ok(TrackMode::Detect),
+    }
 }
 
 /// Which tool's name check refused, for the remedy it offers.
@@ -1701,6 +1741,8 @@ mod tests {
             .selfie_dotfiles_track(Parameters(TrackDotfileParam {
                 name: "bat".to_string(),
                 file: file.display().to_string(),
+                mode: None,
+                no_mode: false,
             }))
             .await
         else {
@@ -1879,6 +1921,10 @@ mod tests {
                 "source: a.tpl\ncommand: op read x\ntarget: ~/.creds\n",
                 "exactly one of",
             ),
+            (
+                "source: a.conf\ntarget: ~/.creds\nmode: 0600\n",
+                "in quotes",
+            ),
         ] {
             let json = crate::event_collector::dotfile_entry_json("creds", None, &entry(yaml));
 
@@ -1905,7 +1951,15 @@ mod tests {
         assert_eq!(json["kind"], "template");
         assert_eq!(json["source"], "creds.tpl");
         assert_eq!(json["vars"][0], "api_key");
+        assert_eq!(json["mode"], serde_json::Value::Null);
         assert!(json.get("error").is_none());
+
+        let json = crate::event_collector::dotfile_entry_json(
+            "npm",
+            None,
+            &entry("source: npmrc\ntarget: ~/.npmrc\nmode: \"600\"\n"),
+        );
+        assert_eq!(json["mode"], "0600");
     }
 
     // A server over `packages` and the given `dotfiles_directory`, or the
@@ -2958,11 +3012,12 @@ mod tests {
         assert_eq!(warnings(&json), [UNCHECKED_LINE], "got: {json}");
     }
 
-    // Applies one repository file over a target at `mode` holding a token the
-    // repository copy lacks, and returns the tool's text.
+    // Applies one entry that copies a repository file, whose `mode` is `mode`, over a
+    // target holding a token the repository copy lacks, and returns the tool's text.
+    // Both files are at `on_disk`.
     async fn apply_over_a_token(
-        source_mode: u32,
-        mode: u32,
+        mode: Option<&str>,
+        on_disk: u32,
         dry_run: bool,
         auto_accept: bool,
     ) -> String {
@@ -2974,13 +3029,14 @@ mod tests {
         let target = temp.path().join(".npmrc");
         let source = packages.join("npmrc");
         std::fs::write(&source, "registry=r\n").unwrap();
-        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(source_mode)).unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(on_disk)).unwrap();
         std::fs::write(
             packages.join("npm.yml"),
             format!(
                 "name: npm\nenvironments:\n  test:\n    install: \"true\"\ndotfiles:\n  \
-                 - source: npmrc\n    target: \"{}\"\n",
-                target.display()
+                 - source: npmrc\n    target: \"{}\"\n{}",
+                target.display(),
+                mode.map_or(String::new(), |mode| format!("    mode: \"{mode}\"\n"))
             ),
         )
         .unwrap();
@@ -2992,7 +3048,7 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(on_disk)).unwrap();
         let state = temp.path().join("state");
         let server = server_with(&packages, None, Some(&state));
 
@@ -3007,21 +3063,14 @@ mod tests {
         result.content[0].as_text().unwrap().text.clone()
     }
 
-    // The tool's answer goes to a model's transcript, so it holds nothing of a
-    // target only its owner can reach, whether or not anything was to be written.
+    // The tool's answer goes to a model's transcript, so it holds nothing of a private
+    // entry's files, whether or not anything was to be written.
     #[tokio::test]
-    async fn an_owner_only_files_conflict_returns_no_content() {
+    async fn the_conflict_of_a_private_entry_returns_no_content() {
         use test_common::secrets::{FIXTURE_TOKEN, assert_secret_free};
 
-        for (source_mode, mode, reason, dry_run, auto_accept) in [
-            (0o644, 0o600, "owner_only_target", false, false),
-            (0o644, 0o600, "owner_only_target", true, false),
-            (0o644, 0o600, "owner_only_target", false, true),
-            (0o600, 0o644, "owner_only_source", false, false),
-            (0o600, 0o644, "owner_only_source", true, false),
-            (0o600, 0o644, "owner_only_source", false, true),
-        ] {
-            let text = apply_over_a_token(source_mode, mode, dry_run, auto_accept).await;
+        for (dry_run, auto_accept) in [(false, false), (true, false), (false, true)] {
+            let text = apply_over_a_token(Some("0600"), 0o644, dry_run, auto_accept).await;
 
             assert_secret_free(&text, FIXTURE_TOKEN, "the tool's answer");
             let json: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -3035,7 +3084,7 @@ mod tests {
             assert_eq!(
                 row["hidden"],
                 serde_json::json!({
-                    "reason": reason,
+                    "reason": "private_entry",
                     "message": "auto_accept has no effect on this conflict. Only the user can accept it, by \
                     running `selfie apply` in a terminal.",
                     "resolved_lines": 1,
@@ -3043,10 +3092,65 @@ mod tests {
                 }),
                 "{json}"
             );
+        }
 
-            // Control: the same files at shared modes shows its content.
-            let shared = apply_over_a_token(0o644, 0o644, dry_run, false).await;
-            assert!(shared.contains(FIXTURE_TOKEN), "{shared}");
+        // The files' own modes hide nothing.
+        for mode in [None, Some("0644")] {
+            let shown = apply_over_a_token(mode, 0o600, true, false).await;
+            assert!(shown.contains(FIXTURE_TOKEN), "{mode:?}: {shown}");
+        }
+    }
+
+    // `auto_accept` leaves the two private ones' conflicts. The mode is set where that
+    // only takes permissions away.
+    #[tokio::test]
+    async fn a_conflicts_mode_loses_permissions_and_is_given_none() {
+        let set = ("dotfile_mode_set", "0644", "0600");
+        for (wanted, found, dry_run, auto_accept, expected) in [
+            ("0600", 0o644, false, true, vec![set]),
+            (
+                "0644",
+                0o600,
+                false,
+                false,
+                vec![("dotfile_mode_pending", "0600", "0644")],
+            ),
+            (
+                "0700",
+                0o644,
+                false,
+                true,
+                vec![set, ("dotfile_mode_pending", "0600", "0700")],
+            ),
+            (
+                "0700",
+                0o644,
+                true,
+                false,
+                vec![set, ("dotfile_mode_pending", "0600", "0700")],
+            ),
+        ] {
+            let text = apply_over_a_token(Some(wanted), found, dry_run, auto_accept).await;
+
+            let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let rows: Vec<_> = json["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| {
+                    let kind = row["type"].as_str().unwrap();
+                    kind == "dotfile_conflict" || kind.starts_with("dotfile_mode_")
+                })
+                .collect();
+            assert_eq!(rows[0]["type"], "dotfile_conflict", "{json}");
+            let modes: Vec<_> = rows[1..]
+                .iter()
+                .map(|row| {
+                    let text = |key: &str| row[key].as_str().unwrap();
+                    (text("type"), text("found"), text("wanted"))
+                })
+                .collect();
+            assert_eq!(modes, expected, "{json}");
         }
     }
 
@@ -3151,6 +3255,8 @@ mod tests {
                 .selfie_dotfiles_track(Parameters(TrackDotfileParam {
                     name: "me".to_string(),
                     file: tracked.clone(),
+                    mode: None,
+                    no_mode: false,
                 }))
                 .await
                 .unwrap(),
@@ -3162,11 +3268,93 @@ mod tests {
                 .selfie_package_track_dotfile(Parameters(PackageTrackDotfileParam {
                     package: "good".to_string(),
                     file: temp.path().join("also.me").display().to_string(),
+                    mode: None,
+                    no_mode: false,
                 }))
                 .await
                 .unwrap(),
         );
         assert_eq!(warnings(&into_package), expected, "got: {into_package}");
+    }
+
+    // Both track tools detect a private mode, take one from `mode`, write none for
+    // `no_mode`, and answer with the mode the entry has.
+    #[tokio::test]
+    async fn the_track_tools_write_the_mode_asked_for() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        for (mode, no_mode, written) in [
+            (None, false, Some("0600")),
+            (Some("644"), false, Some("0644")),
+            (None, true, None),
+        ] {
+            let temp = tempfile::TempDir::new().unwrap();
+            let [packages, dotfiles, state] = ["packages", "dotfiles", "state"].map(|name| {
+                let directory = temp.path().join(name);
+                std::fs::create_dir(&directory).unwrap();
+                directory
+            });
+            let app = "name: app\nenvironments:\n  test:\n    install: \"true\"\n";
+            std::fs::write(packages.join("app.yml"), app).unwrap();
+            let file = |name: &str| {
+                let path = temp.path().join(name);
+                std::fs::write(&path, "x\n").unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+                path.display().to_string()
+            };
+            let server = server_with(&packages, Some(&dotfiles), Some(&state));
+
+            let standalone = server
+                .selfie_dotfiles_track(Parameters(TrackDotfileParam {
+                    name: "me".to_string(),
+                    file: file("standalone"),
+                    mode: mode.map(str::to_string),
+                    no_mode,
+                }))
+                .await
+                .unwrap();
+            let into_package = server
+                .selfie_package_track_dotfile(Parameters(PackageTrackDotfileParam {
+                    package: "app".to_string(),
+                    file: file("packaged"),
+                    mode: mode.map(str::to_string),
+                    no_mode,
+                }))
+                .await
+                .unwrap();
+
+            for (result, spec) in [
+                (standalone, dotfiles.join("me.yml")),
+                (into_package, packages.join("app.yml")),
+            ] {
+                let json = tool_json(&result);
+                assert_eq!(json["result"]["status"], "success", "{json}");
+                assert_eq!(json["result"]["mode"], serde_json::json!(written), "{json}");
+                let spec = std::fs::read_to_string(spec).unwrap();
+                assert_eq!(spec.contains("mode:"), written.is_some(), "{spec}");
+                assert!(written.is_none_or(|mode| spec.contains(mode)), "{spec}");
+                let private = usize::from(written == Some("0600"));
+                assert_eq!(warnings(&json).len(), private, "{json}");
+            }
+        }
+    }
+
+    // The CLI refuses the same three, as flags.
+    #[test]
+    fn a_track_tools_mode_that_cannot_be_used_is_invalid_params() {
+        for (mode, no_mode, said) in [
+            ("0800", false, "not three or four octal digits. Use three"),
+            (
+                "4755",
+                false,
+                "sets the setuid, setgid or sticky bit. Use a mode",
+            ),
+            ("0600", true, "contradict each other"),
+        ] {
+            let error = track_mode(Some(mode), no_mode).unwrap_err();
+            assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert!(error.message.contains(said), "{}", error.message);
+        }
     }
 
     // A named apply's result carries no finding about a name it was not asked

@@ -7,8 +7,11 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use crate::fs::FileMode;
 use crate::namespace::NamespaceValidationError;
-use crate::package::event::{ConflictReport, DotfileSource, EventStream, Settle, SettleOutcome};
+use crate::package::event::{
+    ConflictReport, DotfileSource, EventStream, ModeDifference, Settle, SettleOutcome,
+};
 use tokio_util::sync::CancellationToken;
 
 /// The user's chosen resolution for a dotfile conflict.
@@ -36,8 +39,11 @@ pub enum ConflictDetail<'a> {
         /// Where the content comes from.
         source: &'a DotfileSource,
         /// The report the conflict's event carries when it is not accepted. It says
-        /// whether only the target's owner can reach the content.
+        /// whether the entry is private.
         report: &'a ConflictReport,
+        /// How the target's mode differs from the one the entry names. An Accept sets
+        /// it. A Skip sets it only when that gives no permission.
+        mode: Option<ModeDifference>,
     },
     /// The two candidate contents, plus a non-revealing structural summary.
     ///
@@ -57,6 +63,8 @@ pub enum ConflictDetail<'a> {
         /// The target's bytes as read. A target that could not be read is refused
         /// and never reaches a resolver, so an empty slice is an empty file.
         current: &'a [u8],
+        /// The mode, as for [`File`](Self::File).
+        mode: Option<ModeDifference>,
     },
 }
 
@@ -149,8 +157,8 @@ pub struct ApplyOptions {
     /// undeclined, and skipped.
     ///
     /// For an ordinary repository-file conflict this is ignored when
-    /// `auto_accept` is true. For a secret-bearing entry, and for a repository file
-    /// where only its owner can access the source or the target, it is the **only**
+    /// `auto_accept` is true. For a
+    /// [private](crate::package::DotfileEntry::is_private) entry it is the **only**
     /// way to accept an overwrite: `auto_accept` is not consulted there at all, so
     /// a caller that supplies no resolver always gets the conflict reported and
     /// skipped.
@@ -231,6 +239,7 @@ pub trait DotfileService: Send + Sync {
         &self,
         name: &str,
         target_path: &str,
+        mode: TrackMode,
     ) -> impl Future<Output = Result<EventStream, NamespaceValidationError>> + Send;
 
     /// Add a file to an existing package's dotfiles.
@@ -247,5 +256,22 @@ pub trait DotfileService: Send + Sync {
         &self,
         package_name: &str,
         target_path: &str,
+        mode: TrackMode,
     ) -> impl Future<Output = EventStream> + Send;
+}
+
+/// The `mode` a track gives the entry it writes.
+///
+/// A track that finds the file already tracked writes nothing, so it fails when
+/// this asks for a mode the entry does not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrackMode {
+    /// The file's own mode, when only its owner has any access or when a new file
+    /// would not get that mode by itself. No `mode` otherwise.
+    #[default]
+    Detect,
+    /// This mode, whatever the file's is.
+    Set(FileMode),
+    /// No `mode`, whatever the file's is.
+    Omit,
 }

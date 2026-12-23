@@ -33,6 +33,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_saphyr::{Location, Spanned};
 
+use crate::fs::mode::{FileMode, InvalidMode};
 use crate::fs::target::{HomeDir, TargetPath, expand_target_path};
 
 /// Package data for editing operations
@@ -202,6 +203,11 @@ pub enum InvalidEntry<'a> {
     /// A `vars` name that [`template::render`](crate::dotfile_service) can never
     /// substitute, so the placeholder would deploy verbatim.
     VarName(&'a str),
+    /// The value of `mode` is not a file mode.
+    Mode(&'a InvalidMode),
+    /// `mode` lets the group or others reach the file, on an entry whose content
+    /// comes from commands and may therefore hold a credential.
+    SharedSecret(FileMode),
 }
 
 impl InvalidEntry<'_> {
@@ -212,7 +218,9 @@ impl InvalidEntry<'_> {
     pub fn brief(&self) -> String {
         match self {
             Self::UnknownKeys(keys) => unknown_key_messages(keys),
-            Self::Shape | Self::VarName(_) => self.to_string(),
+            Self::Shape | Self::VarName(_) | Self::Mode(_) | Self::SharedSecret(_) => {
+                self.to_string()
+            }
         }
     }
 }
@@ -233,6 +241,17 @@ impl crate::parts::Composed for InvalidEntry<'_> {
                 "' cannot be substituted, so the placeholder would deploy verbatim; names must \
                  match [A-Za-z_][A-Za-z0-9_]*",
             ),
+            // `without_final`, since a refusal reason ends without a period.
+            Self::Mode(invalid) => parts
+                .append(crate::parts::Composed::parts(*invalid))
+                .text(". ")
+                .text(invalid.suggestion())
+                .without_final('.'),
+            Self::SharedSecret(mode) => parts.text(format!(
+                "'mode' is '{mode}', which lets the group or others reach a file that may hold a \
+                 credential; an entry with 'command' or 'vars' takes a mode for its owner alone, \
+                 such as \"0600\""
+            )),
         }
     }
 }
@@ -868,6 +887,8 @@ pub struct DotfileEntry {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     vars: BTreeMap<String, String>,
     target: Spanned<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<Spanned<ModeValue>>,
 
     /// Keys present in the YAML that are not fields of this struct, excluding
     /// `_`-prefixed anchor definitions. Not serialized: a saved package is
@@ -875,6 +896,98 @@ pub struct DotfileEntry {
     /// round-tripped back into the file.
     #[serde(skip)]
     unknown_keys: Vec<UnknownKey>,
+}
+
+/// What an entry's `mode` key holds.
+// A value that is not a mode is kept rather than failing the parse, so it refuses
+// its own entry and not the file, and `ParseFailure` cannot reduce its message to
+// "the file is not valid YAML".
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ModeValue {
+    Mode(FileMode),
+    Invalid(InvalidMode),
+}
+
+impl Serialize for ModeValue {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Mode(mode) => mode.serialize(serializer),
+            // `write_package` refuses the file before serializing it. Failing here
+            // keeps any other writer from dropping what the user wrote.
+            Self::Invalid(invalid) => Err(serde::ser::Error::custom(invalid)),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ModeValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+        const NUMBER: ModeValue = ModeValue::Invalid(InvalidMode::Number);
+        const NOT_TEXT: ModeValue = ModeValue::Invalid(InvalidMode::NotText);
+
+        struct ModeVisitor;
+
+        impl<'de> Visitor<'de> for ModeVisitor {
+            type Value = ModeValue;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a file mode")
+            }
+
+            fn visit_str<E: Error>(self, text: &str) -> Result<ModeValue, E> {
+                Ok(text
+                    .parse()
+                    .map_or_else(ModeValue::Invalid, ModeValue::Mode))
+            }
+
+            fn visit_u64<E: Error>(self, _: u64) -> Result<ModeValue, E> {
+                Ok(NUMBER)
+            }
+
+            fn visit_i64<E: Error>(self, _: i64) -> Result<ModeValue, E> {
+                Ok(NUMBER)
+            }
+
+            fn visit_u128<E: Error>(self, _: u128) -> Result<ModeValue, E> {
+                Ok(NUMBER)
+            }
+
+            fn visit_i128<E: Error>(self, _: i128) -> Result<ModeValue, E> {
+                Ok(NUMBER)
+            }
+
+            fn visit_f64<E: Error>(self, _: f64) -> Result<ModeValue, E> {
+                Ok(NUMBER)
+            }
+
+            fn visit_bool<E: Error>(self, _: bool) -> Result<ModeValue, E> {
+                Ok(NOT_TEXT)
+            }
+
+            fn visit_unit<E: Error>(self) -> Result<ModeValue, E> {
+                Ok(NOT_TEXT)
+            }
+
+            fn visit_none<E: Error>(self) -> Result<ModeValue, E> {
+                Ok(NOT_TEXT)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<ModeValue, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(NOT_TEXT)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ModeValue, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(NOT_TEXT)
+            }
+        }
+
+        // `deserialize_any`, because asking for a string reads an unquoted `0600` as
+        // the text "0600" and hides that the quotes are missing.
+        deserializer.deserialize_any(ModeVisitor)
+    }
 }
 
 /// One level's set of accepted keys.
@@ -911,6 +1024,7 @@ pub(crate) enum DotfileField {
     Command,
     Vars,
     Target,
+    Mode,
 }
 
 /// The keys a package file accepts at its top level.
@@ -1016,6 +1130,7 @@ impl<'de> Deserialize<'de> for DotfileEntry {
                 let mut command: Option<Option<Spanned<String>>> = None;
                 let mut vars: Option<BTreeMap<String, String>> = None;
                 let mut target: Option<Spanned<String>> = None;
+                let mut mode: Option<Spanned<ModeValue>> = None;
                 let mut unknown_keys = Vec::new();
 
                 while let Some(key) = map.next_key::<String>()? {
@@ -1046,6 +1161,7 @@ impl<'de> Deserialize<'de> for DotfileEntry {
                         Ok(DotfileField::Command) => once!(command, "command"),
                         Ok(DotfileField::Vars) => once!(vars, "vars"),
                         Ok(DotfileField::Target) => once!(target, "target"),
+                        Ok(DotfileField::Mode) => once!(mode, "mode"),
                         Err(_) => {
                             map.next_value::<IgnoredAny>()?;
                             // `_`-prefixed keys are anchor definitions, not data,
@@ -1070,6 +1186,7 @@ impl<'de> Deserialize<'de> for DotfileEntry {
                     command: command.flatten(),
                     vars: vars.unwrap_or_default(),
                     target: target.ok_or_else(|| M::Error::missing_field("target"))?,
+                    mode,
                     unknown_keys,
                 })
             }
@@ -1090,6 +1207,7 @@ impl PartialEq for DotfileEntry {
             && self.command.as_ref().map(|s| &s.value) == other.command.as_ref().map(|s| &s.value)
             && self.vars == other.vars
             && self.target.value == other.target.value
+            && self.mode.as_ref().map(|m| &m.value) == other.mode.as_ref().map(|m| &m.value)
             && self.unknown_keys == other.unknown_keys
     }
 }
@@ -1102,8 +1220,16 @@ impl DotfileEntry {
             command: None,
             vars: BTreeMap::new(),
             target: unspanned(target.into()),
+            mode: None,
             unknown_keys: Vec::new(),
         }
+    }
+
+    /// The same entry with `mode` as its `mode` key.
+    #[must_use]
+    pub fn with_mode(mut self, mode: FileMode) -> Self {
+        self.mode = Some(unspanned(ModeValue::Mode(mode)));
+        self
     }
 
     /// Keys the YAML carried that this type does not recognize.
@@ -1158,6 +1284,74 @@ impl DotfileEntry {
         &self.target.defined
     }
 
+    /// The mode the entry gives its target. `None` when it has no `mode` key, and
+    /// when the key's value is not a mode, which refuses the entry.
+    pub fn mode(&self) -> Option<FileMode> {
+        match self.mode.as_ref().map(|mode| &mode.value) {
+            Some(ModeValue::Mode(mode)) => Some(*mode),
+            Some(ModeValue::Invalid(_)) | None => None,
+        }
+    }
+
+    /// What is wrong with the value of `mode`, when it is not a mode.
+    pub(crate) fn invalid_mode(&self) -> Option<&InvalidMode> {
+        match self.mode.as_ref().map(|mode| &mode.value) {
+            Some(ModeValue::Invalid(invalid)) => Some(invalid),
+            Some(ModeValue::Mode(_)) | None => None,
+        }
+    }
+
+    /// Where `mode:` was written, for a diagnostic about it.
+    #[must_use]
+    pub fn mode_location(&self) -> Option<&Location> {
+        self.mode.as_ref().map(|mode| &mode.defined)
+    }
+
+    /// Whether the entry's content is kept out of sight: a conflict shows line counts
+    /// and no diff, and is never accepted unasked.
+    ///
+    /// An entry whose content comes from commands is private. One that copies a
+    /// repository file is private when its `mode` gives the group and others
+    /// nothing, whatever the modes of the files on disk. An entry
+    /// [`content_source`](Self::content_source) refuses is private.
+    // The one answer every consumer asks. Git records no more of a mode than the
+    // execute bit and the umask decides the rest, so a mode read from disk says
+    // nothing about what the user meant. An entry selfie refuses, for a misspelled `mod`
+    // as for a `mode` that is not one, may have meant to keep the file private, so it
+    // counts as if it had.
+    #[must_use]
+    pub fn is_private(&self) -> bool {
+        self.runs_commands()
+            || self.content_source().is_err()
+            || self.mode().is_some_and(FileMode::is_private)
+    }
+
+    /// The repository file a private entry names, as the entry spells it. `None` for an
+    /// entry that is not private, and for one whose content comes from commands, whose
+    /// template holds no value.
+    pub(crate) fn private_file(&self) -> Option<&str> {
+        let may_hold_a_credential = match self.content_source() {
+            Ok(ContentSource::RepoFile(_)) => self.is_private(),
+            Ok(ContentSource::Template { .. } | ContentSource::Provider(_)) => false,
+            // Refused, so nothing says that the file is only a template.
+            Err(_) => true,
+        };
+        self.source().filter(|_| may_hold_a_credential)
+    }
+
+    // Whether commands produce the content. It reads the fields, so it answers for
+    // an entry of an invalid shape too.
+    fn runs_commands(&self) -> bool {
+        self.command.is_some() || !self.vars.is_empty()
+    }
+
+    /// The entry's mode, when it gives a file that may hold a credential to more
+    /// than its owner.
+    pub(crate) fn shared_secret_mode(&self) -> Option<FileMode> {
+        self.mode()
+            .filter(|mode| self.runs_commands() && !mode.is_private())
+    }
+
     /// Where this entry's content comes from, or why it has nowhere.
     ///
     /// The **only** accessor the deploy path uses, which is what makes one
@@ -1195,6 +1389,15 @@ impl DotfileEntry {
             .find(|name| !crate::dotfile_service::template::is_valid_name(name))
         {
             return Err(InvalidEntry::VarName(name));
+        }
+
+        // Refused before any command runs, like the name above: a mode that is not
+        // one leaves no safe guess, and a shared one would publish the credential.
+        if let Some(invalid) = self.invalid_mode() {
+            return Err(InvalidEntry::Mode(invalid));
+        }
+        if let Some(mode) = self.shared_secret_mode() {
+            return Err(InvalidEntry::SharedSecret(mode));
         }
 
         match (self.source(), self.command()) {
@@ -1892,6 +2095,26 @@ impl Package {
         }
 
         out
+    }
+
+    /// Every dotfile entry with its place in the file: the shared list first, then
+    /// each environment's in name order.
+    pub(crate) fn scoped_entries(&self) -> impl Iterator<Item = ScopedEntry<'_>> {
+        let shared = self
+            .dotfiles
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| ScopedEntry::shared(i, entry));
+        let environments = self
+            .environments_sorted()
+            .into_iter()
+            .flat_map(|(name, env)| {
+                env.dotfiles()
+                    .iter()
+                    .enumerate()
+                    .map(move |(i, entry)| ScopedEntry::environment(name, i, entry))
+            });
+        shared.chain(environments)
     }
 
     /// Every environment, in name order.
@@ -2746,14 +2969,151 @@ environments:
         ));
     }
 
+    fn entry_with_mode(value: &str) -> DotfileEntry {
+        entry_from_yaml(&format!("source: a\ntarget: ~/.a\nmode: {value}\n"))
+    }
+
+    #[test]
+    fn a_quoted_mode_is_read_with_its_location() {
+        for value in ["\"0600\"", "'600'"] {
+            let entry = entry_with_mode(value);
+            assert_eq!(entry.mode(), Some(FileMode::of_bits(0o600)), "{value}");
+            assert_eq!(entry.content_source(), Ok(ContentSource::RepoFile("a")));
+            assert_eq!(entry.mode_location().unwrap().line(), 3);
+        }
+        let entry = entry_from_yaml("source: a\ntarget: ~/.a\n");
+        assert_eq!((entry.mode(), entry.invalid_mode()), (None, None));
+    }
+
+    // Every shape YAML can give the value, each refusing its own entry with a
+    // reason. A value that failed the parse instead would refuse the whole file.
+    #[test]
+    fn a_value_that_is_not_a_quoted_mode_refuses_the_entry() {
+        let malformed = |text: &str| InvalidMode::Malformed(text.to_string());
+        for (value, expected) in [
+            ("0600", InvalidMode::Number),
+            ("600", InvalidMode::Number),
+            ("0o600", InvalidMode::Number),
+            ("0x180", InvalidMode::Number),
+            ("-600", InvalidMode::Number),
+            ("6.0", InvalidMode::Number),
+            ("99999999999999999999999", InvalidMode::Number),
+            ("true", InvalidMode::NotText),
+            ("~", InvalidMode::NotText),
+            ("", InvalidMode::NotText),
+            ("[\"0600\", 1]", InvalidMode::NotText),
+            ("{owner: rw}", InvalidMode::NotText),
+            ("rw-------", malformed("rw-------")),
+            ("\"0o600\"", malformed("0o600")),
+            ("\"\"", malformed("")),
+            ("\"4755\"", InvalidMode::SpecialBits("4755".to_string())),
+        ] {
+            let entry = entry_with_mode(value);
+            assert_eq!(entry.invalid_mode(), Some(&expected), "{value:?}");
+            assert_eq!(
+                entry.content_source(),
+                Err(InvalidEntry::Mode(&expected)),
+                "{value:?}"
+            );
+            assert_eq!(entry.mode(), None, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn an_unquoted_mode_says_to_quote_it() {
+        assert_eq!(
+            entry_with_mode("0600")
+                .content_source()
+                .unwrap_err()
+                .to_string(),
+            "'mode' is a number without quotes, which YAML does not read as octal digits. Put the \
+             mode in quotes, as in mode: \"0600\""
+        );
+    }
+
+    #[test]
+    fn a_secret_bearing_entry_takes_only_a_private_mode() {
+        for source in ["command: op read x", "source: a.tpl\nvars:\n  k: op read x"] {
+            for (mode, accepted) in [
+                ("0600", true),
+                ("0400", true),
+                ("0700", true),
+                ("0640", false),
+                ("0604", false),
+                ("0755", false),
+            ] {
+                let entry = entry_from_yaml(&format!("{source}\ntarget: ~/.a\nmode: \"{mode}\"\n"));
+                let shared = Err(InvalidEntry::SharedSecret(mode.parse().unwrap()));
+                let found = entry.content_source();
+                assert_eq!(found.is_ok(), accepted, "{source} {mode}");
+                assert_eq!(found == shared, !accepted, "{source} {mode}");
+            }
+        }
+    }
+
+    // Commands, an owner-only mode or a refusal make an entry private. A template is no
+    // file to name, unless its entry is refused.
+    #[test]
+    fn an_entry_is_private_by_its_commands_or_its_mode() {
+        for (yaml, private, file) in [
+            ("source: a", false, None),
+            ("source: a\nmode: \"0644\"", false, None),
+            ("source: a\nmode: \"0640\"", false, None),
+            ("source: a\nmode: \"0604\"", false, None),
+            ("source: a\nmode: \"0600\"", true, Some("a")),
+            ("source: a\nmode: \"0700\"", true, Some("a")),
+            ("source: a\nmode: \"0400\"", true, Some("a")),
+            ("source: a\nmode: 0644", true, Some("a")),
+            ("source: a\nmode: \"4755\"", true, Some("a")),
+            ("source: a\nmod: \"0600\"", true, Some("a")),
+            ("source: a\ncommand: op read x", true, Some("a")),
+            ("source: a\nvars:\n  not-a-name: op read x", true, Some("a")),
+            (
+                "source: a\nvars:\n  k: op read x\nmode: \"0644\"",
+                true,
+                Some("a"),
+            ),
+            ("command: op read x", true, None),
+            ("command: op read x\nmod: \"0600\"", true, None),
+            ("source: a\nvars:\n  k: op read x", true, None),
+            (
+                "source: a\nvars:\n  k: op read x\nmode: \"0600\"",
+                true,
+                None,
+            ),
+        ] {
+            let entry = entry_from_yaml(&format!("target: ~/.a\n{yaml}\n"));
+            assert_eq!(
+                (entry.is_private(), entry.private_file()),
+                (private, file),
+                "{yaml}"
+            );
+        }
+    }
+
+    // The mode is written as quoted text, which is the only form that reads back.
+    #[test]
+    fn a_mode_survives_a_rewrite() {
+        let entry = DotfileEntry::new("a", "~/.a").with_mode(FileMode::of_bits(0o600));
+        let yaml = crate::yaml::serialize(&entry).unwrap();
+        assert_eq!(entry_from_yaml(&yaml), entry, "{yaml}");
+        assert!(
+            yaml.lines()
+                .any(|line| line == "mode: \"0600\"" || line == "mode: '0600'"),
+            "{yaml}"
+        );
+        assert!(crate::yaml::serialize(&entry_with_mode("0600")).is_err());
+    }
+
     // Keeps `DotfileField` in sync with what `DotfileEntry` serializes.
     //
     // Two fixtures, not one: every field but `target` is `skip_serializing_if`, so
-    // a single entry can never emit all four keys and a one-fixture version would
+    // a single entry can never emit all five keys and a one-fixture version would
     // silently stop covering `command` or `vars`.
     #[test]
     fn test_known_dotfile_fields_matches_struct() {
-        let template = entry_from_yaml("source: a.tpl\ntarget: ~/.a\nvars:\n  k: op read x\n");
+        let template =
+            entry_from_yaml("source: a.tpl\ntarget: ~/.a\nmode: \"0600\"\nvars:\n  k: op read x\n");
         let provider = entry_from_yaml("command: op read x\ntarget: ~/.b");
 
         let mut seen = std::collections::BTreeSet::new();

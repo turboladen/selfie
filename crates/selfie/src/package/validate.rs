@@ -349,6 +349,21 @@ pub(crate) fn level_in(
     }
 }
 
+/// The error for an entry whose `mode` is not a mode, located at the value.
+fn invalid_mode_issue(entry: &DotfileEntry, field: &str) -> Option<ValidationIssue> {
+    entry.invalid_mode().map(|invalid| {
+        ValidationIssue::error_at(
+            ValidationErrorCategory::InvalidValue,
+            &format!("{field}.mode"),
+            Message::from(invalid.parts()),
+            Some(invalid.suggestion()),
+            entry
+                .mode_location()
+                .and_then(SourceLocation::from_location),
+        )
+    })
+}
+
 /// The warning for a command that does not parse as POSIX sh, saying why.
 fn not_posix_sh(field_name: &str, why: &str) -> ValidationIssue {
     ValidationIssue::warning(
@@ -488,14 +503,19 @@ impl Package {
     }
 
     /// The issues for what `save_package` refuses whatever else is written: an
-    /// unknown key at the top level, in an environment, or in a dotfile entry.
+    /// unknown key at the top level, in an environment, or in a dotfile entry, or
+    /// an entry's `mode` that is not a mode.
     ///
-    /// The writer would drop such a key and what is under it, so it refuses first.
+    /// The writer would drop what the user wrote there, so it refuses first.
     /// Asking here gives a caller the field path and the expected keys before the
     /// file is touched.
     pub(crate) fn save_refusal_issues(&self) -> Vec<ValidationIssue> {
         let mut issues = self.validate_unknown_fields();
         issues.extend(self.validate_unknown_dotfile_fields());
+        issues.extend(
+            self.scoped_entries()
+                .filter_map(|scoped| invalid_mode_issue(scoped.entry, &scoped.field())),
+        );
         issues
     }
 
@@ -1126,6 +1146,25 @@ impl Package {
             }
         }
 
+        // A `mode` that is not one is reported by `save_refusal_issues`.
+        if let Some(mode) = dotfile.shared_secret_mode() {
+            issues.push(ValidationIssue::error_at(
+                ValidationErrorCategory::InvalidValue,
+                &format!("{field}.mode"),
+                crate::validation::IssueMessage::Text(format!(
+                    "'mode' is '{mode}', which lets the group or others reach a file that may \
+                     hold a credential"
+                )),
+                Some(
+                    "An entry with 'command' or 'vars' takes a mode for its owner alone, such as \
+                     \"0600\".",
+                ),
+                dotfile
+                    .mode_location()
+                    .and_then(SourceLocation::from_location),
+            ));
+        }
+
         // Source-path checks apply only to entries that have a source. A provider
         // entry's content comes from a command, so there is no path to check.
         if let Some(source) = dotfile.source() {
@@ -1320,6 +1359,41 @@ mod tests {
             .into_iter()
             .map(|i| (i.field.clone(), i.message().into_owned()))
             .collect()
+    }
+
+    #[test]
+    fn each_refused_mode_is_one_error_at_its_value() {
+        // The whole package's issues, since more than one check looks at an entry.
+        let mode_issues = |entry: &str| {
+            let entry = entry.replace('\n', "\n    ");
+            let package = package_from_yaml(&format!(
+                "name: app\nenvironments:\n  test:\n    install: \"true\"\ndotfiles:\n  - \
+                 target: ~/.a\n    {entry}\n"
+            ));
+            let issues = package.validate("test").issues().all_issues().to_vec();
+            let of_mode = |issue: &ValidationIssue| issue.field().ends_with(".mode");
+            issues.into_iter().filter(of_mode).collect::<Vec<_>>()
+        };
+        for (rest, message) in [
+            ("source: a\nmode: 0600", "without quotes"),
+            ("source: a\nmode: \"4755\"", "setuid"),
+            ("source: a\nmode: \"rwx\"", "not three or four octal digits"),
+            ("source: a\nmode: [1]", "not text"),
+            ("command: true\nmode: \"0640\"", "group or others"),
+        ] {
+            let issues = mode_issues(rest);
+            let [issue] = &issues[..] else {
+                panic!("{rest}: {issues:?}");
+            };
+            assert_eq!(issue.field(), "dotfiles[0].mode", "{rest}");
+            assert_eq!(issue.level(), ValidationLevel::Error, "{rest}");
+            assert!(issue.message().contains(message), "{rest}: {issue:?}");
+            assert_eq!(issue.location().map(|at| at.line()), Some(8), "{rest}");
+        }
+        for accepted in ["source: a\nmode: \"0644\"", "command: true\nmode: \"0400\""] {
+            let issues = mode_issues(accepted);
+            assert!(issues.is_empty(), "{accepted}: {issues:?}");
+        }
     }
 
     #[test]

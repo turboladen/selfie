@@ -8,7 +8,7 @@ use std::path::Path;
 
 use common::{
     CLEAN, FAILED, SELFIE_ENV, USAGE, git, git_output, package_repo_with_remote, pushed_repo,
-    run_sandboxed, setup_default_test_config, shown, valid_spec,
+    run_sandboxed, sandboxed_command, setup_default_test_config, shown, valid_spec,
 };
 use tempfile::TempDir;
 
@@ -367,35 +367,260 @@ fn a_package_removed_whole_is_one_removal_commit() {
     assert_eq!(git_output(&packages, &["status", "--porcelain"]), "");
 }
 
-// A push names the files only their owner can access, whether it groups them by
+// A pushed repository with changes since: two files of the private entries of `bat`,
+// one named by its spec for another environment, a link to one of them, and a file no
+// private entry copies. The private ones are at 0644 on disk and the other at 0600, so
+// a mode read from disk answers the other way.
+fn private_changes() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp_dir = setup_default_test_config();
+    let packages = temp_dir.path().join("packages");
+    fs::write(
+        packages.join("bat.yml"),
+        format!(
+            "{}  elsewhere:\n    install: \"true\"\n    dotfiles:\n      - source: bat/token\n        target: ~/.token\n        \
+             mode: \"0400\"\ndotfiles:\n  - source: bat/netrc\n    target: ~/.netrc\n    \
+             mode: \"0600\"\n  - source: bat/config\n    target: ~/.batrc\n",
+            valid_spec("bat")
+        ),
+    )
+    .unwrap();
+    fs::write(packages.join("fd.yml"), valid_spec("fd")).unwrap();
+    let sources = packages.join("bat");
+    fs::create_dir_all(&sources).unwrap();
+    for name in ["netrc", "token", "config"] {
+        fs::write(sources.join(name), "old\n").unwrap();
+    }
+    package_repo_with_remote(&temp_dir);
+    for (name, mode) in [("netrc", 0o644), ("token", 0o644), ("config", 0o600)] {
+        fs::write(sources.join(name), "new\n").unwrap();
+        fs::set_permissions(sources.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    std::os::unix::fs::symlink("netrc", sources.join("link")).unwrap();
+    temp_dir
+}
+
+// A push names the changed files its specs call private, whether it groups them by
 // package or not, and says nothing of the others. The deleted one has no content to
 // push, and a link is committed as a link.
 #[test]
-fn a_push_names_the_files_only_their_owner_can_access() {
-    use std::os::unix::fs::PermissionsExt as _;
-
+fn a_push_names_the_files_of_private_entries() {
     for batch in [&[][..], &["--batch"]] {
-        let temp_dir = pushed_repo();
-        let sources = temp_dir.path().join("packages/bat");
-        fs::create_dir_all(&sources).unwrap();
-        for (name, mode) in [("netrc", 0o600), ("config", 0o644)] {
-            fs::write(sources.join(name), "x\n").unwrap();
-            fs::set_permissions(sources.join(name), fs::Permissions::from_mode(mode)).unwrap();
+        for deleted in [false, true] {
+            let temp_dir = private_changes();
+            if deleted {
+                fs::remove_file(temp_dir.path().join("packages/bat/token")).unwrap();
+            }
+
+            let out = run_sandboxed(&temp_dir, &[&["sync", "push", "--yes"], batch].concat());
+
+            assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+            let expected = if deleted {
+                "commits the file of a private entry: 'bat/netrc'."
+            } else {
+                "commits files of a private entry: 'bat/netrc', 'bat/token'."
+            };
+            let named = out.stderr.matches("of a private entry").count();
+            assert_eq!(named, 1, "{}", shown(&out));
+            assert!(out.stderr.contains(expected), "{}", shown(&out));
         }
-        std::os::unix::fs::symlink("netrc", sources.join("link")).unwrap();
-        fs::remove_file(temp_dir.path().join("packages/fd.yml")).unwrap();
+    }
+}
 
-        let out = run_sandboxed(&temp_dir, &[&["sync", "push", "--yes"], batch].concat());
+// A pushed repository whose committed `bat.yml` is `spec`, with one file of it changed
+// since.
+fn changed_below(spec: &str) -> tempfile::TempDir {
+    let temp_dir = setup_default_test_config();
+    let packages = temp_dir.path().join("packages");
+    fs::write(packages.join("bat.yml"), spec).unwrap();
+    fs::create_dir(packages.join("bat")).unwrap();
+    fs::write(packages.join("bat/netrc"), "old\n").unwrap();
+    package_repo_with_remote(&temp_dir);
+    fs::write(packages.join("bat/netrc"), "new\n").unwrap();
+    temp_dir
+}
 
-        assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
-        let named: Vec<&str> = out
-            .stderr
-            .lines()
-            .filter(|line| line.contains("only you can access"))
-            .collect();
-        assert_eq!(named.len(), 1, "{}", shown(&out));
+// A spec that does not load cannot say which of its files are private, so status and a
+// push both say that, in the same words, and once.
+#[test]
+fn a_spec_that_does_not_load_is_named_by_status_and_push() {
+    let said = "Could not read all of the spec 'bat.yml', so selfie cannot tell whether the changed \
+                files below its directory are private.";
+    for command in [&["sync", "status"][..], &["sync", "push", "--yes"]] {
+        let temp_dir = changed_below("name: [bat\n");
+
+        let out = run_sandboxed(&temp_dir, command);
+
+        assert_eq!(out.stderr.matches(said).count(), 1, "{}", shown(&out));
+        assert!(!out.stderr.contains("private entry"), "{}", shown(&out));
+    }
+}
+
+// A changed spec is not one of the files below it, and a deleted file has no content to
+// push, so neither leaves a question open.
+#[test]
+fn a_spec_that_does_not_load_is_not_named_when_no_changed_file_could_be_its() {
+    let temp_dir = changed_below("name: [bat\n");
+    let packages = temp_dir.path().join("packages");
+    fs::remove_file(packages.join("bat/netrc")).unwrap();
+    fs::write(packages.join("fd.yml"), valid_spec("fd")).unwrap();
+
+    for command in [&["sync", "status"][..], &["sync", "push", "--yes"]] {
+        let out = run_sandboxed(&temp_dir, command);
+        assert!(!out.stderr.contains("cannot tell"), "{}", shown(&out));
+    }
+}
+
+// Reading a fifo waits for a writer that never comes, so the runs are bounded: without
+// the guard they are killed and exit with no code.
+#[test]
+fn a_fifo_named_like_a_spec_is_named_and_never_waited_on() {
+    let temp_dir = changed_below(&valid_spec("bat"));
+    let packages = temp_dir.path().join("packages");
+    let ghost = packages.join("ghost.yml");
+    nix::unistd::mkfifo(&ghost, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let run = |args: &[&str]| {
+        let out = sandboxed_command(&temp_dir)
+            .args(args)
+            .timeout(std::time::Duration::from_secs(20))
+            .output()
+            .unwrap();
+        let printed = [out.stdout, out.stderr].concat();
+        (out.status.code(), String::from_utf8(printed).unwrap())
+    };
+    let said = "Could not read all of the spec 'ghost.yml', so selfie cannot tell whether the \
+                changed files below its directory are private.";
+
+    // The drift check refuses the fifo as well, which is what fails the status.
+    let (code, status) = run(&["sync", "status"]);
+    assert_eq!(code, Some(FAILED), "{status}");
+    assert_eq!(status.matches(said).count(), 1, "{status}");
+
+    // A changed spec makes the push look for collisions in every other spec too.
+    fs::write(
+        packages.join("fd.yml"),
+        format!("{}# changed\n", valid_spec("fd")),
+    )
+    .unwrap();
+    let (code, push) = run(&["sync", "push", "--yes"]);
+    assert_eq!(code, Some(0), "{push}");
+    assert_eq!(push.matches(said).count(), 1, "{push}");
+
+    let (code, clean) = run(&["sync", "status"]);
+    assert_eq!(code, Some(FAILED), "{clean}");
+    assert!(!clean.contains("Could not read"), "{clean}");
+}
+
+fn spec_with(extra: &str) -> String {
+    format!(
+        "{}dotfiles:\n  - source: bat/netrc\n    target: ~/.netrc\n    {extra}\n",
+        valid_spec("bat")
+    )
+}
+
+fn spec_with_mode(mode: &str) -> String {
+    spec_with(&format!("mode: {mode}"))
+}
+
+// Whoever wrote an entry selfie refuses may have meant to keep its file private, so it is
+// taken for private, and the warning says why.
+#[test]
+fn the_file_of_a_refused_entry_is_named_as_private() {
+    for (extra, reason) in [
+        ("mode: 0600", "'mode' is a number without quotes"),
+        ("mode: \"4644\"", "setuid, setgid or sticky"),
+        ("mod: \"0600\"", "'mod'"),
+        (
+            "command: op read x",
+            "set exactly one of 'source' or 'command'",
+        ),
+        (
+            "vars: {k: op read x}\n    mode: \"0644\"",
+            "which lets the group or others reach a file",
+        ),
+    ] {
+        for (command, said) in [
+            (
+                &["sync", "status"][..],
+                "'bat/netrc' has changed, and selfie refuses its entry, so it is taken for \
+                 private: ",
+            ),
+            (
+                &["sync", "push", "--yes"],
+                "This push commits the file of an entry selfie refuses, so taken for private (",
+            ),
+        ] {
+            let temp_dir = changed_below(&spec_with(extra));
+            let out = run_sandboxed(&temp_dir, command);
+            let warnings: Vec<&str> = out
+                .stderr
+                .lines()
+                .filter(|line| line.contains(said))
+                .collect();
+            let [warning] = warnings[..] else {
+                panic!("{extra}: {}", shown(&out));
+            };
+            assert!(warning.contains(reason), "{extra}: {warning}");
+            assert!(!out.stderr.contains("cannot tell"), "{}", shown(&out));
+        }
+    }
+    let temp_dir = changed_below(&spec_with_mode("\"0644\""));
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+    assert!(!out.stderr.contains("private"), "{}", shown(&out));
+}
+
+// A misspelled key above the entries can hide the entry that would call a file private.
+#[test]
+fn a_spec_with_an_unknown_key_above_its_entries_is_named() {
+    let hidden = spec_with_mode("\"0600\"").replace("dotfiles:", "dotfilez:");
+    for command in [&["sync", "status"][..], &["sync", "push", "--yes"]] {
+        let out = run_sandboxed(&changed_below(&hidden), command);
+        let said = "Could not read all of the spec 'bat.yml', so selfie cannot tell whether";
+        assert_eq!(out.stderr.matches(said).count(), 1, "{}", shown(&out));
+    }
+}
+
+// A push that carries the spec itself is refused for the mode, before it warns.
+#[test]
+fn a_push_of_a_spec_with_an_unusable_mode_is_refused() {
+    for (mode, reason) in [
+        ("0600", "'mode' is a number without quotes"),
+        ("\"4755\"", "setuid, setgid or sticky"),
+    ] {
+        let temp_dir = changed_below(&spec_with_mode("\"0600\""));
+        let spec = temp_dir.path().join("packages/bat.yml");
+        fs::write(spec, spec_with_mode(mode)).unwrap();
+        let remote = temp_dir.path().join("remote.git");
+        let before = git_output(&remote, &["rev-parse", "main"]);
+
+        let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+        assert_eq!(out.code, Some(FAILED), "{}", shown(&out));
+        assert!(out.stderr.contains(reason), "{}", shown(&out));
+        assert_eq!(git_output(&remote, &["rev-parse", "main"]), before);
+    }
+}
+
+// Status names each changed file its specs call private, before any push.
+#[test]
+fn status_names_the_changed_files_of_private_entries() {
+    let temp_dir = private_changes();
+
+    let out = run_sandboxed(&temp_dir, &["sync", "status"]);
+
+    let named: Vec<&str> = out
+        .stderr
+        .lines()
+        .filter(|line| line.contains("of a private entry"))
+        .collect();
+    assert_eq!(named.len(), 2, "{}", shown(&out));
+    for (line, file) in named.iter().zip(["bat/netrc", "bat/token"]) {
         assert!(
-            named[0].contains("This push commits a file only you can access: 'bat/netrc'."),
+            line.contains(&format!(
+                "'{file}' is the file of a private entry and has changed. A push would send its \
+                 content to the remote."
+            )),
             "{}",
             shown(&out)
         );
@@ -405,14 +630,8 @@ fn a_push_names_the_files_only_their_owner_can_access() {
 // A push refused for want of a terminal to ask on commits nothing, so its warning
 // says what a push would commit.
 #[test]
-fn a_refused_push_says_which_owner_only_files_a_push_would_commit() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let temp_dir = pushed_repo();
-    let sources = temp_dir.path().join("packages/bat");
-    fs::create_dir_all(&sources).unwrap();
-    fs::write(sources.join("netrc"), "x\n").unwrap();
-    fs::set_permissions(sources.join("netrc"), fs::Permissions::from_mode(0o600)).unwrap();
+fn a_refused_push_says_which_private_files_a_push_would_commit() {
+    let temp_dir = private_changes();
     let before = remote_files(&temp_dir);
 
     let out = run_sandboxed(&temp_dir, &["sync", "push"]);
@@ -423,60 +642,11 @@ fn a_refused_push_says_which_owner_only_files_a_push_would_commit() {
         "{}",
         shown(&out)
     );
-    let named: Vec<&str> = out
-        .stderr
-        .lines()
-        .filter(|line| line.contains("only you can access"))
-        .collect();
-    assert_eq!(named.len(), 1, "{}", shown(&out));
-    assert!(
-        named[0].ends_with(
-            "A push would commit a file only you can access: 'bat/netrc'. Anyone who can read \
-             the remote can read what it pushes, so keep a file that holds a secret out of the \
-             repository."
-        ),
-        "{}",
-        shown(&out)
-    );
+    let said = "A push would commit files of a private entry: 'bat/netrc', 'bat/token'. Anyone \
+                who can read the remote can read what it pushes, so keep a file that holds a \
+                secret out of the repository.";
+    assert_eq!(out.stderr.matches(said).count(), 1, "{}", shown(&out));
     assert_eq!(remote_files(&temp_dir), before);
-}
-
-// Status names each changed file only its owner can access, before any push. A
-// committed one is not a change, and nothing else about access is said.
-#[test]
-fn status_names_the_changed_files_only_their_owner_can_access() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let temp_dir = pushed_repo();
-    let packages = temp_dir.path().join("packages");
-    fs::set_permissions(packages.join("fd.yml"), fs::Permissions::from_mode(0o600)).unwrap();
-    fs::create_dir_all(packages.join("bat")).unwrap();
-    for (name, mode) in [("netrc", 0o600), ("config", 0o644)] {
-        fs::write(packages.join("bat").join(name), "x\n").unwrap();
-        fs::set_permissions(
-            packages.join("bat").join(name),
-            fs::Permissions::from_mode(mode),
-        )
-        .unwrap();
-    }
-
-    let out = run_sandboxed(&temp_dir, &["sync", "status"]);
-
-    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
-    let named: Vec<&str> = out
-        .stderr
-        .lines()
-        .filter(|line| line.contains("Only you can access"))
-        .collect();
-    assert_eq!(named.len(), 1, "{}", shown(&out));
-    assert!(
-        named[0].contains(
-            "Only you can access 'bat/netrc', which has changed. A push would send its content \
-             to the remote."
-        ),
-        "{}",
-        shown(&out)
-    );
 }
 
 // A push with no such file says nothing about access.

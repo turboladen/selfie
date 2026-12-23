@@ -54,6 +54,7 @@ pub use apply::ApplyStop;
 pub use state_file::{
     DeployStateFailure, DeployStateWarning, Recorded, StateLoadFailure, StateSaveError,
 };
+mod target_mode;
 pub(crate) mod template;
 pub mod track;
 mod unread;

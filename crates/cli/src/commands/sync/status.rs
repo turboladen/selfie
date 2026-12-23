@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 use selfie::{
     git::{PushDestination, PushTarget, RemoteBranch, Upstream, Waiting},
     package::event::{OperationResult, OperationSuccess, Outcome, PackageEvent},
-    sync_service::SyncService,
+    sync_service::{PrivateBecause, SyncService},
 };
 
 use crate::{
@@ -49,7 +49,8 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
             upstream,
             pulls_from,
             push,
-            owner_only,
+            private_files,
+            unread_specs,
             ..
         } => {
             let short_root = shorten_path(&repo_root.to_string_lossy());
@@ -97,12 +98,24 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
                     display.print_result(Outcome::Found, crate::received::composed(missing));
                 }
             }
-            for file in owner_only {
-                display.print_warning(shown!(
-                    "Only you can access '{}', which has changed. A push would send its content \
-                     to the remote.",
-                    DisplayPath::of(file)
-                ));
+            for file in private_files {
+                let path = DisplayPath::of(&file.path);
+                display.print_warning(match &file.because {
+                    PrivateBecause::OwnerOnlyMode => shown!(
+                        "'{}' is the file of a private entry and has changed. A push would send \
+                         its content to the remote.",
+                        path
+                    ),
+                    PrivateBecause::Refused(reason) => shown!(
+                        "'{}' has changed, and selfie refuses its entry, so it is taken for \
+                         private: {}. A push would send its content to the remote.",
+                        path,
+                        crate::received::composed(reason)
+                    ),
+                });
+            }
+            if let Some(unread) = unread_specs {
+                display.print_warning(crate::received::composed(&unread.sentence()));
             }
             true
         }
@@ -382,7 +395,8 @@ mod tests {
                 unborn: false,
             },
             pulls_from: None,
-            owner_only: Vec::new(),
+            private_files: Vec::new(),
+            unread_specs: None,
         };
 
         assert!(handle_status_event(&event, &display));
@@ -409,7 +423,8 @@ mod tests {
                 unborn: false,
             },
             pulls_from: None,
-            owner_only: Vec::new(),
+            private_files: Vec::new(),
+            unread_specs: None,
         };
 
         assert!(handle_status_event(&event, &display));

@@ -36,8 +36,8 @@ use super::classify::{
     planned_entries, read_repo_file,
 };
 use super::deploy_entry::{
-    Decided, DeployUnit, Ledger, conflict_report, deploy_and_record, owner_only_side,
-    record_and_save,
+    Decided, DeployUnit, Ledger, conflict_report, deploy_and_record, leave_conflict,
+    record_and_save, skip_in_place,
 };
 use super::orphan::{self, Catalog};
 use super::port::ApplyOptions;
@@ -46,6 +46,7 @@ use super::state_file::{
     DeployStateFailure, DeployStateWarning, LoadedState, Recorded, Recorder, StateLoad,
     load_deploy_state,
 };
+use super::target_mode;
 use crate::package::collect::warning::CollectionRefusal;
 
 /// What an apply covers.
@@ -560,7 +561,13 @@ where
                     // Secret-bearing entries resolve their content by running
                     // commands, compare it in memory, and record nothing.
                     Classified::SecretBearing(secret) => {
-                        if let Some(program) = programs_of(entry)
+                        // A secret-bearing entry records nothing, but its write is a
+                        // write, so the state is written back before it as before any.
+                        let mut write_back = || match &mut ledger {
+                            Ledger::Record(recorder) => recorder.writable(filesystem).map(|_| ()),
+                            Ledger::Preview(_) => Ok(()),
+                        };
+                        let ended = if let Some(program) = programs_of(entry)
                             .into_iter()
                             .find(|program| failed_programs.contains(program))
                         {
@@ -574,15 +581,13 @@ where
                             sender
                                 .send_dotfile_refused(package.name(), entry.target(), refusal)
                                 .await;
-                            break 'entry EntryOutcome::Refused;
-                        }
-                        // A secret-bearing entry records nothing, but its write is a
-                        // write, so the state is written back before it as before any.
-                        let mut write_back = || match &mut ledger {
-                            Ledger::Record(recorder) => recorder.writable(filesystem).map(|_| ()),
-                            Ledger::Preview(_) => Ok(()),
+                            secret_apply
+                                .leave_unresolved(&secret, &mut write_back, SecretOutcome::Refused)
+                                .await
+                        } else {
+                            secret_apply.apply(&secret, &mut write_back).await
                         };
-                        break 'entry match secret_apply.apply(&secret, &mut write_back).await {
+                        break 'entry match ended {
                             SecretOutcome::Deployed => EntryOutcome::Deployed,
                             SecretOutcome::UpToDate => EntryOutcome::UpToDate,
                             SecretOutcome::WouldDeploy => EntryOutcome::WouldDeploy,
@@ -604,7 +609,6 @@ where
 
                 let RepoRead {
                     source_content,
-                    source_mode,
                     source_execute,
                     current,
                 } = match read_repo_file(filesystem, &repo) {
@@ -624,7 +628,6 @@ where
                 } = repo;
                 let source_checksum = compute_checksum(source_content.as_bytes());
 
-                let target_mode = current.as_ref().map(|current| current.mode);
                 let bytes = current.as_ref().map(|current| current.bytes.as_slice());
                 let target_exists = current.is_some();
                 let target_checksum = bytes.map(compute_checksum).unwrap_or_default();
@@ -637,13 +640,12 @@ where
                     target_path: &target_path,
                     target_key: &target_key,
                     source_content: &source_content,
-                    source_mode,
                     source_checksum: &source_checksum,
                     source_execute,
                     source,
                     package: package_name.as_deref(),
                     package_name: package.name(),
-                    entry_target: entry.target(),
+                    entry,
                     backups: backups_root.as_deref(),
                 };
 
@@ -716,10 +718,15 @@ where
                             );
                         }
 
-                        sender
-                            .send_dotfile_skipped(&event_source, target_path.display(), reason)
-                            .await;
-                        break 'entry EntryOutcome::UpToDate;
+                        break 'entry skip_in_place(
+                            filesystem,
+                            sender,
+                            &mut ledger,
+                            &unit,
+                            current.as_ref(),
+                            reason,
+                        )
+                        .await;
                     }
                     DeployDecision::Conflict => {
                         // Built only where it is read. It renders two whole files, and
@@ -727,8 +734,7 @@ where
                         //
                         // An absent target decides `Deploy`, so a conflict always has
                         // bytes; the default is never reached.
-                        let render =
-                            || conflict_report(bytes.unwrap_or_default(), target_mode, &unit);
+                        let render = || conflict_report(bytes.unwrap_or_default(), &unit);
                         // Rendered at most once. A declined conflict reaches the
                         // resolver branch and then the reported-conflict branch, and
                         // both read the report.
@@ -748,9 +754,7 @@ where
                         let mut declined = false;
                         let accept = if options.dry_run {
                             false
-                        } else if options.auto_accept
-                            && owner_only_side(target_mode, &unit).is_none()
-                        {
+                        } else if options.auto_accept && !entry.is_private() {
                             // A conflict whose content is hidden is not accepted unseen:
                             // whoever asked for this may never have been told what the
                             // target holds, so only the resolver can accept it.
@@ -771,12 +775,16 @@ where
                             let src = event_source.clone();
                             let tgt = target_path.display().to_string();
                             let report = rendered.get_or_insert_with(&render).clone();
+                            let mode = current
+                                .as_ref()
+                                .and_then(|now| target_mode::difference(entry, now.mode));
                             let answer = put_to_resolver(resolver, settle, token, move |r| {
                                 r.resolve(
                                     &tgt,
                                     ConflictDetail::File {
                                         source: &src,
                                         report: &report,
+                                        mode,
                                     },
                                 )
                             })
@@ -803,7 +811,14 @@ where
                                     declined,
                                 )
                                 .await;
-                            break 'entry EntryOutcome::Conflicted;
+                            break 'entry leave_conflict(
+                                filesystem,
+                                sender,
+                                &mut ledger,
+                                &unit,
+                                current.as_ref(),
+                            )
+                            .await;
                         }
                     }
                 };

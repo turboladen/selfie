@@ -49,8 +49,8 @@ impl HomeDir for NoHome {
 /// A path selfie is going to write to, which nothing can resolve afterwards.
 ///
 /// [`FileSystem::write_file_private`], [`FileSystem::write_file_no_follow`],
-/// [`FileSystem::symlink_refusal`] and [`FileSystem::is_owner_only`] take this
-/// instead of a `&Path`, so canonicalizing and then writing fails to compile.
+/// [`FileSystem::restrict_mode`] and [`FileSystem::symlink_refusal`], among others, take
+/// this instead of a `&Path`, so canonicalizing and then writing fails to compile.
 /// Each applies to the path **as given**.
 ///
 /// The guarantee is that you cannot resolve one once you hold it — not that the

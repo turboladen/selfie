@@ -29,6 +29,12 @@ impl FileMode {
         self.0
     }
 
+    /// The permissions that both modes give.
+    #[must_use]
+    pub fn common(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
     /// Whether the mode gives its group and others nothing.
     #[must_use]
     pub fn is_private(self) -> bool {

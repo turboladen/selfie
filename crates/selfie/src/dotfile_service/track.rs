@@ -10,6 +10,7 @@ use crate::{
     config::SelfieConfig,
     dotfile_service::deploy::compute_checksum,
     fs::{
+        FileMode,
         filesystem::{
             ExecuteBits, FileSystem, FileSystemError, IfPresent, OwnerExecute, Placed, PrivateMode,
             Removal, WriteMode,
@@ -28,6 +29,7 @@ use crate::{
     paths::{is_within, normalize_path},
 };
 
+use super::port::TrackMode;
 use super::refusal::{TargetState, directory_at_target, guard_refusal, read_target_state};
 use super::state_file::{
     DeployStateFailure, Recorder, StateLoad, load_deploy_state, save_deploy_state, unrecorded_parts,
@@ -43,6 +45,8 @@ pub struct Tracker {
     pub spec_path: PathBuf,
     /// The entry's target as the spec spells it.
     pub target: String,
+    /// The mode the entry gives its target, if it has one.
+    pub mode: Option<FileMode>,
     /// Which directory the spec was read from.
     pub origin: SpecOrigin,
 }
@@ -61,10 +65,18 @@ impl Tracker {
             .name(self.spec_name.as_str())
             .text("'")
     }
+
+    /// Why a track asking for `asked` changes nothing, when that is not the mode the
+    /// entry has. `None` when it is.
+    #[must_use]
+    pub fn mode_refusal(&self, asked: TrackMode) -> Option<Message> {
+        other_mode_refusal(asked, &self.target, self.mode, &self.spec_path)
+    }
 }
 
 /// Every spec among `packages` with an entry for `target`, in any environment or
-/// none, one per spec.
+/// none, one per spec. A spec with several gives the one `environment` deploys, if
+/// any does.
 ///
 /// Targets are compared once `~` is expanded against `home` and `.` and `..` are
 /// resolved as text, so `~/.gemrc` and its absolute form are one target.
@@ -72,17 +84,27 @@ pub fn trackers_of<H: HomeDir + ?Sized>(
     packages: &[Package],
     home: &H,
     target: &TargetPath,
+    environment: &str,
 ) -> Vec<Tracker> {
+    let is_for_target = |entry: &DotfileEntry| expand_target_path(home, entry.target()) == *target;
     // Every scope, not only the current environment's: an entry under another
     // environment deploys the file on the machines using it, and nothing across
     // specs overrides another spec's entry.
     packages
         .iter()
         .filter_map(|package| {
-            let (_, entry) = package
-                .dotfiles_with_scope()
+            let entry = package
+                .dotfiles_for_environment(home, environment)
                 .into_iter()
-                .find(|(_, entry)| expand_target_path(home, entry.target()) == *target)?;
+                .find(is_for_target)
+                .or_else(|| {
+                    package
+                        .dotfiles_with_scope()
+                        .into_iter()
+                        .map(|(_, entry)| entry)
+                        .find(|entry| is_for_target(entry))
+                        .cloned()
+                })?;
             let spec_name = package
                 .spec_name_as_spelled()
                 .unwrap_or_else(|| package.name().to_string());
@@ -90,6 +112,7 @@ pub fn trackers_of<H: HomeDir + ?Sized>(
                 spec_name,
                 spec_path: package.path().clone(),
                 target: entry.target().to_string(),
+                mode: entry.mode(),
                 origin: package.origin(),
             })
         })
@@ -307,31 +330,70 @@ fn tracked_copy_path(spec_path: &Path, entry: &DotfileEntry) -> PathBuf {
     }
 }
 
-/// The warning that the target only its owner could access was copied to where it
-/// will be committed.
-fn owner_only_copy_warning(target: &TargetPath, copy: &Path) -> Message {
+/// `found`, a file's mode, unless it is the one a new file gets where a program asking
+/// for every permission creates one at `created`.
+fn unusual_mode(found: FileMode, created: FileMode) -> Option<FileMode> {
+    // A program creates a file it does not mean to be run without the execute bits.
+    let usual = if found.is_executable() { 0o777 } else { 0o666 };
+    (found.bits() != created.bits() & usual).then_some(found)
+}
+
+/// Why a track that asked for a mode the entry for `target` does not have did nothing.
+/// `None` when `current`, the entry's mode, is the one `asked` for.
+fn other_mode_refusal(
+    asked: TrackMode,
+    target: &str,
+    current: Option<FileMode>,
+    spec_path: &Path,
+) -> Option<Message> {
+    let wanted = match asked {
+        TrackMode::Detect => return None,
+        TrackMode::Set(mode) => Some(mode),
+        TrackMode::Omit => None,
+    };
+    if wanted == current {
+        return None;
+    }
+    let parts = Parts::new()
+        .text("'")
+        .path(Path::new(target))
+        .text("' is already tracked");
+    let message = match current {
+        Some(mode) => parts.text(format!(" with mode {mode}")),
+        None => parts.text(" with no mode"),
+    }
+    .text(", and tracking it again does not change its entry. Edit the entry's `mode` in ")
+    .path(spec_path)
+    .text(" instead.")
+    .into();
+    Some(message)
+}
+
+/// The warning that the file of a private entry was copied to where it will be
+/// committed.
+fn private_copy_warning(target: &TargetPath, copy: &Path) -> Message {
     // Git records no read permission, so the copy's mode protects it on this
     // machine only.
     Parts::new()
-        .text("Only you can access '")
+        .text("The entry for '")
         .path(target.path())
-        .text("'. Its copy at '")
+        .text("' is private. Its copy at '")
         .path(copy)
         .text(
-            "' is owner-only too, but the copy's content will be committed with the repository. \
+            "' is owner-only, but the copy's content will be committed with the repository. \
              If it holds a secret, delete the copy and its entry before you commit, and use an \
              entry with `command` or `vars` instead.",
         )
         .into()
 }
 
-/// The warning that a failed track may have left behind its copy of a target only
-/// its owner could access.
+/// The warning that a failed track may have left behind the copy it made for a
+/// private entry.
 fn surviving_copy_warning(target: &TargetPath, copy: &Path) -> Message {
     Parts::new()
-        .text("Only you can access '")
+        .text("The entry for '")
         .path(target.path())
-        .text("'. If its copy is still at '")
+        .text("' was to be private. If its copy is still at '")
         .path(copy)
         .text(
             "', the copy's content will be committed with the repository. If it holds a secret, \
@@ -496,11 +558,19 @@ struct TrackSpec {
     kind: SpecKind,
 }
 
+/// What the caller asked a track for.
+#[derive(Clone, Copy)]
+pub(super) struct TrackRequest<'a> {
+    /// The file, as the caller spelled it.
+    pub(super) target_path: &'a str,
+    pub(super) mode: TrackMode,
+}
+
 /// Handle `track_standalone`: copy the target file into the dotfiles directory,
 /// create a new YAML spec, and record initial deploy state.
 pub(super) async fn handle_track_standalone<R, F>(
     name: &str,
-    target_path: &str,
+    request: TrackRequest<'_>,
     others: impl FnOnce() -> Others,
     dotfiles_repo: &R,
     filesystem: &F,
@@ -547,7 +617,7 @@ where
             package,
             kind: SpecKind::New,
         },
-        target_path,
+        request,
         others(),
         dotfiles_repo,
         filesystem,
@@ -561,7 +631,7 @@ where
 /// alongside the YAML, add a dotfiles entry, save, and record deploy state.
 pub(super) async fn handle_track_for_package<R, F>(
     package_name: &str,
-    target_path: &str,
+    request: TrackRequest<'_>,
     others: impl FnOnce() -> Others,
     repo: &R,
     filesystem: &F,
@@ -611,7 +681,7 @@ where
             package: package_blob.into_package(),
             kind: SpecKind::Existing,
         },
-        target_path,
+        request,
         others(),
         repo,
         filesystem,
@@ -629,7 +699,7 @@ where
 /// perform is the same one. [`SpecKind`] carries the single difference.
 async fn handle_track<R, F>(
     mut spec: TrackSpec,
-    target_path: &str,
+    request: TrackRequest<'_>,
     others: Others,
     repo: &R,
     filesystem: &F,
@@ -640,6 +710,8 @@ where
     R: PackageRepository,
     F: FileSystem,
 {
+    let TrackRequest { target_path, mode } = request;
+
     // Expand the target, or refuse it if selfie could never deploy to it.
     //
     // First of the three refusals, and ahead of the guard for a reason of its own:
@@ -683,6 +755,13 @@ where
             sender.send_composed_warning(warning).await;
         }
 
+        // A success would say the mode asked for is there.
+        if let Some(refusal) =
+            other_mode_refusal(mode, entry.target(), entry.mode(), &spec.spec_path)
+        {
+            return track_failed(refusal);
+        }
+
         // The entry's own paths, not the argument and not the target: "already
         // tracking X" should name what the spec says, which is what a later apply
         // will use, and `source_path` means the file in the repository in every
@@ -691,6 +770,7 @@ where
             name: spec.name,
             source_path: tracked_copy_path(&spec.spec_path, &entry),
             target_path: entry.target().to_string(),
+            mode: entry.mode(),
             was_already_tracked: true,
             environment: config.environment().to_string(),
             steps_completed: StepCount::new(1, 1),
@@ -713,7 +793,12 @@ where
         .into_iter()
         .filter(|package| *package.path() != spec.spec_path)
         .collect();
-    let trackers = trackers_of(&others_but_this, filesystem, &expanded_target);
+    let trackers = trackers_of(
+        &others_but_this,
+        filesystem,
+        &expanded_target,
+        config.environment(),
+    );
     if !trackers.is_empty() {
         return track_failed(tracked_elsewhere_refusal(target_path, &trackers));
     }
@@ -746,7 +831,7 @@ where
     //
     // Text, as apply reads the repository copy back: a file that is not UTF-8 would
     // track and then never deploy.
-    let (content, mode) = match read_target_state(filesystem, &expanded_target) {
+    let (content, found) = match read_target_state(filesystem, &expanded_target) {
         TargetState::Readable { bytes, mode } => match String::from_utf8(bytes) {
             Ok(content) => (content, mode),
             Err(e) => {
@@ -898,15 +983,33 @@ where
         }
     };
 
-    // Replaces nothing: a file that appeared since the check above is the user's,
-    // and is refused as one the check found. The copy takes the target's execute
-    // bits from the same read as its content, so a tracked script is committed
-    // runnable and deploys runnable, and a chmod after the read reaches neither. The
-    // same read says whether only the target's owner could reach it, and the copy of
-    // such a file is owner-only too.
     let copy = repository_path(&source_path);
-    let execute = ExecuteBits::of_mode(mode.bits());
-    let written = if mode.is_private() {
+    let entry_mode = match mode {
+        TrackMode::Set(mode) => Some(mode),
+        TrackMode::Omit => None,
+        // Whatever the umask gives: under umask 077 every new file is private, and the
+        // entry has to say so for the machines where one is not.
+        TrackMode::Detect if found.is_private() => Some(found),
+        // Asked beside the copy, which is written next, so it asks nothing of any other
+        // directory and fails only where the copy would.
+        TrackMode::Detect => match filesystem.new_file_mode(&copy) {
+            Ok(created) => unusual_mode(found, created),
+            Err(e) => return track_failed(repository_write_refusal(&source_path, &e)),
+        },
+    };
+
+    // Replaces nothing: a file that appeared since the check above is the user's,
+    // and is refused as one the check found. The copy takes the entry's execute bits,
+    // or without a `mode` the target's, from the same read as its content: a tracked
+    // script is committed runnable, and a chmod after the read reaches neither.
+    let recorded_target = portable_target(filesystem, &expanded_target);
+    let mut entry = DotfileEntry::new(&relative_source, &recorded_target);
+    if let Some(mode) = entry_mode {
+        entry = entry.with_mode(mode);
+    }
+    let private = entry.is_private();
+    let execute = ExecuteBits::of_mode(entry_mode.unwrap_or(found).bits());
+    let written = if private {
         filesystem.write_file_private_with_mode(
             &copy,
             content.as_bytes(),
@@ -929,11 +1032,9 @@ where
         }
     }
 
-    let recorded_target = portable_target(filesystem, &expanded_target);
     // Added unconditionally: the already-tracked answer above has ruled out an
     // entry for this target in the current environment.
-    spec.package
-        .add_dotfile(DotfileEntry::new(&relative_source, &recorded_target));
+    spec.package.add_dotfile(entry);
 
     // A new spec is created, not written over, within `IfPresent::Keep`'s
     // guarantee: one that appeared since the check above is left in place, and the
@@ -963,7 +1064,7 @@ where
             } else {
                 remove_own_copy(filesystem, &source_path, &content)
             };
-            if mode.is_private() && !matches!(removal, CopyRemoval::Removed) {
+            if private && !matches!(removal, CopyRemoval::Removed) {
                 sender
                     .send_composed_warning(surviving_copy_warning(&expanded_target, &source_path))
                     .await;
@@ -974,9 +1075,9 @@ where
 
     // Once the copy is there to stay, and ahead of the record: a record that fails
     // leaves the copy in place.
-    if mode.is_private() {
+    if private {
         sender
-            .send_composed_warning(owner_only_copy_warning(&expanded_target, &source_path))
+            .send_composed_warning(private_copy_warning(&expanded_target, &source_path))
             .await;
     }
 
@@ -1037,6 +1138,7 @@ where
         name: spec.name,
         source_path,
         target_path: recorded_target,
+        mode: entry_mode,
         was_already_tracked: false,
         environment: config.environment().to_string(),
         steps_completed: StepCount::new(1, 1),
@@ -1141,7 +1243,10 @@ mod tests {
 
         let result = handle_track_standalone(
             "fresh",
-            target.to_str().unwrap(),
+            TrackRequest {
+                target_path: target.to_str().unwrap(),
+                mode: TrackMode::Detect,
+            },
             || Others {
                 packages: Vec::new(),
                 findings: Vec::new(),
@@ -1638,6 +1743,7 @@ mod tests {
             spec_name: spec_name.to_string(),
             spec_path: PathBuf::from(format!("/p\u{200B}/{spec_name}.yml")),
             target: "~/t\u{200B}".to_string(),
+            mode: None,
             origin,
         };
         let failure_message = |failure: Option<OperationFailure>| match failure {
@@ -1722,6 +1828,7 @@ mod tests {
                 spec_name: "bat".to_string(),
                 spec_path: PathBuf::from("/p/bat.yml"),
                 target: "~/t\u{200B}".to_string(),
+                mode: None,
                 origin: SpecOrigin::PackageDirectory,
             }],
         );
@@ -1809,18 +1916,18 @@ mod tests {
         );
     }
 
-    // The warning about an owner-only file is worded whole, and its paths are parts.
+    // The warning about a private entry is worded whole, and its paths are parts.
     #[test]
-    fn an_owner_only_copy_is_warned_about_in_these_words() {
-        let warning = owner_only_copy_warning(
+    fn the_copy_of_a_private_entry_is_warned_about_in_these_words() {
+        let warning = private_copy_warning(
             &repository_path(Path::new("/home/u/.npmrc")),
             Path::new("/repo/npm/.npmrc"),
         );
 
         assert_eq!(
             warning.to_string(),
-            "Only you can access '/home/u/.npmrc'. Its copy at '/repo/npm/.npmrc' is owner-only \
-             too, but the copy's content will be committed with the repository. If it holds a \
+            "The entry for '/home/u/.npmrc' is private. Its copy at '/repo/npm/.npmrc' is \
+             owner-only, but the copy's content will be committed with the repository. If it holds a \
              secret, delete the copy and its entry before you commit, and use an entry with \
              `command` or `vars` instead."
         );
@@ -1828,6 +1935,36 @@ mod tests {
             crate::parts::values_of(&warning),
             ["/home/u/.npmrc", "/repo/npm/.npmrc"]
         );
+    }
+
+    // `created` is what each umask leaves of 0777.
+    #[test]
+    fn a_mode_is_unusual_when_it_is_not_the_umasks() {
+        for (created, found, written) in [
+            (0o755, 0o644, false),
+            (0o755, 0o755, false),
+            (0o755, 0o600, true),
+            (0o755, 0o700, true),
+            (0o755, 0o400, true),
+            (0o755, 0o640, true),
+            (0o755, 0o664, true),
+            (0o755, 0o744, true),
+            (0o755, 0o444, true),
+            (0o700, 0o600, false),
+            (0o700, 0o700, false),
+            (0o700, 0o644, true),
+            (0o700, 0o755, true),
+            (0o775, 0o664, false),
+            (0o775, 0o775, false),
+            (0o775, 0o644, true),
+        ] {
+            let found = FileMode::of_bits(found);
+            assert_eq!(
+                unusual_mode(found, FileMode::of_bits(created)),
+                written.then_some(found),
+                "{created:o}, {found}"
+            );
+        }
     }
 
     // An already-tracked target and a link's destination are path parts.

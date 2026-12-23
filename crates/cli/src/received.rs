@@ -11,10 +11,12 @@
 use std::fmt::Display;
 
 use selfie::config::ConfigLoadError;
+use selfie::fs::FileMode;
 use selfie::package::event::{
-    AuditResult, AuditResultData, CheckResult, CheckResultData, DependencyStatus,
-    EnvironmentStatus, EnvironmentStatusData, OperationInfo, PackageInfoData, RefusedSpec,
-    SkipReason, SpecListItem, Uncreatable, ValidationIssueData, ValidationResultData,
+    AuditResult, AuditResultData, CheckResult, CheckResultData, DependencyStatus, DriftType,
+    EnvironmentStatus, EnvironmentStatusData, ModeDifference, OperationInfo, PackageInfoData,
+    PendingUntil, RefusedSpec, SkipReason, SpecListItem, Uncreatable, ValidationIssueData,
+    ValidationResultData,
 };
 use selfie::package::event::{OperationFailure, OperationSuccess, UncheckedSource, UnknownStatus};
 use selfie::package::port::{PackageParseError, PackageParseKind};
@@ -24,7 +26,7 @@ use selfie::validation::{ValidationIssue, ValidationLevel};
 use selfie::yaml::SourceLocation;
 
 use crate::display_manager::Suggestion;
-use crate::terminal_text::{Command, Name, Output, Prose, Shown};
+use crate::terminal_text::{Command, Name, Output, Prose, Shown, lit, shown};
 
 pub(crate) use crate::sentence::{composed, message, noted_suggestion, sentence, suggested};
 
@@ -366,10 +368,88 @@ pub(crate) fn step(message: &str) -> Name {
 /// it would replace as a path.
 pub(crate) fn skip_detail(reason: &SkipReason) -> Option<Shown> {
     match reason {
-        SkipReason::UpToDate | SkipReason::InSync | SkipReason::DryRun => None,
+        SkipReason::UpToDate | SkipReason::InSync | SkipReason::ModeOnly | SkipReason::DryRun => {
+            None
+        }
         SkipReason::PermissionsTightened
         | SkipReason::SecretDryRun { .. }
         | SkipReason::Unverifiable => Some(composed(reason)),
+    }
+}
+
+/// How an entry's target has drifted, as an entry row's detail shows it.
+pub(crate) fn drift(content: Option<&DriftType>, mode: Option<ModeDifference>) -> Shown {
+    let content = content.map(|content| Shown::from(Name::new(&content.to_string())));
+    let mode = mode.map(|ModeDifference { found, wanted }| {
+        shown!(
+            "mode is {}, not {}",
+            Name::new(&found.to_string()),
+            Name::new(&wanted.to_string())
+        )
+    });
+    match (content, mode) {
+        (Some(content), Some(mode)) => shown!("{}, {}", content, mode),
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => Shown::default(),
+    }
+}
+
+/// The mode an apply gave `target`, or with `dry_run` would give it.
+pub(crate) fn mode_set(target: &str, difference: ModeDifference, dry_run: bool) -> Shown {
+    shown!(
+        "{} mode of {} from {} to {}",
+        if dry_run {
+            lit!("would change")
+        } else {
+            lit!("changed")
+        },
+        crate::display_manager::shorten_path(target),
+        Name::new(&difference.found.to_string()),
+        Name::new(&difference.wanted.to_string())
+    )
+}
+
+/// The mode of `target` that waits for `until`.
+// True of a dry run too, which follows the line saying what it would change.
+pub(crate) fn mode_pending(target: &str, difference: ModeDifference, until: PendingUntil) -> Shown {
+    shown!(
+        "mode of {} stays at {} until {}, then becomes {}",
+        crate::display_manager::shorten_path(target),
+        Name::new(&difference.found.to_string()),
+        match until {
+            PendingUntil::ConflictResolved => lit!("the conflict is resolved"),
+            PendingUntil::ContentSettled => lit!("its content is settled"),
+        },
+        Name::new(&difference.wanted.to_string())
+    )
+}
+
+/// What answering the conflict at `target` does to its mode.
+pub(crate) fn mode_at_prompt(target: &str, difference: ModeDifference) -> Shown {
+    let target = crate::display_manager::shorten_path(target);
+    let name = |mode: FileMode| Name::new(&mode.to_string());
+    let (found, wanted) = (name(difference.found), name(difference.wanted));
+    let steps = difference.steps();
+    match (steps.removal, steps.addition) {
+        (Some(removal), Some(_)) => shown!(
+            "either choice changes the mode of {} from {} to {}, and accepting makes it {}",
+            target,
+            found,
+            name(removal.wanted),
+            wanted
+        ),
+        (Some(_), None) => shown!(
+            "either choice changes the mode of {} from {} to {}",
+            target,
+            found,
+            wanted
+        ),
+        (None, _) => shown!(
+            "accepting also changes the mode of {} from {} to {}",
+            target,
+            found,
+            wanted
+        ),
     }
 }
 

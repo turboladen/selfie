@@ -80,9 +80,10 @@ impl From<&SkipReason> for EntryOutcome {
     fn from(reason: &SkipReason) -> Self {
         // No wildcard, so a new reason has to choose its outcome here.
         match reason {
-            SkipReason::UpToDate | SkipReason::InSync | SkipReason::PermissionsTightened => {
-                Self::UpToDate
-            }
+            SkipReason::UpToDate
+            | SkipReason::InSync
+            | SkipReason::PermissionsTightened
+            | SkipReason::ModeOnly => Self::UpToDate,
             SkipReason::DryRun
             | SkipReason::SecretDryRun {
                 link: LinkAtTarget::To(_) | LinkAtTarget::DestinationUnknown,
@@ -372,6 +373,7 @@ mod tests {
             (SkipReason::UpToDate, "up to date"),
             (SkipReason::InSync, "up to date"),
             (SkipReason::PermissionsTightened, "up to date"),
+            (SkipReason::ModeOnly, "up to date"),
             (SkipReason::DryRun, "would deploy"),
             (secret(LinkAtTarget::To("/x".into())), "would deploy"),
             (secret(LinkAtTarget::DestinationUnknown), "would deploy"),

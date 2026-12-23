@@ -404,6 +404,17 @@ pub enum Removal {
     Kept,
 }
 
+/// What [`FileSystem::set_mode_if_holding`] did at its path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use = "a file that was kept as it is did not get its mode"]
+pub enum ModeSet {
+    /// The file has the mode.
+    Set,
+    /// What was there did not hold the expected bytes, or nothing was there. It keeps
+    /// the mode it had.
+    Kept,
+}
+
 /// Port for file system operations. Every file system interaction in the selfie
 /// library goes through it.
 ///
@@ -438,13 +449,12 @@ pub trait FileSystem: Send + Sync {
     fn read_file(&self, path: &Path) -> Result<String, FileSystemError>;
 
     /// Read a file from the user's repository as UTF-8: a dotfile's source or
-    /// template. Follows symlinks, as a repository file may be one. The mode it
-    /// answers with is that of the file the text was read from.
+    /// template. Follows symlinks, as a repository file may be one.
     ///
     /// # Errors
     ///
     /// [`RepositoryRead`], saying what the failed read found at the path.
-    fn read_repository_file(&self, path: &Path) -> Result<RepositoryText, RepositoryRead>;
+    fn read_repository_file(&self, path: &Path) -> Result<String, RepositoryRead>;
 
     /// Read a target without following a symlink at its final component and
     /// without blocking on a fifo. The reader for deploy targets.
@@ -790,6 +800,52 @@ pub trait FileSystem: Send + Sync {
     /// [`FileSystemError::SymlinkedTarget`] if the final component is a symlink.
     /// [`FileSystemError`] if the metadata cannot be read.
     fn target_mode(&self, path: &TargetPath) -> Result<FileMode, FileSystemError>;
+
+    /// Give the regular file at `path` exactly `mode`, whatever the umask, if it holds
+    /// `expected`. Its content is left alone.
+    ///
+    /// Answers for what is at the path itself: a symlink there is refused, and the
+    /// file it names keeps its mode. The file that was compared is the one given the
+    /// mode, so another put at the path since is never given it. A file that is
+    /// written to between the two gets the mode all the same.
+    ///
+    /// # Errors
+    ///
+    /// [`FileSystemError::SymlinkedTarget`], [`FileSystemError::IrregularTarget`],
+    /// [`FileSystemError::DirectoryTarget`] or
+    /// [`FileSystemError::BelowNonDirectory`] when that is what is at the path.
+    /// Another [`FileSystemError`], naming the path, if selfie may not read the file,
+    /// or if its mode may not be changed, as for a file another user owns.
+    fn set_mode_if_holding(
+        &self,
+        path: &TargetPath,
+        expected: &[u8],
+        mode: FileMode,
+    ) -> Result<ModeSet, FileSystemError>;
+
+    /// Take from the regular file at `path`, whatever it holds, the permissions `mode`
+    /// does not give. It is given none it lacks. Returns the mode it had.
+    ///
+    /// Answers for what is at the path itself, as
+    /// [`set_mode_if_holding`](Self::set_mode_if_holding) does.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`set_mode_if_holding`](Self::set_mode_if_holding), and a
+    /// [`FileSystemError`] naming the path if nothing is there.
+    fn restrict_mode(&self, path: &TargetPath, mode: FileMode)
+    -> Result<FileMode, FileSystemError>;
+
+    /// The mode a file gets when a program creates it beside `path` asking for every
+    /// permission, which is what the process's umask leaves of `0777`.
+    ///
+    /// Creates the directory of `path` when it is missing, as a write to `path` does,
+    /// and leaves no file in it.
+    ///
+    /// # Errors
+    ///
+    /// [`FileSystemError`] if no file can be created there, as for a write.
+    fn new_file_mode(&self, path: &TargetPath) -> Result<FileMode, FileSystemError>;
 
     /// Remove a file. Irreversible.
     ///
@@ -1203,24 +1259,6 @@ fn io_parts<'a>(path: Option<&'a Path>, error: &io::Error) -> Parts<'a> {
         None => Parts::new(),
     };
     parts.cause(error)
-}
-
-/// A repository file's text, and the mode of the file it was read from.
-#[derive(Clone, PartialEq, Eq)]
-pub struct RepositoryText {
-    /// The file's content.
-    pub text: String,
-    /// The file's mode, as of the read.
-    pub mode: FileMode,
-}
-
-// Names the mode and not the text, which may hold a credential.
-impl std::fmt::Debug for RepositoryText {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RepositoryText")
-            .field("mode", &self.mode)
-            .finish_non_exhaustive()
-    }
 }
 
 /// What a failed read of a repository file found at the path.
