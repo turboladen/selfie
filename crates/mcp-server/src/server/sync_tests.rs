@@ -133,15 +133,17 @@ fn prepares(
     warnings: &[PushWarning],
 ) {
     let (ahead, warnings) = (ahead.into(), warnings.to_vec());
-    sync.expect_prepare_push().times(1).return_once(move |_| {
-        Box::pin(async move {
-            Ok(PrepareResult {
-                pending_commits,
-                ahead,
-                warnings,
+    sync.expect_prepare_push()
+        .times(1)
+        .return_once(move |_, _| {
+            Box::pin(async move {
+                Ok(PrepareResult {
+                    pending_commits,
+                    ahead,
+                    warnings,
+                })
             })
-        })
-    });
+        });
 }
 
 // A push whose preparation fails comes back as an error result in its own
@@ -151,7 +153,7 @@ async fn sync_push_reports_a_failed_preparation_with_its_git_label() {
     let mut sync = MockSyncService::new();
     sync.expect_prepare_push()
         .times(1)
-        .returning(|_| Box::pin(async { Err(SyncError::GitError(GitSyncError::PushRejected)) }));
+        .returning(|_, _| Box::pin(async { Err(SyncError::GitError(GitSyncError::PushRejected)) }));
     sync.expect_execute_push().never();
     let (_temp, server) = server_mocking(sync);
 
@@ -416,10 +418,10 @@ async fn sync_push_refuses_a_batch_message_with_nothing_to_commit() {
         let mut sync = MockSyncService::new();
         sync.expect_prepare_push()
             .times(1)
-            .withf(|options| {
+            .withf(|options, _| {
  matches!(&options.mode, PushMode::Batch { message: Some(m) } if m == "mine")
  })
-            .returning(move |_| Box::pin(async move { Err(SyncError::UnusedMessage { ahead }) }));
+            .returning(move |_, _| Box::pin(async move { Err(SyncError::UnusedMessage { ahead }) }));
         sync.expect_execute_push().never();
         let (_temp, server) = server_mocking(sync);
         let Parameters(params) = push(&[]);
@@ -455,8 +457,8 @@ async fn sync_push_waiting_pushes_and_reports_that_the_message_was_not_used() {
         let mut sync = MockSyncService::new();
         sync.expect_prepare_push()
             .times(1)
-            .withf(move |options| options.push_waiting == asked)
-            .returning(|_| {
+            .withf(move |options, _| options.push_waiting == asked)
+            .returning(|_, _| {
                 Box::pin(async {
                     Ok(PrepareResult {
                         pending_commits: Vec::new(),

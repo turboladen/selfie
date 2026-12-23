@@ -44,12 +44,20 @@ pub(crate) async fn handle_push(
         push_waiting: args.push_waiting,
     };
 
+    let progress = display.clone();
+    let before_asking = move |branch: &str| {
+        progress.print_progress(shown!(
+            "Asking the remote whether it will accept branch '{}'...",
+            Name::new(branch)
+        ));
+    };
+
     // Phase 1: Prepare commits (non-mutating)
     let PrepareResult {
         pending_commits,
         ahead,
         warnings,
-    } = match service.prepare_push(&options).await {
+    } = match service.prepare_push(&options, &before_asking).await {
         Ok(result) => result,
         Err(SyncError::ValidationFailed { failures }) => {
             let count = failures.len();

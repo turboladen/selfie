@@ -27,8 +27,9 @@ use crate::{
 };
 
 use super::port::{
-    BLANK_COMMIT_MESSAGE, ConfirmedCommit, GitFailure, GitStep, NotARepository, PendingCommit,
-    PrepareResult, PushMode, PushOptions, PushWarning, SyncError, SyncService, is_blank_message,
+    BLANK_COMMIT_MESSAGE, BeforeAsking, ConfirmedCommit, GitFailure, GitStep, NotARepository,
+    PendingCommit, PrepareResult, PushMode, PushOptions, PushWarning, SyncError, SyncService,
+    is_blank_message,
 };
 
 /// Concrete implementation of [`SyncService`].
@@ -289,7 +290,11 @@ where
         })
     }
 
-    async fn prepare_push(&self, options: &PushOptions) -> Result<PrepareResult, SyncError> {
+    async fn prepare_push(
+        &self,
+        options: &PushOptions,
+        before_asking: &BeforeAsking,
+    ) -> Result<PrepareResult, SyncError> {
         // Ahead of the git work, because the CLI prompts per proposed commit
         // between prepare and execute. Refusing at `execute_push` alone would
         // walk the user through every one of those prompts and then discard the
@@ -381,10 +386,14 @@ where
         // the remote: what git would refuse then leaves no commit behind, and the
         // caller has prompted for nothing. A branch with no commit cannot be asked
         // about.
-        let ask_git = matches!(
-            upstream,
-            Upstream::Missing(MissingUpstream::NoUpstream { unborn: false, .. })
-        );
+        let ask_about = match &upstream {
+            Upstream::Missing(MissingUpstream::NoUpstream {
+                branch,
+                unborn: false,
+                ..
+            }) => Some(branch),
+            _ => None,
+        };
 
         if let PushMode::Batch { message } = &options.mode {
             let files: Vec<PathBuf> = all_changed.iter().map(|c| c.path.clone()).collect();
@@ -401,7 +410,8 @@ where
                 &repo_info.root,
                 &commits,
             ));
-            if ask_git {
+            if let Some(branch) = ask_about {
+                before_asking(branch);
                 self.check_push(&repo_info.root).await?;
             }
             return Ok(PrepareResult {
@@ -425,7 +435,10 @@ where
             &repo_info.root,
             &commits,
         ));
-        if ask_git && !commits.is_empty() {
+        if let Some(branch) = ask_about
+            && !commits.is_empty()
+        {
+            before_asking(branch);
             self.check_push(&repo_info.root).await?;
         }
 
@@ -4687,12 +4700,15 @@ mod credential_egress_tests {
                 };
 
                 let error = unprivileged()
-                    .prepare_push(&PushOptions {
-                        mode: PushMode::Batch {
-                            message: Some(blank.to_string()),
+                    .prepare_push(
+                        &PushOptions {
+                            mode: PushMode::Batch {
+                                message: Some(blank.to_string()),
+                            },
+                            ..PushOptions::default()
                         },
-                        ..PushOptions::default()
-                    })
+                        &|_| {},
+                    )
                     .await
                     .expect_err("a blank message must not prepare a push");
                 assert!(matches!(error, SyncError::BlankMessage), "{error:?}");
@@ -4728,7 +4744,7 @@ mod credential_egress_tests {
         #[tokio::test]
         async fn prepare_push_is_refused_before_git_runs() {
             let error = refusing()
-                .prepare_push(&PushOptions::default())
+                .prepare_push(&PushOptions::default(), &|_| {})
                 .await
                 .expect_err("a sudo run must not prepare a push");
 
@@ -4778,7 +4794,7 @@ mod credential_egress_tests {
         #[tokio::test]
         async fn real_root_may_still_push() {
             let result = service_running_as(FailAt::Push, Elevation::Root)
-                .prepare_push(&PushOptions::default())
+                .prepare_push(&PushOptions::default(), &|_| {})
                 .await;
 
             assert!(
@@ -4801,7 +4817,7 @@ mod credential_egress_tests {
                 SudoPolicy::new(RunningAs(Elevation::Sudo)).allowing_sudo(),
             );
 
-            let result = service.prepare_push(&PushOptions::default()).await;
+            let result = service.prepare_push(&PushOptions::default(), &|_| {}).await;
 
             assert!(
                 reached_validation(&result),
@@ -4816,7 +4832,7 @@ mod credential_egress_tests {
     #[tokio::test]
     async fn a_failed_prepare_keeps_the_credential_out_of_the_returned_error() {
         let error = service(FailAt::RepoStatus)
-            .prepare_push(&PushOptions::default())
+            .prepare_push(&PushOptions::default(), &|_| {})
             .await
             .expect_err("repo_status failed, so prepare must fail");
 
@@ -4943,7 +4959,7 @@ mod name_collision_tests {
         );
 
         let prepared = service
-            .prepare_push(&PushOptions::default())
+            .prepare_push(&PushOptions::default(), &|_| {})
             .await
             .expect("the fixture is valid, so preparing must succeed");
 
@@ -4993,7 +5009,7 @@ mod name_collision_tests {
         );
 
         let prepared = service
-            .prepare_push(&PushOptions::default())
+            .prepare_push(&PushOptions::default(), &|_| {})
             .await
             .expect("a deleted spec is not read, so preparing must succeed");
 
@@ -6540,7 +6556,7 @@ mod git_failure_words {
         }
 
         let error = service(Step::Status)
-            .prepare_push(&PushOptions::default())
+            .prepare_push(&PushOptions::default(), &|_| {})
             .await
             .expect_err("prepare must fail");
         assert_eq!(kinds(&error.parts()), foreign());
@@ -6578,7 +6594,7 @@ mod git_failure_words {
             ),
         ] {
             let error = service(step)
-                .prepare_push(&PushOptions::default())
+                .prepare_push(&PushOptions::default(), &|_| {})
                 .await
                 .expect_err("prepare must fail");
             assert_eq!(error.to_string(), expected);

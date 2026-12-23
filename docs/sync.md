@@ -199,8 +199,8 @@ a branch. Settings such as these let it go:
   `sync pull` still refuses.
 
 Asking contacts the remote, so a push of new changes from a branch with no upstream contacts it
-twice, and can ask for a key or a credential twice. If the remote cannot be reached, nothing is
-committed. A `pre-push` hook runs once, for the push itself.
+twice, and can ask for a key or a credential twice. A line on stderr says so before it asks. If the
+remote cannot be reached, nothing is committed. A `pre-push` hook runs once, for the push itself.
 
 git cannot be asked about a branch with no commit yet, so there push commits first. When git refuses
 a push after a commit was made, the commit stays on your branch, and the next `sync push` tries

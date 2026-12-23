@@ -561,6 +561,44 @@ fn a_push_the_remote_would_reject_commits_nothing() {
     assert_eq!(git_output(&packages, &["rev-parse", "HEAD"]), head);
 }
 
+// Asking contacts the remote, so a line on stderr comes before it, and nothing
+// claims it when git is not asked.
+#[test]
+fn a_push_says_so_before_it_asks_the_remote() {
+    const ASKING: &str = "Asking the remote whether it will accept branch 'main'...";
+    let asked = |temp_dir: &TempDir, args: &[&str]| {
+        let args = [&["sync", "push", "--yes"], args].concat();
+        let out = run_sandboxed(temp_dir, &args);
+        assert_eq!(out.code, Some(CLEAN), "{}", common::shown(&out));
+        assert!(!out.stdout.contains("Asking"), "{}", out.stdout);
+        out.stderr.matches(ASKING).count()
+    };
+    for args in [&[][..], &["--batch"]] {
+        let temp_dir = repo_in(&NEVER_PUSHED);
+        git(&temp_dir.path().join("packages"), CURRENT);
+        edit_bat(&temp_dir);
+        assert_eq!(asked(&temp_dir, args), 1, "no upstream, {args:?}");
+        assert_eq!(asked(&temp_dir, args), 0, "nothing to commit, {args:?}");
+
+        let temp_dir = pushed_repo();
+        edit_bat(&temp_dir);
+        assert_eq!(asked(&temp_dir, args), 0, "an upstream, {args:?}");
+    }
+
+    // The line is there to explain a wait, so a remote that fails has it too.
+    let temp_dir = repo_in(&NEVER_PUSHED);
+    let packages = temp_dir.path().join("packages");
+    git(&packages, CURRENT);
+    git(&packages, &["remote", "set-url", "origin", "/nonexistent"]);
+    edit_bat(&temp_dir);
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+    let (line, refusal) = (
+        out.stderr.find(ASKING),
+        out.stderr.find("Could not ask the remote"),
+    );
+    assert!(line.is_some() && line < refusal, "{}", out.stderr);
+}
+
 // The commit is on this machine alone, and each run says the push failed.
 #[test]
 fn a_waiting_commit_git_refuses_to_push_is_never_passed_over() {
