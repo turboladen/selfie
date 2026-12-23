@@ -99,7 +99,28 @@ selfie sync push -y       # Accept generated messages without prompting
 selfie sync push --batch  # Single commit for all changes
 selfie sync push --batch --message "update all specs"
 selfie sync push --include-ungrouped  # Include non-package files
+selfie sync push --batch --message "nightly" --yes --push-waiting  # For a scheduled job
 ```
+
+A blank `--message`, one that is empty or only whitespace, is refused with exit code 2 before
+anything is committed, as `--message` without `--batch` is. When there is nothing to commit but
+earlier commits wait to be pushed, a `--message` is refused with exit code 1, since no commit could
+carry it. The refusal says how many commits are waiting; `selfie sync push` without a message pushes
+them, and so does adding `--push-waiting`. With none waiting there is nothing to push, and the run
+exits 0.
+
+**Scheduled pushes.** Give a job that runs unattended `--push-waiting`:
+
+```cron
+0 2 * * * selfie sync push --batch --message "nightly" --yes --push-waiting
+```
+
+Suppose one night's push fails after the commit is made, because the network is down. The commit
+stays on this machine, and the next night there may be nothing new to commit. Without the flag that
+run refuses the message and exits 1, and so does every run after it until something changes. With
+the flag it pushes the waiting commit, warns that the message was not used, and exits 0. The flag
+changes no other push: a message is used whenever there is something to commit, and a blank one is
+still refused.
 
 **File grouping rules:**
 
@@ -165,12 +186,13 @@ above an empty prompt instead, and Enter keeps it as generated.
 
 **Flags:**
 
-| Flag                     | Effect                                 |
-| ------------------------ | -------------------------------------- |
-| `--batch`                | Single commit for all changes          |
-| `--message "..."` / `-m` | Override message (only with `--batch`) |
-| `--yes` / `-y`           | Accept all generated messages          |
-| `--include-ungrouped`    | Include non-package files              |
+| Flag                     | Effect                                                       |
+| ------------------------ | ------------------------------------------------------------ |
+| `--batch`                | Single commit for all changes                                |
+| `--message "..."` / `-m` | Override message (only with `--batch`)                       |
+| `--yes` / `-y`           | Accept all generated messages                                |
+| `--include-ungrouped`    | Include non-package files                                    |
+| `--push-waiting`         | Push commits already waiting even if `--message` goes unused |
 
 ### `selfie sync pull`
 
@@ -212,14 +234,28 @@ selfie apply              # Deploy updated dotfiles
 
 The MCP server exposes three sync tools for AI assistant integration:
 
-| Tool                 | Parameters                                          | Notes                   |
-| -------------------- | --------------------------------------------------- | ----------------------- |
-| `selfie_sync_status` | none                                                | Returns structured JSON |
-| `selfie_sync_push`   | `batch`, `message`, `messages`, `include_ungrouped` | Commits and pushes      |
-| `selfie_sync_pull`   | none                                                | Returns what changed    |
+| Tool                 | Parameters                                                          | Notes                   |
+| -------------------- | ------------------------------------------------------------------- | ----------------------- |
+| `selfie_sync_status` | none                                                                | Returns structured JSON |
+| `selfie_sync_push`   | `batch`, `message`, `messages`, `include_ungrouped`, `push_waiting` | Commits and pushes      |
+| `selfie_sync_pull`   | none                                                                | Returns what changed    |
 
 The `messages` parameter on `selfie_sync_push` is a map of package name to custom commit message,
-allowing AI assistants to provide meaningful messages without interactive prompting.
+allowing AI assistants to provide meaningful messages without interactive prompting. Names are
+compared ignoring case, and a package the map leaves out gets its generated message.
+
+A message the push could not use is refused before anything is committed, and the error names the
+argument: `message` without `batch`, `messages` with `batch`, a blank message in either, two names
+in `messages` that differ only in case, a name in it with nothing to commit, or `message` with
+nothing to commit while earlier commits wait to be pushed. When commits are waiting, as after a push
+that failed, the refusal for either of the last two says how many, and a call without the unused
+message pushes them. With nothing to commit and nothing waiting, neither is refused: the call
+succeeds with status `nothing_to_push`.
+
+`push_waiting` is `--push-waiting`: with `message` and nothing to commit, the waiting commits are
+pushed and `warnings` in the result says the message was not used. It does not apply to `messages`.
+
+[Where the CLI and the MCP server differ](cli-and-mcp.md) lists the other differences.
 
 ## Two files claiming one package name
 

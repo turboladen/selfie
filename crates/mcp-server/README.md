@@ -92,6 +92,9 @@ The MCP server handles two common issues with GUI-launched processes:
 
 ## Available Tools
 
+[Where the CLI and the MCP server differ](../../docs/cli-and-mcp.md) lists what a tool does
+differently from the command it matches.
+
 ### Spec tools (definition operations)
 
 | Tool                       | Description                                  |
@@ -185,4 +188,4 @@ server lets a running call finish for up to five seconds before it stops the cal
 ## Protocol
 
 selfie-mcp uses stdio transport (stdin/stdout for the MCP JSON-RPC protocol). Diagnostic logs go to
-stderr at WARN level. Set `RUST_LOG=selfie_mcp=debug` for verbose logging.
+stderr at WARN level.

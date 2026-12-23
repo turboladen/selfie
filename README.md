@@ -25,6 +25,7 @@ handle the details.
 - [**Example Packages**](docs/examples/) - Ready-to-use package definitions
 - [**Configuration Guide**](docs/configuration.md) - Environment setup and options
 - [**Git Sync Guide**](docs/sync.md) - Syncing specs across machines
+- [**Where the CLI and the MCP server differ**](docs/cli-and-mcp.md) - Prompts, flags and results
 
 ### 🎯 Real-World Usage
 
@@ -220,13 +221,13 @@ selfie --help
 Every `selfie` command exits with one of these codes. Scripts and CI steps should branch on them
 rather than on output text.
 
-| Code  | Meaning                                                                                                    |
-| ----- | ---------------------------------------------------------------------------------------------------------- |
-| `0`   | Clean: the command did what it was asked and found nothing to report.                                      |
-| `1`   | Failed: an error, **a refusal**, a declined prompt, or a run that ends without a result.                   |
-| `2`   | Usage: the command line could not be parsed, or a command had to ask and had no terminal.                  |
-| `3`   | Found: the command finished with **something to report**: a finding, or a package it could not answer for. |
-| `130` | Canceled (Ctrl+C). This is the usual `128 + SIGINT` value.                                                 |
+| Code  | Meaning                                                                                                                           |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `0`   | Clean: the command did what it was asked and found nothing to report.                                                             |
+| `1`   | Failed: an error, **a refusal**, a declined prompt, or a run that ends without a result.                                          |
+| `2`   | Usage: the command line could not be parsed or gave `sync push` a blank `--message`, or a command had to ask and had no terminal. |
+| `3`   | Found: the command finished with **something to report**: a finding, or a package it could not answer for.                        |
+| `130` | Canceled (Ctrl+C). This is the usual `128 + SIGINT` value.                                                                        |
 
 A command that has to ask a question and has no terminal to ask on, as in a script, a pipe or a CI
 job, does not wait for an answer: it exits `2` and names on stderr the flag or command that does the
@@ -353,6 +354,7 @@ none. Each `validation_result` row carries its own spec's `outcome`, in the same
 - [**Configuration Guide**](docs/configuration.md) - Environment setup and options
 - [**Package Files Reference**](docs/package-files.md) - Complete package definition format
 - [**Git Sync Guide**](docs/sync.md) - Syncing specs across machines
+- [**Where the CLI and the MCP server differ**](docs/cli-and-mcp.md) - Prompts, flags and results
 - [**Example Packages**](docs/examples/) - Ready-to-use package definitions
 
 ### Use Cases
@@ -368,6 +370,7 @@ docs/
 ├── configuration.md             # Setup and configuration options
 ├── package-files.md             # Package definition reference
 ├── sync.md                      # Syncing specs and dotfiles with git
+├── cli-and-mcp.md               # Where the CLI and the MCP server differ
 ├── use-cases/                   # Real-world scenarios
 │   └── polyglot-developer.md    # Individual developer workflow
 └── examples/                    # Example package definitions

@@ -91,6 +91,163 @@ fn spec_remove_without_a_terminal_is_a_usage_error_and_keeps_the_file() {
     assert!(path.exists(), "the spec must not be removed unasked");
 }
 
+fn head_of_packages(temp: &tempfile::TempDir) -> Vec<u8> {
+    head_of(temp, "packages")
+}
+
+fn head_of(temp: &tempfile::TempDir, repository: &str) -> Vec<u8> {
+    common::isolated_git()
+        .arg("-C")
+        .arg(temp.path().join(repository))
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap()
+        .stdout
+}
+
+// A blank --message is a bad command line, as --message without --batch is, and
+// is refused before anything is committed.
+#[test]
+fn sync_push_with_a_blank_message_is_a_usage_error_and_commits_nothing() {
+    let temp = setup_default_test_config();
+    write_spec(&temp, "bat");
+    package_repo_with_remote(&temp);
+    write_spec(&temp, "fd");
+    let before = head_of_packages(&temp);
+    let push = |message| {
+        run_sandboxed(
+            &temp,
+            &["sync", "push", "--batch", "--yes", "--message", message],
+        )
+    };
+
+    for blank in ["", " \t"] {
+        let out = push(blank);
+
+        assert_eq!(out.code, Some(USAGE), "{}{}", out.stdout, out.stderr);
+        assert!(
+            out.stderr.contains("commit message given is blank"),
+            "{}",
+            out.stderr
+        );
+        assert_eq!(out.stdout, "");
+        assert_eq!(head_of_packages(&temp), before, "nothing may be committed");
+    }
+
+    // The control: the same push with a message commits.
+    let out = push("add fd");
+    assert_eq!(out.code, Some(0), "{}{}", out.stdout, out.stderr);
+    assert_ne!(head_of_packages(&temp), before);
+}
+
+// With nothing to commit, no commit can take --message. Pushing the commits
+// already made would drop it, so the push is refused and says how many wait.
+// With none waiting there is nothing to push, and a scheduled push stays clean.
+#[test]
+fn sync_push_with_a_message_and_nothing_to_commit_pushes_nothing() {
+    let temp = setup_default_test_config();
+    write_spec(&temp, "bat");
+    package_repo_with_remote(&temp);
+    let push = |extra: &[&str]| {
+        run_sandboxed(
+            &temp,
+            &[&["sync", "push", "--batch", "--yes"], extra].concat(),
+        )
+    };
+
+    let out = push(&["--message", "mine"]);
+    assert_eq!(out.code, Some(0), "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.contains("Nothing to push"), "{}", out.stdout);
+    assert_eq!(out.stderr, "");
+
+    let committed = common::isolated_git()
+        .arg("-C")
+        .arg(temp.path().join("packages"))
+        .args(["commit", "-q", "--allow-empty", "-m", "earlier"])
+        .status()
+        .unwrap();
+    assert!(committed.success());
+    let before = head_of(&temp, "remote.git");
+
+    let out = push(&["--message", "mine"]);
+    assert_eq!(out.code, Some(1), "{}{}", out.stdout, out.stderr);
+    for said in ["1 commit is already made and waiting", "--push-waiting"] {
+        assert!(out.stderr.contains(said), "{said}: {}", out.stderr);
+    }
+    assert_eq!(out.stdout, "");
+    assert_eq!(
+        head_of(&temp, "remote.git"),
+        before,
+        "nothing may be pushed"
+    );
+
+    // Without the message, the waiting commit is pushed.
+    let out = push(&[]);
+    assert_eq!(out.code, Some(0), "{}{}", out.stdout, out.stderr);
+    assert_eq!(head_of(&temp, "remote.git"), head_of_packages(&temp));
+}
+
+// The scheduled job's flags: --push-waiting pushes the commits an earlier push
+// left and warns that the message was not used. Every other push it makes is the
+// one it makes without the flag.
+#[test]
+fn sync_push_waiting_pushes_the_commits_a_message_cannot_go_on() {
+    let temp = setup_default_test_config();
+    write_spec(&temp, "bat");
+    package_repo_with_remote(&temp);
+    let unused = "The commit message given was not used";
+    let nightly = |message: &str| {
+        run_sandboxed(
+            &temp,
+            &[
+                "sync",
+                "push",
+                "--batch",
+                "--yes",
+                "--push-waiting",
+                "--message",
+                message,
+            ],
+        )
+    };
+
+    let out = nightly("nightly");
+    assert_eq!(out.code, Some(0), "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.contains("Nothing to push"), "{}", out.stdout);
+    assert_eq!(
+        out.stderr, "",
+        "nothing waits, so nothing is worth a warning"
+    );
+
+    let committed = common::isolated_git()
+        .arg("-C")
+        .arg(temp.path().join("packages"))
+        .args(["commit", "-q", "--allow-empty", "-m", "earlier"])
+        .status()
+        .unwrap();
+    assert!(committed.success());
+    let before = head_of(&temp, "remote.git");
+
+    let out = nightly(" ");
+    assert_eq!(out.code, Some(USAGE), "{}{}", out.stdout, out.stderr);
+    assert_eq!(head_of(&temp, "remote.git"), before);
+
+    let out = nightly("nightly");
+    assert_eq!(out.code, Some(0), "{}{}", out.stdout, out.stderr);
+    assert_eq!(out.stderr.matches(unused).count(), 1, "{}", out.stderr);
+    assert!(out.stdout.contains("1 existing commit"), "{}", out.stdout);
+    assert_ne!(head_of(&temp, "remote.git"), before);
+    assert_eq!(head_of(&temp, "remote.git"), head_of_packages(&temp));
+
+    // With something to commit the message is used, so nothing warns.
+    write_spec(&temp, "fd");
+    let out = nightly("nightly");
+    assert_eq!(out.code, Some(0), "{}{}", out.stdout, out.stderr);
+    assert!(!out.stderr.contains(unused), "{}", out.stderr);
+    assert!(out.stdout.contains("nightly"), "{}", out.stdout);
+    assert_eq!(head_of(&temp, "remote.git"), head_of_packages(&temp));
+}
+
 // The commit-message prompt is the only one sync push has; --yes skips it.
 #[test]
 fn sync_push_without_a_terminal_is_a_usage_error_and_commits_nothing() {
@@ -98,16 +255,7 @@ fn sync_push_without_a_terminal_is_a_usage_error_and_commits_nothing() {
     write_spec(&temp, "bat");
     package_repo_with_remote(&temp);
     write_spec(&temp, "fd");
-    let head = || {
-        common::isolated_git()
-            .arg("-C")
-            .arg(temp.path().join("packages"))
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .unwrap()
-            .stdout
-    };
-    let before = head();
+    let before = head_of_packages(&temp);
 
     let out = run_sandboxed(&temp, &["sync", "push"]);
 
@@ -115,5 +263,9 @@ fn sync_push_without_a_terminal_is_a_usage_error_and_commits_nothing() {
     assert!(out.stderr.contains("Pass --yes"), "{}", out.stderr);
     // The preview exists to be confirmed, so a run that cannot ask prints none.
     assert_eq!(out.stdout, "");
-    assert_eq!(head(), before, "nothing may be committed unasked");
+    assert_eq!(
+        head_of_packages(&temp),
+        before,
+        "nothing may be committed unasked"
+    );
 }

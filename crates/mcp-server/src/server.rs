@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{
@@ -18,7 +21,10 @@ use selfie::{
     package::{
         EnvironmentConfig, Package, PackageService, SpecService, event::PackageUpdateFields,
     },
-    sync_service::{ConfirmedCommit, PushOptions, SyncService},
+    sync_service::{
+        ConfirmedCommit, PrepareResult, PushFate, PushMode, PushOptions, PushWarning, SyncError,
+        SyncService, is_blank_message,
+    },
 };
 use serde::Deserialize;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -250,16 +256,26 @@ pub struct SyncPushParam {
     /// Create a single commit for all changes instead of per-package
     #[serde(default)]
     pub batch: bool,
-    /// Override commit message (only meaningful with batch=true)
+    /// Commit message for the single commit. Refused without batch=true, when
+    /// blank, and with nothing to commit while earlier commits wait to be pushed,
+    /// unless push_waiting=true.
     #[serde(default)]
     pub message: Option<String>,
-    /// Per-package custom commit messages (package name → message).
-    /// Packages not in this map use the auto-generated default.
+    /// Per-package custom commit messages (package name → message), with names
+    /// compared ignoring case. Packages not in this map use the auto-generated
+    /// default. Refused with batch=true, when a message is blank, and when a
+    /// name has nothing to commit while the push has other commits to push.
+    // Ordered, so a refusal lists the names the same way every time.
     #[serde(default)]
-    pub messages: std::collections::HashMap<String, String>,
+    pub messages: BTreeMap<String, String>,
     /// Include non-package files in a housekeeping commit
     #[serde(default)]
     pub include_ungrouped: bool,
+    /// Push commits already waiting even if `message` goes unused: with nothing
+    /// to commit they are pushed, and `warnings` says the message was not used,
+    /// instead of the call being refused. Does not apply to `messages`.
+    #[serde(default)]
+    pub push_waiting: bool,
 }
 
 // ─── Spec (definition) tools ───────────────────────────────────────────────
@@ -795,22 +811,28 @@ Rows are in package-name order, as `selfie package list` prints them."
 
     #[tool(
         name = "selfie_sync_push",
-        description = "Commit changed package specs and dotfile sources, then push to the remote. There is no dry run; selfie_sync_status reports what has changed without writing anything, and its `owner_only_files` names the files to ask the user about before pushing. Creates one commit per changed package by default; use batch=true for a single commit, or 'messages' for custom per-package messages. Each commit records only the files in its group: anything else the user had staged stays staged and uncommitted. Commits are signed when the repository's git configuration says to; git hooks do not run. Files are staged as `git add` stages them, so the repository's filters apply. Stops at the first package it cannot stage or commit and pushes nothing: during a merge, rebase or similar git operation or with unresolved conflicts it stages nothing of that package, while a commit failing after staging, such as on a signing error, leaves that package's files staged. Packages committed before it stay committed locally and are pushed by the next call. A package whose files match the last commit gets no commit and a warning, and the push goes on. `warnings`, present when there are any, holds sentences to relay to the user: one names every committed file that only its owner can access (mode 0600, for example), which may hold a credential, and which has been pushed when the call succeeds. When a changed spec fails validation, the error result also carries `failures`: one per file, with `path` and `issues`, each issue with `level`, `category`, `field`, `message`, `suggestion`, `line` and `column`. Its `category` is a validation category or \"name_collision\", \"file_error\", \"parse_error\" or \"apply_refusal\". A failed git step's result carries `step`, such as \"push\", and `kind`, git's error as a label: \"push_rejected\" means the remote has commits this machine lacks; selfie_sync_pull only fast-forwards, so it refuses while this machine has commits of its own, and the user has to merge or rebase with git before pushing again. A git error before any commit is made carries `kind` too, such as \"not_a_repo\", but no `step`; a validation or privilege refusal carries no `kind`."
+        description = "Commit changed package specs and dotfile sources, then push to the remote. There is no dry run; selfie_sync_status reports what has changed without writing anything, and its `owner_only_files` names the files to ask the user about before pushing. Creates one commit per changed package by default; use batch=true for a single commit, or 'messages' for custom per-package messages. A message the push could not use is refused before anything is committed, with status 'error', no `kind`, and a `message` naming the argument: 'message' without batch=true, 'messages' with it, a blank message, a name in 'messages' with nothing to commit, or 'message' with nothing to commit while commits already made wait to be pushed. When commits are waiting, that refusal says how many, and a call without the message pushes them. push_waiting=true pushes them even though 'message' goes unused, and `warnings` says it was not used; use it for a push that runs unattended, such as a scheduled one. It changes no other push and does not apply to 'messages'. With nothing to commit and nothing waiting, neither is refused: the call succeeds with status 'nothing_to_push'. Each commit records only the files in its group: anything else the user had staged stays staged and uncommitted. Commits are signed when the repository's git configuration says to; git hooks do not run. Files are staged as `git add` stages them, so the repository's filters apply. Stops at the first package it cannot stage or commit and pushes nothing: during a merge, rebase or similar git operation or with unresolved conflicts it stages nothing of that package, while a commit failing after staging, such as on a signing error, leaves that package's files staged. Packages committed before it stay committed locally, as every commit does when the push itself fails, and are pushed by the next call; leave their names out of its 'messages', since they have nothing left to commit. A package whose files match the last commit gets no commit and a warning, and the push goes on. `warnings`, present when there are any, holds sentences to relay to the user: one names every committed file that only its owner can access (mode 0600, for example), which may hold a credential, and which has been pushed when the call succeeds. A call that refuses a message commits nothing, and its warning names the files a push would commit. When a changed spec fails validation, the error result also carries `failures`: one per file, with `path` and `issues`, each issue with `level`, `category`, `field`, `message`, `suggestion`, `line` and `column`. Its `category` is a validation category or \"name_collision\", \"file_error\", \"parse_error\" or \"apply_refusal\". A failed git step's result carries `step`, such as \"push\", and `kind`, git's error as a label: \"push_rejected\" means the remote has commits this machine lacks; selfie_sync_pull only fast-forwards, so it refuses while this machine has commits of its own, and the user has to merge or rebase with git before pushing again. A git error before any commit is made carries `kind` too, such as \"not_a_repo\", but no `step`; a validation or privilege refusal carries no `kind`."
     )]
     async fn selfie_sync_push(
         &self,
         Parameters(params): Parameters<SyncPushParam>,
     ) -> Result<CallToolResult, McpError> {
-        let options = PushOptions {
-            batch: params.batch,
-            message: params.message.clone(),
-            auto_accept: true, // MCP never prompts
-            include_ungrouped: params.include_ungrouped,
+        let (options, messages) = match push_request(params) {
+            Ok(request) => request,
+            Err(refusal) => return Ok(refused_messages(&refusal, &[])),
         };
 
         // Phase 1: Prepare commits
         let prepare_result = match self.sync_service.prepare_push(&options).await {
             Ok(result) => result,
+            // Worded here so that the refusal names the arguments.
+            Err(SyncError::UnusedMessage { ahead }) => {
+                let refusal = format!(
+                    "`message` has no commit to go on: there is nothing to commit{}",
+                    waiting_commits(ahead, "`message`, or with `push_waiting` true,")
+                );
+                return Ok(refused_messages(&refusal, &[]));
+            }
             Err(e) => {
                 return Ok(CallToolResult::error(vec![ContentBlock::text(
                     serde_json::to_string_pretty(&push_error_json(&e)).unwrap_or_default(),
@@ -822,11 +844,17 @@ Rows are in package-name order, as `selfie package list` prints them."
             let data = serde_json::json!({
                 "status": "nothing_to_push",
                 "message": "Working tree is clean — nothing to push",
-                "warnings": prepare_result.warnings,
+                "warnings": warning_texts(&prepare_result.warnings, PushFate::GoingAhead),
             });
             return Ok(CallToolResult::success(vec![ContentBlock::text(
                 serde_json::to_string_pretty(&data).unwrap_or_default(),
             )]));
+        }
+
+        // After the clean-tree answer, which pushes nothing, and ahead of pushing
+        // commits already made, which would drop the message.
+        if let Err(refusal) = match_messages(&messages, &prepare_result) {
+            return Ok(refused_messages(&refusal, &prepare_result.warnings));
         }
 
         // Apply custom messages from the `messages` parameter
@@ -834,7 +862,9 @@ Rows are in package-name order, as `selfie package list` prints them."
             .pending_commits
             .into_iter()
             .map(|c| {
-                let message = params.messages.get(&c.name).cloned().unwrap_or(c.message);
+                let message = messages
+                    .get(&c.name.to_lowercase())
+                    .map_or(c.message, |given| given.message.clone());
                 ConfirmedCommit {
                     files: c.files,
                     message,
@@ -843,7 +873,7 @@ Rows are in package-name order, as `selfie package list` prints them."
             .collect();
 
         // Phase 2: Execute commits and push (also pushes existing ahead commits)
-        let warnings = prepare_result.warnings;
+        let warnings = warning_texts(&prepare_result.warnings, PushFate::GoingAhead);
         let stream = self.sync_service.execute_push(confirmed_commits).await;
         let mut result = event_collector::collect_events(stream).await;
 
@@ -982,6 +1012,139 @@ fn tool_result(result: event_collector::EventCollectorResult) -> CallToolResult 
     } else {
         CallToolResult::error(vec![ContentBlock::text(json)])
     }
+}
+
+/// A commit message given for one package.
+struct GivenMessage {
+    /// The package's name as the caller spelled it.
+    name: String,
+    message: String,
+}
+
+/// The messages a push was given, by package name with case folded, as a name
+/// is looked up everywhere else.
+type GivenMessages = BTreeMap<String, GivenMessage>;
+
+/// The push `params` asks for, and the messages it gives for single packages.
+///
+/// # Errors
+///
+/// The refusal, naming the argument no commit could take a message from.
+fn push_request(params: SyncPushParam) -> Result<(PushOptions, GivenMessages), String> {
+    let mode = match (params.batch, params.message) {
+        (false, None) => PushMode::PerPackage,
+        (false, Some(_)) => {
+            return Err(
+                "`message` is used only when `batch` is true; for a commit per package, give \
+                 each package's message in `messages`"
+                    .to_string(),
+            );
+        }
+        (true, _) if !params.messages.is_empty() => {
+            return Err(
+                "`messages` is not used when `batch` is true, which makes one commit; give its \
+                 message in `message`"
+                    .to_string(),
+            );
+        }
+        // The library refuses a blank message too. Refusing here names the
+        // argument.
+        (true, Some(message)) if is_blank_message(&message) => {
+            return Err(
+                "`message` is blank; say what changed, or leave it out for a generated message"
+                    .to_string(),
+            );
+        }
+        (true, message) => PushMode::Batch { message },
+    };
+    let mut messages = GivenMessages::new();
+    for (name, message) in params.messages {
+        if is_blank_message(&message) {
+            return Err(format!(
+                "The message `messages` gives for '{name}' is blank; say what changed, or leave \
+                 it out for a generated message"
+            ));
+        }
+        let folded = name.to_lowercase();
+        if let Some(twin) = messages.get(&folded) {
+            return Err(format!(
+                "`messages` names one package twice: '{}' and '{name}' differ only in case",
+                twin.name
+            ));
+        }
+        messages.insert(folded, GivenMessage { name, message });
+    }
+    let options = PushOptions {
+        mode,
+        include_ungrouped: params.include_ungrouped,
+        push_waiting: params.push_waiting,
+    };
+    Ok((options, messages))
+}
+
+/// What a refusal says about the `ahead` commits made and not yet pushed, for
+/// it to end with: that a call without `refused` pushes them. Empty for none.
+fn waiting_commits(ahead: usize, refused: &str) -> String {
+    match ahead {
+        0 => String::new(),
+        1 => format!(". 1 commit is already made and waiting; a call without {refused} pushes it"),
+        n => format!(
+            ". {n} commits are already made and waiting; a call without {refused} pushes them"
+        ),
+    }
+}
+
+/// Checks that each package `messages` names has a commit in `prepared`.
+///
+/// # Errors
+///
+/// The refusal, listing the names that match no commit and the ones that would,
+/// and saying how to push any commits already made.
+fn match_messages(messages: &GivenMessages, prepared: &PrepareResult) -> Result<(), String> {
+    let pending = &prepared.pending_commits;
+    let committing: BTreeSet<String> = pending.iter().map(|c| c.name.to_lowercase()).collect();
+    let unmatched: Vec<String> = messages
+        .iter()
+        .filter(|(folded, _)| !committing.contains(*folded))
+        .map(|(_, given)| format!("'{}'", given.name))
+        .collect();
+    if unmatched.is_empty() {
+        return Ok(());
+    }
+    let available = if pending.is_empty() {
+        "there is nothing to commit".to_string()
+    } else {
+        let names: Vec<&str> = pending.iter().map(|c| c.name.as_str()).collect();
+        format!("the commits to make are for: {}", names.join(", "))
+    };
+    Err(format!(
+        "`messages` names what this push has no commit for: {}; {available}{}",
+        unmatched.join(", "),
+        waiting_commits(prepared.ahead, "those names")
+    ))
+}
+
+/// The error result of a push refused for the commit messages it was given.
+fn refused_messages(refusal: &str, warnings: &[PushWarning]) -> CallToolResult {
+    let mut data = serde_json::json!({
+        "status": "error",
+        "message": format!("{refusal}. Nothing was committed or pushed."),
+    });
+    // A warning can say why a name has no commit, such as files left out
+    // because no package owns them.
+    if !warnings.is_empty() {
+        data["warnings"] = warning_texts(warnings, PushFate::Refused).into();
+    }
+    CallToolResult::error(vec![ContentBlock::text(
+        serde_json::to_string_pretty(&data).unwrap_or_default(),
+    )])
+}
+
+fn warning_texts(warnings: &[PushWarning], fate: PushFate) -> Vec<String> {
+    warnings
+        .iter()
+        .map(|warning| warning.sentence(fate))
+        .collect()
 }
 
 /// Builds the error result of a push that could not prepare its commits.

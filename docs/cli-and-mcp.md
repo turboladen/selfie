@@ -1,0 +1,108 @@
+# Where the CLI and the MCP server differ
+
+`selfie` and `selfie-mcp` run the same library over the same configuration file, so a package is
+installed, a dotfile deployed and a commit pushed by the same rules from either one. This page lists
+what differs. Anything not listed here is meant to behave the same in both.
+
+## Questions and confirmations
+
+The CLI can ask; the MCP server never does. Where the CLI asks, a tool call does this instead:
+
+| Where the CLI asks                                                                                   | What the MCP server does                                                                                                                               |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `spec remove` confirms the removal, unless `--yes`                                                   | `selfie_spec_remove` removes the spec at once and lists the packages that depended on it in the result                                                 |
+| `sync push` shows each commit message to edit, unless `--yes`                                        | `selfie_sync_push` commits with the generated messages, or the ones given in `message` or `messages`                                                   |
+| `apply` asks about each conflict; `--yes` accepts the ordinary ones                                  | `selfie_apply_dotfiles` skips a conflict and reports it; `auto_accept` accepts the ordinary ones                                                       |
+| `apply` asks about a secret-bearing conflict even with `--yes`                                       | It is always skipped and reported. Only the CLI on a terminal can accept one, or reveal its two values                                                 |
+| `apply` asks, even with `--yes`, about a conflict where only you can access the source or the target | It is always skipped and reported, without its diff. Only the CLI on a terminal can accept one                                                         |
+| `spec create` offers a menu when the name is taken                                                   | `selfie_spec_create` refuses the name and lists the files claiming it                                                                                  |
+| A command that asks a question of its own, such as `sudo`'s password                                 | The command is ended and the call fails, naming the question. For an install or a check, `run_in_terminal` gives the command to run where you can type |
+
+Both warn about a push that commits a file only you can access. The CLI warns before it asks about
+the commit messages, so you can stop. `selfie_sync_push` returns the warning in its result, once the
+file is pushed; `owner_only_files` in `selfie_sync_status` names such files beforehand.
+
+## Commands and tools only one of them has
+
+Only the CLI has:
+
+- `selfie spec edit`, which opens your editor
+- `selfie spec search`
+- `selfie track`, which asks where a file belongs. The tools `selfie_dotfiles_track` and
+  `selfie_package_track_dotfile` each name the destination, as `selfie dotfiles track` and
+  `selfie package track-dotfile` do.
+- `selfie config validate`
+- `selfie completion`
+
+Only the MCP server has:
+
+- `selfie_spec_update` and `selfie_spec_update_batch`, which change single fields of a spec
+- `selfie_config_get`, which returns the configuration in effect, the keys the file holds that
+  selfie ignored, and the shell selfie uses in place of an unsupported one
+
+## Flags and parameters
+
+These do the same thing under different names:
+
+| CLI                                                | MCP                                                    |
+| -------------------------------------------------- | ------------------------------------------------------ |
+| `package install --no-recommends`                  | `skip_recommends` on `selfie_package_install`          |
+| `apply --yes`                                      | `auto_accept` on `selfie_apply_dotfiles`               |
+| `spec validate --all`, `package audit --all`       | `selfie_spec_validate_all`, `selfie_package_audit_all` |
+| `sync push --batch`, `--message`, `--push-waiting` | `batch`, `message`, `push_waiting`                     |
+
+These flags have no parameter:
+
+- `--environment`, `--package-directory`, `--dotfiles-directory` and `--state-directory`. The MCP
+  server takes all four from the configuration file.
+- `apply --show-private-diffs`. No parameter returns the diff of a file only you can access.
+- `--allow-sudo`. The MCP server always refuses to write under sudo.
+- `--verbose` and `--no-color`, and the `cli:` section of the configuration file
+- `spec list --all`. `selfie_spec_list` lists only the current environment's specs.
+- `spec create --interactive`. The CLI's plain `spec create` writes a template with placeholder
+  commands to fill in, while `selfie_spec_create` requires an `install` command and an
+  `environment`, and refuses a blank command.
+
+This parameter has no flag:
+
+- `messages` on `selfie_sync_push`, which gives single packages their commit messages. The CLI takes
+  those at its prompt. A name in `messages` with nothing to commit is refused while there is
+  anything to push, and `push_waiting` does not change that.
+
+## Results
+
+The CLI answers with text and an [exit code](../README.md#exit-codes). A tool answers with JSON and
+an error flag. An operation that ran carries an `outcome`:
+
+| How it went                         | CLI exit code | MCP `outcome` | MCP error result |
+| ----------------------------------- | ------------- | ------------- | ---------------- |
+| Clean                               | `0`           | `clean`       | no               |
+| Found something to report           | `3`           | `found`       | no               |
+| Failed, or refused part of its work | `1`           | `failed`      | yes              |
+
+- **Usage errors.** The CLI exits `2`. A tool call with an unknown or missing argument is refused
+  before anything runs, with an error result that has no `outcome`.
+- **A tool call that ends before its operation starts** has no `outcome` either. A push stopped by a
+  message it cannot use, a spec that fails validation or an early git error is an error result with
+  `status` `error`, where the CLI exits `1`, or `2` for a blank `--message`. A push with nothing to
+  push succeeds with `status` `nothing_to_push`. A name that is already taken is an
+  invalid-parameters error.
+- **`selfie_spec_update_batch`** carries an `outcome` in each entry's `result`, not one for the
+  call.
+- **Cancellation.** Ctrl+C ends a CLI run with exit code `130`. A client that cancels a tool call
+  gets no result for it, as MCP specifies.
+
+## Output while a command runs
+
+The CLI shows progress and an install's output as it runs. A tool call returns one result at the
+end. A successful install's output is not in it, and a failed one's is cut to its first and last
+parts, as [Command Output](package-files.md#command-output) describes.
+
+## Startup and configuration
+
+- The CLI reads the configuration file on every run. The MCP server reads it once, when it starts,
+  so a change takes effect after a restart.
+- The CLI runs without a configuration file when the flags supply the required settings. The MCP
+  server does not start without one that sets them.
+- The CLI logs only when it is verbose, by flag or configuration. The MCP server logs warnings and
+  errors to stderr, and its level cannot be changed.

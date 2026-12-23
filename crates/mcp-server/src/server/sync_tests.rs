@@ -1,7 +1,7 @@
 // The sync tools' results as an assistant receives them, with a mock sync
 // service behind the tool, and the live one where the token is the question.
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use rmcp::{
     handler::server::wrapper::Parameters,
@@ -11,10 +11,10 @@ use selfie::{
     git::GitSyncError,
     package::event::{
         EventStream, OperationContext, OperationFailure, OperationInfo, OperationResult,
-        OperationType, PackageEvent,
+        OperationSuccess, OperationType, PackageEvent,
     },
     sync_service::{
-        MockSyncService, PendingCommit, PrepareResult, SyncError,
+        MockSyncService, PendingCommit, PrepareResult, PushMode, PushWarning, SyncError,
         port::{GitFailure, GitStep},
     },
 };
@@ -103,8 +103,9 @@ fn push(messages: &[(&str, &str)]) -> Parameters<SyncPushParam> {
         messages: messages
             .iter()
             .map(|(name, message)| ((*name).to_string(), (*message).to_string()))
-            .collect::<HashMap<_, _>>(),
+            .collect(),
         include_ungrouped: false,
+        push_waiting: false,
     })
 }
 
@@ -118,6 +119,29 @@ fn pending(name: &str) -> PendingCommit {
 
 fn is_error(result: &CallToolResult) -> bool {
     result.is_error == Some(true)
+}
+
+// What the result says of `PushWarning::Ungrouped { count: 1 }`.
+const UNGROUPED: &str = "1 file not associated with any package — use --include-ungrouped to \
+     commit them";
+
+// The next preparation proposes `pending_commits`, with `ahead` commits waiting.
+fn prepares(
+    sync: &mut MockSyncService,
+    pending_commits: Vec<PendingCommit>,
+    ahead: usize,
+    warnings: &[PushWarning],
+) {
+    let warnings = warnings.to_vec();
+    sync.expect_prepare_push().times(1).return_once(move |_| {
+        Box::pin(async move {
+            Ok(PrepareResult {
+                pending_commits,
+                ahead,
+                warnings,
+            })
+        })
+    });
 }
 
 // A push whose preparation fails comes back as an error result in its own
@@ -145,28 +169,32 @@ async fn sync_push_reports_a_failed_preparation_with_its_git_label() {
 }
 
 // A clean tree with nothing ahead pushes nothing and says so, with the
-// preparation's warnings.
+// preparation's warnings. A message changes nothing: no push goes out without it.
 #[tokio::test]
 async fn sync_push_with_nothing_to_push_runs_no_push() {
-    let mut sync = MockSyncService::new();
-    sync.expect_prepare_push().times(1).returning(|_| {
-        Box::pin(async {
-            Ok(PrepareResult {
-                pending_commits: Vec::new(),
-                ahead: 0,
-                warnings: vec!["skipped notes.txt".to_string()],
-            })
-        })
+    let with_batch_message = Parameters(SyncPushParam {
+        batch: true,
+        message: Some("mine".to_string()),
+        ..push(&[]).0
     });
-    sync.expect_execute_push().never();
-    let (_temp, server) = server_mocking(sync);
+    for params in [push(&[]), push(&[("bat", "mine")]), with_batch_message] {
+        let mut sync = MockSyncService::new();
+        prepares(
+            &mut sync,
+            Vec::new(),
+            0,
+            &[PushWarning::Ungrouped { count: 1 }],
+        );
+        sync.expect_execute_push().never();
+        let (_temp, server) = server_mocking(sync);
 
-    let result = server.selfie_sync_push(push(&[])).await.unwrap();
+        let result = server.selfie_sync_push(params).await.unwrap();
 
-    assert!(!is_error(&result), "{result:?}");
-    let json = tool_json(&result);
-    assert_eq!(json["status"], "nothing_to_push", "{json}");
-    assert_eq!(json["warnings"], serde_json::json!(["skipped notes.txt"]));
+        assert!(!is_error(&result), "{result:?}");
+        let json = tool_json(&result);
+        assert_eq!(json["status"], "nothing_to_push", "{json}");
+        assert_eq!(json["warnings"], serde_json::json!([UNGROUPED]));
+    }
 }
 
 // Commits already ahead of the remote are pushed even when nothing new is
@@ -174,15 +202,7 @@ async fn sync_push_with_nothing_to_push_runs_no_push() {
 #[tokio::test]
 async fn sync_push_pushes_commits_already_ahead() {
     let mut sync = MockSyncService::new();
-    sync.expect_prepare_push().times(1).returning(|_| {
-        Box::pin(async {
-            Ok(PrepareResult {
-                pending_commits: Vec::new(),
-                ahead: 2,
-                warnings: Vec::new(),
-            })
-        })
-    });
+    prepares(&mut sync, Vec::new(), 2, &[]);
     sync.expect_execute_push()
         .times(1)
         .withf(Vec::is_empty)
@@ -209,15 +229,12 @@ async fn sync_push_pushes_commits_already_ahead() {
 #[tokio::test]
 async fn sync_push_applies_the_given_messages_and_reports_a_failed_push() {
     let mut sync = MockSyncService::new();
-    sync.expect_prepare_push().times(1).returning(|_| {
-        Box::pin(async {
-            Ok(PrepareResult {
-                pending_commits: vec![pending("bat"), pending("fish")],
-                ahead: 0,
-                warnings: vec!["skipped notes.txt".to_string()],
-            })
-        })
-    });
+    prepares(
+        &mut sync,
+        vec![pending("bat"), pending("fish")],
+        0,
+        &[PushWarning::Ungrouped { count: 1 }],
+    );
     sync.expect_execute_push()
         .times(1)
         .withf(|commits| {
@@ -244,7 +261,341 @@ async fn sync_push_applies_the_given_messages_and_reports_a_failed_push() {
     let json = tool_json(&result);
     assert_eq!(json["result"]["status"], "failure", "{json}");
     assert_eq!(json["result"]["kind"], "push_rejected", "{json}");
-    assert_eq!(json["warnings"], serde_json::json!(["skipped notes.txt"]));
+    assert_eq!(json["warnings"], serde_json::json!([UNGROUPED]));
+}
+
+// A message no commit could take, judged from the arguments alone, is refused
+// before the service is asked for anything: the mock expects no call. Each
+// refusal names the argument at fault and why.
+#[tokio::test]
+async fn sync_push_refuses_a_message_it_could_not_use() {
+    let given = |batch, message: Option<&str>, messages: &[(&str, &str)]| {
+        let Parameters(params) = push(messages);
+        Parameters(SyncPushParam {
+            batch,
+            message: message.map(str::to_string),
+            ..params
+        })
+    };
+    for (params, named) in [
+        (
+            given(false, Some("mine"), &[]),
+            ["`message` ", "`batch` is true"],
+        ),
+        (
+            given(true, None, &[("bat", "mine")]),
+            ["`messages` ", "`batch` is true"],
+        ),
+        (given(true, Some(""), &[]), ["`message` ", "blank"]),
+        (given(true, Some(" \n\t"), &[]), ["`message` ", "blank"]),
+        (
+            given(false, None, &[("ant", "mine"), ("bat", " ")]),
+            ["`messages` ", "'bat' is blank"],
+        ),
+        (
+            given(false, None, &[("Bat", "one"), ("bat", "two")]),
+            ["`messages` ", "'Bat' and 'bat'"],
+        ),
+    ] {
+        let (_temp, server) = server_mocking(MockSyncService::new());
+
+        let result = server.selfie_sync_push(params).await.unwrap();
+
+        assert!(is_error(&result), "{named:?}: {result:?}");
+        let json = tool_json(&result);
+        assert_eq!(json["status"], "error", "{json}");
+        let message = json["message"].as_str().unwrap();
+        for words in named {
+            assert!(message.contains(words), "{words}: {message}");
+        }
+    }
+}
+
+// A message for a package with nothing to commit is refused before anything is
+// committed, whatever else the push would have done, and the refusal lists the
+// names that would have matched.
+#[tokio::test]
+async fn sync_push_refuses_a_message_that_matches_no_pending_commit() {
+    for (pending_commits, ahead, listed) in [
+        (vec![pending("bat"), pending("fish")], 0, "bat, fish"),
+        (Vec::new(), 2, "nothing to commit"),
+    ] {
+        let mut sync = MockSyncService::new();
+        prepares(
+            &mut sync,
+            pending_commits,
+            ahead,
+            &[PushWarning::Ungrouped { count: 1 }],
+        );
+        sync.expect_execute_push().never();
+        let (_temp, server) = server_mocking(sync);
+
+        let result = server
+            .selfie_sync_push(push(&[("bat ", "mine"), ("zz", "mine")]))
+            .await
+            .unwrap();
+
+        assert!(is_error(&result), "{listed}: {result:?}");
+        let json = tool_json(&result);
+        assert_eq!(json["status"], "error", "{json}");
+        let message = json["message"].as_str().unwrap();
+        assert!(message.contains("`messages` "), "{message}");
+        assert!(message.contains("'bat ', 'zz'"), "{message}");
+        assert!(message.contains(listed), "{message}");
+        // Why a file has no commit to match, such as one no package owns.
+        assert_eq!(json["warnings"], serde_json::json!([UNGROUPED]));
+    }
+}
+
+// The warning about owner-only files says what a refused push did not do and what
+// one that went ahead did.
+#[tokio::test]
+async fn sync_push_words_the_owner_only_warning_by_what_the_push_did() {
+    for (name, commits, refused) in [
+        ("zz", "A push would commit", true),
+        ("bat", "This push commits", false),
+    ] {
+        let mut sync = MockSyncService::new();
+        let files = vec![PathBuf::from("bat/netrc")];
+        prepares(
+            &mut sync,
+            vec![pending("bat")],
+            0,
+            &[PushWarning::OwnerOnly { files }],
+        );
+        sync.expect_execute_push()
+            .times(usize::from(!refused))
+            .returning(|_| {
+                Box::pin(async {
+                    completed(
+                        OperationType::SyncPush,
+                        OperationResult::Success(OperationSuccess::Generic("pushed")),
+                    )
+                })
+            });
+        let (_temp, server) = server_mocking(sync);
+
+        let result = server
+            .selfie_sync_push(push(&[(name, "mine")]))
+            .await
+            .unwrap();
+
+        assert_eq!(is_error(&result), refused, "{result:?}");
+        assert_eq!(
+            tool_json(&result)["warnings"],
+            serde_json::json!([format!(
+                "{commits} a file only you can access: 'bat/netrc'. Anyone who can read the \
+                 remote can read what it pushes, so keep a file that holds a secret out of the \
+                 repository."
+            )])
+        );
+    }
+}
+
+// The library refuses a batch message with nothing to commit, and the tool words
+// it with the argument's name and what pushes the commits already made.
+#[tokio::test]
+async fn sync_push_refuses_a_batch_message_with_nothing_to_commit() {
+    for (ahead, waiting) in [
+        (
+            1,
+            "1 commit is already made and waiting; a call without `message`, or with \
+             `push_waiting` true, pushes it",
+        ),
+        (
+            2,
+            "2 commits are already made and waiting; a call without `message`, or with \
+             `push_waiting` true, pushes them",
+        ),
+    ] {
+        let mut sync = MockSyncService::new();
+        sync.expect_prepare_push()
+            .times(1)
+            .withf(|options| {
+ matches!(&options.mode, PushMode::Batch { message: Some(m) } if m == "mine")
+ })
+            .returning(move |_| Box::pin(async move { Err(SyncError::UnusedMessage { ahead }) }));
+        sync.expect_execute_push().never();
+        let (_temp, server) = server_mocking(sync);
+        let Parameters(params) = push(&[]);
+
+        let result = server
+            .selfie_sync_push(Parameters(SyncPushParam {
+                batch: true,
+                message: Some("mine".to_string()),
+                ..params
+            }))
+            .await
+            .unwrap();
+
+        assert!(is_error(&result), "{result:?}");
+        assert_eq!(
+            tool_json(&result),
+            serde_json::json!({
+                "status": "error",
+                "message": format!(
+                    "`message` has no commit to go on: there is nothing to commit. {waiting}. \
+                     Nothing was committed or pushed."
+                ),
+            })
+        );
+    }
+}
+
+// `push_waiting` reaches the library, whose answer is pushed as it is: no new
+// commit, and its warning in the result. Left out, the option is off.
+#[tokio::test]
+async fn sync_push_waiting_pushes_and_reports_that_the_message_was_not_used() {
+    for asked in [true, false] {
+        let mut sync = MockSyncService::new();
+        sync.expect_prepare_push()
+            .times(1)
+            .withf(move |options| options.push_waiting == asked)
+            .returning(|_| {
+                Box::pin(async {
+                    Ok(PrepareResult {
+                        pending_commits: Vec::new(),
+                        ahead: 1,
+                        warnings: vec![PushWarning::UnusedMessage],
+                    })
+                })
+            });
+        sync.expect_execute_push()
+            .times(1)
+            .withf(Vec::is_empty)
+            .returning(|_| {
+                Box::pin(async {
+                    completed(
+                        OperationType::SyncPush,
+                        OperationResult::Success(OperationSuccess::Generic("pushed")),
+                    )
+                })
+            });
+        let (_temp, server) = server_mocking(sync);
+        let mut arguments = serde_json::json!({ "batch": true, "message": "nightly" });
+        if asked {
+            arguments["push_waiting"] = true.into();
+        }
+
+        let result = server
+            .selfie_sync_push(Parameters(serde_json::from_value(arguments).unwrap()))
+            .await
+            .unwrap();
+
+        assert!(!is_error(&result), "{result:?}");
+        assert_eq!(
+            tool_json(&result)["warnings"],
+            serde_json::json!([
+                "The commit message given was not used: there is nothing to commit, so only \
+                 commits already made are pushed"
+            ])
+        );
+    }
+}
+
+// A push that fails after its commits are made leaves them waiting. The same
+// call again has nothing to commit, so its messages are refused, and the refusal
+// says what pushes the commits: a call without those names, which then does.
+#[tokio::test]
+async fn sync_push_retried_after_a_failed_push_says_how_to_push_the_waiting_commits() {
+    let mut sync = MockSyncService::new();
+    // Each expectation answers one call, in the order they are given.
+    prepares(
+        &mut sync,
+        vec![pending("bat"), pending("fish")],
+        0,
+        &[PushWarning::Ungrouped { count: 1 }],
+    );
+    prepares(
+        &mut sync,
+        Vec::new(),
+        2,
+        &[PushWarning::Ungrouped { count: 1 }],
+    );
+    prepares(
+        &mut sync,
+        Vec::new(),
+        2,
+        &[PushWarning::Ungrouped { count: 1 }],
+    );
+    sync.expect_execute_push()
+        .times(1)
+        .withf(|commits| commits.len() == 2)
+        .returning(|_| {
+            Box::pin(async {
+                git_failed(
+                    OperationType::SyncPush,
+                    GitStep::Push,
+                    GitSyncError::PushRejected,
+                )
+            })
+        });
+    sync.expect_execute_push()
+        .times(1)
+        .withf(Vec::is_empty)
+        .returning(|_| {
+            Box::pin(async {
+                completed(
+                    OperationType::SyncPush,
+                    OperationResult::Success(OperationSuccess::Generic("pushed")),
+                )
+            })
+        });
+    let (_temp, server) = server_mocking(sync);
+    let messages = [("bat", "mine"), ("fish", "mine too")];
+
+    let failed = server.selfie_sync_push(push(&messages)).await.unwrap();
+    assert_eq!(tool_json(&failed)["result"]["kind"], "push_rejected");
+
+    let refused = server.selfie_sync_push(push(&messages)).await.unwrap();
+    assert!(is_error(&refused), "{refused:?}");
+    assert_eq!(
+        tool_json(&refused),
+        serde_json::json!({
+            "status": "error",
+            "message": "`messages` names what this push has no commit for: 'bat', 'fish'; there \
+                        is nothing to commit. 2 commits are already made and waiting; a call \
+                        without those names pushes them. Nothing was committed or pushed.",
+            "warnings": [UNGROUPED],
+        })
+    );
+
+    let pushed = server.selfie_sync_push(push(&[])).await.unwrap();
+    assert!(!is_error(&pushed), "{pushed:?}");
+}
+
+// Package names are compared ignoring case, as every other tool compares them.
+#[tokio::test]
+async fn sync_push_matches_a_message_to_its_package_ignoring_case() {
+    let mut sync = MockSyncService::new();
+    prepares(
+        &mut sync,
+        vec![pending("bat"), pending("éclair")],
+        0,
+        &[PushWarning::Ungrouped { count: 1 }],
+    );
+    sync.expect_execute_push()
+        .times(1)
+        .withf(|commits| {
+            let messages: Vec<&str> = commits.iter().map(|c| c.message.as_str()).collect();
+            messages == ["mine", "also mine"]
+        })
+        .returning(|_| {
+            Box::pin(async {
+                completed(
+                    OperationType::SyncPush,
+                    OperationResult::Success(OperationSuccess::Generic("pushed")),
+                )
+            })
+        });
+    let (_temp, server) = server_mocking(sync);
+
+    let result = server
+        .selfie_sync_push(push(&[("BAT", "mine"), ("ÉCLAIR", "also mine")]))
+        .await
+        .unwrap();
+
+    assert!(!is_error(&result), "{result:?}");
 }
 
 // A pull git refused is an error result naming the step and kind.
