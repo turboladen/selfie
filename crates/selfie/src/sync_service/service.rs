@@ -1240,7 +1240,7 @@ fn owner_only_files<'a, F: crate::fs::FileSystem>(
     files
         .filter(|file| {
             let path = crate::fs::target::repository_path(&repo_root.join(file));
-            matches!(fs.is_owner_only(&path), Ok(true))
+            matches!(fs.target_mode(&path), Ok(mode) if mode.is_private())
         })
         .cloned()
         .collect()

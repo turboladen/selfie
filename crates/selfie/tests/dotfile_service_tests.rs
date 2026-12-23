@@ -702,26 +702,26 @@ impl selfie::fs::FileSystem for CancelOnReadOf {
         self.0.read_file_no_follow(path)
     }
 
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::OwnerExecute,
+        mode: selfie::fs::PrivateMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.0
-            .write_file_private_executable(path, data, if_present, execute)
+            .write_file_private_with_mode(path, data, if_present, mode)
     }
 
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::ExecuteBits,
+        mode: selfie::fs::WriteMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.0
-            .write_file_no_follow_executable(path, data, if_present, execute)
+            .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
     fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
         self.0.execute_bits(path)
@@ -741,11 +741,11 @@ impl selfie::fs::FileSystem for CancelOnReadOf {
         self.0.irregular_target_refusal(path)
     }
 
-    fn is_owner_only(
+    fn target_mode(
         &self,
         path: &selfie::fs::TargetPath,
-    ) -> Result<bool, selfie::fs::FileSystemError> {
-        self.0.is_owner_only(path)
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.0.target_mode(path)
     }
 
     fn remove_file(&self, path: &std::path::Path) -> Result<(), selfie::fs::FileSystemError> {
@@ -1047,28 +1047,28 @@ impl selfie::fs::FileSystem for RecordsTargetReads {
         found
     }
 
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::OwnerExecute,
+        mode: selfie::fs::PrivateMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.writes.lock().unwrap().push(path.path().to_path_buf());
         self.inner
-            .write_file_private_executable(path, data, if_present, execute)
+            .write_file_private_with_mode(path, data, if_present, mode)
     }
 
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::ExecuteBits,
+        mode: selfie::fs::WriteMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.writes.lock().unwrap().push(path.path().to_path_buf());
         self.inner
-            .write_file_no_follow_executable(path, data, if_present, execute)
+            .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
     fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
         self.inner.execute_bits(path)
@@ -1112,10 +1112,10 @@ impl selfie::fs::FileSystem for RecordsTargetReads {
         self.inner.irregular_target_refusal(path)
     }
 
-    fn is_owner_only(
+    fn target_mode(
         &self,
         path: &selfie::fs::TargetPath,
-    ) -> Result<bool, selfie::fs::FileSystemError> {
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
         if let Some((swapped, destination)) = &self.link_before_mode_check
             && swapped == path.path()
             && !std::fs::symlink_metadata(swapped)
@@ -1126,7 +1126,7 @@ impl selfie::fs::FileSystem for RecordsTargetReads {
             std::fs::remove_file(swapped).unwrap();
             std::os::unix::fs::symlink(destination, swapped).unwrap();
         }
-        self.inner.is_owner_only(path)
+        self.inner.target_mode(path)
     }
 
     fn remove_file(&self, path: &std::path::Path) -> Result<(), selfie::fs::FileSystemError> {
@@ -1245,25 +1245,25 @@ impl selfie::fs::FileSystem for HomeAt {
     ) -> Result<selfie::fs::TargetRead, selfie::fs::FileSystemError> {
         self.0.read_file_no_follow(path)
     }
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::OwnerExecute,
+        mode: selfie::fs::PrivateMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.0
-            .write_file_private_executable(path, data, if_present, execute)
+            .write_file_private_with_mode(path, data, if_present, mode)
     }
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::ExecuteBits,
+        mode: selfie::fs::WriteMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.0
-            .write_file_no_follow_executable(path, data, if_present, execute)
+            .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
     fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
         self.0.execute_bits(path)
@@ -1274,11 +1274,11 @@ impl selfie::fs::FileSystem for HomeAt {
     ) -> Option<selfie::fs::FileSystemError> {
         self.0.symlink_refusal(path)
     }
-    fn is_owner_only(
+    fn target_mode(
         &self,
         path: &selfie::fs::TargetPath,
-    ) -> Result<bool, selfie::fs::FileSystemError> {
-        self.0.is_owner_only(path)
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.0.target_mode(path)
     }
     fn remove_file(&self, path: &std::path::Path) -> Result<(), selfie::fs::FileSystemError> {
         self.0.remove_file(path)
@@ -1394,26 +1394,26 @@ impl selfie::fs::FileSystem for SymlinkAppearsAfterFirstLook {
         self.inner.read_file_no_follow(path)
     }
 
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::OwnerExecute,
+        mode: selfie::fs::PrivateMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.inner
-            .write_file_private_executable(path, data, if_present, execute)
+            .write_file_private_with_mode(path, data, if_present, mode)
     }
 
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::ExecuteBits,
+        mode: selfie::fs::WriteMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.inner
-            .write_file_no_follow_executable(path, data, if_present, execute)
+            .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
     fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
         self.inner.execute_bits(path)
@@ -1426,11 +1426,11 @@ impl selfie::fs::FileSystem for SymlinkAppearsAfterFirstLook {
         self.inner.irregular_target_refusal(path)
     }
 
-    fn is_owner_only(
+    fn target_mode(
         &self,
         path: &selfie::fs::TargetPath,
-    ) -> Result<bool, selfie::fs::FileSystemError> {
-        self.inner.is_owner_only(path)
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.target_mode(path)
     }
 
     fn remove_file(&self, path: &std::path::Path) -> Result<(), selfie::fs::FileSystemError> {
@@ -1549,26 +1549,26 @@ impl selfie::fs::FileSystem for FollowingStatPanicsAt {
         self.inner.read_file_no_follow(path)
     }
 
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::OwnerExecute,
+        mode: selfie::fs::PrivateMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.inner
-            .write_file_private_executable(path, data, if_present, execute)
+            .write_file_private_with_mode(path, data, if_present, mode)
     }
 
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::ExecuteBits,
+        mode: selfie::fs::WriteMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.inner
-            .write_file_no_follow_executable(path, data, if_present, execute)
+            .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
     fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
         self.inner.execute_bits(path)
@@ -1586,11 +1586,11 @@ impl selfie::fs::FileSystem for FollowingStatPanicsAt {
         self.inner.irregular_target_refusal(path)
     }
 
-    fn is_owner_only(
+    fn target_mode(
         &self,
         path: &selfie::fs::TargetPath,
-    ) -> Result<bool, selfie::fs::FileSystemError> {
-        self.inner.is_owner_only(path)
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.target_mode(path)
     }
 
     fn remove_file(&self, path: &std::path::Path) -> Result<(), selfie::fs::FileSystemError> {
@@ -1715,26 +1715,26 @@ impl selfie::fs::FileSystem for SecondLookIsAnUnknownRefusal {
         self.inner.read_file_no_follow(path)
     }
 
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::OwnerExecute,
+        mode: selfie::fs::PrivateMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.inner
-            .write_file_private_executable(path, data, if_present, execute)
+            .write_file_private_with_mode(path, data, if_present, mode)
     }
 
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::ExecuteBits,
+        mode: selfie::fs::WriteMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.inner
-            .write_file_no_follow_executable(path, data, if_present, execute)
+            .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
     fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
         self.inner.execute_bits(path)
@@ -1747,11 +1747,11 @@ impl selfie::fs::FileSystem for SecondLookIsAnUnknownRefusal {
         self.inner.irregular_target_refusal(path)
     }
 
-    fn is_owner_only(
+    fn target_mode(
         &self,
         path: &selfie::fs::TargetPath,
-    ) -> Result<bool, selfie::fs::FileSystemError> {
-        self.inner.is_owner_only(path)
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.target_mode(path)
     }
 
     fn remove_file(&self, path: &std::path::Path) -> Result<(), selfie::fs::FileSystemError> {
@@ -1844,12 +1844,12 @@ impl selfie::fs::FileSystem for StateWritesFailAfter {
         self.inner.directory_state(path)
     }
 
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::OwnerExecute,
+        mode: selfie::fs::PrivateMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         use std::sync::atomic::Ordering::SeqCst;
         if path.path() == self.state_file
@@ -1863,7 +1863,7 @@ impl selfie::fs::FileSystem for StateWritesFailAfter {
             ));
         }
         self.inner
-            .write_file_private_executable(path, data, if_present, execute)
+            .write_file_private_with_mode(path, data, if_present, mode)
     }
 
     fn irregular_target_refusal(
@@ -1891,15 +1891,15 @@ impl selfie::fs::FileSystem for StateWritesFailAfter {
     ) -> Result<selfie::fs::TargetRead, selfie::fs::FileSystemError> {
         self.inner.read_file_no_follow(path)
     }
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::ExecuteBits,
+        mode: selfie::fs::WriteMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.inner
-            .write_file_no_follow_executable(path, data, if_present, execute)
+            .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
     fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
         self.inner.execute_bits(path)
@@ -1910,11 +1910,11 @@ impl selfie::fs::FileSystem for StateWritesFailAfter {
     ) -> Option<selfie::fs::FileSystemError> {
         self.inner.symlink_refusal(path)
     }
-    fn is_owner_only(
+    fn target_mode(
         &self,
         path: &selfie::fs::TargetPath,
-    ) -> Result<bool, selfie::fs::FileSystemError> {
-        self.inner.is_owner_only(path)
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.target_mode(path)
     }
     fn remove_file(&self, path: &std::path::Path) -> Result<(), selfie::fs::FileSystemError> {
         self.inner.remove_file(path)
@@ -9372,38 +9372,40 @@ mod symlinked_targets {
                     file.read_to_end(&mut bytes)?;
                     Ok(selfie::fs::TargetRead::Bytes {
                         bytes,
-                        execute: selfie::fs::ExecuteBits::of_mode(mode),
-                        access: selfie::fs::TargetAccess::of_mode(mode),
+                        mode: selfie::fs::FileMode::of_bits(mode),
                     })
                 };
                 read().map_err(|e| FileSystemError::IoError(e.into()))
             }
-            fn write_file_private_executable(
+            fn write_file_private_with_mode(
                 &self,
                 path: &TargetPath,
                 data: &[u8],
                 if_present: selfie::fs::IfPresent,
-                execute: selfie::fs::OwnerExecute,
+                mode: selfie::fs::PrivateMode,
             ) -> Result<selfie::fs::Placed, FileSystemError> {
                 self.0
-                    .write_file_private_executable(path, data, if_present, execute)
+                    .write_file_private_with_mode(path, data, if_present, mode)
             }
-            fn write_file_no_follow_executable(
+            fn write_file_no_follow_with_mode(
                 &self,
                 path: &TargetPath,
                 data: &[u8],
                 if_present: selfie::fs::IfPresent,
-                execute: selfie::fs::ExecuteBits,
+                mode: selfie::fs::WriteMode,
             ) -> Result<selfie::fs::Placed, FileSystemError> {
                 self.1.fetch_add(1, Ordering::SeqCst);
                 self.0
-                    .write_file_no_follow_executable(path, data, if_present, execute)
+                    .write_file_no_follow_with_mode(path, data, if_present, mode)
             }
             fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
                 self.0.execute_bits(path)
             }
-            fn is_owner_only(&self, path: &TargetPath) -> Result<bool, FileSystemError> {
-                self.0.is_owner_only(path)
+            fn target_mode(
+                &self,
+                path: &TargetPath,
+            ) -> Result<selfie::fs::FileMode, FileSystemError> {
+                self.0.target_mode(path)
             }
             fn remove_file(&self, path: &Path) -> Result<(), FileSystemError> {
                 self.0.remove_file(path)

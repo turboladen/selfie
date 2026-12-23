@@ -11,7 +11,8 @@ use crate::{
     dotfile_service::deploy::compute_checksum,
     fs::{
         filesystem::{
-            FileSystem, FileSystemError, IfPresent, OwnerExecute, Placed, Removal, TargetAccess,
+            ExecuteBits, FileSystem, FileSystemError, IfPresent, OwnerExecute, Placed, PrivateMode,
+            Removal, WriteMode,
         },
         target::{
             HomeDir, TargetPath, TargetRejection, deploy_target, expand_target_path,
@@ -745,13 +746,9 @@ where
     //
     // Text, as apply reads the repository copy back: a file that is not UTF-8 would
     // track and then never deploy.
-    let (content, execute, access) = match read_target_state(filesystem, &expanded_target) {
-        TargetState::Readable {
-            bytes,
-            execute,
-            access,
-        } => match String::from_utf8(bytes) {
-            Ok(content) => (content, execute, access),
+    let (content, mode) = match read_target_state(filesystem, &expanded_target) {
+        TargetState::Readable { bytes, mode } => match String::from_utf8(bytes) {
+            Ok(content) => (content, mode),
             Err(e) => {
                 return track_failed(Parts::new().text(format!(
                     "Cannot read target file: it is not UTF-8 text ({e})"
@@ -908,19 +905,21 @@ where
     // same read says whether only the target's owner could reach it, and the copy of
     // such a file is owner-only too.
     let copy = repository_path(&source_path);
-    let written = match access {
-        TargetAccess::OwnerOnly => filesystem.write_file_private_executable(
+    let execute = ExecuteBits::of_mode(mode.bits());
+    let written = if mode.is_private() {
+        filesystem.write_file_private_with_mode(
             &copy,
             content.as_bytes(),
             IfPresent::Keep,
-            OwnerExecute::of(execute),
-        ),
-        TargetAccess::Shared => filesystem.write_file_no_follow_executable(
+            PrivateMode::Usual(OwnerExecute::of(execute)),
+        )
+    } else {
+        filesystem.write_file_no_follow_with_mode(
             &copy,
             content.as_bytes(),
             IfPresent::Keep,
-            execute,
-        ),
+            WriteMode::Usual(execute),
+        )
     };
     match written {
         Ok(Placed::Written) => {}
@@ -964,7 +963,7 @@ where
             } else {
                 remove_own_copy(filesystem, &source_path, &content)
             };
-            if access == TargetAccess::OwnerOnly && !matches!(removal, CopyRemoval::Removed) {
+            if mode.is_private() && !matches!(removal, CopyRemoval::Removed) {
                 sender
                     .send_composed_warning(surviving_copy_warning(&expanded_target, &source_path))
                     .await;
@@ -975,7 +974,7 @@ where
 
     // Once the copy is there to stay, and ahead of the record: a record that fails
     // leaves the copy in place.
-    if access == TargetAccess::OwnerOnly {
+    if mode.is_private() {
         sender
             .send_composed_warning(owner_only_copy_warning(&expanded_target, &source_path))
             .await;

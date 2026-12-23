@@ -16,7 +16,7 @@ use crate::{
         resolve::{ResolvedContent, resolve_content},
     },
     fs::{
-        filesystem::{FileSystem, FileSystemError, IfPresent, Placed},
+        filesystem::{FileSystem, FileSystemError, IfPresent, Placed, PrivateMode},
         target::TargetPath,
     },
     package::{
@@ -554,7 +554,7 @@ where
             return Ok(());
         }
 
-        match self.filesystem.is_owner_only(&target.path) {
+        match self.filesystem.target_mode(&target.path) {
             // A link put there since the read: replaced like any link, never
             // reported in sync on the strength of a file it no longer is.
             Err(refusal @ FileSystemError::SymlinkedTarget { .. }) => {
@@ -563,10 +563,11 @@ where
                     return Err(self.replace_link(target, resolved, &link).await);
                 }
             }
+            Ok(mode) if !mode.is_private() => {}
             // The content read above succeeded, so a mode that cannot be read is
             // close to unreachable, and is not a reason to rewrite on a guess. None of
             // these errors says anything about what is at the target.
-            Ok(true)
+            Ok(_)
             | Err(
                 FileSystemError::IoError(_)
                 | FileSystemError::HomeDirNotFound
@@ -587,7 +588,6 @@ where
                 let refusal = refusal_for(target.entry.target(), &refusal);
                 return Err(self.refuse(target.entry.target(), refusal).await);
             }
-            Ok(false) => {}
         }
 
         // Same content, written the one way that establishes the mode atomically,
@@ -826,11 +826,11 @@ where
         self.outside_repository(target)
             .map_err(NotWritten::Refused)?;
         self.filesystem
-            .write_file_private_executable(
+            .write_file_private_with_mode(
                 &target.path,
                 &resolved.bytes,
                 if_present,
-                resolved.execute,
+                PrivateMode::Usual(resolved.execute),
             )
             .map_err(NotWritten::Failed)
     }
@@ -920,8 +920,8 @@ where
     // the writer of this file puts there next.
     async fn in_sync(&mut self) -> SecretOutcome {
         if matches!(
-            self.apply.filesystem.is_owner_only(&self.target.path),
-            Ok(true)
+            self.apply.filesystem.target_mode(&self.target.path),
+            Ok(mode) if mode.is_private()
         ) {
             self.apply
                 .sender

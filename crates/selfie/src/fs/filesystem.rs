@@ -9,7 +9,7 @@ use std::{
 
 use thiserror::Error;
 
-use crate::fs::target::TargetPath;
+use crate::fs::{mode::FileMode, target::TargetPath};
 use crate::parts::{Composed, Parts};
 
 /// What is at a directory path.
@@ -46,10 +46,8 @@ pub enum TargetRead {
     Bytes {
         /// The file's content.
         bytes: Vec<u8>,
-        /// The execute bits of the same file, at the same moment, as `bytes`.
-        execute: ExecuteBits,
-        /// Who can reach the same file, at the same moment, as `bytes`.
-        access: TargetAccess,
+        /// The mode of the same file, at the same moment, as `bytes`.
+        mode: FileMode,
     },
     /// Nothing is at the path.
     Absent,
@@ -272,28 +270,6 @@ impl ExecuteBits {
     }
 }
 
-/// Who a file's mode gives access to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TargetAccess {
-    /// Its owner, and nobody else: no group or other permission bit is set.
-    OwnerOnly,
-    /// Its group or others as well.
-    Shared,
-}
-
-impl TargetAccess {
-    /// Who `mode` gives access to.
-    #[must_use]
-    pub fn of_mode(mode: u32) -> Self {
-        // Any group or other bit set means someone else can reach it.
-        if mode & 0o077 == 0 {
-            Self::OwnerOnly
-        } else {
-            Self::Shared
-        }
-    }
-}
-
 /// Whether an owner-only file is executable by its owner. An owner-only file
 /// never carries a group or other execute bit, so this cannot name one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,6 +302,30 @@ impl OwnerExecute {
             Self::Yes => Self::OWNER_BIT,
         }
     }
+}
+
+/// The mode [`write_file_private_with_mode`](FileSystem::write_file_private_with_mode)
+/// gives its file, whatever mode a file already there has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivateMode {
+    /// `0o600` and the owner's execute bit if there is one, through the umask.
+    Usual(OwnerExecute),
+    /// The owner's bits of this mode, whatever the umask. Bits for the group and
+    /// others are dropped.
+    Exactly(FileMode),
+}
+
+/// The mode
+/// [`write_file_no_follow_with_mode`](FileSystem::write_file_no_follow_with_mode)
+/// gives its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteMode {
+    /// The mode of the regular file already there, or for a new one `0o666` and
+    /// these execute bits, through the umask.
+    Usual(ExecuteBits),
+    /// This mode, whatever the umask and whatever mode a file already there has.
+    /// The content is never reachable by more users than it allows.
+    Exactly(FileMode),
 }
 
 /// What a write does with anything already at its target when the rename that
@@ -407,15 +407,15 @@ pub enum Removal {
 /// Port for file system operations. Every file system interaction in the selfie
 /// library goes through it.
 ///
-/// It offers two kinds of writer, each with a variant that also sets execute
-/// bits, and deliberately no third kind that follows symlinks, so "selfie never
+/// It offers two kinds of writer, each with a variant that also takes a
+/// mode, and deliberately no third kind that follows symlinks, so "selfie never
 /// writes through a symlink" is a property of the port rather than of its call
 /// sites:
 ///
 /// | | link at final component | mode | atomic |
 /// |---|---|---|---|
-/// | private: [`write_file_private`](FileSystem::write_file_private), [`write_file_private_executable`](FileSystem::write_file_private_executable) | replaced | owner-only | yes |
-/// | no-follow: [`write_file_no_follow`](FileSystem::write_file_no_follow), [`write_file_no_follow_executable`](FileSystem::write_file_no_follow_executable) | refused, as an error | kept | yes |
+/// | private: [`write_file_private`](FileSystem::write_file_private), [`write_file_private_with_mode`](FileSystem::write_file_private_with_mode) | replaced | owner-only, `0o600` unless given | yes |
+/// | no-follow: [`write_file_no_follow`](FileSystem::write_file_no_follow), [`write_file_no_follow_with_mode`](FileSystem::write_file_no_follow_with_mode) | refused, as an error | kept unless given | yes |
 ///
 /// Under [`IfPresent::ReplaceIfHolding`] the private writer keeps a link rather
 /// than replacing it, since a link is not the file the caller read.
@@ -438,7 +438,7 @@ pub trait FileSystem: Send + Sync {
     fn read_file(&self, path: &Path) -> Result<String, FileSystemError>;
 
     /// Read a file from the user's repository as UTF-8: a dotfile's source or
-    /// template. Follows symlinks, as a repository file may be one. The access it
+    /// template. Follows symlinks, as a repository file may be one. The mode it
     /// answers with is that of the file the text was read from.
     ///
     /// # Errors
@@ -490,8 +490,8 @@ pub trait FileSystem: Send + Sync {
     ///
     /// The mode is `0o600` masked by the umask — never more permissive. The
     /// durability is as strong as `write_file_no_follow`'s, and no stronger.
-    /// [`write_file_private_executable`](FileSystem::write_file_private_executable)
-    /// can add the owner's execute bit, and nothing else.
+    /// [`write_file_private_with_mode`](FileSystem::write_file_private_with_mode)
+    /// can give the file another mode, which is owner-only too.
     ///
     /// # Errors
     ///
@@ -520,23 +520,26 @@ pub trait FileSystem: Send + Sync {
     ) -> Result<Placed, FileSystemError> {
         // Provided, so that a wrapper intercepting writes has one method to
         // intercept and cannot miss the other.
-        self.write_file_private_executable(path, data, if_present, OwnerExecute::No)
+        self.write_file_private_with_mode(
+            path,
+            data,
+            if_present,
+            PrivateMode::Usual(OwnerExecute::No),
+        )
     }
 
     /// [`write_file_private`](FileSystem::write_file_private), except that the
-    /// file gets the owner's execute bit when `execute` is
-    /// [`OwnerExecute::Yes`], through the umask, so its mode is `0o700` at most.
-    /// Every write takes `execute`: an existing file's mode is never kept.
+    /// file gets the mode `mode` names. An existing file's mode is never kept.
     ///
     /// # Errors
     ///
     /// As [`write_file_private`](FileSystem::write_file_private).
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &TargetPath,
         data: &[u8],
         if_present: IfPresent,
-        execute: OwnerExecute,
+        mode: PrivateMode,
     ) -> Result<Placed, FileSystemError>;
 
     /// Write a file, refusing a symlink at the final component. The ordinary
@@ -610,22 +613,26 @@ pub trait FileSystem: Send + Sync {
     ) -> Result<Placed, FileSystemError> {
         // Provided, so that a wrapper intercepting writes has one method to
         // intercept and cannot miss the other.
-        self.write_file_no_follow_executable(path, data, if_present, ExecuteBits::NONE)
+        self.write_file_no_follow_with_mode(
+            path,
+            data,
+            if_present,
+            WriteMode::Usual(ExecuteBits::NONE),
+        )
     }
 
-    /// [`write_file_no_follow`](FileSystem::write_file_no_follow), except that a
-    /// file this creates also gets `execute`'s bits, through the umask. An
-    /// existing file keeps its own mode, as it does there.
+    /// [`write_file_no_follow`](FileSystem::write_file_no_follow), except that the
+    /// file gets the mode `mode` names.
     ///
     /// # Errors
     ///
     /// As [`write_file_no_follow`](FileSystem::write_file_no_follow).
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &TargetPath,
         data: &[u8],
         if_present: IfPresent,
-        execute: ExecuteBits,
+        mode: WriteMode,
     ) -> Result<Placed, FileSystemError>;
 
     /// The execute bits of the regular file `path` resolves to, following
@@ -772,22 +779,17 @@ pub trait FileSystem: Send + Sync {
         }
     }
 
-    /// Whether a file is readable only by its owner
+    /// The permission bits of what is at `path`
     ///
-    /// Companion to [`write_file_private`](FileSystem::write_file_private), for
-    /// deciding whether an existing file already meets that standard. Content and
-    /// permissions are independent: a target whose bytes already match may still
-    /// be world-readable.
-    ///
-    /// True when no group or other permission bit is set. Answers for what is at
-    /// the path itself: a symlink there is refused, never judged by its
-    /// destination's mode.
+    /// Content and permissions are independent: a target whose bytes already match
+    /// may still be world-readable. Answers for what is at the path itself: a
+    /// symlink there is refused, never judged by its destination's mode.
     ///
     /// # Errors
     ///
     /// [`FileSystemError::SymlinkedTarget`] if the final component is a symlink.
     /// [`FileSystemError`] if the metadata cannot be read.
-    fn is_owner_only(&self, path: &TargetPath) -> Result<bool, FileSystemError>;
+    fn target_mode(&self, path: &TargetPath) -> Result<FileMode, FileSystemError>;
 
     /// Remove a file. Irreversible.
     ///
@@ -1203,20 +1205,20 @@ fn io_parts<'a>(path: Option<&'a Path>, error: &io::Error) -> Parts<'a> {
     parts.cause(error)
 }
 
-/// A repository file's text, and who could access the file it was read from.
+/// A repository file's text, and the mode of the file it was read from.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RepositoryText {
     /// The file's content.
     pub text: String,
-    /// Who the file's mode gives access to, as of the read.
-    pub access: TargetAccess,
+    /// The file's mode, as of the read.
+    pub mode: FileMode,
 }
 
-// Names the access and not the text, which may hold a credential.
+// Names the mode and not the text, which may hold a credential.
 impl std::fmt::Debug for RepositoryText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RepositoryText")
-            .field("access", &self.access)
+            .field("mode", &self.mode)
             .finish_non_exhaustive()
     }
 }

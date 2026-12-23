@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use selfie::fs::{
-    DirectoryState, ExecuteBits, FileIdentity, FileSystem, FileSystemError, IfPresent, OpenRefusal,
-    OwnerExecute, Placed, RealFileSystem, Removal, RepositoryRead, RepositoryText, TargetPath,
-    TargetRead,
+    DirectoryState, ExecuteBits, FileIdentity, FileMode, FileSystem, FileSystemError, IfPresent,
+    OpenRefusal, Placed, PrivateMode, RealFileSystem, Removal, RepositoryRead, RepositoryText,
+    TargetPath, TargetRead, WriteMode,
 };
 
 /// A high-entropy value standing in for another tool's own credential, written at
@@ -322,27 +322,27 @@ impl FileSystem for PlantsBeforeWrite {
         self.chmod_if_first_read(path.path());
         read
     }
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &TargetPath,
         data: &[u8],
         if_present: IfPresent,
-        execute: OwnerExecute,
+        mode: PrivateMode,
     ) -> Result<Placed, FileSystemError> {
         self.rewrite_before_write(path.path());
         self.plant_if_first(path.path());
-        RealFileSystem.write_file_private_executable(path, data, if_present, execute)
+        RealFileSystem.write_file_private_with_mode(path, data, if_present, mode)
     }
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &TargetPath,
         data: &[u8],
         if_present: IfPresent,
-        execute: ExecuteBits,
+        mode: WriteMode,
     ) -> Result<Placed, FileSystemError> {
         self.rewrite_before_write(path.path());
         self.plant_if_first(path.path());
-        RealFileSystem.write_file_no_follow_executable(path, data, if_present, execute)
+        RealFileSystem.write_file_no_follow_with_mode(path, data, if_present, mode)
     }
     fn execute_bits(&self, path: &Path) -> ExecuteBits {
         RealFileSystem.execute_bits(path)
@@ -363,8 +363,8 @@ impl FileSystem for PlantsBeforeWrite {
     fn can_search(&self, directory: &Path) -> bool {
         RealFileSystem.can_search(directory)
     }
-    fn is_owner_only(&self, path: &TargetPath) -> Result<bool, FileSystemError> {
-        RealFileSystem.is_owner_only(path)
+    fn target_mode(&self, path: &TargetPath) -> Result<FileMode, FileSystemError> {
+        RealFileSystem.target_mode(path)
     }
     fn remove_file(&self, path: &Path) -> Result<(), FileSystemError> {
         RealFileSystem.remove_file(path)

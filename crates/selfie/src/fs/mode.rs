@@ -1,0 +1,200 @@
+//! A file's permission bits, as a spec writes them.
+
+use std::str::FromStr;
+
+use crate::parts::{Composed, Parts, display_from_parts};
+
+const PERMISSION_BITS: u32 = 0o777;
+const OWNER_EXECUTE: u32 = 0o100;
+const NOT_OWNER: u32 = 0o077;
+
+/// The read, write and execute bits of a file for its owner, group and others.
+///
+/// Holds no setuid, setgid or sticky bit. Reads from and displays as octal
+/// digits, such as `0600`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileMode(u32);
+
+impl FileMode {
+    /// The permission bits of `mode`, dropping every other bit it holds, such as
+    /// the file type a `stat` answers with.
+    #[must_use]
+    pub fn of_bits(mode: u32) -> Self {
+        Self(mode & PERMISSION_BITS)
+    }
+
+    /// The bits, as `chmod` takes them.
+    #[must_use]
+    pub fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Whether the mode gives its group and others nothing.
+    #[must_use]
+    pub fn is_private(self) -> bool {
+        self.0 & NOT_OWNER == 0
+    }
+
+    /// Whether the owner may execute the file.
+    #[must_use]
+    pub fn is_executable(self) -> bool {
+        self.0 & OWNER_EXECUTE != 0
+    }
+}
+
+impl std::fmt::Display for FileMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:04o}", self.0)
+    }
+}
+
+impl FromStr for FileMode {
+    type Err = InvalidMode;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        // The digits are checked before the parse, which would accept a sign.
+        let octal = text.bytes().all(|b| matches!(b, b'0'..=b'7'));
+        if !octal || !matches!(text.len(), 3 | 4) {
+            return Err(InvalidMode::Malformed(text.to_string()));
+        }
+        let mode =
+            u32::from_str_radix(text, 8).map_err(|_| InvalidMode::Malformed(text.to_string()))?;
+        if mode & !PERMISSION_BITS != 0 {
+            return Err(InvalidMode::SpecialBits(text.to_string()));
+        }
+        Ok(Self(mode))
+    }
+}
+
+impl serde::Serialize for FileMode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+/// Why a value is not a [`FileMode`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InvalidMode {
+    /// A number, which YAML does not read as octal digits.
+    Number,
+    /// Neither text nor a number.
+    NotText,
+    /// Text that is not three or four octal digits.
+    Malformed(String),
+    /// Octal digits that set the setuid, setgid or sticky bit.
+    SpecialBits(String),
+}
+
+impl InvalidMode {
+    /// What to write instead.
+    #[must_use]
+    pub fn suggestion(&self) -> &'static str {
+        match self {
+            Self::Number => "Put the mode in quotes, as in mode: \"0600\".",
+            Self::NotText | Self::Malformed(_) => {
+                "Use three or four octal digits in quotes, as in mode: \"0600\"."
+            }
+            Self::SpecialBits(_) => "Use a mode from \"0000\" to \"0777\".",
+        }
+    }
+}
+
+display_from_parts!(InvalidMode);
+
+impl std::error::Error for InvalidMode {}
+
+impl Composed for InvalidMode {
+    fn parts(&self) -> Parts<'_> {
+        let parts = Parts::new();
+        match self {
+            Self::Number => parts.text(
+                "'mode' is a number without quotes, which YAML does not read as octal digits",
+            ),
+            Self::NotText => parts.text("'mode' is not text"),
+            Self::Malformed(text) => parts
+                .text("'mode' is '")
+                .name(text.as_str())
+                .text("', which is not three or four octal digits"),
+            Self::SpecialBits(text) => parts
+                .text("'mode' is '")
+                .name(text.as_str())
+                .text("', which sets the setuid, setgid or sticky bit"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_or_four_octal_digits_are_a_mode_and_display_as_four() {
+        for (text, bits, shown) in [
+            ("600", 0o600, "0600"),
+            ("0600", 0o600, "0600"),
+            ("0755", 0o755, "0755"),
+            ("000", 0, "0000"),
+            ("0777", 0o777, "0777"),
+        ] {
+            let mode: FileMode = text.parse().unwrap();
+            assert_eq!((mode.bits(), mode.to_string().as_str()), (bits, shown));
+        }
+    }
+
+    #[test]
+    fn anything_else_is_refused_with_its_reason() {
+        for text in [
+            "",
+            "0",
+            "60",
+            "00600",
+            "0800",
+            "0o600",
+            "+600",
+            "-600",
+            " 600",
+            "u+rw",
+            "６００",
+        ] {
+            assert_eq!(
+                text.parse::<FileMode>(),
+                Err(InvalidMode::Malformed(text.to_string())),
+                "{text:?}"
+            );
+        }
+        for text in ["1600", "2755", "4755", "7777"] {
+            assert_eq!(
+                text.parse::<FileMode>(),
+                Err(InvalidMode::SpecialBits(text.to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_mode_is_private_when_group_and_others_have_nothing() {
+        for (bits, private, executable) in [
+            (0o600, true, false),
+            (0o700, true, true),
+            (0o400, true, false),
+            (0o000, true, false),
+            (0o640, false, false),
+            (0o604, false, false),
+            (0o610, false, false),
+            (0o601, false, false),
+            (0o755, false, true),
+            (0o655, false, false),
+        ] {
+            let mode = FileMode::of_bits(bits);
+            assert_eq!(
+                (mode.is_private(), mode.is_executable()),
+                (private, executable),
+                "{mode}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_permission_bits_are_kept() {
+        assert_eq!(FileMode::of_bits(0o104_755).bits(), 0o755);
+    }
+}

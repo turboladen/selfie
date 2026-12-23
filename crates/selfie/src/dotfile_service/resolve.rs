@@ -633,7 +633,7 @@ mod tests {
         fs.expect_read_repository_file().returning(move |_| {
             Ok(crate::fs::RepositoryText {
                 text: body.to_string(),
-                access: crate::fs::TargetAccess::of_mode(mode),
+                mode: crate::fs::FileMode::of_bits(mode),
             })
         });
         fs.expect_execute_bits()

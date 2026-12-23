@@ -1,5 +1,6 @@
 pub mod extent;
 pub mod filesystem;
+pub mod mode;
 pub mod real;
 pub mod target;
 
@@ -8,10 +9,11 @@ pub use self::filesystem::FileSystem;
 pub use self::filesystem::FileSystemError;
 pub use self::filesystem::{
     AbsentReason, DirectoryState, EnvironmentDirectory, ExecuteBits, FileIdentity, IfPresent,
-    IoFailure, IrregularKind, OpenRefusal, OwnerExecute, Placed, Removal, RepositoryRead,
-    RepositoryText, TargetAccess, TargetRead, shell_operand, shell_operands, shell_quote,
-    shell_word,
+    IoFailure, IrregularKind, OpenRefusal, OwnerExecute, Placed, PrivateMode, Removal,
+    RepositoryRead, RepositoryText, TargetRead, WriteMode, shell_operand, shell_operands,
+    shell_quote, shell_word,
 };
+pub use self::mode::{FileMode, InvalidMode};
 pub use self::real::RealFileSystem;
 pub use self::target::{
     HomeDir, StatePathError, TargetPath, TargetRejection, deploy_target, expand_target_path,

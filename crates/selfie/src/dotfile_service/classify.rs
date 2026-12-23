@@ -593,8 +593,8 @@ fn pre_command_refusal<F: FileSystem>(
 pub(super) struct RepoRead {
     /// The source file's content.
     pub(super) source_content: String,
-    /// Who could access the source file when its content was read.
-    pub(super) source_access: crate::fs::TargetAccess,
+    /// The source file's mode when its content was read.
+    pub(super) source_mode: crate::fs::FileMode,
     /// The source file's execute bits. A target that apply creates gets them.
     pub(super) source_execute: crate::fs::ExecuteBits,
     /// The target's content, or `None` for nothing there.
@@ -645,7 +645,7 @@ pub(super) fn read_repo_file<F: FileSystem>(
 
     Ok(RepoRead {
         source_content: source_read.text,
-        source_access: source_read.access,
+        source_mode: source_read.mode,
         source_execute: filesystem.execute_bits(source_path),
         current,
     })

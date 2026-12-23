@@ -14,7 +14,11 @@ use crate::{
         diff::{line_count, unified_diff},
     },
     fs::{
-        filesystem::{FileSystem, FileSystemError, IfPresent, OwnerExecute, Placed, TargetAccess},
+        filesystem::{
+            ExecuteBits, FileSystem, FileSystemError, IfPresent, OwnerExecute, Placed, PrivateMode,
+            WriteMode,
+        },
+        mode::FileMode,
         target::TargetPath,
     },
     package::event::{
@@ -42,8 +46,8 @@ pub(super) struct DeployUnit<'a> {
     /// `target_path` as the deploy state keys it.
     pub(super) target_key: &'a str,
     pub(super) source_content: &'a str,
-    /// Who could access the source file when its content was read.
-    pub(super) source_access: TargetAccess,
+    /// The source file's mode when its content was read.
+    pub(super) source_mode: FileMode,
     pub(super) source_checksum: &'a str,
     /// The source file's execute bits. A target this unit creates gets them.
     pub(super) source_execute: crate::fs::ExecuteBits,
@@ -153,7 +157,7 @@ pub(super) async fn deploy_and_record<F: FileSystem>(
                 loaded: &mut loaded,
                 unit,
                 during,
-                access: None,
+                mode: None,
             })
             .await
         }
@@ -180,8 +184,8 @@ struct RepoAppeared<'a, 'w, F> {
     unit: &'a DeployUnit<'a>,
     // The window in which the target changed, which a warning names.
     during: appeared::During,
-    // Who could reach the target when `reread` read it, `None` before that.
-    access: Option<TargetAccess>,
+    // The target's mode when `reread` read it, `None` before that.
+    mode: Option<FileMode>,
 }
 
 impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
@@ -206,7 +210,7 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
     async fn reread(&mut self) -> Result<Option<Vec<u8>>, EntryOutcome> {
         match read_again(self.filesystem, self.unit) {
             Ok(current) => Ok(current.map(|current| {
-                self.access = Some(current.access);
+                self.mode = Some(current.mode);
                 current.bytes
             })),
             Err(refusal) => {
@@ -254,7 +258,7 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
             .send_dotfile_conflict(
                 self.unit.event_source,
                 self.unit.target_path.display(),
-                conflict_report(current, self.access, self.unit),
+                conflict_report(current, self.mode, self.unit),
                 false,
             )
             .await;
@@ -333,26 +337,24 @@ async fn perform_deploy<F: FileSystem>(
     //
     // The private writer replaces a link rather than refusing it, but neither
     // `if_present` made above lets it: a link that has appeared is kept.
-    let private = match (&current, unit.source_access) {
-        (_, TargetAccess::Shared) => None,
-        (None, TargetAccess::OwnerOnly) => Some(unit.source_execute),
-        (Some(current), TargetAccess::OwnerOnly) => match current.access {
-            TargetAccess::OwnerOnly => None,
-            TargetAccess::Shared => Some(current.execute),
-        },
+    let private = match &current {
+        _ if !unit.source_mode.is_private() => None,
+        None => Some(unit.source_execute),
+        Some(current) if current.mode.is_private() => None,
+        Some(current) => Some(ExecuteBits::of_mode(current.mode.bits())),
     };
     let written = match private {
-        Some(execute) => filesystem.write_file_private_executable(
+        Some(execute) => filesystem.write_file_private_with_mode(
             unit.target_path,
             unit.source_content.as_bytes(),
             if_present,
-            OwnerExecute::of(execute),
+            PrivateMode::Usual(OwnerExecute::of(execute)),
         ),
-        None => filesystem.write_file_no_follow_executable(
+        None => filesystem.write_file_no_follow_with_mode(
             unit.target_path,
             unit.source_content.as_bytes(),
             if_present,
-            unit.source_execute,
+            WriteMode::Usual(unit.source_execute),
         ),
     };
     if let Ok(Placed::Kept) = written {
@@ -522,15 +524,15 @@ fn read_again<F: FileSystem>(
 }
 
 /// The report of a conflict between `unit`'s source and `current`, the target's
-/// bytes. `access` is who could reach the target when `current` was read, `None`
+/// bytes. `mode` is the target's mode when `current` was read, `None`
 /// for not known, which hides the content.
 pub(super) fn conflict_report(
     current: &[u8],
-    access: Option<TargetAccess>,
+    mode: Option<FileMode>,
     unit: &DeployUnit<'_>,
 ) -> ConflictReport {
     let diff = conflict_diff(current, unit);
-    let Some(owner_only) = owner_only_side(access, unit) else {
+    let Some(owner_only) = owner_only_side(mode, unit) else {
         return ConflictReport::Diff(ConflictDiff::new(diff));
     };
     ConflictReport::OwnerOnly {
@@ -542,18 +544,18 @@ pub(super) fn conflict_report(
 }
 
 /// Which file of a conflict hides its content, or `None` when both may be shown.
-/// `access` is as [`conflict_report`] takes it.
+/// `mode` is as [`conflict_report`] takes it.
 // The diff holds lines of both files, so either one being owner-only hides it.
 pub(super) fn owner_only_side(
-    access: Option<TargetAccess>,
+    mode: Option<FileMode>,
     unit: &DeployUnit<'_>,
 ) -> Option<OwnerOnlySide> {
-    match (access, unit.source_access) {
-        (Some(TargetAccess::Shared), TargetAccess::Shared) => None,
-        (Some(TargetAccess::Shared), TargetAccess::OwnerOnly) => {
-            Some(OwnerOnlySide::RepositoryFile)
-        }
-        (Some(TargetAccess::OwnerOnly) | None, _) => Some(OwnerOnlySide::Target),
+    match mode {
+        Some(mode) if !mode.is_private() => unit
+            .source_mode
+            .is_private()
+            .then_some(OwnerOnlySide::RepositoryFile),
+        Some(_) | None => Some(OwnerOnlySide::Target),
     }
 }
 
@@ -661,7 +663,7 @@ mod tests {
             target_path: &target,
             target_key: KEY,
             source_content: "content",
-            source_access: TargetAccess::Shared,
+            source_mode: FileMode::of_bits(0o644),
             source_checksum: "checksum",
             source_execute: crate::fs::ExecuteBits::NONE,
             source: "app.toml",
@@ -681,7 +683,7 @@ mod tests {
     #[tokio::test]
     async fn a_target_already_settled_and_last_read_as_absent_keeps_what_is_there() {
         let mut fs = MockFileSystem::new();
-        fs.expect_write_file_no_follow_executable()
+        fs.expect_write_file_no_follow_with_mode()
             .withf(|_, _, if_present, _| *if_present == IfPresent::Keep)
             .times(1)
             .returning(|_, _, _, _| Ok(Placed::Written));
@@ -697,7 +699,7 @@ mod tests {
     #[tokio::test]
     async fn a_write_that_kept_what_appeared_leaves_the_target_unsettled() {
         let mut fs = MockFileSystem::new();
-        fs.expect_write_file_no_follow_executable()
+        fs.expect_write_file_no_follow_with_mode()
             .times(1)
             .returning(|_, _, _, _| Ok(Placed::Kept));
         let mut backed_up = HashMap::new();
@@ -713,7 +715,7 @@ mod tests {
     #[tokio::test]
     async fn a_write_that_kept_what_appeared_leaves_the_earlier_copy_recorded() {
         let mut fs = MockFileSystem::new();
-        fs.expect_write_file_no_follow_executable()
+        fs.expect_write_file_no_follow_with_mode()
             .times(1)
             .returning(|_, _, _, _| Ok(Placed::Kept));
         let copy = PathBuf::from("/state/backups/app.toml/copy");

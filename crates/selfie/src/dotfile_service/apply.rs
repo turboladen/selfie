@@ -604,7 +604,7 @@ where
 
                 let RepoRead {
                     source_content,
-                    source_access,
+                    source_mode,
                     source_execute,
                     current,
                 } = match read_repo_file(filesystem, &repo) {
@@ -624,7 +624,7 @@ where
                 } = repo;
                 let source_checksum = compute_checksum(source_content.as_bytes());
 
-                let access = current.as_ref().map(|current| current.access);
+                let target_mode = current.as_ref().map(|current| current.mode);
                 let bytes = current.as_ref().map(|current| current.bytes.as_slice());
                 let target_exists = current.is_some();
                 let target_checksum = bytes.map(compute_checksum).unwrap_or_default();
@@ -637,7 +637,7 @@ where
                     target_path: &target_path,
                     target_key: &target_key,
                     source_content: &source_content,
-                    source_access,
+                    source_mode,
                     source_checksum: &source_checksum,
                     source_execute,
                     source,
@@ -727,7 +727,8 @@ where
                         //
                         // An absent target decides `Deploy`, so a conflict always has
                         // bytes; the default is never reached.
-                        let render = || conflict_report(bytes.unwrap_or_default(), access, &unit);
+                        let render =
+                            || conflict_report(bytes.unwrap_or_default(), target_mode, &unit);
                         // Rendered at most once. A declined conflict reaches the
                         // resolver branch and then the reported-conflict branch, and
                         // both read the report.
@@ -747,7 +748,9 @@ where
                         let mut declined = false;
                         let accept = if options.dry_run {
                             false
-                        } else if options.auto_accept && owner_only_side(access, &unit).is_none() {
+                        } else if options.auto_accept
+                            && owner_only_side(target_mode, &unit).is_none()
+                        {
                             // A conflict whose content is hidden is not accepted unseen:
                             // whoever asked for this may never have been told what the
                             // target holds, so only the resolver can accept it.
