@@ -32,7 +32,8 @@ const KEPT_BYTES: usize = 4096;
 
 /// What a command wrote to its terminal and then waited on.
 ///
-/// Every credential in it is replaced with `***`, as in all of a command's output.
+/// Every credential in it is replaced with `***` and its escape sequences are
+/// removed, as in all of a command's output.
 #[derive(Debug, Clone)]
 pub struct TerminalPrompt {
     text: String,
@@ -40,7 +41,8 @@ pub struct TerminalPrompt {
 
 impl TerminalPrompt {
     /// The prompt a command wrote as `text`, whose last line is the question.
-    /// Carriage returns are removed and credentials in it replaced.
+    /// Escape sequences and control characters are removed, carriage returns
+    /// included, and credentials replaced.
     #[must_use]
     pub fn new(text: &str) -> Self {
         Self {
@@ -48,8 +50,8 @@ impl TerminalPrompt {
         }
     }
 
-    /// What the command wrote, less its carriage returns and credentials. It may hold
-    /// terminal escape sequences, so a caller shows it escaped.
+    /// What the command wrote, less its credentials, its escape sequences and every
+    /// control character but line breaks and tabs.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
@@ -414,7 +416,7 @@ mod tests {
         for credential in [
             format!("https://user:pa,:{FIXTURE_TOKEN}@host/r"),
             format!("x={FIXTURE_TOKEN}@host:r"),
-            format!("https://user:{FIXTURE_TOKEN}@h\u{E9}/r"),
+            format!("https://user:{FIXTURE_TOKEN}\u{1b}[0m@h\u{E9}/r"),
         ] {
             for question in [" said\nPassword: ", "/Password:"] {
                 for before in ["before ", &"/".repeat(KEPT_BYTES)] {

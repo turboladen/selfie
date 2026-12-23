@@ -46,12 +46,20 @@ for the reader to act, so the cost is acceptable: an email address and a `packag
 their start. This is the diff the MCP server returns. The terminal shows the user's own files as
 they are.
 
+**Text is cleaned before it is redacted.** Escape sequences and control characters are removed
+first, because one inside `https://` or before an `@` hides the credential from the rules and not
+from the reader. One type does both, in that order, and every way to build redacted text goes
+through it, so no caller can do them the other way around. A diff keeps the characters its files
+hold, so that no content goes unseen: a credential is looked for in the cleaned text and in the line
+itself, and is replaced in the line, whose other control characters show as escapes.
+
 **Shown in a command's output, although it can be a credential:** `name:secret@host` and
 `token@host` with no `://` before them, `insteadOf=<token>@github.com:` with nothing after its `:`,
 a secret in a URL's path, a URL whose slashes are escaped as `:\/\/`, and what follows a raw `/`,
 `?` or `#` in a password when an `@` or what reads as a host and port stands before it, as in
 `https://user:p@ss/<rest>@host` and `https://user:12/<rest>@host`. A diff hides the first three of
-these and shows the rest.
+these and shows the rest. It also shows a credential in a URL inside a title or a link sequence that
+another control character splits, since cleaning removes that sequence whole.
 
 **Hidden in a command's output, although it is harmless:** `note@example.com:12`, `pkg@latest:x` and
 `image@sha256:<digest>`. In one word that holds more than one value, such as a line of JSON, a URL

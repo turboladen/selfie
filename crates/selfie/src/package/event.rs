@@ -4778,7 +4778,8 @@ pub enum OwnerOnlySide {
 /// The diff of two files that others than their owner can reach.
 ///
 /// [`Display`](fmt::Display) replaces what stands before an `@`, which may be a
-/// credential, with `***`, and cuts out the middle of a long diff.
+/// credential, with `***`, writes control characters as escapes, and cuts out the
+/// middle of a long diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictDiff(String);
 

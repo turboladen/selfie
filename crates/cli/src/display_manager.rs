@@ -757,7 +757,7 @@ impl FailedStep {
     /// Returns the lines of `stderr`, a failure's bound of the copy `copy`,
     /// that the step did not show.
     // The stream and the bound count the same decoded bytes, so a start in the
-    // stream is a position in the bound's text. A redacted bound, and one cut
+    // stream is a position in the bound's text. An altered bound, and one cut
     // from captured bytes of a stream holding a U+FFFD, have no positions to
     // compare, so they are compared as text. A total that differs means the
     // stream was not all seen, or the record is another step's, and then all of
@@ -768,7 +768,7 @@ impl FailedStep {
         }
         let ends = stderr.ends();
         let other_bytes = self.streamed.lossy && copy == StderrCopy::Captured;
-        if stderr.is_redacted() || (other_bytes && matches!(ends, Ends::Cut { .. })) {
+        if stderr.is_altered() || (other_bytes && matches!(ends, Ends::Cut { .. })) {
             return self.unshown_as_text(stderr);
         }
         let (total, positions) = match ends {

@@ -821,7 +821,8 @@ the channels above, as it ran.
 #### Credentials in command output
 
 A command that fails while contacting a remote often names its URL, and a URL can carry a
-credential. So before selfie shows a command's output, it replaces two things with `***`:
+credential. So before selfie shows a command's output, it removes escape sequences and control
+characters, and then replaces two things with `***`:
 
 - **In a URL**, whatever stands between the `://` and the last `@` before the next `/`, `?` or `#`.
   When no `@` stands there, and what does is not a plain host or `host:digits`, it is the last `@`
@@ -1093,7 +1094,8 @@ The MCP server's `selfie_apply_dotfiles` returns the same line counts and the re
 conflict, and has no parameter that returns the diff. Its `auto_accept`, like `--yes`, leaves such a
 conflict alone; to accept it, run `selfie apply` in a terminal. For any other conflict it returns
 the diff, with [whatever stands before an `@`](#credentials-in-command-output) in a URL or an
-address shown as `***`, and the middle of a long diff cut out.
+address shown as `***`, control characters shown as escapes such as `\u{1b}`, and the middle of a
+long diff cut out.
 
 **Limits.** selfie judges "only you can access" by the file's own permission bits, here and wherever
 these docs say it. With a umask of `077` every file you create counts, secret or not. A `0644` file

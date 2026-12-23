@@ -14,6 +14,8 @@ license = "MIT"
 rust-version = "1.95"
 
 [workspace.dependencies]
+# The state table of terminal escape sequences, for removing them from text.
+anstyle-parse = { version = "1.0", default-features = false }
 anyhow = "1.0"
 console = "0.16"
 etcetera = "0.11"

@@ -13,6 +13,9 @@
 use std::{borrow::Cow, net::Ipv6Addr, ops::Range};
 
 use memchr::{memchr, memchr_iter, memmem, memrchr};
+use selfie_escape::{Sgr, escape_with};
+
+use super::clean::{CleanLine, Cleaner};
 
 /// What replaces a credential.
 const REDACTION: &[u8] = b"***";
@@ -34,7 +37,8 @@ impl Sink for Vec<u8> {
     }
 }
 
-/// Replaces two things in each whitespace-delimited word pushed to it:
+/// Removes the escape sequences and control characters of what is pushed to it,
+/// and then replaces two things in each whitespace-delimited word:
 ///
 /// - what stands before the last `@` between a `://` and the next `/`, `?` or `#`,
 ///   or before the last `@` of the word when neither an `@` nor a plain host and
@@ -49,8 +53,12 @@ impl Sink for Vec<u8> {
 // Neither rule needs a valid host or URL to hide something, so text no parser
 // accepts is still hidden. `gix::url` refuses a URL with an invalid byte, a `%` with no
 // digits after it or a quote after its port, and the last is how git prints one.
+//
+// The text is cleaned here so that no caller can redact first and clean second: a
+// color inside `https://` hides the URL from the redaction and not from a reader.
 #[derive(Clone)]
 pub(super) struct Redactor<S> {
+    cleaner: Cleaner,
     // Output no later byte can change.
     out: S,
     // The word being read, less than `LONGEST_WORD` bytes between pushes.
@@ -64,6 +72,7 @@ impl<S: Sink> Redactor<S> {
     /// Redact into `out`, which must be empty.
     pub(super) fn new(out: S) -> Self {
         Self {
+            cleaner: Cleaner::default(),
             out,
             held: Vec::new(),
             last: [0; 2],
@@ -72,7 +81,13 @@ impl<S: Sink> Redactor<S> {
     }
 
     /// Redact the next piece of the input.
-    pub(super) fn push(&mut self, mut bytes: &[u8]) {
+    pub(super) fn push(&mut self, bytes: &[u8]) {
+        let cleaned = self.cleaner.clean(bytes);
+        self.read(&cleaned);
+    }
+
+    // Redact the next piece of the cleaned input.
+    fn read(&mut self, mut bytes: &[u8]) {
         while !bytes.is_empty() {
             let room = bytes.len().min(LONGEST_WORD - self.held.len());
             let word_end = first_word_end(self.last, &bytes[..room]);
@@ -101,11 +116,13 @@ impl<S: Sink> Redactor<S> {
         }
     }
 
-    /// Everything pushed so far, redacted, taking the input to end there, and
-    /// whether any of it was replaced.
+    /// Everything pushed so far, cleaned and redacted, taking the input to end
+    /// there, and whether any of it was removed or replaced.
     pub(super) fn finish(mut self) -> (S, bool) {
+        let rest = self.cleaner.finish();
+        self.read(rest);
         self.settle(self.held.len());
-        (self.out, self.replaced)
+        (self.out, self.replaced || self.cleaner.removed())
     }
 
     // Write out the first `len` bytes held, redacted as a word.
@@ -352,8 +369,7 @@ fn first_word_end(mut last: [u8; 2], text: &[u8]) -> Option<usize> {
     Some(end + 1)
 }
 
-/// `text` with every credential a [`Redactor`] finds in it replaced, borrowed when
-/// there is none.
+/// `text` as a [`Redactor`] writes it, borrowed when that changes nothing.
 pub(super) fn redact(text: &[u8]) -> Cow<'_, [u8]> {
     let mut redactor = Redactor::new(Vec::with_capacity(text.len()));
     redactor.push(text);
@@ -363,24 +379,57 @@ pub(super) fn redact(text: &[u8]) -> Cow<'_, [u8]> {
     }
 }
 
+// What a `Redactor` wrote for UTF-8 input. It removes whole characters and
+// replaces whole ranges between ASCII bytes, so the result is UTF-8 and this
+// loses nothing.
+fn into_text(redacted: Vec<u8>) -> String {
+    String::from_utf8_lossy(&redacted).into_owned()
+}
+
 /// `line`, one line of a file in a diff, with everything before an `@` that may be
-/// a credential replaced with `***`, borrowed when there is none.
+/// a credential replaced with `***`, and its control characters but tabs shown as
+/// escapes such as `\u{1b}`. None is removed, except inside what is replaced.
 ///
 /// It hides what a [`Redactor`] hides and more: `user:secret@host`, and with it an
 /// email address or a `package@version`.
+// A credential is looked for in the cleaned text, where no sequence splits it, and
+// replaced in `line` itself. One inside a sequence, such as the URL of a link, is
+// not in the cleaned text, so `line` is searched as well. The escaped text is not:
+// the `[` and the `{` of an escape would end a user there.
 pub(super) fn redact_diff_line(line: &str) -> Cow<'_, str> {
-    let hidden = hidden_in_a_diff(line.as_bytes());
-    if hidden.is_empty() {
+    let is_escaped = |c: char| c.is_control() && c != '\t';
+    if !line.contains(|c| c == '@' || is_escaped(c)) {
+        return Cow::Borrowed(line);
+    }
+    let CleanLine { text, origins } = CleanLine::of(line);
+    // An `@` follows each credential, so its end has an origin.
+    let mut hidden: Vec<_> = hidden_in_a_diff(text.as_bytes())
+        .into_iter()
+        .map(|found| origins[found.start]..origins[found.end])
+        .collect();
+    // One found both ways starts where the cleaned text says.
+    let mut in_line = hidden_in_a_diff(line.as_bytes());
+    in_line.retain(|found| {
+        hidden
+            .binary_search_by_key(&found.end, |known| known.end)
+            .is_err()
+    });
+    hidden.extend(in_line);
+    hidden.sort_by_key(|found| found.start);
+
+    if hidden.is_empty() && !line.contains(is_escaped) {
         return Cow::Borrowed(line);
     }
     let mut shown = String::with_capacity(line.len());
     let mut read = 0;
-    for part in hidden {
-        shown += &line[read..part.start];
-        shown += "***";
-        read = part.end;
+    for found in hidden {
+        if found.start >= read {
+            shown += &escape_with(&line[read..found.start], is_escaped, Sgr::Escape);
+            shown += "***";
+        }
+        read = read.max(found.end);
     }
-    shown += &line[read..];
+    shown += &escape_with(&line[read..], is_escaped, Sgr::Escape);
     Cow::Owned(shown)
 }
 
@@ -433,7 +482,8 @@ fn before_at_signs(word: &[u8]) -> Vec<Range<usize>> {
 }
 
 /// `text` with every credential in a URL or a `user@host:path` replaced with
-/// `***`, the user name included, and nothing else changed.
+/// `***`, the user name included, and its escape sequences and control characters
+/// removed. Line breaks, carriage returns and tabs stay.
 ///
 /// Use it to show a command's output as it runs. For a report of a failure, use
 /// [`BoundedText`](super::BoundedText), which redacts the same way and limits
@@ -444,9 +494,7 @@ fn before_at_signs(word: &[u8]) -> Vec<Range<usize>> {
 pub fn redact_urls(text: &str) -> Cow<'_, str> {
     match redact(text.as_bytes()) {
         Cow::Borrowed(_) => Cow::Borrowed(text),
-        // Whole ranges between ASCII bytes are replaced, so the result is UTF-8 and
-        // this loses nothing.
-        Cow::Owned(redacted) => Cow::Owned(String::from_utf8_lossy(&redacted).into_owned()),
+        Cow::Owned(redacted) => Cow::Owned(into_text(redacted)),
     }
 }
 
@@ -731,6 +779,29 @@ mod tests {
         }
     }
 
+    // Bytes that are not UTF-8 never join around a removed one, into a control that
+    // a terminal reads as part of a sequence or into a space that ends a word.
+    #[test]
+    fn invalid_bytes_around_a_removed_one_do_not_join() {
+        for (bytes, shown) in [
+            (
+                &b"https://user:TOKEN\xC2\x07\x85@host/x"[..],
+                "https://***@host/x",
+            ),
+            (
+                b"https://user:TOKEN\xE2\x07\x80\x83@host/x",
+                "https://***@host/x",
+            ),
+            // With a character that shows between the `:` and the `//` it is no URL.
+            (
+                b"https:\xC2\x07\x9Bm//user@host/x",
+                "https:\u{FFFD}m//user@host/x",
+            ),
+        ] {
+            assert_eq!(String::from_utf8_lossy(&redact(bytes)), shown);
+        }
+    }
+
     // ─── user@host:path ─────────────────────────────────────────────────────
 
     #[test]
@@ -915,6 +986,101 @@ mod tests {
             assert!(!gix_finds_the_token(&url), "{url}");
             assert_secret_free(&redact_credentials(&url), FIXTURE_TOKEN, &url);
         }
+    }
+
+    // ─── Escape sequences ───────────────────────────────────────────────────
+
+    // Text is read as a terminal would show it, wherever an escape sequence or a
+    // control character is in a credential and wherever a read ends.
+    #[test]
+    fn an_escape_sequence_hides_no_credential() {
+        for gap in [
+            "\u{1b}[0m",
+            "\u{1b}[1;31m",
+            "\u{1b}[?25l",
+            "\u{1b}]0;a b\u{7}",
+            "\u{1b}]8;;https://x/\u{1b}\\",
+            "\u{9b}0m",
+            "\u{8}",
+            "\u{b}",
+            "\u{7f}",
+            "\0",
+        ] {
+            for (text, shown) in [
+                ("https://user:hunter2hunter2@host/p", "https://***@host/p"),
+                ("get hunter2hunter2@host:path", "get ***@host:path"),
+            ] {
+                for at in 0..=text.len() {
+                    let (before, after) = text.split_at(at);
+                    let text = format!("{before}{gap}{after}");
+                    assert_eq!(redact_credentials(&text), shown, "{text:?}");
+                }
+            }
+        }
+    }
+
+    // A sequence in a credential, or right before its `@`, is hidden with it, and
+    // one anywhere else shows. Without it the line reads as if it had held none.
+    #[test]
+    fn an_escaped_line_hides_a_credential_and_no_other_sequence() {
+        for gap in [
+            "\u{1b}[0m",
+            "\u{1b}[1;31m",
+            "\u{1b}]0;a b\u{7}",
+            "\u{1b}]8;;https://x/\u{1b}\\",
+            "\u{9b}0m",
+            "\u{b}",
+            "\u{85}",
+            "\0",
+        ] {
+            let escaped = escape_with(gap, char::is_control, Sgr::Escape);
+            for (text, user, shown) in [
+                ("https://user:hunter2@host/p", 8..20, "https://***@host/p"),
+                ("get hunter2@host:p", 4..11, "get ***@host:p"),
+                ("\u{E9} \u{E9}t\u{E9}@[::1]:p", 3..8, "\u{E9} ***@[::1]:p"),
+            ] {
+                for at in (0..=text.len()).filter(|&at| text.is_char_boundary(at)) {
+                    let (before, after) = text.split_at(at);
+                    let line = format!("{before}{gap}{after}");
+                    let redacted = redact_diff_line(&line);
+                    let is_inside = user.start < at && at <= user.end;
+                    assert_eq!(redacted.contains(&*escaped), !is_inside, "{line:?}");
+                    assert_eq!(redacted.replacen(&*escaped, "", 1), shown, "{line:?}");
+                }
+            }
+        }
+        for (line, shown) in [
+            (
+                "https:\u{1b}[0m//u:secret@host/p",
+                "https:\\u{1b}[0m//***@host/p",
+            ),
+            ("se\u{1b}[1;31mcret@host:p", "***@host:p"),
+            (
+                "\u{1b}[1msecret\u{1b}[0m@host:path",
+                "\\u{1b}[1m***@host:path",
+            ),
+            ("tok@\u{1b}[1mhost:p", "***@\\u{1b}[1mhost:p"),
+            // One in a link, whose text has another.
+            (
+                "\u{1b}]8;;https://u:secret@h/\u{7}https://tok@h/\u{7}",
+                "\\u{1b}]8;;https://***@h/\\u{7}https://***@h/\\u{7}",
+            ),
+            // Both searches find a part: the space in the sequence ends a word of the line.
+            ("https://a\u{1b}]0;b@c d\u{7}e@host", "https://***@host"),
+            ("a\tb\u{7}", "a\tb\\u{7}"),
+        ] {
+            assert_eq!(redact_diff_line(line), shown);
+        }
+    }
+
+    // The first byte of a control character from U+0080 on is held until the next
+    // one, and the last byte of the input has none.
+    #[test]
+    fn a_character_cut_short_at_the_end_stays() {
+        let mut redactor = Redactor::new(Vec::new());
+        redactor.push(b"a\xC2");
+
+        assert_eq!(redactor.finish(), (b"a\xC2".to_vec(), false));
     }
 
     // ─── Long words and cuts ────────────────────────────────────────────────
