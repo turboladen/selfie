@@ -1,264 +1,452 @@
-//! Redacting URL credentials out of text selfie forwards.
+//! Redacting credentials out of text selfie forwards.
 //!
 //! A command that fails while contacting a remote often names its URL, and a
-//! URL can carry a credential in its userinfo:
+//! URL can carry a credential before its host:
 //!
 //! ```text
 //! fatal: could not read Password for 'http://<token>@127.0.0.1:8731': terminal prompts disabled
 //! ```
 //!
 //! [`BoundedText`](super::BoundedText) redacts everything it is built from
-//! through this module.
+//! through this module, and [`redact_urls`] is for text that is not bounded.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, net::Ipv6Addr, ops::Range};
 
-/// What replaces a userinfo component.
-pub(super) const REDACTION: &[u8] = b"***";
+use memchr::{memchr, memchr_iter, memmem, memrchr};
+
+/// What replaces a credential.
+const REDACTION: &[u8] = b"***";
+
+/// The longest word redacted whole, in bytes. A longer one that may hold a
+/// credential is replaced before it ends.
+// Longer than any credential a server takes.
+pub const LONGEST_WORD: usize = 8 * 1024;
 
 /// Where a [`Redactor`] writes: bytes appended in order.
 pub(super) trait Sink {
     /// Append `bytes`.
     fn push(&mut self, bytes: &[u8]);
-
-    /// Move everything in `held` to the end of this sink, leaving `held` empty.
-    fn take_from(&mut self, held: &mut Self);
-
-    /// Drop everything written so far.
-    fn clear(&mut self);
-
-    /// Whether nothing has been written since the start or the last `clear`.
-    fn is_empty(&self) -> bool;
 }
 
 impl Sink for Vec<u8> {
     fn push(&mut self, bytes: &[u8]) {
         self.extend_from_slice(bytes);
     }
-
-    fn take_from(&mut self, held: &mut Self) {
-        self.append(held);
-    }
-
-    fn clear(&mut self) {
-        Vec::clear(self);
-    }
-
-    fn is_empty(&self) -> bool {
-        Vec::is_empty(self)
-    }
 }
 
-/// Whether the text since the last `/` or whitespace can be a userinfo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Span {
-    /// No authority can have begun in it.
-    Closed,
-    /// One may have begun, and an `@` would make what is held its userinfo.
-    Open,
-    /// An `@` ended a userinfo, whose replacement is already written.
-    Redacted,
-}
-
-/// Replaces the userinfo component of every URL-like token in the bytes pushed
-/// to it, both halves of it, wherever it appears.
+/// Replaces two things in each whitespace-delimited word pushed to it:
 ///
-/// | input                        | output                  |
-/// |------------------------------|-------------------------|
-/// | `scheme://user:pass@host/p`  | `scheme://***@host/p`   |
-/// | `scheme://token@host/p`      | `scheme://***@host/p`   |
-/// | `user@host:path` (scp-style) | `***@host:path`         |
-/// | `user:pass@host`             | `***@host`              |
-/// | `https://u:p@ss@host/r`      | `https://***@host/r`    |
-/// | `https://user@host/a@b`      | `https://***@host/a@b`  |
+/// - what stands before the last `@` between a `://` and the next `/`, `?` or `#`,
+///   or before the last `@` of the word when neither an `@` nor a plain host and
+///   port stands there;
+/// - the user of a `user@host:path`, unless it holds a `/` or a `:`.
+///
+/// Nothing else is replaced. `docs/package-files.md` has the table of what is
+/// replaced and what is kept, and a test reads that table.
 ///
 /// The bytes can arrive in pieces cut anywhere, inside a credential included,
 /// and the output is the same as for one piece. The input need not be UTF-8.
-///
-/// A token can hold more than one authority, and each is redacted. One may
-/// begin at the start of a whitespace-delimited token, after `://`, and after
-/// `=` or `,`.
-///
-/// # Not covered
-///
-/// A redaction that looks complete is worse than one whose edges are known, so
-/// these are stated. Every gap but the first is pinned by a test of its own.
-///
-/// - A credential outside a userinfo: `Authorization: Bearer <token>`,
-///   `?access_token=<token>`, a credential helper's echo. There is no `@` to
-///   anchor on.
-/// - Userinfo containing raw whitespace (`https://u:my pass@h/`). With the
-///   whitespace immediately before the `@` the miss is total.
-/// - Userinfo containing a raw `/` (`https://user:pa/ssTOKEN@host/r`), since
-///   the authority ends at that `/`.
-/// - An authority introduced by a path separator:
-///   `https://host/a/b/<token>@evil:p`, and the protocol-relative
-///   `//<token>@host/r.git`.
-/// - A URL whose slashes are escaped, as JSON may write them
-///   (`https:\/\/user:<token>@host`), since no `://` introduces its authority.
-///
-/// Over-redaction is accepted in the other direction. With no scheme everything
-/// in the token before the `@` is taken for userinfo: `url.<token>@internal`
-/// loses its `url.` prefix, `git@github.com` becomes `***@github.com`, and a
-/// versioned package name such as `python@3.14` becomes `***@3.14`.
-// Not a URL parser, and not `gix::Url`:
-// - The input is free text, so the job is editing a span inside prose.
-// - A parse-and-reserialize round trip rewrites the rest of the message, and
-//   `gix-url` documents that round trip as lossy.
-// - `gix::Url`'s redacting `Display` blanks `password` and leaves `user`
-//   untouched. A token used as the username is a common shape, so it gives a
-//   fix that passes a `user:pass` test and leaks every access token.
-//
-// Nothing decides which text before an `@` is harmless: that is an allowlist,
-// and it fails open for every credential its author did not think of.
+// Neither rule needs a valid host or URL to hide something, so text no parser
+// accepts is still hidden. `gix::url` refuses a URL with an invalid byte, a `%` with no
+// digits after it or a quote after its port, and the last is how git prints one.
 #[derive(Clone)]
 pub(super) struct Redactor<S> {
     // Output no later byte can change.
     out: S,
-    // Text an `@` would redact. It is everything since the authority's earliest
-    // possible start, or since the last `@` once the span is `Redacted`.
-    held: S,
-    span: Span,
-    // The last two bytes pushed, which can precede this piece.
+    // The word being read, less than `LONGEST_WORD` bytes between pushes.
+    held: Vec<u8>,
+    // The last two bytes read, which can precede this piece.
     last: [u8; 2],
     replaced: bool,
 }
 
 impl<S: Sink> Redactor<S> {
-    /// Redact into `out`. `held` is working space, and both must be empty.
-    pub(super) fn new(out: S, held: S) -> Self {
+    /// Redact into `out`, which must be empty.
+    pub(super) fn new(out: S) -> Self {
         Self {
             out,
-            held,
-            span: Span::Open,
+            held: Vec::new(),
             last: [0; 2],
             replaced: false,
         }
     }
 
     /// Redact the next piece of the input.
-    pub(super) fn push(&mut self, bytes: &[u8]) {
-        // How much of `bytes` has been written.
-        let mut written = 0;
-        for (at, &byte) in bytes.iter().enumerate() {
-            let last = self.last;
-            self.last = [last[1], byte];
-            match byte {
-                b'@' if self.span != Span::Closed => {
-                    self.write(&bytes[written..at]);
-                    written = at;
-                    self.end_userinfo();
+    pub(super) fn push(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let room = bytes.len().min(LONGEST_WORD - self.held.len());
+            let word_end = first_word_end(self.last, &bytes[..room]);
+            let (taken, rest) = bytes.split_at(word_end.unwrap_or(room));
+            bytes = rest;
+            self.last = match *taken {
+                [.., first, second] => [first, second],
+                [byte] => [self.last[1], byte],
+                [] => self.last,
+            };
+            if self.held.is_empty() && word_end.is_some() {
+                self.replaced |= write_word(&mut self.out, taken);
+                continue;
+            }
+            self.held.extend_from_slice(taken);
+            if word_end.is_some() {
+                self.settle(self.held.len());
+            } else if self.held.len() == LONGEST_WORD {
+                let Cut { release, hold } = cut_long(&self.held);
+                self.settle(release);
+                if let Some(hold) = hold {
+                    self.held = hold;
+                    self.replaced = true;
                 }
-                // A `/` ends the authority and begins the path, unless it is the
-                // last byte of a `://`, which introduces one. It is not among the
-                // delimiters below: that would make every path segment a fresh
-                // authority and rewrite `https://host/a@b` into `https://***b`,
-                // destroying the host. The price is that an authority introduced
-                // by a path separator is never seen.
-                b'/' => {
-                    let span = if last == *b":/" {
-                        Span::Open
-                    } else {
-                        Span::Closed
-                    };
-                    self.release(span, &bytes[written..=at]);
-                    written = at + 1;
-                }
-                // A URL gets embedded in a larger token after these, as in
-                // `url.<base>.insteadOf=<url>`. Both are also legal unencoded
-                // inside a userinfo, `=` being base64 padding, so one in an open
-                // span never moves its start: that would emit the text before it
-                // verbatim. The price is context, which is a diagnostic cost.
-                b'=' | b',' if self.span == Span::Closed => {
-                    self.write(&bytes[written..=at]);
-                    written = at + 1;
-                    self.span = Span::Open;
-                }
-                _ if ends_whitespace(last, byte) => {
-                    self.release(Span::Open, &bytes[written..=at]);
-                    written = at + 1;
-                }
-                _ => {}
             }
         }
-        self.write(&bytes[written..]);
     }
 
-    /// Everything pushed so far, redacted, taking the input to end there.
-    pub(super) fn finish(mut self) -> S {
-        self.release(Span::Closed, &[]);
-        self.out
+    /// Everything pushed so far, redacted, taking the input to end there, and
+    /// whether any of it was replaced.
+    pub(super) fn finish(mut self) -> (S, bool) {
+        self.settle(self.held.len());
+        (self.out, self.replaced)
     }
 
-    // Append bytes that change no state.
-    fn write(&mut self, bytes: &[u8]) {
-        if self.span == Span::Closed {
-            self.out.push(bytes);
-        } else {
-            self.held.push(bytes);
-        }
+    // Write out the first `len` bytes held, redacted as a word.
+    fn settle(&mut self, len: usize) {
+        self.replaced |= write_word(&mut self.out, &self.held[..len]);
+        self.held.drain(..len);
     }
 
-    // Take what is held for a userinfo, which the `@` about to be written ends.
-    // A second `@` before the authority ends takes the first with it, so a
-    // password containing an `@` goes whole.
-    fn end_userinfo(&mut self) {
-        // An empty userinfo (`https://@host`) has nothing to hide, and rewriting
-        // it to `***@host` would invent a credential that was never there.
-        if self.held.is_empty() {
-            return;
-        }
-        self.held.clear();
-        if self.span == Span::Open {
-            self.out.push(REDACTION);
-            self.span = Span::Redacted;
-            self.replaced = true;
-        }
-    }
-
-    // Write out what is held and then `rest`, since no `@` can redact them any
-    // more, and begin the next span as `span`.
-    fn release(&mut self, span: Span, rest: &[u8]) {
-        self.out.take_from(&mut self.held);
-        self.out.push(rest);
-        self.span = span;
-    }
-
-    /// Whether anything pushed so far has been replaced.
-    pub(super) fn replaced(&self) -> bool {
-        self.replaced
-    }
-
-    /// What is settled and what is held, in the order they were pushed.
-    pub(super) fn sinks(&self) -> [&S; 2] {
-        [&self.out, &self.held]
+    /// What is settled, and how many bytes are held behind it.
+    pub(super) fn settled(&self) -> (&S, usize) {
+        (&self.out, self.held.len())
     }
 }
 
-// Whether `byte`, after the two bytes `last`, ends a whitespace character.
-// Unicode whitespace is up to three bytes long, and all of it separates tokens.
-fn ends_whitespace(last: [u8; 2], byte: u8) -> bool {
-    if byte.is_ascii() {
-        return char::from(byte).is_whitespace();
+// Write `word` with its credentials replaced, and say whether it holds any.
+fn write_word(out: &mut impl Sink, word: &[u8]) -> bool {
+    let (credentials, _) = read(&word[..word.len() - whitespace_at_end(word)]);
+    let mut written = 0;
+    for credential in &credentials {
+        out.push(&word[written..credential.start]);
+        out.push(REDACTION);
+        written = credential.end;
     }
-    let is_whitespace = |bytes: &[u8]| {
-        std::str::from_utf8(bytes).is_ok_and(|text| text.chars().all(char::is_whitespace))
+    out.push(&word[written..]);
+    !credentials.is_empty()
+}
+
+const SCHEME_END: &[u8] = b"://";
+
+// Whether `byte` separates a user from what a word holds before it.
+fn is_delimiter(byte: u8) -> bool {
+    b"=,;\"&?'(<[{|`#".contains(&byte)
+}
+
+// What of a word more text can still change.
+#[derive(Debug, Clone, Copy)]
+enum Open {
+    // The URL whose `://` is here, up to the end, a password with a `/` included.
+    Url(usize),
+    // What may be a user, or a user and a host, from here to the end.
+    User(usize),
+    // At most a `:` or a `:/` here at the end, which can become a `://`.
+    Rest(usize),
+}
+
+// The credentials in `word`, which holds no whitespace, in order and apart, and
+// what of it is open if it has yet to end. An empty one (`https://@host`) has
+// nothing to hide.
+fn read(word: &[u8]) -> (Vec<Range<usize>>, Open) {
+    let mut found = Vec::new();
+    let mut start = 0;
+    while let Some(len) = memmem::find(&word[start..], SCHEME_END) {
+        let url = start + len;
+        found.extend(users(word, start..url));
+        let user = url + SCHEME_END.len();
+        let authority = ends_authority(&word[user..]);
+        let end = authority.map_or(word.len(), |len| user + len);
+        // A `/`, `?` or `#` after anything but a host can be part of a password.
+        let is_split = authority.is_some()
+            && memchr(b'@', &word[user..end]).is_none()
+            && !is_host(&word[user..end]);
+        let last = memrchr(b'@', &word[user..if is_split { word.len() } else { end }]);
+        if let Some(len) = last.filter(|&len| len > 0) {
+            found.push(user..user + len);
+        }
+        if authority.is_none() || is_split {
+            return (found, Open::Url(url));
+        }
+        // The `:` can be the one of another URL's `://`.
+        start = end - usize::from(word[end - 1] == b':');
+    }
+    found.extend(users(word, start..word.len()));
+    (found, open_text(word, start))
+}
+
+// Where the first `/`, `?` or `#` of `text` is, which ends a URL's authority.
+fn ends_authority(text: &[u8]) -> Option<usize> {
+    text.iter().position(|byte| b"/?#".contains(byte))
+}
+
+// Whether `authority`, which holds no `@`, is a host or a host and a port, or is
+// empty as in `file:///`. In brackets only an IPv6 address is a host.
+fn is_host(authority: &[u8]) -> bool {
+    let (host, rest) = authority.split_at(host_len(authority));
+    let is_name =
+        |&byte: &u8| byte.is_ascii_alphanumeric() || !byte.is_ascii() || b".-_".contains(&byte);
+    let is_port = |port: &[u8]| !port.is_empty() && port.iter().all(u8::is_ascii_digit);
+    let is_known = match host.strip_prefix(b"[") {
+        Some(address) => address
+            .strip_suffix(b"]")
+            .and_then(|address| std::str::from_utf8(address).ok())
+            .is_some_and(|address| address.parse::<Ipv6Addr>().is_ok()),
+        None => !host.is_empty() && host.iter().all(is_name),
     };
-    is_whitespace(&[last[1], byte]) || is_whitespace(&[last[0], last[1], byte])
+    authority.is_empty()
+        || is_known && (rest.is_empty() || rest.strip_prefix(b":").is_some_and(is_port))
 }
 
-/// `text` with every userinfo a [`Redactor`] finds in it replaced, borrowed when
+// The user of each `user@host:path` in the `text` of `word`, which holds no `://`.
+fn users(word: &[u8], text: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    let start = text.start;
+    let text = &word[text];
+    memchr_iter(b'@', text).filter_map(move |at| {
+        let after = &text[at + 1..];
+        let host = host_len(after);
+        let has_path = host > 0 && after[host..].starts_with(b":") && after.len() > host + 1;
+        let user = has_path.then(|| user_before(&text[..at]))??;
+        Some(start + user..start + at)
+    })
+}
+
+// What is open of the text of `word` from `start` on, which holds no `://`.
+fn open_text(word: &[u8], start: usize) -> Open {
+    let text = &word[start..];
+    let before_host = memrchr(b'@', text).filter(|&at| {
+        let after = &text[at + 1..];
+        matches!(&after[host_len(after)..], b"" | b":" | b":/")
+    });
+    if let Some(user) = before_host
+        .and_then(|at| user_before(&text[..at]))
+        .or_else(|| user_before(text))
+    {
+        return Open::User(start + user);
+    }
+    Open::Rest(word.len() - scheme_end(text).len())
+}
+
+// The end of `text` that can become a `://`.
+fn scheme_end(text: &[u8]) -> &[u8] {
+    [b":/".as_slice(), b":"]
+        .into_iter()
+        .find(|end| text.ends_with(end))
+        .unwrap_or_default()
+}
+
+// Where the user starts that an `@` right after `text` ends, which goes back to
+// the delimiter before it. With a `/` in it the word is a file path, to `git` and
+// `ssh` too. With a `:` in it `image:tag@sha256:<digest>` has the same shape.
+fn user_before(text: &[u8]) -> Option<usize> {
+    // A token can end in the `=` that pads Base64.
+    let end = text.iter().rposition(|&byte| byte != b'=')? + 1;
+    let before = text[..end]
+        .iter()
+        .rposition(|&byte| is_delimiter(byte) || b"/:".contains(&byte));
+    match before {
+        Some(before) if b"/:".contains(&text[before]) => None,
+        before => {
+            let start = before.map_or(0, |before| before + 1);
+            (start < end).then_some(start)
+        }
+    }
+}
+
+// How long the host is that `text` starts with, an IPv6 address in its brackets
+// included.
+fn host_len(text: &[u8]) -> usize {
+    if text.starts_with(b"[") {
+        return memchr(b']', text).map_or(text.len(), |end| end + 1);
+    }
+    text.iter()
+        .position(|&byte| is_delimiter(byte) || b":/@".contains(&byte))
+        .unwrap_or(text.len())
+}
+
+// What to do with a word that is too long to keep and has yet to end.
+struct Cut {
+    // How much of it can be redacted without what follows.
+    release: usize,
+    // What to hold in place of the rest, when the rest may be a credential.
+    // Without it, the rest is held as it is.
+    hold: Option<Vec<u8>>,
+}
+
+// Where to cut `word`, the start of a word.
+//
+// What is held is what `read` finds open, with `***` for the credential, so an `@`
+// still to come ends it as if nothing had been cut. An open part that starts late
+// is held as it is, and the next cut releases it or replaces it, so a word that
+// never ends is not read again and again.
+fn cut_long(word: &[u8]) -> Cut {
+    let (release, scheme) = match read(word).1 {
+        Open::Url(at) => (at, SCHEME_END),
+        Open::User(at) if memchr(b'@', &word[at..]).is_some() => (at, b"".as_slice()),
+        // A user with no `@` after it yet is released when it is all of a long word,
+        // or a line of dots would not show as it is drawn. That shows the start of
+        // a user only when it is longer than any token.
+        Open::User(at) => {
+            return Cut {
+                release: if at == 0 { word.len() } else { at },
+                hold: None,
+            };
+        }
+        Open::Rest(release) => {
+            return Cut {
+                release,
+                hold: None,
+            };
+        }
+    };
+    let open = &word[release..];
+    // The last `@` stays, since it can be the one before the host. When what is
+    // after it is too long to keep, a `:` that ends the word stays with it.
+    let end: [&[u8]; 2] = match memrchr(b'@', open).map(|at| &open[at..]) {
+        Some(host) if host.len() < LONGEST_WORD / 2 => [host, b""],
+        Some(_) => [b"@", scheme_end(open)],
+        None => [b"", b""],
+    };
+    // What is past a `/` in a password stays past one.
+    let slash: &[u8] = match scheme {
+        SCHEME_END if ends_authority(&open[scheme.len()..]).is_some() => b"/",
+        _ => b"",
+    };
+    Cut {
+        release,
+        hold: (release < LONGEST_WORD / 4)
+            .then(|| [scheme, REDACTION, slash, end[0], end[1]].concat()),
+    }
+}
+
+// How many bytes the whitespace character is long that `text` ends in, 0 when it
+// ends in none. Unicode whitespace is up to three bytes long, and all of it ends
+// a word.
+fn whitespace_at_end(text: &[u8]) -> usize {
+    match text.last() {
+        Some(byte) if byte.is_ascii() => usize::from(char::from(*byte).is_whitespace()),
+        _ => (2..=text.len().min(3))
+            .find(|len| {
+                std::str::from_utf8(&text[text.len() - len..])
+                    .is_ok_and(|end| end.chars().all(char::is_whitespace))
+            })
+            .unwrap_or(0),
+    }
+}
+
+// Where the first word of `text` ends, its whitespace included, when it does.
+// `last` is what comes before `text`, which can hold the start of that
+// whitespace.
+fn first_word_end(mut last: [u8; 2], text: &[u8]) -> Option<usize> {
+    let end = text.iter().position(|&byte| {
+        let ends = whitespace_at_end(&[last[0], last[1], byte]) > 0;
+        last = [last[1], byte];
+        ends
+    })?;
+    Some(end + 1)
+}
+
+/// `text` with every credential a [`Redactor`] finds in it replaced, borrowed when
 /// there is none.
 pub(super) fn redact(text: &[u8]) -> Cow<'_, [u8]> {
-    // Without an `@` there is no userinfo to find.
-    if !text.contains(&b'@') {
-        return Cow::Borrowed(text);
-    }
-    let mut redactor = Redactor::new(Vec::with_capacity(text.len()), Vec::new());
+    let mut redactor = Redactor::new(Vec::with_capacity(text.len()));
     redactor.push(text);
-    if redactor.replaced() {
-        Cow::Owned(redactor.finish())
-    } else {
-        Cow::Borrowed(text)
+    match redactor.finish() {
+        (redacted, true) => Cow::Owned(redacted),
+        (_, false) => Cow::Borrowed(text),
+    }
+}
+
+/// `line`, one line of a file in a diff, with everything before an `@` that may be
+/// a credential replaced with `***`, borrowed when there is none.
+///
+/// It hides what a [`Redactor`] hides and more: `user:secret@host`, and with it an
+/// email address or a `package@version`.
+pub(super) fn redact_diff_line(line: &str) -> Cow<'_, str> {
+    let hidden = hidden_in_a_diff(line.as_bytes());
+    if hidden.is_empty() {
+        return Cow::Borrowed(line);
+    }
+    let mut shown = String::with_capacity(line.len());
+    let mut read = 0;
+    for part in hidden {
+        shown += &line[read..part.start];
+        shown += "***";
+        read = part.end;
+    }
+    shown += &line[read..];
+    Cow::Owned(shown)
+}
+
+// What a diff hides in every word of `text`, in order and apart.
+fn hidden_in_a_diff(text: &[u8]) -> Vec<Range<usize>> {
+    let mut hidden: Vec<Range<usize>> = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let rest = &text[start..];
+        let end = first_word_end([0; 2], rest).unwrap_or(rest.len());
+        let word = &rest[..end - whitespace_at_end(&rest[..end])];
+        // The two shapes reach past a `/` in a password, where the wider rule stops.
+        let mut in_word = before_at_signs(word);
+        in_word.extend(read(word).0);
+        in_word.sort_by_key(|part| part.start);
+        for part in in_word {
+            let part = start + part.start..start + part.end;
+            match hidden.last_mut() {
+                Some(last) if part.start < last.end => last.end = last.end.max(part.end),
+                _ => hidden.push(part),
+            }
+        }
+        start += end;
+    }
+    hidden
+}
+
+// Everything in `word` that stands before an `@` and may be the user of an address,
+// in order and apart. One starts with the word, after a `://`, and after a `=` or a
+// `,` in a path. A `/` ends it.
+//
+// It asks nothing about what it hides. A rule that told `python@3.14` from a token
+// would be a list of harmless texts, and show each credential nobody thought of.
+fn before_at_signs(word: &[u8]) -> Vec<Range<usize>> {
+    let mut found: Vec<Range<usize>> = Vec::new();
+    let mut start = Some(0);
+    for (at, &byte) in word.iter().enumerate() {
+        match (byte, start) {
+            (b'@', Some(start)) if start < at => match found.last_mut() {
+                // A password can hold an `@`.
+                Some(last) if last.start == start => last.end = at,
+                _ => found.push(start..at),
+            },
+            (b'/', _) => start = word[..at].ends_with(b":/").then_some(at + 1),
+            (b'=' | b',', None) => start = Some(at + 1),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// `text` with every credential in a URL or a `user@host:path` replaced with
+/// `***`, the user name included, and nothing else changed.
+///
+/// Use it to show a command's output as it runs. For a report of a failure, use
+/// [`BoundedText`](super::BoundedText), which redacts the same way and limits
+/// the length. Never build content from the result.
+///
+/// Pass a whole line. The rest of a URL cut in two may not be recognized.
+#[must_use]
+pub fn redact_urls(text: &str) -> Cow<'_, str> {
+    match redact(text.as_bytes()) {
+        Cow::Borrowed(_) => Cow::Borrowed(text),
+        // Whole ranges between ASCII bytes are replaced, so the result is UTF-8 and
+        // this loses nothing.
+        Cow::Owned(redacted) => Cow::Owned(String::from_utf8_lossy(&redacted).into_owned()),
     }
 }
 
@@ -272,11 +460,11 @@ mod tests {
     fn redact_credentials(text: &str) -> String {
         let whole = redact(text.as_bytes()).into_owned();
         let in_pieces = |pieces: &[&[u8]]| {
-            let mut redactor = Redactor::new(Vec::new(), Vec::new());
+            let mut redactor = Redactor::new(Vec::new());
             for piece in pieces {
                 redactor.push(piece);
             }
-            redactor.finish()
+            redactor.finish().0
         };
         for at in 0..=text.len() {
             let (before, after) = text.as_bytes().split_at(at);
@@ -287,292 +475,639 @@ mod tests {
         String::from_utf8(whole).expect("redacting text gives text")
     }
 
-    // A credential that **contains the candidate delimiters**, which `FIXTURE_TOKEN`
-    // does not. Base64 pads with `=`, so a very large class of real tokens
-    // carries one by construction — and a rule preferring the tightest span
-    // emits everything before that `=` verbatim. No test using `FIXTURE_TOKEN` alone
-    // can see that class.
-    const TOKEN_WITH_DELIMITERS: &str = "c2VjcmV0S2V5,MQ==dEs9Zx";
+    // What a failed pin of an uncovered shape asks for.
+    const UPDATE: &str = "if this now redacts, update docs/package-files.md";
 
-    // ─── Redaction: the shapes that must be covered ─────────────────────────
-
-    #[test]
-    fn redacts_a_user_and_password_userinfo() {
-        let out = redact_credentials(&format!("https://someone:{FIXTURE_TOKEN}@host/repo.git"));
-
-        assert_secret_free(&out, FIXTURE_TOKEN, "redacted text");
-        assert_eq!(out, "https://***@host/repo.git");
-    }
-
-    // The shape that actually leaks. This is git 2.50.1's own output, verbatim,
-    // from a non-interactive fetch against a remote whose URL carries a token
-    // as its username — which is what `gh auth setup-git` writes.
-    #[test]
-    fn redacts_a_token_used_as_the_username() {
-        let out = redact_credentials(&format!(
-            "fatal: could not read Password for 'http://{FIXTURE_TOKEN}@127.0.0.1:8731': \
-             terminal prompts disabled"
-        ));
-
-        assert_secret_free(&out, FIXTURE_TOKEN, "redacted text");
-        assert_eq!(
-            out,
+    // git 2.50.1's own output, verbatim, for remotes whose URL carries a token as
+    // its user name, which is what `gh auth setup-git` writes, and the lines it
+    // prints without one. The quote after the port is git's.
+    const GIT_MESSAGES: [(&str, &str); 8] = [
+        (
+            "fatal: could not read Password for 'http://TOKEN@127.0.0.1:8731': \
+             terminal prompts disabled",
             "fatal: could not read Password for 'http://***@127.0.0.1:8731': \
-             terminal prompts disabled"
-        );
-    }
-
-    // The same message over IPv6. Pinned because the bracketed host is what a
-    // "simplification" that splits the authority on `:` to find the host would
-    // break, and it would break silently.
-    #[test]
-    fn redacts_a_token_from_a_bracketed_ipv6_authority() {
-        let out = redact_credentials(&format!(
-            "fatal: could not read Password for 'http://{FIXTURE_TOKEN}@[::1]:55036': \
-             terminal prompts disabled"
-        ));
-
-        assert_secret_free(&out, FIXTURE_TOKEN, "redacted text");
-        assert_eq!(
-            out,
+             terminal prompts disabled",
+        ),
+        (
+            "fatal: could not read Password for 'http://TOKEN@[::1]:55036': \
+             terminal prompts disabled",
             "fatal: could not read Password for 'http://***@[::1]:55036': \
-             terminal prompts disabled"
-        );
-    }
-
-    #[test]
-    fn redacts_scp_style_userinfo() {
-        assert_eq!(
-            redact_credentials(&format!("{FIXTURE_TOKEN}@host:org/repo.git")),
-            "***@host:org/repo.git"
-        );
-    }
-
-    // Last `@` in the authority, not the first: a first-match rule leaves the
-    // tail of the password (`ss`) behind.
-    #[test]
-    fn redacts_a_password_containing_an_at_sign() {
-        let out = redact_credentials(&format!("https://user:p@{FIXTURE_TOKEN}@host/repo.git"));
-
-        assert_secret_free(&out, FIXTURE_TOKEN, "redacted text");
-        assert_eq!(out, "https://***@host/repo.git");
-    }
-
-    // …and scoped to the authority, not the whole token. `rfind` over the token
-    // would yield `https://***b` and take the host with it.
-    #[test]
-    fn leaves_an_at_sign_in_the_path_alone_and_keeps_the_host() {
-        assert_eq!(
-            redact_credentials("https://someone@host/a@b"),
-            "https://***@host/a@b"
-        );
-    }
-
-    // Two URLs in one whitespace-delimited token, the first *without* a
-    // credential. A scan that stops at the first authority returns this token
-    // untouched and leaks the second credential in full.
-    #[test]
-    fn redacts_a_credential_url_embedded_after_a_path() {
-        let out = redact_credentials(&format!(
-            "https://host/redirect?to=https://user:{FIXTURE_TOKEN}@other/repo"
-        ));
-
-        assert_secret_free(&out, FIXTURE_TOKEN, "redacted text");
-        assert_eq!(out, "https://host/redirect?to=https://***@other/repo");
-    }
-
-    // The same gap with a credential in *both* authorities. A scan that stops
-    // after the first one redacts it and forwards the other.
-    #[test]
-    fn redacts_every_authority_in_a_single_token() {
-        let out = redact_credentials(&format!(
-            "https://proxy@host/https://user:{FIXTURE_TOKEN}@real/r.git"
-        ));
-
-        assert_secret_free(&out, FIXTURE_TOKEN, "redacted text");
-        assert_eq!(out, "https://***@host/https://***@real/r.git");
-    }
-
-    // `url.<base>.insteadOf` is the standard way to inject a credential-bearing
-    // remote, and its value is one token holding two URLs. A gix config error
-    // echoing it is redacted here too.
-    #[test]
-    fn redacts_an_insteadof_style_configuration_value() {
-        let out = redact_credentials(&format!(
-            "url.https://x:{FIXTURE_TOKEN}@host/.insteadOf=https://host/"
-        ));
-
-        assert_secret_free(&out, FIXTURE_TOKEN, "redacted text");
-        assert_eq!(out, "url.https://***@host/.insteadOf=https://host/");
-    }
-
-    // A credential in a *bare* authority that is followed, in the same token,
-    // by an unrelated `scheme://`. Looking for a bare authority only in a token
-    // that holds no `://` never examines this one.
-    #[test]
-    fn redacts_a_bare_authority_followed_by_a_later_scheme() {
-        let out = redact_credentials(&format!(
-            "{FIXTURE_TOKEN}@evil.example:https://good.example/"
-        ));
-
-        assert_secret_free(&out, FIXTURE_TOKEN, "redacted text");
-        assert_eq!(out, "***@evil.example:https://good.example/");
-    }
-
-    // The same gap in its realistic dress: an scp-style `insteadOf` base, whose
-    // value is a plain URL.
-    //
-    // Note the `url.` config-key prefix goes with the userinfo. A bare
-    // authority has no scheme to anchor on, so the redaction can only start at
-    // the token, and everything before the `@` is treated as userinfo. That is
-    // the documented over-redaction tradeoff, and the safe direction: telling a
-    // config-key prefix apart from a username means deciding which text before
-    // an `@` is harmless, which is the fails-open guess this module refuses to
-    // make.
-    #[test]
-    fn redacts_an_scp_style_insteadof_base() {
-        let out = redact_credentials(&format!(
-            "url.{FIXTURE_TOKEN}@internal:.insteadOf=https://host/"
-        ));
-
-        assert_secret_free(&out, FIXTURE_TOKEN, "redacted text");
-        assert_eq!(out, "***@internal:.insteadOf=https://host/");
-    }
-
-    // The `insteadOf` value, after the `=`. Considering only `://`-introduced
-    // authorities leaves this one unexamined.
-    #[test]
-    fn redacts_a_credential_in_an_insteadof_value() {
-        let out = redact_credentials(&format!(
-            "url.https://github.com/.insteadOf={FIXTURE_TOKEN}@github.com:"
-        ));
-
-        assert_secret_free(&out, FIXTURE_TOKEN, "redacted text");
-        assert_eq!(out, "url.https://github.com/.insteadOf=***@github.com:");
-    }
-
-    // A second authority joined by a comma, the delimiter config dumps use. The
-    // scan has to continue past the first authority to redact it.
-    #[test]
-    fn redacts_a_comma_joined_second_authority() {
-        let out = redact_credentials(&format!("git+ssh://ok@host/x,{FIXTURE_TOKEN}@evil:p"));
-
-        assert_secret_free(&out, FIXTURE_TOKEN, "redacted text");
-        assert_eq!(out, "git+ssh://***@host/x,***@evil:p");
-    }
-
-    // A query parameter, covered by the same `=` delimiter.
-    #[test]
-    fn redacts_a_credential_in_a_query_parameter() {
-        let out = redact_credentials(&format!("https://h/?u=x&next={FIXTURE_TOKEN}@evil:1"));
-
-        assert_secret_free(&out, FIXTURE_TOKEN, "redacted text");
-        // `x&next=` goes with the credential. Every byte of it is legal
-        // userinfo under RFC 3986, so nothing distinguishes query context from
-        // credential material; keeping it is a guess that leaks when wrong.
-        assert_eq!(out, "https://h/?u=***@evil:1");
-    }
-
-    // An `=` inside the userinfo must not move the redaction's start past it,
-    // which would emit most of the credential verbatim.
-    #[test]
-    fn a_delimiter_inside_the_userinfo_does_not_shorten_the_redaction() {
-        let out = redact_credentials(&format!("https://user:{TOKEN_WITH_DELIMITERS}@host/r"));
-
-        assert_secret_free(&out, TOKEN_WITH_DELIMITERS, "redacted text");
-        assert_eq!(out, "https://***@host/r");
-    }
-
-    // The same, with the delimiter in a username rather than a password, and
-    // reached through the scp-style candidate rather than the `://` one.
-    #[test]
-    fn a_delimiter_inside_an_scp_style_userinfo_does_not_shorten_the_redaction() {
-        let out = redact_credentials(&format!("{TOKEN_WITH_DELIMITERS}@host:org/repo.git"));
-
-        assert_secret_free(&out, TOKEN_WITH_DELIMITERS, "redacted text");
-        assert_eq!(out, "***@host:org/repo.git");
-    }
-
-    // ─── The residual hole, pinned so it stays stated ───────────────────────
-
-    // `/` is deliberately not a candidate delimiter, so an authority introduced
-    // by a path separator is never examined. This is the direct price of
-    // `leaves_an_at_sign_in_the_path_alone_and_keeps_the_host`: any rule that
-    // catches this one also destroys that one's host. Asserting the miss keeps
-    // the uncovered list honest — widen the rule and this fails, forcing the
-    // prose to be updated rather than left overclaiming.
-    #[test]
-    fn an_authority_after_a_path_separator_is_not_covered() {
-        for leaky in [
-            format!("https://host/a/b/{FIXTURE_TOKEN}@evil:p"),
-            format!("//{FIXTURE_TOKEN}@host/r.git"),
-            format!("/{FIXTURE_TOKEN}@host:p"),
-        ] {
-            assert_eq!(
-                redact_credentials(&leaky),
-                leaky,
-                "if this now redacts, update the `not covered` list in `Redactor`'s doc comment"
-            );
-        }
-    }
-
-    // Some JSON encoders write `/` as `\/`, and a tool that prints such JSON on
-    // stderr prints the URL that way.
-    #[test]
-    fn a_url_with_json_escaped_slashes_is_not_covered() {
-        let leaky = format!(r#"{{"url":"https:\/\/user:{FIXTURE_TOKEN}@host\/r"}}"#);
-
-        assert_eq!(
-            redact_credentials(&leaky),
-            leaky,
-            "if this now redacts, update the `not covered` list in `Redactor`'s doc comment"
-        );
-    }
-
-    // The whitespace hole at its worst. With the whitespace immediately before
-    // the `@`, the token holding the credential contains no `@` at all and
-    // passes through byte for byte.
-    #[test]
-    fn whitespace_immediately_before_the_at_sign_misses_totally() {
-        let leaky = format!("https://user:{FIXTURE_TOKEN}\n@host/r");
-
-        assert_eq!(
-            redact_credentials(&leaky),
-            leaky,
-            "if this now redacts, update the `not covered` list in `Redactor`'s doc comment"
-        );
-    }
-
-    #[test]
-    fn redacts_every_url_across_multiple_lines() {
-        let out = redact_credentials(&format!(
-            "warning: URL 'https://one:{FIXTURE_TOKEN}@host/r' uses plaintext credentials\n\
-             fatal: could not read Password for 'https://{FIXTURE_TOKEN}@other/r'\n"
-        ));
-
-        assert_secret_free(&out, FIXTURE_TOKEN, "redacted text");
-        assert_eq!(
-            out,
+             terminal prompts disabled",
+        ),
+        (
+            "warning: URL 'https://one:TOKEN@host/r' uses plaintext credentials\n\
+             fatal: could not read Password for 'https://TOKEN@other/r'\n",
             "warning: URL 'https://***@host/r' uses plaintext credentials\n\
-             fatal: could not read Password for 'https://***@other/r'\n"
+             fatal: could not read Password for 'https://***@other/r'\n",
+        ),
+        (
+            "fatal: Authentication failed for 'http://127.0.0.1:8731/o/r.git/'",
+            "unchanged",
+        ),
+        (
+            "fatal: unable to access 'https://127.0.0.1:1/o/r.git/': Failed to connect",
+            "unchanged",
+        ),
+        ("error: failed to push some refs to 'origin'", "unchanged"),
+        (
+            "! [rejected]        main -> main (non-fast-forward)",
+            "unchanged",
+        ),
+        (
+            "git@github.com: Permission denied (publickey).",
+            "unchanged",
+        ),
+    ];
+
+    #[test]
+    fn gits_own_messages_show_no_credential() {
+        for (message, shown) in GIT_MESSAGES {
+            let text = message.replace("TOKEN", FIXTURE_TOKEN);
+            let shown = if shown == "unchanged" { message } else { shown };
+            assert_eq!(redact_credentials(&text), shown);
+        }
+    }
+
+    // The table in the user documentation is the rule, and its rows are these
+    // cases.
+    #[test]
+    fn the_documented_table_is_the_rule() {
+        let docs = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/package-files.md"
+        ));
+        let digest = "0123456789abcdef".repeat(4);
+        let cell = |text: &str| text.trim().trim_matches('`').replace("<digest>", &digest);
+        let rows: Vec<Vec<String>> = docs
+            .lines()
+            .skip_while(|line| !line.starts_with("| Text "))
+            .skip(2)
+            .take_while(|line| line.starts_with('|'))
+            .map(|line| line.trim_matches('|').split('|').map(cell).collect())
+            .collect();
+
+        for row in &rows {
+            let [text, output, in_diff] = row.as_slice() else {
+                panic!("not a row: {row:?}");
+            };
+            let shown = |cell: &String| match cell.as_str() {
+                "unchanged" => text.clone(),
+                cell => cell.to_string(),
+            };
+            assert_eq!(redact_credentials(text), shown(output), "{text}");
+            assert_eq!(redact_diff_line(text), shown(in_diff), "{text} in a diff");
+            for around in ["(see ", "\u{A0}", "a@b "] {
+                let text = format!("{around}{text} and more");
+                assert_eq!(
+                    redact_credentials(&text),
+                    format!("{around}{} and more", shown(output))
+                );
+            }
+        }
+        let limit = format!("longer than {} KiB", LONGEST_WORD / 1024);
+        assert!(docs.contains(&limit), "{limit}");
+        // Both kinds of row were read.
+        let unchanged = rows.iter().filter(|row| row[1] == "unchanged").count();
+        assert!(unchanged >= 8 && rows.len() - unchanged >= 10, "{rows:?}");
+    }
+
+    // ─── Diffs ──────────────────────────────────────────────────────────────
+
+    // A diff hides what stands before an `@` whatever it is, and a command's output
+    // does not.
+    #[test]
+    fn a_diff_hides_more_than_a_commands_output() {
+        for (text, in_diff) in [
+            (
+                "proxy = alice:s3cret@proxy.corp:8080",
+                "proxy = ***@proxy.corp:8080",
+            ),
+            ("brew \"python@3.14\"", "brew ***@3.14\""),
+            ("npm:python@3.14", "***@3.14"),
+            ("me <me@example.com>", "me ***@example.com>"),
+            ("a@b@c", "***@c"),
+            ("a/b@c", "a/b@c"),
+            ("a/b,c@d", "a/b,***@d"),
+            ("a@b/x=c@d", "***@b/x=***@d"),
+            ("a/b=c@d,e@f", "a/b=***@f"),
+            ("a/x,https://u@h/p=q@r", "a/x,https://***@h/p=***@r"),
+            ("@scope/pkg @host", "@scope/pkg @host"),
+        ] {
+            assert_eq!(redact_diff_line(text), in_diff);
+            assert_eq!(redact_credentials(text), {
+                text.replace("https://u@", "https://***@")
+            });
+        }
+        // What the two shapes hide is hidden here too.
+        for text in ["https://user:pa/ss@host", "https://u:p@s/x=t,https://a/s@h"] {
+            assert_eq!(redact_diff_line(text), redact_credentials(text));
+        }
+        assert_eq!(
+            redact_diff_line("https://user:pa/ss@host"),
+            "https://***@host"
         );
     }
 
-    // ─── Pieces, whitespace and bytes that are not text ─────────────────────
-
-    // Unicode whitespace separates tokens as a space does, so what follows it
-    // is a fresh authority, even in the path of a URL.
+    // The two shapes hide some of these as well, so the wider rule is read alone.
     #[test]
-    fn unicode_whitespace_starts_a_token() {
-        for space in ['\u{85}', '\u{A0}', '\u{2003}', '\u{3000}', '\t', '\u{B}'] {
-            let out = redact_credentials(&format!("https://host/a{space}{FIXTURE_TOKEN}@evil:p"));
-
-            assert_eq!(out, format!("https://host/a{space}***@evil:p"));
+    fn everything_before_an_at_sign_starts_after_a_scheme_or_a_word() {
+        for (word, hidden) in [
+            ("u:p@h", vec!["u:p"]),
+            ("u@p@h", vec!["u@p"]),
+            ("@h", vec![]),
+            ("@h@i", vec!["@h"]),
+            ("https://u@h", vec!["u"]),
+            ("https:/u@h", vec![]),
+            ("https://h/u@p", vec![]),
+            ("a/b=c=d,e@f", vec!["c=d,e"]),
+            ("a/b,c@d", vec!["c"]),
+            ("a@b/c=d@e", vec!["a", "d"]),
+        ] {
+            let parts: Vec<&str> = before_at_signs(word.as_bytes())
+                .into_iter()
+                .map(|part| &word[part])
+                .collect();
+            assert_eq!(parts, hidden, "{word}");
         }
-        // The controls end in the same last byte as one of the spaces above.
+    }
+
+    // Both rules find a part of the second word, one inside the other.
+    #[test]
+    fn what_a_diff_hides_is_in_order_and_apart() {
+        assert_eq!(
+            hidden_in_a_diff(b"a@b https://u:/x=a@b/c@d e@f"),
+            [0..1, 12..22, 25..26]
+        );
+    }
+
+    // ─── URLs ───────────────────────────────────────────────────────────────
+
+    // No character but the three that end it cuts the authority short, valid in a
+    // URL or not.
+    #[test]
+    fn no_character_of_a_password_hides_the_rest() {
+        for odd in [
+            "%40", "%zz", "^", "\"", "'", "<", "\\", "|", "é", "{", "]", ":", "@", "=", ",",
+            "99999:",
+        ] {
+            let out = redact_credentials(&format!("https://user:a{odd}{FIXTURE_TOKEN}@host/r"));
+
+            assert_eq!(out, "https://***@host/r", "{odd}");
+        }
+        let long = "k".repeat(LONGEST_WORD / 2);
+        let out = redact(format!("https://{long}:{FIXTURE_TOKEN}@host/r").as_bytes()).into_owned();
+        assert_eq!(out, b"https://***@host/r");
+        // An empty one has nothing to hide.
+        assert_eq!(redact_credentials("https://@host/r"), "https://@host/r");
+    }
+
+    // A URL can follow another in one word, whatever joins them.
+    #[test]
+    fn redacts_every_url_of_a_word() {
+        for joiner in [
+            ",", "=", ";", "|", "/", "(", "\"", "url.a=", "?next=", "#", ":", "",
+        ] {
+            for first in [
+                "git+ssh://a.example/x",
+                "https://a.example/https:",
+                "https://b@a/",
+            ] {
+                let text = format!("{first}{joiner}ssh://{FIXTURE_TOKEN}@evil:p");
+                let shown = first.replace("b@", "***@");
+                assert_eq!(
+                    redact_credentials(&text),
+                    format!("{shown}{joiner}ssh://***@evil:p")
+                );
+            }
+        }
+        for (text, shown) in [
+            // The `:` that ends an authority is the one of the next `://`.
+            ("https://u@a,https://tok@b", "https://***@a,https://***@b"),
+            // The first `/`, `?` or `#` ends one.
+            ("https://a.example?u=me@b", "https://a.example?u=me@b"),
+            ("https://a.example#me@b", "https://a.example#me@b"),
+        ] {
+            assert_eq!(redact_credentials(text), shown);
+        }
+    }
+
+    // A `/`, a `?` or a `#` in a password hides no more of the word than a host
+    // before it does.
+    #[test]
+    fn an_authority_that_is_no_host_is_hidden_to_the_last_at_sign() {
+        for (text, shown) in [
+            ("https://user:pa/ss@host", "https://***@host"),
+            ("https://user:pa?ss@host", "https://***@host"),
+            ("https://user:pa#ss@host", "https://***@host"),
+            ("https://user:/ss@host/x", "https://***@host/x"),
+            ("https://user:pa/s@s/s@host/x", "https://***@host/x"),
+            ("https://$U:12/ss@host", "https://***@host"),
+            ("https://user:12a/ss@host", "https://***@host"),
+            ("https://:12/ss@host", "https://***@host"),
+            ("https://[::1]x/ss@host", "https://***@host"),
+            // Only a closed address in brackets is a host.
+            ("https://[broken/ss@host", "https://***@host"),
+            ("https://[/ss@host", "https://***@host"),
+            ("https://[]/ss@host", "https://***@host"),
+            ("https://[tok]/ss@host", "https://***@host"),
+            ("https://[a]b]/ss@host", "https://***@host"),
+            ("https://[[::1]/ss@host", "https://***@host"),
+            ("https://[::1]:/ss@host", "https://***@host"),
+            ("https://[::1]:80x/ss@host", "https://***@host"),
+            // Fail closed: what follows a host is hidden with it.
+            ("https://a.example,https://tok@b", "https://***@b"),
+            // These are hosts, and one with no `@` after it has nothing to hide.
+            ("https://host/pkg@latest/x", "https://host/pkg@latest/x"),
+            ("https://host:8080/a@b", "https://host:8080/a@b"),
+            ("https://[::1]:80/a@b", "https://[::1]:80/a@b"),
+            (
+                "https://h\u{E9}_a-b.example/a@b",
+                "https://h\u{E9}_a-b.example/a@b",
+            ),
+            ("file:///a@b", "file:///a@b"),
+            ("https://$HOST:$PORT/a", "https://$HOST:$PORT/a"),
+        ] {
+            assert_eq!(redact_credentials(text), shown);
+        }
+    }
+
+    // ─── user@host:path ─────────────────────────────────────────────────────
+
+    #[test]
+    fn a_user_needs_a_host_and_a_path_after_it() {
+        for (text, shown) in [
+            ("tok@[::1]:x", "***@[::1]:x"),
+            ("a@b@h:x", "***@h:x"),
+            ("tok@h\u{E9}.example:x", "***@h\u{E9}.example:x"),
+            ("tok@$HOST:x", "***@$HOST:x"),
+            ("'tok@host:x'", "'***@host:x'"),
+            (r#"{"a":"tok@host:x"}"#, r#"{"a":"***@host:x"}"#),
+            ("tok@a:x,tok@b:y", "***@a:x,***@b:y"),
+            (
+                "https://a.example/?u=x&next=tok@b:1",
+                "https://a.example/?u=x&next=***@b:1",
+            ),
+            (
+                "url.https://a.example/.insteadOf=tok@b:x",
+                "url.https://a.example/.insteadOf=***@b:x",
+            ),
+            ("tok@b:x,https://a.example", "***@b:x,https://a.example"),
+            ("tok@host:/srv/me@b/x", "***@host:/srv/me@b/x"),
+            // Base64 ends in the `=` that pads it.
+            ("a=dG9r==@host:x", "a=***@host:x"),
+            ("tok@host:x,python@3.14", "***@host:x,python@3.14"),
+            ("git@host:o/r.git@v1.2", "***@host:o/r.git@v1.2"),
+            // An email address, also in a sentence and in a list.
+            ("tok@host: denied", "tok@host: denied"),
+            (
+                "<me@a.example>,you@b.example",
+                "<me@a.example>,you@b.example",
+            ),
+            // The `://` right after a host is a URL's.
+            ("pkg@https://a.example/x.whl", "pkg@https://a.example/x.whl"),
+            ("pkg@git+ssh://git@a/x", "pkg@git+ssh://***@a/x"),
+            // Nothing stands before the `@`, or no host after it.
+            ("npm:@scope:x", "npm:@scope:x"),
+            ("@scope:x", "@scope:x"),
+            ("==@host:x", "==@host:x"),
+            ("a,@host:x", "a,@host:x"),
+            ("me@a.example,b:x", "me@a.example,b:x"),
+            ("tok@:x", "tok@:x"),
+            // A package with a scope, a version or both.
+            ("@scope/pkg@latest:x", "@scope/pkg@latest:x"),
+            ("npm:@scope/pkg@1.2.3", "npm:@scope/pkg@1.2.3"),
+            ("npm:a@^1.2,npm:b@1.2.3-rc.1", "npm:a@^1.2,npm:b@1.2.3-rc.1"),
+        ] {
+            assert_eq!(redact_credentials(text), shown);
+        }
+    }
+
+    // A file path stays wherever it is in a word, and hides nothing before it.
+    #[test]
+    fn a_file_path_is_never_altered() {
+        for path in [
+            "/h/u@x/.a",
+            "~/u@x/y",
+            "/h/u@x:12:3",
+            "./me@example.com:3",
+            "a/h/u@x/.a",
+            "file:///h/u@x:1",
+            "http://localhost:8080/h/u@x:1",
+            "/Users/me/GoogleDrive-me@example.com/notes",
+            "/app/node_modules/@babel/core/lib/index.js:12:3",
+            "/go/pkg/mod/golang.org/x/sys@v0.0.0-20220715151400-c0bba94af5f8/unix/x.go:83:16:",
+        ] {
+            for before in [
+                "",
+                "'",
+                "dir=",
+                "dir:",
+                "a.txt:12:",
+                r#"{"path":""#,
+                r#"{"url":"https://a.example/","path":""#,
+                "PATH=/a:",
+            ] {
+                let text = format!("{before}{path}");
+                assert_eq!(redact_credentials(&text), text);
+            }
+            let text = format!("{FIXTURE_TOKEN}@host:x,{path}");
+            assert_eq!(redact_credentials(&text), format!("***@host:x,{path}"));
+        }
+    }
+
+    // ─── What a URL parser says ─────────────────────────────────────────────
+
+    // The words of a generated corpus: every way to join a scheme, a user, a
+    // host and what follows, some of them no parser accepts.
+    fn corpus() -> Vec<String> {
+        let long = "k".repeat(1100);
+        let users = [
+            "TOKEN",
+            "u:TOKEN",
+            "TOKEN:p",
+            "u%40:TOKEN",
+            "u:%zz TOKEN",
+            "u:a@TOKEN",
+            "u:\\TOKEN",
+            "u:/TOKEN",
+            "u:?TOKEN",
+            "u:#TOKEN",
+            "TOKEN==",
+            &format!("{long}:TOKEN"),
+            "",
+            "u",
+        ];
+        let hosts = [
+            "host",
+            "a.example",
+            "[::1]",
+            "127.0.0.1",
+            "h\u{E9}.example",
+            "$HOST",
+            "",
+        ];
+        let ends = [
+            "", "/", "/o/r.git", ":22/x", ":99999/x", ":o/r", ":", "':", "?a=b@c", ":~/x",
+        ];
+        let mut words = Vec::new();
+        for scheme in [
+            "",
+            "https://",
+            "ssh://",
+            "git+https://",
+            "file://",
+            "x-y://",
+        ] {
+            for user in users {
+                for host in hosts {
+                    for end in ends {
+                        let at = if user.is_empty() { "" } else { "@" };
+                        let word = format!("{scheme}{user}{at}{host}{end}");
+                        words.push(word.replace("TOKEN", FIXTURE_TOKEN));
+                    }
+                }
+            }
+        }
+        words
+    }
+
+    // Whether `gix` finds the token in the user or the password of `url`. It finds
+    // nothing in what it takes for no URL.
+    fn gix_finds_the_token(url: &str) -> bool {
+        let holds = |part: Option<&str>| part.is_some_and(|part| part.contains(FIXTURE_TOKEN));
+        gix::url::parse(url).is_ok_and(|url| holds(url.user()) || holds(url.password()))
+    }
+
+    // Whatever `gix` takes for a user or a password is hidden.
+    #[test]
+    fn a_credential_that_a_url_parser_finds_is_hidden() {
+        let messages = GIT_MESSAGES.map(|(message, _)| message.replace("TOKEN", FIXTURE_TOKEN));
+        let quoted = messages
+            .iter()
+            .flat_map(|message| message.split_whitespace())
+            .map(|word| word.trim_matches('\'').to_string());
+        let mut found = 0;
+        for word in corpus().into_iter().chain(quoted) {
+            if gix_finds_the_token(&word) {
+                found += 1;
+                let shown = redact_credentials(&word);
+                assert_secret_free(&shown, FIXTURE_TOKEN, &word);
+            }
+        }
+        assert!(found > 500, "{found} words");
+    }
+
+    // The words `gix` refuses, or finds no user in, and this hides all the same. A
+    // rule that asked a parser first would show each of them.
+    #[test]
+    fn a_credential_that_a_url_parser_misses_is_hidden() {
+        let long = "k".repeat(1100);
+        for url in [
+            // As git quotes one.
+            "http://TOKEN@127.0.0.1:8731':",
+            "https://u:%zzTOKEN@host/x",
+            "https://u:\\TOKEN@host/x",
+            "https://TOKEN@host:99999/x",
+            "https://TOKEN@host:o/r",
+            &format!("https://{long}:TOKEN@host/x"),
+        ] {
+            let url = url.replace("TOKEN", FIXTURE_TOKEN);
+            assert!(!gix_finds_the_token(&url), "{url}");
+            assert_secret_free(&redact_credentials(&url), FIXTURE_TOKEN, &url);
+        }
+    }
+
+    // ─── Long words and cuts ────────────────────────────────────────────────
+
+    // Slides each kind of credential across every place a long word is read in
+    // parts, whole and one byte at a time. The token after the bound is what an
+    // `@` not yet read would have hidden.
+    #[test]
+    fn no_bound_shows_a_credential_that_crosses_it() {
+        let credentials = [
+            (format!("https://{FIXTURE_TOKEN}@host"), "***@host"),
+            (format!("https://us@er:{FIXTURE_TOKEN}@host"), "***@host"),
+            (format!("https://u:pa,{FIXTURE_TOKEN}@host"), "***@host"),
+            (format!("https://u:pa/{FIXTURE_TOKEN}@host"), "***@host"),
+            (format!("https://u:/er@x/{FIXTURE_TOKEN}@host"), "***@host"),
+            (format!("{FIXTURE_TOKEN}@host:x"), "***@host:x"),
+            (format!("us@er{FIXTURE_TOKEN}==@[::1]:x"), "***@[::1]:x"),
+        ];
+        for start in [
+            "",
+            "https://a",
+            "https://u@",
+            "https://a.example/",
+            "a@b",
+            "a/",
+        ] {
+            for (credential, hidden) in &credentials {
+                for pad in LONGEST_WORD - 70..LONGEST_WORD + 5 {
+                    let filler = "k".repeat(pad - start.len());
+                    let text = format!("{start}{filler},{credential} end");
+                    let whole = redact(text.as_bytes());
+
+                    let shown = String::from_utf8_lossy(&whole);
+                    let shown = &shown[shown.len().saturating_sub(200)..];
+                    assert_secret_free(shown, FIXTURE_TOKEN, shown);
+                    assert!(!shown.contains("er") && !shown.contains("pa,"), "{shown}");
+                    assert!(shown.contains(hidden), "{start}, {pad}: {shown}");
+
+                    let mut redactor = Redactor::new(Vec::new());
+                    for byte in text.as_bytes().chunks(1) {
+                        redactor.push(byte);
+                        assert!(redactor.settled().1 < LONGEST_WORD);
+                    }
+                    assert!(redactor.finish().0 == *whole, "{start}, {pad}");
+                }
+            }
+        }
+    }
+
+    // A possible credential too long to hold is replaced before it is known to be
+    // one.
+    #[test]
+    fn a_possible_credential_past_the_limit_is_replaced() {
+        let long = "k".repeat(3 * LONGEST_WORD);
+        for (text, shown) in [
+            (format!("https://{long}@host/r x"), "https://***@host/r x"),
+            (
+                format!("https://u:{long}@{long}@host x"),
+                "https://***@host x",
+            ),
+            (format!("https://u:/{long}@host x"), "https://***@host x"),
+            (
+                format!("https://u:/{long}@a/{long}@host x"),
+                "https://***@host x",
+            ),
+            (format!("a@{long}@host:r x"), "***@host:r x"),
+            (format!("x=a@{long}@host:r x"), "x=***@host:r x"),
+            // It turns out to be none.
+            (format!("a@{long}/a x"), "***@k"),
+            (format!("https://{long}/a x"), "https://***k"),
+        ] {
+            let redacted = redact(text.as_bytes()).into_owned();
+            let redacted = String::from_utf8(redacted).unwrap();
+            assert!(redacted.starts_with(shown), "{}", &redacted[..40]);
+            assert!(redacted.len() < LONGEST_WORD + 20, "{}", redacted.len());
+        }
+        // So is one whose `@` is among what was read, and its host not.
+        for len in LONGEST_WORD - 6..LONGEST_WORD {
+            let text = format!("{}@host:x", "k".repeat(len));
+            assert_eq!(redact(text.as_bytes()), &b"***@host:x"[..], "{len}");
+        }
+        // A word with no `@` and no `://` in it shows.
+        for clean in [&long, &format!("/{long}")] {
+            assert_eq!(redact(clean.as_bytes()), clean.as_bytes());
+        }
+    }
+
+    // One word that never ends, such as a line of compact JSON, is read a bounded
+    // number of times and held in bounded memory, and each cut releases all of it
+    // that is no credential, not a piece at a time.
+    #[test]
+    fn a_word_that_never_ends_is_cut_into_few_pieces() {
+        for unit in [
+            r#""key","#,
+            r#""key":"value","#,
+            r#"{"n":1},"#,
+            r#""me@b.example","#,
+            r#""tok@b:x","#,
+            r#""https://a.example","#,
+            ",/h/u@x",
+            "/@scope/pkg,",
+            "a@b",
+            "k",
+        ] {
+            let text = unit.repeat(1024 * 1024 / unit.len());
+            // Counts the pieces given out.
+            struct Count(usize);
+            impl Sink for Count {
+                fn push(&mut self, _: &[u8]) {
+                    self.0 += 1;
+                }
+            }
+            let mut redactor = Redactor::new(Count(0));
+            for piece in text.as_bytes().chunks(100) {
+                redactor.push(piece);
+                assert!(redactor.settled().1 < LONGEST_WORD);
+            }
+            let ats = text.matches('@').count();
+            let written = redactor.finish().0.0;
+            assert!(written <= 2 * ats + 300, "{unit}: {written} pieces");
+        }
+    }
+
+    // The `:` after a host is what makes the text before its `@` a user, and it
+    // can be the start of a `://` too, so a cut near it loses neither.
+    #[test]
+    fn a_cut_after_a_colon_loses_nothing() {
+        let long = "k".repeat(LONGEST_WORD);
+        for before in ["", "x=", "/", "a:", "https://a.example/"] {
+            for text in [
+                format!("{FIXTURE_TOKEN}@host:x"),
+                format!("{FIXTURE_TOKEN}@[::1]:x"),
+                format!("a/https://{FIXTURE_TOKEN}@host"),
+                format!("https://a/https://{FIXTURE_TOKEN}@host"),
+            ] {
+                for at in 1..text.len() {
+                    // The first read ends `at` bytes into `text`.
+                    let filler = &long[..LONGEST_WORD - before.len() - at - 1];
+                    let text = format!("{before}{filler},{text}");
+                    let shown = String::from_utf8(redact(text.as_bytes()).into_owned()).unwrap();
+                    let end = &shown[shown.len() - 30..];
+                    assert_secret_free(end, FIXTURE_TOKEN, &format!("{before}, {at}"));
+                    assert!(end.contains("***@"), "{before}, {at}: {end}");
+                }
+            }
+        }
+    }
+
+    // ─── What is shown, pinned so it stays stated ───────────────────────────
+
+    // Asserting each miss keeps the documented list honest: widen the rule and
+    // this fails.
+    #[test]
+    fn a_token_in_no_such_shape_is_not_covered() {
+        for leaky in [
+            format!("user:{FIXTURE_TOKEN}@host"),
+            format!("user:{FIXTURE_TOKEN}@host:x"),
+            format!("{FIXTURE_TOKEN}@host"),
+            format!("{FIXTURE_TOKEN}@host/path"),
+            format!("{FIXTURE_TOKEN}@github.com:"),
+            format!("https://a.example/{FIXTURE_TOKEN}@b/c"),
+            format!("https://user:12/{FIXTURE_TOKEN}@host"),
+            format!("part/{FIXTURE_TOKEN}@host:x"),
+            format!("'{FIXTURE_TOKEN}'@host:x"),
+            format!(r"https:\/\/{FIXTURE_TOKEN}@host\/r"),
+        ] {
+            assert_eq!(redact_credentials(&leaky), leaky, "{UPDATE}");
+        }
+        for (leaky, shown) in [
+            ("https://user:p@ss/tok@host", "https://***@ss/tok@host"),
+            ("part,part@host:x", "part,***@host:x"),
+        ] {
+            assert_eq!(redact_credentials(leaky), shown, "{UPDATE}");
+        }
+        let long = "k".repeat(LONGEST_WORD);
+        let shown = redact(format!("{long}kk@host:x").as_bytes()).into_owned();
+        assert_eq!(shown, format!("{long}***@host:x").into_bytes(), "{UPDATE}");
+    }
+
+    #[test]
+    fn whitespace_inside_a_credential_is_not_covered() {
+        for space in [' ', '\u{A0}', '\u{2003}', '\u{3000}', '\t', '\r', '\n'] {
+            for leaky in [
+                format!("https://user:my{space}{FIXTURE_TOKEN}@host"),
+                format!("https://user:{FIXTURE_TOKEN}{space}@host/r"),
+            ] {
+                assert_eq!(redact_credentials(&leaky), leaky, "{UPDATE}");
+            }
+        }
+        // These end in the same last byte as one of the spaces above.
         for letter in ['\u{E0}', '\u{2083}'] {
-            let text = format!("https://host/a{letter}b@evil:p");
-            assert_eq!(redact_credentials(&text), text);
+            let out = redact_credentials(&format!("https://user:my{letter}{FIXTURE_TOKEN}@host/r"));
+            assert_eq!(out, "https://***@host/r");
         }
     }
 
@@ -582,62 +1117,13 @@ mod tests {
         let text = [
             b"\xFF\xC3 https://u:\xFE",
             FIXTURE_TOKEN.as_bytes(),
-            b"\xE2@host/r\xE2",
+            b"\xE2@ho\xFFst/r\xE2",
         ]
         .concat();
 
-        assert_eq!(redact(&text), b"\xFF\xC3 https://***@host/r\xE2".as_slice());
-    }
-
-    // ─── Redaction: the control against over-redaction ──────────────────────
-
-    // git 2.50.1 already strips the userinfo from *this* message. It has to
-    // come back byte-identical, or the tests above would still pass with a
-    // redactor that simply blanked everything — and the error would stop being
-    // diagnosable, which is the failure mode nobody notices until an incident.
-    #[test]
-    fn leaves_credential_free_git_output_byte_identical() {
-        for line in [
-            "fatal: Authentication failed for 'http://127.0.0.1:8731/o/r.git/'",
-            "fatal: unable to access 'https://127.0.0.1:1/o/r.git/': Failed to connect",
-            "error: failed to push some refs to 'origin'",
-            "! [rejected]        main -> main (non-fast-forward)",
-            "hint: Updates were rejected because the tip of your current branch is behind",
-        ] {
-            assert_eq!(redact_credentials(line), line, "rewrote a clean line");
-        }
-    }
-
-    // An empty userinfo is not a credential, and rewriting it to `***@host`
-    // would invent one.
-    #[test]
-    fn leaves_an_empty_userinfo_alone() {
-        assert_eq!(redact_credentials("https://@host/r"), "https://@host/r");
-    }
-
-    // ─── Redaction: the stated holes, pinned so they stay stated ────────────
-
-    // Documented on [`Redactor`] as uncovered. Asserting it keeps the
-    // doc comment honest: if someone widens the rule, this fails and they have
-    // to update the prose rather than leave it overclaiming.
-    #[test]
-    fn a_slash_inside_the_userinfo_is_not_covered() {
-        let leaky = format!("https://user:pa/ss{FIXTURE_TOKEN}@host/repo.git");
-
         assert_eq!(
-            redact_credentials(&leaky),
-            leaky,
-            "if this now redacts, update the `not covered` list in `Redactor`'s doc comment"
-        );
-    }
-
-    // Likewise. Both halves of the split are shown, so the partial nature of
-    // the miss is on the record rather than merely asserted.
-    #[test]
-    fn whitespace_inside_the_userinfo_is_not_covered() {
-        assert_eq!(
-            redact_credentials("https://user:my pass@host/r"),
-            "https://user:my ***@host/r"
+            redact(&text),
+            b"\xFF\xC3 https://***@ho\xFFst/r\xE2".as_slice()
         );
     }
 }

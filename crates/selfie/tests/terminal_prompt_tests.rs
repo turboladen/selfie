@@ -54,37 +54,45 @@ async fn a_question_on_the_terminal_is_answered_through_the_handler() {
     assert_eq!(*asked.lock().unwrap(), vec!["Password:".to_string()]);
 }
 
-// Whoever answers sees the question as the command wrote it, a URL's credential
-// included. The failure that reports a question nobody answered redacts it. If
-// the first half now fails, update `TerminalPrompt`'s docs and the list of what
-// is not redacted in docs/package-files.md.
+// Neither whoever answers nor the failure that reports a question nobody answered
+// sees a credential, in the question or in the lines above it. A token is often
+// the user name.
 #[tokio::test]
-async fn an_answered_question_keeps_its_url_credential_and_a_failure_does_not() {
-    let asks = ASKS.replace(
-        "Password: ",
-        &format!("Password for https://{FIXTURE_TOKEN}@host: "),
-    );
-    let (handler, asked) = answering("hunter2-correct");
-    let dir = dir();
+async fn no_prompt_shows_a_credential() {
+    for (question, shown) in [
+        ("Continue? [y/N] ".to_string(), "Continue? [y/N] "),
+        (
+            format!("Password for https://{FIXTURE_TOKEN}@github.com: "),
+            "Password for https://***@github.com: ",
+        ),
+    ] {
+        let said = format!("fetching https://{FIXTURE_TOKEN}@github.com/o/r");
+        let asks = ASKS.replace("Password: ", &format!("{said}\\n{question}"));
+        let shown = format!("fetching https://***@github.com/o/r\n{shown}");
+        let texts = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&texts);
+        let handler = PromptHandler::new(move |prompt| {
+            seen.lock().unwrap().push(prompt.text().to_string());
+            async { Some(TerminalAnswer::new("hunter2-correct".to_string())) }
+        });
+        let dir = dir();
 
-    runner()
-        .with_prompt_handler(handler)
-        .execute(&asks, dir.path(), &CancellationToken::new())
-        .await
-        .unwrap();
-    let error = runner()
-        .execute(&asks, dir.path(), &CancellationToken::new())
-        .await
-        .unwrap_err();
+        runner()
+            .with_prompt_handler(handler)
+            .execute(&asks, dir.path(), &CancellationToken::new())
+            .await
+            .unwrap();
+        let error = runner()
+            .execute(&asks, dir.path(), &CancellationToken::new())
+            .await
+            .unwrap_err();
 
-    assert_eq!(
-        *asked.lock().unwrap(),
-        vec![format!("Password for https://{FIXTURE_TOKEN}@host:")]
-    );
-    let CommandError::InputRequired { prompt, .. } = &error else {
-        panic!("expected InputRequired, got {error:?}");
-    };
-    assert_eq!(prompt.as_str(), "Password for https://***@host: ");
+        assert_eq!(*texts.lock().unwrap(), [shown.as_str()]);
+        let CommandError::InputRequired { prompt, .. } = &error else {
+            panic!("expected InputRequired, got {error:?}");
+        };
+        assert_eq!(prompt.as_str(), shown);
+    }
 }
 
 #[tokio::test]

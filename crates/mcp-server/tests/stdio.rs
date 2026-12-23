@@ -402,6 +402,37 @@ fn a_failing_command_sends_the_client_no_url_credential() {
     assert_secret_free(&logged, FIXTURE_TOKEN, "the server's log");
 }
 
+// A file's lines reach the client as a diff, which hides whatever stands before an
+// `@`.
+#[test]
+fn a_conflicts_diff_sends_the_client_nothing_before_an_at_sign() {
+    let (_temp, home) = sandbox();
+    let packages = home.join("packages");
+    let ours = format!("proxy = alice:{FIXTURE_TOKEN}@proxy.corp:8080\n");
+    std::fs::write(packages.join("proxyrc"), ours).unwrap();
+    std::fs::write(home.join(".proxyrc"), "brew python@3.14\n").unwrap();
+    std::fs::write(
+        packages.join("proxied.yaml"),
+        "name: proxied\nenvironments:\n  sandbox:\n    install: \"true\"\n\
+         dotfiles:\n  - source: proxyrc\n    target: ~/.proxyrc\n",
+    )
+    .unwrap();
+    let mut server = Server::spawn(&home);
+    server.initialize();
+
+    let (body, _) = server.call_with("selfie_apply_dotfiles", &json!({ "name": "proxied" }));
+
+    let text = body.to_string();
+    assert_secret_free(&text, FIXTURE_TOKEN, "the conflict");
+    let diff = body["data"][0]["diff"].as_str().expect(&text);
+    let lines: Vec<&str> = diff.lines().skip(3).collect();
+    assert_eq!(
+        lines,
+        ["-brew ***@3.14", "+proxy = ***@proxy.corp:8080"],
+        "{text}"
+    );
+}
+
 // An unknown argument comes back as a tool error an assistant can read and
 // correct, not as a JSON-RPC error, which `request` fails on. Its text names the
 // argument and the ones the tool has.

@@ -821,43 +821,78 @@ the channels above, as it ran.
 #### Credentials in command output
 
 A command that fails while contacting a remote often names its URL, and a URL can carry a
-credential. So before selfie cuts a command's output for a report, it replaces the **userinfo
-component of the URLs it recognizes with `***`**:
+credential. So before selfie shows a command's output, it replaces two things with `***`:
+
+- **In a URL**, whatever stands between the `://` and the last `@` before the next `/`, `?` or `#`.
+  When no `@` stands there, and what does is not a plain host or `host:digits`, it is the last `@`
+  of the word, since a password can hold those characters.
+- **In a `user@host:path`**, the user, which goes back to the delimiter before it, such as a `=`, a
+  `,` or a quote. A `/` or a `:` in it makes the text something else, and nothing is replaced.
+
+The user name goes too, since a personal access token is usually the _username_:
 
 ```text
 fatal: could not read Password for 'https://***@github.com': terminal prompts disabled
 ```
 
 This covers what a failed install, `check`, `audit` or dotfile command reports, a passing check's
-output, a question a command asked that nothing answered, and
+output, a question a command asks on its terminal, and
 [git's own errors](sync.md#credentials-in-git-error-messages) — in the terminal and through the MCP
-server. It does not cover four things:
+server. It does not cover three things:
 
-- **An install's output as it runs**, which the terminal shows as the command wrote it, the last
-  lines printed when it fails included.
-- **A question a command asks on its terminal while you are there to answer it**, which is shown as
-  the command wrote it.
+- **An install's output as it runs**, which the terminal shows as the command wrote it.
 - **The sources an `audit` command prints when it succeeds**, which are its answer.
 - **What a `command` or `vars` dotfile entry prints to standard output.** That is the file's
   content, and it is deployed byte for byte.
 
-Both halves of the userinfo go, not just the password: a personal access token is usually the
-_username_. **Text that only looks like userinfo goes too**: `git@github.com` reads as
-`***@github.com`, an email address loses its name, and a versioned package such as `python@3.14`
-reads as `***@3.14`. selfie does not guess which names are harmless, since a wrong guess leaks a
-token. The command itself is still named as your package file spells it.
+| Text                                             | In a command's output               | In a dotfile diff                   |
+| ------------------------------------------------ | ----------------------------------- | ----------------------------------- |
+| `https://user:tok@host/x`                        | `https://***@host/x`                | `https://***@host/x`                |
+| `https://tok@host/pkg@latest`                    | `https://***@host/pkg@latest`       | `https://***@host/pkg@latest`       |
+| `git+https://tok@host`                           | `git+https://***@host`              | `git+https://***@host`              |
+| `https://user:p@ss@host`                         | `https://***@host`                  | `https://***@host`                  |
+| `https://user:pa/ss@host`                        | `https://***@host`                  | `https://***@host`                  |
+| `https://user:pa?ss@host`                        | `https://***@host`                  | `https://***@host`                  |
+| `https://user:pa#ss@host`                        | `https://***@host`                  | `https://***@host`                  |
+| `ssh://user:#tok@host/`                          | `ssh://***@host/`                   | `ssh://***@host/`                   |
+| `https://user:p@ss/tok@host`                     | `https://***@ss/tok@host`           | `https://***@ss/tok@host`           |
+| `https://a.example/x,https://tok@b`              | `https://a.example/x,https://***@b` | `https://a.example/x,https://***@b` |
+| `git@github.com:o/r.git`                         | `***@github.com:o/r.git`            | `***@github.com:o/r.git`            |
+| `tok@[::1]:o/r.git`                              | `***@[::1]:o/r.git`                 | `***@[::1]:o/r.git`                 |
+| `x=tok@host:y`                                   | `x=***@host:y`                      | `***@host:y`                        |
+| `https://a.example/?next=tok@b:y`                | `https://a.example/?next=***@b:y`   | `https://a.example/?next=***@b:y`   |
+| `note@example.com:12`                            | `***@example.com:12`                | `***@example.com:12`                |
+| `pkg@latest:x`                                   | `***@latest:x`                      | `***@latest:x`                      |
+| `image@sha256:<digest>`                          | `***@sha256:<digest>`               | `***@sha256:<digest>`               |
+| `user:tok@host`                                  | unchanged                           | `***@host`                          |
+| `tok@host`                                       | unchanged                           | `***@host`                          |
+| `tok@host/path`                                  | unchanged                           | `***@host/path`                     |
+| `insteadOf=tok@github.com:`                      | unchanged                           | `***@github.com:`                   |
+| `https://host:8080/a@b`                          | unchanged                           | unchanged                           |
+| `https://a.example?u=me@b`                       | unchanged                           | `https://***@b`                     |
+| `https://host/pkg@latest/x`                      | unchanged                           | unchanged                           |
+| `https://a.example/tok@b/x`                      | unchanged                           | unchanged                           |
+| `dir=/Users/me/GoogleDrive-me@example.com/notes` | unchanged                           | unchanged                           |
+| `{"path":"/h/u@x/.a"}`                           | unchanged                           | unchanged                           |
+| `a/h/u@x:12`                                     | unchanged                           | unchanged                           |
+| `github.com/x/y@latest`                          | unchanged                           | unchanged                           |
+| `node_modules/@scope/pkg`                        | unchanged                           | unchanged                           |
+| `user@example.com`                               | unchanged                           | `***@example.com`                   |
+| `python@3.14`                                    | unchanged                           | `***@3.14`                          |
+| `npm:python@3.14`                                | unchanged                           | `***@3.14`                          |
+| `image:tag@sha256:<digest>`                      | unchanged                           | `***@sha256:<digest>`               |
 
-**It covers URLs, not credentials in general.** A token echoed outside a URL's userinfo — a bare
-token, an `Authorization` header, a `?access_token=…` parameter — is not redacted, because there is
-no reliable way to recognize one.
+**In a command's output it covers these two shapes, not credentials in general.** A bare token, a
+`name:secret@host` or a `token@host` with no `://` before it, an `Authorization` header, a
+`?access_token=…` parameter and a secret in a URL's path are not replaced. Nor is what follows an
+unescaped `/`, `?` or `#` in a password when an `@` or what reads as a host and port stands before
+it, as in `https://user:12/<rest>@host`, or a password that holds a space. In the other direction, a
+few harmless texts have one of the shapes and are hidden, as the table shows.
 
-**And it recognizes URLs by position, not by parsing.** A credential is found at the start of a
-whitespace-delimited word, after `://`, and after `=` or `,` — which covers ordinary remotes,
-SSH-style remotes, a URL in a query parameter, and git's `url.<base>.insteadOf=<url>`. It is **not**
-found after a path separator, so a URL buried inside another URL's path is left alone; treating
-every `/` as a boundary would mangle the host out of ordinary messages, which costs more than it
-saves. Nor is it found in a URL whose slashes are escaped, as some tools write them in JSON:
-`https:\/\/user:<token>@host`.
+In a word longer than 8 KiB, the part after a `://` or around an `@` whose end selfie has yet to
+read reads as `***`. A user that is longer than 8 KiB itself shows its start.
+
+The command itself is still named as your package file spells it.
 
 Treat selfie's error output as safer than the command's own, not as a guarantee.
 
@@ -1057,8 +1092,8 @@ scrollback and in any recording of the session.
 The MCP server's `selfie_apply_dotfiles` returns the same line counts and the reason for such a
 conflict, and has no parameter that returns the diff. Its `auto_accept`, like `--yes`, leaves such a
 conflict alone; to accept it, run `selfie apply` in a terminal. For any other conflict it returns
-the diff, with whatever stands before an `@` in a URL or an address shown as `***` and the middle of
-a long diff cut out.
+the diff, with [whatever stands before an `@`](#credentials-in-command-output) in a URL or an
+address shown as `***`, and the middle of a long diff cut out.
 
 **Limits.** selfie judges "only you can access" by the file's own permission bits, here and wherever
 these docs say it. With a umask of `077` every file you create counts, secret or not. A `0644` file

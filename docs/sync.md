@@ -289,15 +289,15 @@ When a git operation fails, selfie forwards git's own stderr into the error it r
 terminal, and to an AI assistant through the sync MCP tools. A remote URL can carry a credential:
 `https://<token>@github.com/you/repo.git` is what `gh auth setup-git` writes, and a git that cannot
 prompt for a password — which is how the MCP server runs it — names that URL in the failure. So the
-part of a URL that can hold one is replaced with `***` first, and the message is truncated if it is
-very long:
+user and password in it are replaced with `***` first, and the message is truncated if it is very
+long:
 
 ```text
 fatal: could not read Password for 'http://***@github.com': terminal prompts disabled
 ```
 
-An SSH-style remote such as `git@github.com` reads as `***@github.com`, and so does any address in
-git's "please tell me who you are" message.
+An SSH-style remote such as `git@github.com:you/repo.git` reads as `***@github.com:you/repo.git`,
+because the user in one can be a token too.
 
 [Credentials in command output](package-files.md#credentials-in-command-output) says what is
 recognized and what is not. The rules are the same for every command selfie reports on.
