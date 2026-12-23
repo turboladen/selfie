@@ -13,6 +13,12 @@ use instead of replacing them.
 
 ### Added
 
+#### Release binaries
+
+- Each release has prebuilt archives for macOS and Linux on x86-64 and arm64, with `selfie` and
+  `selfie-mcp` in separate archives, each with a SHA-256 checksum and a provenance attestation. The
+  Linux binaries need glibc 2.34 or newer.
+
 #### Packages
 
 - A package is one YAML file with an install command for each environment you name, such as `macos`,
@@ -52,10 +58,16 @@ use instead of replacing them.
 #### Sync
 
 - `selfie sync push` commits changed specs and dotfiles, one conventional commit per package, and
-  pushes them. `--batch` makes a single commit instead.
-- `selfie sync pull` fetches and fast-forwards, then lists the packages that changed.
+  pushes them. `--batch` makes a single commit instead. On a branch with no upstream, it first asks
+  git, and commits nothing if git would not push the branch.
+- A push refuses a commit message it cannot use, such as a blank one, and commits nothing.
+  `--push-waiting` lets a scheduled `--batch --message` push send commits left from an earlier run
+  when there is nothing new to commit.
+- `selfie sync pull` fetches and fast-forwards, then lists the packages added, updated and removed.
+  It refuses to replace an untracked or ignored local file, or to autostash a conflicting edit.
 - `selfie sync status` shows the state of the repository and any dotfile drift.
-- Credentials in URLs are redacted from git errors and from the output of failed commands.
+- Credentials in URLs and in `user@host:path` remotes are shown as `***` in git errors and in your
+  commands' output. A dotfile diff sent to an assistant hides whatever stands before an `@`.
 
 #### MCP server
 
