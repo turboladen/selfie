@@ -140,3 +140,62 @@ fn pull_brings_the_first_commits_to_a_clone_of_an_empty_remote() {
         shown(&out)
     );
 }
+
+// The lines under "Pulled" that name the packages a pull changed.
+fn pulled_packages(temp_dir: &TempDir) -> Vec<String> {
+    let out = run_sandboxed(temp_dir, &["sync", "pull"]);
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    out.stdout
+        .lines()
+        .filter(|line| line.starts_with(' '))
+        .map(|line| line.trim().to_string())
+        .collect()
+}
+
+// A spec renamed on another machine is one package added and one removed.
+#[test]
+fn pull_names_both_packages_of_a_renamed_spec() {
+    let temp_dir = pushed_repo();
+    git(temp_dir.path(), &["clone", "-q", "remote.git", "other"]);
+    let other = temp_dir.path().join("other");
+    git(&other, &["mv", "bat.yml", "cat.yml"]);
+    git(&other, &["commit", "-q", "-m", "rename"]);
+    git(&other, &["push", "-q"]);
+
+    assert_eq!(pulled_packages(&temp_dir), ["added: cat", "removed: bat"]);
+}
+
+// A spec whose name is not ASCII is listed like any other.
+#[test]
+fn pull_names_a_package_with_a_non_ascii_name() {
+    let temp_dir = pushed_repo();
+    push_from_another_machine(&temp_dir, "café.yml", &valid_spec("café"));
+
+    assert_eq!(pulled_packages(&temp_dir), ["added: café"]);
+}
+
+// A dotfile source that arrives, or moves to another package, updates the
+// packages it belongs to, whose specs are untouched.
+#[test]
+fn pull_of_a_dotfile_source_updates_its_package() {
+    let temp_dir = pushed_repo();
+    git(temp_dir.path(), &["clone", "-q", "remote.git", "other"]);
+    let other = temp_dir.path().join("other");
+    let push = |message| {
+        git(&other, &["add", "-A"]);
+        git(&other, &["commit", "-q", "-m", message]);
+        git(&other, &["push", "-q"]);
+    };
+    fs::write(other.join("cat.yml"), valid_spec("cat")).unwrap();
+    push("cat");
+    assert_eq!(pulled_packages(&temp_dir), ["added: cat"]);
+
+    fs::create_dir(other.join("bat")).unwrap();
+    fs::write(other.join("bat/rc"), "x\n").unwrap();
+    push("source");
+    assert_eq!(pulled_packages(&temp_dir), ["updated: bat"]);
+
+    fs::rename(other.join("bat"), other.join("cat")).unwrap();
+    push("move");
+    assert_eq!(pulled_packages(&temp_dir), ["updated: bat, cat"]);
+}

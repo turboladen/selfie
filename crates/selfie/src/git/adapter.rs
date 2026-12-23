@@ -1,14 +1,15 @@
 //! gix-based implementation of [`GitStatusProvider`] and [`GitSyncProvider`].
 //!
-//! Uses the `gix` crate for local git operations (discover, status, stage,
+//! Uses the `gix` crate for local git operations (discover, status, HEAD,
 //! commit) and shells out to the `git` binary for:
 //! - **Network operations** (push, fetch) — to leverage the user's existing
 //!   SSH agent and credential helpers, which gix's transport layer doesn't
 //!   automatically integrate with.
 //! - **Fast-forward merge** — because it updates both the ref and the working
 //!   tree, requiring checkout logic (`gix-worktree-state`) we don't pull in.
-//! - **Ancillary queries** (ahead/behind, deleted files,
-//!   diff) — tracked for conversion to native gix.
+//! - **Staging** (`git add`), which runs the user's filters.
+//! - **Commit counts and changed files** — the answers have to be the ones git
+//!   gives under the user's settings.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -273,6 +274,20 @@ pub(crate) fn could_commit(work_tree: &Path, file: &Path) -> Result<bool, Bounde
     Ok(false)
 }
 
+// The commit HEAD names now, whatever moved it since `repo` was opened.
+fn head_commit(repo: &gix::Repository) -> Result<CommitId, GitSyncError> {
+    repo.head_id()
+        .map(|id| CommitId(id.to_string()))
+        .map_err(|e| git_sync_err("read HEAD", e))
+}
+
+// The full name of the branch HEAD is on, such as `refs/heads/main`, with or
+// without a commit. `None` when HEAD is detached or cannot be read.
+fn current_ref(repo: &gix::Repository) -> Option<String> {
+    let name = repo.head_name().ok().flatten()?;
+    Some(name.as_bstr().to_string())
+}
+
 /// Shorthand for creating a [`GitSyncError::OperationFailed`] from any error.
 fn git_sync_err(operation: &'static str, e: impl std::fmt::Display) -> GitSyncError {
     GitSyncError::OperationFailed {
@@ -295,10 +310,21 @@ fn run_git(
     operation: &'static str,
     args: &[&str],
 ) -> Result<String, GitSyncError> {
-    let output = git_output(scope, repo_root, operation, args)?;
+    let stdout = git_stdout(scope, repo_root, operation, args)?;
+    Ok(String::from_utf8_lossy(&stdout).trim().to_string())
+}
 
+// Run `git` as `run_git` does and hand back the bytes it printed, for output
+// that names files, whose names need not be UTF-8.
+fn git_stdout(
+    scope: ConfigScope,
+    repo_root: &Path,
+    operation: &'static str,
+    args: &[&str],
+) -> Result<Vec<u8>, GitSyncError> {
+    let output = git_output(scope, repo_root, operation, args)?;
     if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        Ok(output.stdout)
     } else {
         Err(failure(operation, &output, ""))
     }
@@ -378,10 +404,6 @@ impl GitRun {
     }
 }
 
-const SYMBOLIC_REF: GitRun = GitRun::new(
-    "git symbolic-ref --quiet HEAD",
-    &["symbolic-ref", "--quiet", "HEAD"],
-);
 pub(crate) const FETCH: GitRun = GitRun::new("git fetch", &["fetch"]);
 // The paths come on stdin, each ended by a NUL, because a large group's paths
 // can be longer than a command line may be. Literal pathspecs keep a name such as
@@ -397,7 +419,6 @@ const ADD: GitRun = GitRun::new(
         "--pathspec-file-nul",
     ],
 );
-const REV_PARSE_HEAD: GitRun = GitRun::new("git rev-parse HEAD", &["rev-parse", "HEAD"]);
 // Followed by what to merge. Each option here overrides a git default or a user
 // setting under which a pull loses or rewrites a local file, or reports success
 // without pulling.
@@ -820,33 +841,36 @@ fn precomposed(name: &std::ffi::OsStr) -> std::ffi::OsString {
     gix::utils::str::precompose_os_string(std::borrow::Cow::Borrowed(name)).into_owned()
 }
 
-/// Parse a single line from `git diff --name-status` output into a
-/// [`ChangedFile`], returning `None` for blank or unparsable lines.
-///
-/// Rename/copy lines have the format `R100\told\tnew` (three tab-separated
-/// fields). We take the *last* field (the new path) for those statuses.
-fn parse_diff_line(line: &str) -> Option<ChangedFile> {
-    let fields: Vec<&str> = line.split('\t').collect();
-    if fields.len() < 2 {
+// The files `git diff --name-status --no-renames -z` lists: a status and a path
+// for each, every field ended by a NUL and no path quoted. Only a rename or a
+// copy names two paths, and `--no-renames` reports neither. `None` for output
+// that is not such a list.
+fn parse_name_status(output: &[u8]) -> Option<Vec<ChangedFile>> {
+    if output.is_empty() {
+        return Some(Vec::new());
+    }
+    let fields: Vec<&[u8]> = output.strip_suffix(b"\0")?.split(|b| *b == 0).collect();
+    let (files, rest) = fields.as_chunks::<2>();
+    if !rest.is_empty() {
         return None;
     }
-
-    let status = fields[0];
-    let change_type = match status {
-        "A" => ChangeType::Added,
-        "M" => ChangeType::Modified,
-        "D" => ChangeType::Deleted,
-        _ => ChangeType::Modified, // R*, C*, etc. → treat as modified
-    };
-
-    // For rename/copy (R*, C*) use the last field (new path); otherwise use
-    // the second field.
-    let path = fields.last().filter(|p| !p.is_empty())?;
-
-    Some(ChangedFile {
-        path: PathBuf::from(path),
-        change_type,
-    })
+    files
+        .iter()
+        .map(|[status, path]| {
+            let change_type = match *status {
+                b"A" => ChangeType::Added,
+                b"D" => ChangeType::Deleted,
+                // `T` is a file that became a symbolic link or the reverse.
+                b"M" | b"T" => ChangeType::Modified,
+                _ => return None,
+            };
+            let path = gix::path::from_byte_slice(path).ok()?;
+            Some(ChangedFile {
+                path: path.to_path_buf(),
+                change_type,
+            })
+        })
+        .collect()
 }
 
 // The author or committer git configuration names, owned.
@@ -1376,14 +1400,9 @@ impl GitSyncProvider for GixGitAdapter {
 
         let old_head = if unborn {
             refuse_files_in_the_way(self.scope, &repo, repo_root, &upstream)?;
-            gix::ObjectId::empty_tree(repo.object_hash()).to_string()
+            CommitId(gix::ObjectId::empty_tree(repo.object_hash()).to_string())
         } else {
-            run_git(
-                self.scope,
-                repo_root,
-                REV_PARSE_HEAD.label,
-                REV_PARSE_HEAD.args,
-            )?
+            head_commit(&repo)?
         };
         let options = branch_merge_options(&repo)?;
         // git checks out the upstream on an unborn branch, whatever the strategy.
@@ -1405,34 +1424,30 @@ impl GitSyncProvider for GixGitAdapter {
             merge.push("--no-autostash");
         }
         // The commit itself, so that the check below is against what was merged.
-        let target = run_git(
+        // gix resolves no `@{u}` on a branch without a commit, and git does.
+        let target = CommitId(run_git(
             self.scope,
             repo_root,
             MERGE_FF.label,
             &["rev-parse", "--verify", &upstream],
-        )?;
-        merge.push(&target);
+        )?);
+        merge.push(&target.0);
         run_git(self.scope, repo_root, MERGE_FF.label, &merge)?;
-        let new_head = run_git(
-            self.scope,
-            repo_root,
-            REV_PARSE_HEAD.label,
-            REV_PARSE_HEAD.args,
-        )?;
+        let new_head = head_commit(&repo)?;
 
         // git exits 0 for other endings than a fast-forward, and a hook can move
         // the branch after one.
         if new_head != target {
             return Err(GitSyncError::NotFastForwarded {
-                before: CommitId(old_head),
-                now: CommitId(new_head),
-                remote: CommitId(target),
+                before: old_head,
+                now: new_head,
+                remote: target,
             });
         }
 
         Ok(FastForwardResult::Advanced {
-            from: CommitId(old_head),
-            to: CommitId(new_head),
+            from: old_head,
+            to: new_head,
             // The branch had no commit of its own, so it moved by exactly these.
             commit_count: behind,
         })
@@ -1444,13 +1459,29 @@ impl GitSyncProvider for GixGitAdapter {
         from: &CommitId,
         to: &CommitId,
     ) -> Result<Vec<ChangedFile>, GitSyncError> {
-        let output = run_git(
+        // git reads the user's settings here, such as the submodules they have it
+        // ignore and the order they want. `--no-renames` overrides
+        // `diff.renames`, since a rename pairs two paths that can name different
+        // packages.
+        // Without `-z` git quotes a path by `core.quotePath`, and one with a
+        // newline, a tab, a quote or a backslash whatever that says.
+        let output = git_stdout(
             self.scope,
             repo_root,
             DIFF_NAME_STATUS,
-            &["diff", "--name-status", &from.0, &to.0],
+            &[
+                "diff",
+                "--name-status",
+                "--no-renames",
+                "-z",
+                &from.0,
+                &to.0,
+            ],
         )?;
-        Ok(output.lines().filter_map(parse_diff_line).collect())
+        parse_name_status(&output).ok_or_else(|| {
+            let output = String::from_utf8_lossy(&output);
+            git_sync_err(DIFF_NAME_STATUS, format!("unexpected output {output:?}"))
+        })
     }
 }
 
@@ -1689,7 +1720,8 @@ impl GixGitAdapter {
         // messages, so this holds under any locale and leaves git's own error
         // text, which is relayed to the user, in their language.
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let current = run_git(self.scope, repo_root, SYMBOLIC_REF.label, SYMBOLIC_REF.args).ok();
+        let repo = open_repo(self.scope, repo_root).ok();
+        let current = repo.and_then(|repo| current_ref(&repo));
         let branch = current
             .as_deref()
             .map(|name| name.strip_prefix("refs/heads/").unwrap_or(name))
@@ -1734,6 +1766,12 @@ impl GixGitAdapter {
     }
 
     // How many commits `revisions`, as `git rev-list` reads them, name.
+    //
+    // Both counts come from git because push and pull decide on them, and gix
+    // answers differently in four cases. For a missing commit object git fails,
+    // while gix takes it for the end of history and returns a count. git applies
+    // `.git/info/grafts`. git fails for a `branch.<name>.merge` without
+    // `refs/heads/`, and counts nothing for an upstream ref that names a tree.
     fn count_commits(&self, repo_root: &Path, revisions: &[&str]) -> Result<usize, GitSyncError> {
         let args = [&["rev-list", "--count"], revisions].concat();
         let count = run_git(self.scope, repo_root, REV_LIST_COUNT, &args)?;
@@ -1826,50 +1864,47 @@ mod tests {
         }
     }
 
-    // ─── parse_diff_line tests ──────────────────────────────────────────────
+    // ─── parse_name_status tests ────────────────────────────────────────────
 
     #[test]
-    fn parse_diff_line_added() {
-        let result = parse_diff_line("A\tnew_file.yml").unwrap();
-        assert_eq!(result.path, PathBuf::from("new_file.yml"));
-        assert_eq!(result.change_type, ChangeType::Added);
+    fn name_status_records_become_changed_files() {
+        let changes = parse_name_status(b"A\0new\nline.yml\0M\0\xff.yml\0D\0 d \0T\0t\0").unwrap();
+
+        let changes: Vec<_> = changes
+            .iter()
+            .map(|change| {
+                (
+                    change.path.as_os_str().as_encoded_bytes(),
+                    change.change_type,
+                )
+            })
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (&b"new\nline.yml"[..], ChangeType::Added),
+                (b"\xff.yml", ChangeType::Modified),
+                (b" d ", ChangeType::Deleted),
+                (b"t", ChangeType::Modified),
+            ]
+        );
+        assert!(parse_name_status(b"").unwrap().is_empty());
     }
 
+    // A record selfie does not know fails the read, so no path is taken for a
+    // status or left out unsaid.
     #[test]
-    fn parse_diff_line_modified() {
-        let result = parse_diff_line("M\texisting.yml").unwrap();
-        assert_eq!(result.change_type, ChangeType::Modified);
-    }
-
-    #[test]
-    fn parse_diff_line_deleted() {
-        let result = parse_diff_line("D\tremoved.yml").unwrap();
-        assert_eq!(result.change_type, ChangeType::Deleted);
-    }
-
-    #[test]
-    fn parse_diff_line_rename_uses_new_path() {
-        // Rename lines have three fields: R100\told\tnew
-        let result = parse_diff_line("R100\told_name.yml\tnew_name.yml").unwrap();
-        assert_eq!(result.change_type, ChangeType::Modified);
-        assert_eq!(result.path, PathBuf::from("new_name.yml"));
-    }
-
-    #[test]
-    fn parse_diff_line_rename_single_field_uses_that_path() {
-        // Two-field rename (shouldn't happen in practice, but test graceful handling)
-        let result = parse_diff_line("R100\trenamed.yml").unwrap();
-        assert_eq!(result.path, PathBuf::from("renamed.yml"));
-    }
-
-    #[test]
-    fn parse_diff_line_empty_returns_none() {
-        assert!(parse_diff_line("").is_none());
-    }
-
-    #[test]
-    fn parse_diff_line_no_tab_returns_none() {
-        assert!(parse_diff_line("M").is_none());
+    fn name_status_output_of_another_shape_is_refused() {
+        for output in [
+            &b"R100\0old.yml\0new.yml\0"[..],
+            b"R100\0old.yml\0new.yml\0M\0a.yml\0",
+            b"M\0a.yml",
+            b"M\0",
+            b"M\ta.yml\n",
+            b"X\0a.yml\0",
+        ] {
+            assert!(parse_name_status(output).is_none(), "{output:?}");
+        }
     }
 
     // ─── GitStatusProvider tests ─────────────────────────────────────────────
@@ -2983,6 +3018,120 @@ mod tests {
         assert_eq!(head(&path), before);
     }
 
+    // gix and git agree on what HEAD names. One handle reads every state, since a
+    // pull reads HEAD again after git has moved it.
+    #[test]
+    fn head_reads_as_git_reads_it() {
+        let (_temp, path) = init_repo();
+        configure_identity(&path);
+        let repo = open_repo(ConfigScope::Isolated, &path).unwrap();
+        let states: [(&str, &[&str]); 7] = [
+            ("unborn", &["checkout", "--orphan", "topic-é"]),
+            ("first commit", &["commit", "--allow-empty", "-m", "one"]),
+            ("moved", &["commit", "--allow-empty", "-m", "two"]),
+            ("packed", &["pack-refs", "--all"]),
+            ("moved after packing", &["reset", "--hard", "HEAD~1"]),
+            ("detached", &["checkout", "--detach"]),
+            ("alias", &["symbolic-ref", "HEAD", "refs/heads/alias"]),
+        ];
+        for (state, args) in states {
+            if state == "alias" {
+                let alias = ["symbolic-ref", "refs/heads/alias", "refs/heads/topic-é"];
+                git(&path, &alias).unwrap();
+            }
+            git(&path, args).unwrap();
+
+            let commit = git(&path, &["rev-parse", "--verify", "HEAD"]).ok();
+            assert_eq!(commit.is_none(), state == "unborn");
+            assert_eq!(head_commit(&repo).ok().map(|id| id.0), commit, "{state}");
+            let branch = git(&path, &["symbolic-ref", "--quiet", "HEAD"]).ok();
+            assert_eq!(branch.is_none(), state == "detached");
+            assert_eq!(current_ref(&repo), branch, "{state}");
+        }
+    }
+
+    // Every path is the name git has recorded, whatever `core.quotePath` says. The
+    // tree is written without the files, since a file system can refuse a name or
+    // respell it.
+    #[test]
+    fn diff_commits_reports_each_path_as_git_records_it() {
+        let names = [
+            "a\nb.yml",
+            "a\tb.yml",
+            "a\"b.yml",
+            "a\\b.yml",
+            "a b .yml",
+            "café.yml",
+            "cafe\u{301}.yml",
+        ];
+        for quote_path in ["true", "false"] {
+            let (_temp, path) = init_repo_for_commits();
+            git(&path, &["config", "core.quotePath", quote_path]).unwrap();
+            git(&path, &["config", "core.precomposeUnicode", "false"]).unwrap();
+            let from = CommitId(head(&path));
+            fs::write(path.join("content"), "name: x\n").unwrap();
+            let blob = git(&path, &["hash-object", "-w", "content"]).unwrap();
+            for name in names {
+                let add = [
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    "100644",
+                    &blob,
+                    name,
+                ];
+                git(&path, &add).unwrap();
+            }
+            git(&path, &["commit", "-m", "names"]).unwrap();
+
+            let changes = isolated()
+                .diff_commits(&path, &from, &CommitId(head(&path)))
+                .unwrap();
+
+            let mut paths: Vec<_> = changes.iter().map(|c| c.path.to_str().unwrap()).collect();
+            paths.sort_unstable();
+            let mut expected = names;
+            expected.sort_unstable();
+            assert_eq!(paths, expected, "{quote_path}");
+        }
+    }
+
+    // Whatever `diff.renames` says, a renamed file is the removal of one path and
+    // the addition of another, and a copy is an addition.
+    #[test]
+    fn diff_commits_reports_a_rename_as_both_of_its_paths() {
+        for setting in ["true", "false", "copies"] {
+            let (_temp, path) = init_repo_for_commits();
+            git(&path, &["config", "diff.renames", setting]).unwrap();
+            fs::write(path.join("bat.yml"), "name: bat\n").unwrap();
+            git(&path, &["add", "bat.yml"]).unwrap();
+            git(&path, &["commit", "-m", "bat"]).unwrap();
+            let from = CommitId(head(&path));
+            git(&path, &["mv", "bat.yml", "cat.yml"]).unwrap();
+            fs::write(path.join("copy.yml"), "name: bat\n").unwrap();
+            git(&path, &["add", "copy.yml"]).unwrap();
+            git(&path, &["commit", "-m", "cat"]).unwrap();
+
+            let changes = isolated()
+                .diff_commits(&path, &from, &CommitId(head(&path)))
+                .unwrap();
+
+            let changes: Vec<_> = changes
+                .iter()
+                .map(|change| (change.path.to_str().unwrap(), change.change_type))
+                .collect();
+            assert_eq!(
+                changes,
+                [
+                    ("bat.yml", ChangeType::Deleted),
+                    ("cat.yml", ChangeType::Added),
+                    ("copy.yml", ChangeType::Added),
+                ],
+                "{setting}"
+            );
+        }
+    }
+
     #[test]
     fn diff_commits_detects_changes() {
         let (_temp, path) = init_repo_for_commits();
@@ -3337,19 +3486,21 @@ mod tests {
         let (temp, remote, local) = clone_with_upstream();
         advance_remote(temp.path(), &remote);
         git(&local, &["fetch"]).unwrap();
+        let before = head(&local);
 
         let result = isolated().fast_forward(&local).unwrap();
 
-        assert!(
-            matches!(
-                result,
-                FastForwardResult::Advanced {
-                    commit_count: 1,
-                    ..
-                }
-            ),
-            "got {result:?}"
-        );
+        // The change summary is computed between these two commits.
+        let FastForwardResult::Advanced {
+            from,
+            to,
+            commit_count: 1,
+        } = result
+        else {
+            panic!("got {result:?}");
+        };
+        let after = git(&local, &["rev-parse", "origin/main"]).unwrap();
+        assert_eq!((from.0, to.0), (before, after));
     }
 
     #[test]
