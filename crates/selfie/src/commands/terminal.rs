@@ -16,7 +16,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use zeroize::Zeroizing;
 
 use super::{
-    redact::REDACTION,
+    redact::{Redactor, Sink, redact_urls},
     runner::{BoundedText, CommandError},
 };
 
@@ -32,8 +32,8 @@ const KEPT_BYTES: usize = 4096;
 
 /// What a command wrote to its terminal and then waited on.
 ///
-/// A credential in a URL it names is not redacted, unlike in the
-/// [`CommandError::InputRequired`] a question without an answer becomes.
+/// Every credential in it is replaced with `***` and its escape sequences are
+/// removed, as in all of a command's output.
 #[derive(Debug, Clone)]
 pub struct TerminalPrompt {
     text: String,
@@ -41,16 +41,17 @@ pub struct TerminalPrompt {
 
 impl TerminalPrompt {
     /// The prompt a command wrote as `text`, whose last line is the question.
-    /// Carriage returns are removed.
+    /// Escape sequences and control characters are removed, carriage returns
+    /// included, and credentials replaced.
     #[must_use]
     pub fn new(text: &str) -> Self {
         Self {
-            text: text.replace('\r', ""),
+            text: redact_urls(&text.replace('\r', "")).into_owned(),
         }
     }
 
-    /// The text as the command wrote it, carriage returns removed. It may hold
-    /// terminal escape sequences, so a caller shows it escaped.
+    /// What the command wrote, less its credentials, its escape sequences and every
+    /// control character but line breaks and tabs.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
@@ -313,12 +314,14 @@ pub(crate) async fn watch(
     let Some(Terminal { mut pty, _slave }) = terminal else {
         return std::future::pending().await;
     };
-    let mut shown = Vec::new();
+    let mut shown = Redactor::new(LastBytes::default());
+    // The last byte written since the last question.
+    let mut last = None;
     let mut chunk = [0u8; 1024];
     loop {
         // Only text that stops mid-line can be a question, and only once the
         // program has stopped writing.
-        let asking = !shown.is_empty() && !shown.ends_with(b"\n");
+        let asking = last.is_some_and(|last| last != b'\n');
         let read = if asking {
             tokio::time::timeout(QUIET, pty.read(&mut chunk)).await
         } else {
@@ -326,8 +329,10 @@ pub(crate) async fn watch(
         };
         match read {
             Err(_quiet) => {
-                let prompt =
-                    TerminalPrompt::new(&String::from_utf8_lossy(&std::mem::take(&mut shown)));
+                last = None;
+                let (written, _) =
+                    std::mem::replace(&mut shown, Redactor::new(LastBytes::default())).finish();
+                let prompt = TerminalPrompt::new(&String::from_utf8_lossy(written.kept()));
                 let asked = BoundedText::bound(prompt.text().as_bytes());
                 let paused = budget.pause();
                 let answer = match handler {
@@ -353,30 +358,34 @@ pub(crate) async fn watch(
             }
             Ok(Ok(0) | Err(_)) => break,
             Ok(Ok(read)) => {
-                shown.extend_from_slice(&chunk[..read]);
-                keep_last(&mut shown);
+                shown.push(&chunk[..read]);
+                last = Some(chunk[read - 1]);
             }
         }
     }
     std::future::pending().await
 }
 
-// Cuts `shown` down to about its last `KEPT_BYTES`.
-fn keep_last(shown: &mut Vec<u8>) {
-    if shown.len() <= KEPT_BYTES {
-        return;
+/// The last bytes pushed to it, at least [`KEPT_BYTES`] when there were as many.
+// The redaction runs ahead of it, so dropping the start leaves no half of a
+// credential to show.
+#[derive(Default)]
+struct LastBytes(Vec<u8>);
+
+impl Sink for LastBytes {
+    fn push(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+        if self.0.len() > 2 * KEPT_BYTES {
+            self.0.drain(..self.0.len() - KEPT_BYTES);
+        }
     }
-    shown.drain(..shown.len() - KEPT_BYTES);
-    // The cut can fall inside a URL's `://`, and the redaction does not take the
-    // `//TOKEN@host` that leaves for a credential. So the word the cut fell in
-    // is redacted here, up to its last `@`. Dropping the whole word instead
-    // could drop the question, which may be the only word there is.
-    let word = shown
-        .iter()
-        .position(u8::is_ascii_whitespace)
-        .unwrap_or(shown.len());
-    if let Some(at) = shown[..word].iter().rposition(|&byte| byte == b'@') {
-        shown.splice(..at, REDACTION.iter().copied());
+}
+
+impl LastBytes {
+    // What is kept, less the rest of a character whose start was dropped.
+    fn kept(&self) -> &[u8] {
+        let is_rest = |byte: &&u8| (0x80..0xC0).contains(*byte);
+        &self.0[self.0.iter().take_while(is_rest).count()..]
     }
 }
 
@@ -385,31 +394,42 @@ mod tests {
     use super::*;
     use test_common::{FIXTURE_TOKEN, assert_secret_free};
 
-    // Wherever the cut falls in a credential URL, and however the text arrived,
-    // a prompt built from what is kept shows none of the credential and still
-    // ends in its question. The second question has no whitespace before it.
+    // What is left of `text`, pushed in pieces of `step` bytes, as a prompt shows
+    // it.
+    fn asked(text: &str, step: usize) -> String {
+        let mut shown = Redactor::new(LastBytes::default());
+        for piece in text.as_bytes().chunks(step) {
+            shown.push(piece);
+            assert!(shown.settled().0.0.len() <= 2 * KEPT_BYTES);
+        }
+        let (written, _) = shown.finish();
+        let text = String::from_utf8(written.kept().to_vec()).expect("whole characters");
+        TerminalPrompt::new(&text).text().to_string()
+    }
+
+    // Wherever the start of a long text is dropped, in a credential included, and
+    // however the text arrived, the prompt shows none of the credential and still
+    // ends in its question. The password's `,` and `:` would start a new word or a
+    // name for a rule that read what is left on its own.
     #[test]
-    fn a_cut_anywhere_in_a_url_leaves_no_credential_to_show() {
-        let url = format!("https://{FIXTURE_TOKEN}@host");
-        for question in [" said\nPassword: ", "/Password:"] {
-            for cut in 0..=url.len() {
-                let kept = url.len() - cut + question.len();
-                let filler = "/".repeat(KEPT_BYTES - kept);
-                let text = format!("before {url}{filler}{question}");
-                // Positive control: the cut falls where this case says.
-                assert!(text[text.len() - KEPT_BYTES..].starts_with(&url[cut..]));
-
-                for step in [1, 1024, text.len()] {
-                    let mut shown = Vec::new();
-                    for piece in text.as_bytes().chunks(step) {
-                        shown.extend_from_slice(piece);
-                        keep_last(&mut shown);
+    fn dropping_the_start_of_a_long_text_leaves_no_credential_to_show() {
+        for credential in [
+            format!("https://user:pa,:{FIXTURE_TOKEN}@host/r"),
+            format!("x={FIXTURE_TOKEN}@host:r"),
+            format!("https://user:{FIXTURE_TOKEN}\u{1b}[0m@h\u{E9}/r"),
+        ] {
+            for question in [" said\nPassword: ", "/Password:"] {
+                for before in ["before ", &"/".repeat(KEPT_BYTES)] {
+                    for after in KEPT_BYTES - 80..KEPT_BYTES + 80 {
+                        let end = "\u{E9}/".repeat(after / 3);
+                        let text = format!("{before},{credential}{end}{question}");
+                        for step in [1, 1024, text.len()] {
+                            let shown = asked(&text, step);
+                            let case = format!("{after} bytes after, reads of {step}");
+                            assert_secret_free(&shown, FIXTURE_TOKEN, &case);
+                            assert!(shown.ends_with(question), "{case}");
+                        }
                     }
-
-                    let shown = BoundedText::bound(&shown);
-                    let case = format!("cut at {cut}, pieces of {step}");
-                    assert_secret_free(shown.as_str(), FIXTURE_TOKEN, &case);
-                    assert!(shown.as_str().ends_with(question), "{case}");
                 }
             }
         }

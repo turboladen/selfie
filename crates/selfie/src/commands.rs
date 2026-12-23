@@ -1,10 +1,12 @@
 //! Command execution abstractions and implementations
 
+mod clean;
 mod redact;
 pub mod runner;
 pub mod shell;
 mod terminal;
 
+pub use redact::{LONGEST_WORD, LineCut, RedactedText, open_word_start, redact_urls};
 pub use runner::{
     BoundedText, CommandError, CommandOutput, CommandRunner, ContentOutput, Elision, Ends,
     OutputChunk, OutputStream, StreamedExit, StreamedOutput, StreamedTail,

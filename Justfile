@@ -104,7 +104,7 @@ test-no-mocks *args:
     copy="$target_directory/no-mocks/src"
     rm -rf "$copy"
     mkdir -p "$copy"
-    tar -cf - Cargo.toml Cargo.lock crates | tar -xmf - -C "$copy"
+    tar -cf - Cargo.toml Cargo.lock crates docs | tar -xmf - -C "$copy"
     cd "$copy"
     cp -R crates/selfie crates/selfie-shadow
     perl -pi -e 's/^name = "selfie"$/name = "selfie-shadow"/' crates/selfie-shadow/Cargo.toml

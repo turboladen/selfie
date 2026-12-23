@@ -757,7 +757,7 @@ impl FailedStep {
     /// Returns the lines of `stderr`, a failure's bound of the copy `copy`,
     /// that the step did not show.
     // The stream and the bound count the same decoded bytes, so a start in the
-    // stream is a position in the bound's text. A redacted bound, and one cut
+    // stream is a position in the bound's text. An altered bound, and one cut
     // from captured bytes of a stream holding a U+FFFD, have no positions to
     // compare, so they are compared as text. A total that differs means the
     // stream was not all seen, or the record is another step's, and then all of
@@ -768,7 +768,7 @@ impl FailedStep {
         }
         let ends = stderr.ends();
         let other_bytes = self.streamed.lossy && copy == StderrCopy::Captured;
-        if stderr.is_redacted() || (other_bytes && matches!(ends, Ends::Cut { .. })) {
+        if stderr.is_altered() || (other_bytes && matches!(ends, Ends::Cut { .. })) {
             return self.unshown_as_text(stderr);
         }
         let (total, positions) = match ends {
@@ -796,21 +796,20 @@ impl FailedStep {
     }
 
     // `unshown` for a bound with no positions to compare. The step's stderr
-    // ended with the lines it showed, so those are left out from the end back,
-    // each compared as the bound would redact it. A line that does not match,
-    // as the marker's does not, stops that, so it may repeat a line but never
-    // hides one, and an older copy in the kept head still prints. The step shows
-    // no blank line, so a blank one here never counts as a line that differs.
+    // ended with the lines it showed, so those are left out from the end back. A
+    // line that does not match, as the marker's does not, stops that, so it may
+    // repeat a line but never hides one, and an older copy in the kept head
+    // still prints. The step shows no blank line, so a blank one here never
+    // counts as a line that differs.
     fn unshown_as_text(&self, stderr: &BoundedText) -> Vec<Output> {
         let mut lines = bound_lines(stderr);
         if self.whole {
             for shown in self.shown.iter().rev() {
-                let shown = Output::line(BoundedText::bound(shown.as_str().as_bytes()).as_str());
                 let last = lines
                     .iter()
                     .rposition(|line| !line.as_str().trim().is_empty());
                 match last {
-                    Some(at) if lines[at] == shown => lines.truncate(at),
+                    Some(at) if lines[at] == *shown => lines.truncate(at),
                     _ => break,
                 }
             }

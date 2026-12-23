@@ -16,7 +16,7 @@ use std::{
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::redact::{Redactor, Sink, redact};
+use super::redact::{Redactor, Sink, redact, redact_diff_line};
 use crate::dotfile_service::diff::diff_lines;
 
 /// A chunk of output from a running command
@@ -981,14 +981,14 @@ pub(crate) const MAX_BOUNDED_BYTES: usize = 2000;
 /// bound instead of doubling it.
 const BOUNDED_END_BYTES: usize = MAX_BOUNDED_BYTES / 2;
 
-/// Text selfie does not control, with URL credentials redacted and its length
-/// bounded before it enters a diagnostic.
+/// Text selfie does not control, with its escape sequences and control characters
+/// removed, credentials redacted, and its length bounded before it enters a
+/// diagnostic.
 ///
-/// Use it for any text a command, git or a library wrote. The part of a URL
-/// before its `@` is replaced with `***`, user name and password alike, and so
-/// is the part before the `@` of `git@github.com`, an email address, or a
-/// versioned package name such as `python@3.14`. A credential anywhere else in
-/// the text, such as a bare token or `?access_token=<token>`, is not found.
+/// Use it for any text a command, git or a library wrote. Two things are replaced
+/// with `***`: the user and password of a URL, and the user of `user@host:path`. A
+/// credential anywhere else in the text, such as a bare token,
+/// `name:secret@host` or `?access_token=<token>`, is not found.
 ///
 /// Never build content from one, since it alters the text.
 ///
@@ -1016,7 +1016,7 @@ pub struct BoundedText {
     // Both are boxed, so an error type carrying a bounded text stays small.
     text: Box<str>,
     cut: Option<Box<Cut>>,
-    redacted: bool,
+    altered: bool,
 }
 
 // Where `CutText::cut` put the marker in its text: the kept head ends at
@@ -1140,7 +1140,7 @@ impl std::fmt::Display for Elision {
 }
 
 impl BoundedText {
-    /// Redact `bytes` and bound them, keeping **both ends** and eliding the
+    /// Clean and redact `bytes` and bound them, keeping **both ends** and eliding the
     /// middle.
     ///
     /// Keeps 1000 bytes at each end, 2000 in all, and replaces what is between
@@ -1176,27 +1176,29 @@ impl BoundedText {
         Self::redacted_ends(text.as_bytes(), share / 2)
     }
 
-    /// Redact the content of a unified `diff` and bound it, as
-    /// [`bound`](Self::bound) does its bytes. Hunk headers and the marker that
-    /// opens each line are kept.
-    // Redacted as plain text, a hunk header's `@@` reads as a userinfo and an `@`,
-    // and so does a content line's marker with what follows it: `-git@host` would
-    // become `***@host`, which no longer says which side the line is from.
+    /// Redact the content of a unified `diff` and bound it to the length that
+    /// [`bound`](Self::bound) does. Everything before an `@` that may be a credential
+    /// is hidden, an email address or a `package@version` included. Hunk headers and the marker that
+    /// opens each line are kept, and a control character shows as an escape such
+    /// as `\u{1b}`, since the files hold it.
+    // Redacted as plain text, a hunk header's `@@` reads as a user and an `@`, and so
+    // does a content line's marker with what follows it: `-git@host` would become
+    // `***@host`, which does not say which side the line is from.
     #[must_use]
     pub fn of_diff(diff: &str) -> Self {
         let mut text = Vec::with_capacity(diff.len());
-        let mut redacted = false;
+        let mut altered = false;
         // The two split `diff` into the same lines. The raw one has the line break.
         for (raw, line) in diff.split_inclusive('\n').zip(diff_lines(diff)) {
             let (marker, content) = line.split_marker();
             let line_break = &raw[marker.len() + content.len()..];
-            let content = redact(content.as_bytes());
-            redacted |= matches!(content, Cow::Owned(_));
+            let shown = redact_diff_line(content);
+            altered |= matches!(shown, Cow::Owned(_));
             text.extend_from_slice(marker.as_bytes());
-            text.extend_from_slice(&content);
+            text.extend_from_slice(shown.as_bytes());
             text.extend_from_slice(line_break.as_bytes());
         }
-        Self::from_redacted(CutText::keeping_ends(&text, BOUNDED_END_BYTES), redacted)
+        Self::from_redacted(CutText::keeping_ends(&text, BOUNDED_END_BYTES), altered)
     }
 
     // Redacts `bytes`, then keeps `end` bytes at each end.
@@ -1206,17 +1208,17 @@ impl BoundedText {
         // the kept head with the `@` gone. Bounding first can manufacture a leak
         // that the redaction then has no anchor left to find.
         let text = redact(bytes);
-        let redacted = matches!(text, Cow::Owned(_));
-        Self::from_redacted(CutText::keeping_ends(&text, end), redacted)
+        let altered = matches!(text, Cow::Owned(_));
+        Self::from_redacted(CutText::keeping_ends(&text, end), altered)
     }
 
     // Takes a text cut from input that has been through the redaction, which
-    // replaced part of it if `redacted`. Nothing else builds a `BoundedText`.
-    fn from_redacted(CutText { text, cut }: CutText, redacted: bool) -> Self {
+    // changed it if `altered`. Nothing else builds a `BoundedText`.
+    fn from_redacted(CutText { text, cut }: CutText, altered: bool) -> Self {
         Self {
             text: text.into(),
             cut: cut.map(Box::new),
-            redacted,
+            altered,
         }
     }
 
@@ -1234,11 +1236,11 @@ impl BoundedText {
         }
     }
 
-    /// Whether part of the input was redacted, in the text kept or in what was
-    /// cut. Positions in the text are then not positions in the input.
+    /// Whether part of the input was redacted or removed, in the text kept or in
+    /// what was cut. Positions in the text are then not positions in the input.
     #[must_use]
-    pub fn is_redacted(&self) -> bool {
-        self.redacted
+    pub fn is_altered(&self) -> bool {
+        self.altered
     }
 
     /// `text` rendered, redacted and bounded, as [`bound`](Self::bound) does
@@ -1291,7 +1293,7 @@ const TAIL_KEEP: usize = BOUNDED_END_BYTES + 4;
 /// [`finish`](Self::finish) gives what [`BoundedText::bound`] gives for the
 /// whole pipe, without holding the whole pipe.
 ///
-/// Holds at most about 8 KB, however long the pipe.
+/// Holds at most about 12 KB, however long the pipe.
 // The redaction runs ahead of the windows, because a window's edge can fall
 // inside a URL just as the bound's cut can, and drops the `@` for good.
 #[derive(Clone)]
@@ -1301,21 +1303,21 @@ pub(crate) struct TailWindows(Redactor<PipeEnds>);
 // redacts.
 impl std::fmt::Debug for TailWindows {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let [settled, held] = self.0.sinks();
+        let (settled, held) = self.0.settled();
         f.debug_struct("TailWindows")
             .field("settled", settled)
-            .field("held", held)
+            .field("held", &format_args!("<{held} bytes>"))
             .finish()
     }
 }
 
 impl TailWindows {
-    // The most bytes the windows ever hold together, the carries aside.
+    // The most bytes held at once, the carry aside.
     #[cfg(test)]
-    pub(crate) const MOST_HELD: usize = 2 * PipeEnds::MOST_HELD;
+    pub(crate) const MOST_HELD: usize = PipeEnds::MOST_HELD + super::redact::LONGEST_WORD;
 
     pub(crate) fn new() -> Self {
-        Self(Redactor::new(PipeEnds::new(), PipeEnds::new()))
+        Self(Redactor::new(PipeEnds::new()))
     }
 
     /// Add the next piece of the pipe.
@@ -1325,19 +1327,21 @@ impl TailWindows {
 
     /// The pipe redacted and bounded, as [`BoundedText::bound`] does it whole.
     pub(crate) fn finish(self) -> BoundedText {
-        let redacted = self.0.replaced();
-        BoundedText::from_redacted(self.0.finish().bounded(), redacted)
+        let (ends, altered) = self.0.finish();
+        BoundedText::from_redacted(ends.bounded(), altered)
     }
 
     // How many bytes the pipe carried, less what the redaction took.
     #[cfg(test)]
     fn total(&self) -> u64 {
-        self.0.sinks().iter().map(|ends| ends.total).sum()
+        let (settled, held) = self.0.settled();
+        settled.total + held as u64
     }
 
     #[cfg(test)]
     fn capacity(&self) -> usize {
-        self.0.sinks().iter().map(|ends| ends.capacity()).sum()
+        let (settled, held) = self.0.settled();
+        settled.capacity() + held
     }
 }
 
@@ -1381,35 +1385,6 @@ impl Sink for PipeEnds {
         self.track(bytes);
         self.total += bytes.len() as u64;
         self.keep(bytes);
-    }
-
-    fn take_from(&mut self, held: &mut Self) {
-        if held.total == 0 {
-            return;
-        }
-        // Held text begins at the start of the pipe or after a whole character,
-        // so for UTF-8 there is never a character here for it to finish.
-        self.valid = self.utf8() && held.valid;
-        self.carry = held.carry;
-        self.total += held.total;
-        // When bytes are missing between the held head and tail, the held tail is
-        // longer than any cut `bounded` makes, so the gap is never in what it
-        // reads, and the total above still counts what is missing.
-        self.keep(&held.head);
-        self.keep(&held.tail);
-        held.clear();
-    }
-
-    fn clear(&mut self) {
-        self.head.clear();
-        self.tail.clear();
-        self.total = 0;
-        self.valid = true;
-        self.carry = ([0; 3], 0);
-    }
-
-    fn is_empty(&self) -> bool {
-        self.total == 0
     }
 }
 
@@ -1607,8 +1582,8 @@ mod tests {
             "--- /h/.gitconfig\n+++ gitconfig\n@@ -1,2 +1 @@\n-***@host.example:r\n\
              +https://***@host.example/r\n plain\n"
         );
-        assert!(bounded.is_redacted());
-        assert!(!BoundedText::of_diff("@@ -1 +1 @@\n-a\n+b\n").is_redacted());
+        assert!(bounded.is_altered());
+        assert!(!BoundedText::of_diff("@@ -1 +1 @@\n-a\n+b\n").is_altered());
     }
 
     // The text `unified_diff` renders is what this is given: labels, a change in the
@@ -1616,17 +1591,17 @@ mod tests {
     // it masks, no line loses its marker or its break.
     #[test]
     fn a_rendered_diff_keeps_every_line_and_marker() {
-        let old = format!("a\r\nu:{FIXTURE_TOKEN}@old\nb\nc\nd\ne\nf\ng\nh\ni\nlast@old");
-        let new = "a\r\ngit@new\nb\nc\nd\ne\nf\ng\nh\ni\nlast@new";
+        let old = format!("a\r\n{FIXTURE_TOKEN}@old:r\nb\nc\nd\ne\nf\ng\nh\ni\nlast@old:x");
+        let new = "a\r\ngit@new:x\nb\nc\nd\ne\nf\ng\nh\ni\nlast@new:x";
         let diff = crate::dotfile_service::diff::unified_diff(&old, new, "/h/u@x/.a", "a");
 
         let shown = BoundedText::of_diff(&diff);
 
         assert_eq!(
             shown.as_str(),
-            "--- /h/u@x/.a\n+++ a\n@@ -1,5 +1,5 @@\n a\r\n-***@old\n+***@new\n b\n c\n d\n\
-             @@ -8,4 +8,4 @@\n g\n h\n i\n-***@old\n\\ No newline at end of file\n\
-             +***@new\n\\ No newline at end of file\n"
+            "--- /h/u@x/.a\n+++ a\n@@ -1,5 +1,5 @@\n a\r\n-***@old:r\n+***@new:x\n b\n c\n d\n\
+             @@ -8,4 +8,4 @@\n g\n h\n i\n-***@old:x\n\\ No newline at end of file\n\
+             +***@new:x\n\\ No newline at end of file\n"
         );
     }
 
@@ -1637,6 +1612,51 @@ mod tests {
             BoundedText::of_diff("@@ -1 +1 @@ u:tok@host\n").as_str(),
             "***@ -1 +1 ***@ ***@host\n"
         );
+    }
+
+    // A diff shows the control characters its files hold, and hides the ones in the
+    // user and password of a URL with the rest of it.
+    #[test]
+    fn a_diff_escapes_control_characters_and_drops_none() {
+        let (start, end) = FIXTURE_TOKEN.split_at(FIXTURE_TOKEN.len() - 4);
+        let diff = format!(
+            "--- a\n+++ b\n@@ -1,3 +1 @@\n-x\u{1b}[0m\u{7}\ty\r\n\
+             -\u{1b}[1mhttps://user:{start}\u{1b}[1;31m{end}@host/p\u{1b}[0m\n\
+             +\u{1b}]8;;https://{FIXTURE_TOKEN}@host/\u{7}x\n"
+        );
+
+        let shown = BoundedText::of_diff(&diff);
+
+        assert_eq!(
+            shown.as_str(),
+            "--- a\n+++ b\n@@ -1,3 +1 @@\n-x\\u{1b}[0m\\u{7}\ty\r\n\
+             -\\u{1b}[1mhttps://***@host/p\\u{1b}[0m\n\
+             +\\u{1b}]8;;https://***@host/\\u{7}x\n"
+        );
+        assert!(BoundedText::of_diff("@@ -1 +1 @@\n+a\u{7}\n").is_altered());
+        // A sequence that splits a credential hides no part of it from the rules.
+        assert_eq!(
+            BoundedText::of_diff("@@ -1 +1 @@\n+to\u{1b}[0mk@host:p\n").as_str(),
+            "@@ -1 +1 @@\n+***@host:p\n"
+        );
+    }
+
+    // Every way of building one removes escape sequences before it redacts, a
+    // sequence cut by a read included.
+    #[test]
+    fn every_bounded_text_is_cleaned_before_it_is_redacted() {
+        let text = format!("get \u{1b}[4m{FIXTURE_TOKEN}\u{1b}[0m@host:r\u{7} \u{1b}[31mred\n");
+        for (name, bounded) in [
+            ("bound", BoundedText::bound(text.as_bytes())),
+            ("of", BoundedText::of(&text)),
+            ("text_within", BoundedText::text_within(&text, 1000)),
+            ("windows", windows_of(text.as_bytes(), 4096).finish()),
+            ("windows, small", windows_of(text.as_bytes(), 1).finish()),
+        ] {
+            assert_eq!(bounded.as_str(), "get ***@host:r red\n", "{name}");
+            assert!(bounded.is_altered(), "{name}");
+        }
+        assert!(BoundedText::bound(b"\x1B[31mred").is_altered());
     }
 
     // Rendering then bounding is the same bound as on the bytes.
@@ -1887,7 +1907,7 @@ mod tests {
 
     // The windows of the whole pipe once it has ended.
     fn ends_of(windows: &TailWindows) -> PipeEnds {
-        windows.0.clone().finish()
+        windows.0.clone().finish().0
     }
 
     // Multibyte text with `byte` written at both of `bound`'s cut points, so a
@@ -2014,8 +2034,8 @@ mod tests {
                         bytes.len()
                     );
                     assert_eq!(
-                        windows.finish().is_redacted(),
-                        BoundedText::bound(&bytes).is_redacted(),
+                        windows.finish().is_altered(),
+                        BoundedText::bound(&bytes).is_altered(),
                         "{name}, {} bytes, pieces of {step}",
                         bytes.len()
                     );
@@ -2063,9 +2083,8 @@ mod tests {
         }
     }
 
-    // However long the pipe and however it is cut, the windows hold no more
-    // than they reserved at the start. A buffer never gives capacity back, so
-    // the last capacity is also the most they ever held.
+    // However long the pipe and however it is cut, no more is held than the
+    // windows reserve at the start and the word being read.
     #[test]
     fn ten_megabytes_never_grow_the_windows() {
         let bound = TailWindows::MOST_HELD;
@@ -2073,12 +2092,10 @@ mod tests {
         for (len, step) in [(10_000_000, 65_536), (10_000_000, 8192), (1_000_000, 1)] {
             let bytes = text_of("ab€c😀dé\n", len).into_bytes();
             let mut windows = TailWindows::new();
-            let reserved = windows.capacity();
-            assert!(reserved <= bound, "{reserved} bytes reserved");
             for (n, piece) in bytes.chunks(step).enumerate() {
                 windows.push(piece);
                 assert!(
-                    windows.capacity() == reserved,
+                    windows.capacity() <= bound,
                     "{} bytes held after {} pieces of {step}, of {len}",
                     windows.capacity(),
                     n + 1
