@@ -16,7 +16,7 @@ use crate::{
     dotfile_service::port::DotfileService,
     git::sync_provider::{
         ChangeType, FastForwardResult, Fetched, GitSyncError, GitSyncProvider, MissingUpstream,
-        PathChange, Upstream,
+        PathChange, PushTarget, Upstream, Waiting,
     },
     package::event::{
         DriftCheck, EventSender, EventStream, OperationContext, OperationFailure, OperationResult,
@@ -168,10 +168,16 @@ where
                 }
             };
 
-            let (repo_status, upstream) = match blocking_git("status", {
+            let (repo_status, upstream, push) = match blocking_git("status", {
                 let git = git.clone();
                 let root = repo_info.root.clone();
-                move || Ok((git.repo_status(&root)?, git.upstream(&root)?))
+                move || {
+                    Ok((
+                        git.repo_status(&root)?,
+                        git.upstream(&root)?,
+                        git.push_destination(&root)?,
+                    ))
+                }
             })
             .await
             {
@@ -201,6 +207,8 @@ where
                     deleted_count: repo_status.count_of(ChangeType::Deleted),
                     staged_count: repo_status.staged_count(),
                     upstream,
+                    pulls_from: repo_info.pulls_from,
+                    push,
                     owner_only,
                 })
                 .await;
@@ -323,15 +331,21 @@ where
             other => SyncError::GitError(other),
         })?;
 
-        let (status, upstream) = blocking_git("status", {
+        let (status, upstream, push) = blocking_git("status", {
             let git = self.git.clone();
             let root = repo_info.root.clone();
-            move || Ok((git.repo_status(&root)?, git.upstream(&root)?))
+            move || {
+                Ok((
+                    git.repo_status(&root)?,
+                    git.upstream(&root)?,
+                    git.push_destination(&root)?,
+                ))
+            }
         })
         .await
         .map_err(SyncError::GitError)?;
 
-        let ahead = upstream.unpushed().map_err(SyncError::GitError)?;
+        let ahead = push.unpushed(&upstream).map_err(SyncError::GitError)?;
         let all_changed = status.changes;
 
         let mut warnings = Vec::new();
@@ -343,21 +357,35 @@ where
             }
             warnings.push(PushWarning::UnusedMessage);
         }
-        if let Upstream::Missing(MissingUpstream::UpstreamGone {
-            branch,
-            remote,
-            remote_branch,
-            ..
-        }) = &upstream
-            && (ahead != Some(0) || !all_changed.is_empty())
-            // git's settings can send the push elsewhere, which creates nothing here.
-            && repo_info.push_remote.as_ref() == Some(remote)
-        {
-            warnings.push(PushWarning::CreatesUpstream {
+        let creates = match (&push.target, &upstream) {
+            (
+                PushTarget::Upstream,
+                Upstream::Missing(MissingUpstream::UpstreamGone {
+                    branch,
+                    remote,
+                    remote_branch,
+                    ..
+                }),
+            ) => Some(PushWarning::CreatesUpstream {
                 branch: branch.clone(),
                 remote: remote.clone(),
                 remote_branch: remote_branch.clone(),
-            });
+            }),
+            (
+                PushTarget::Other {
+                    branch,
+                    to,
+                    waiting: Waiting::NotThere,
+                },
+                _,
+            ) => Some(PushWarning::CreatesBranch {
+                branch: branch.clone(),
+                to: to.clone(),
+            }),
+            _ => None,
+        };
+        if ahead != Some(0) || !all_changed.is_empty() {
+            warnings.extend(creates);
         }
 
         if all_changed.is_empty() {
@@ -389,12 +417,21 @@ where
         // the remote: what git would refuse then leaves no commit behind, and the
         // caller has prompted for nothing. A branch with no commit cannot be asked
         // about.
-        let ask_about = match &upstream {
-            Upstream::Missing(MissingUpstream::NoUpstream {
-                branch,
-                unborn: false,
-                ..
-            }) => Some(branch),
+        let ask_about = match (&push.target, &upstream) {
+            _ if push.unborn => None,
+            (
+                PushTarget::Upstream,
+                Upstream::Missing(MissingUpstream::NoUpstream { branch, .. }),
+            )
+            | (
+                PushTarget::Other {
+                    branch,
+                    waiting: Waiting::NotThere,
+                    ..
+                }
+                | PushTarget::Unresolved { branch, .. },
+                _,
+            ) => Some(branch),
             _ => None,
         };
 
@@ -509,12 +546,12 @@ where
 
             // Checked before the first commit, so that a push with nowhere to go
             // leaves no local commit behind. Git is not asked again whether it would
-            // push a branch with no upstream: `prepare_push` has, and asking goes to
-            // the remote.
+            // push the branch: `prepare_push` has where that was in doubt, and asking
+            // goes to the remote.
             if let Err(e) = blocking_git("status", {
                 let git = git.clone();
                 let root = repo_info.root.clone();
-                move || git.upstream(&root)?.unpushed()
+                move || git.push_destination(&root)?.unpushed(&git.upstream(&root)?)
             })
             .await
             {
@@ -608,25 +645,25 @@ where
                 }
             }
 
-            // Snapshot ahead count before push to include pre-existing unpushed commits.
-            let ahead_before_push = blocking_git("status", {
+            // Counted before the push, to include unpushed commits made earlier.
+            let (push_remote, ahead_before_push) = blocking_git("status", {
                 let git = git.clone();
                 let root = repo_info.root.clone();
-                move || git.upstream(&root)?.unpushed()
+                move || {
+                    let push = git.push_destination(&root)?;
+                    let ahead = push.unpushed(&git.upstream(&root)?).ok().flatten();
+                    Ok((push.remote, ahead))
+                }
             })
             .await
-            .ok()
-            .flatten();
+            .unwrap_or_default();
 
             // Push all commits
             let step = sender
                 .send_waiting_progress(
                     total_steps,
                     total_steps,
-                    format!(
-                        "Pushing to {}",
-                        remote_label(repo_info.push_remote.as_deref())
-                    ),
+                    format!("Pushing to {}", remote_label(push_remote.as_deref())),
                 )
                 .await;
 
@@ -734,7 +771,7 @@ where
                     3,
                     format!(
                         "Fetching from {}",
-                        remote_label(repo_info.fetch_remote.as_deref())
+                        remote_label(repo_info.pulls_from.as_ref().map(|from| &*from.remote))
                     ),
                 )
                 .await;
@@ -2938,8 +2975,7 @@ mod tests {
             Ok(crate::git::RepoInfo {
                 root: path.to_path_buf(),
                 branch: Some("main".to_string()),
-                fetch_remote: Some("origin".to_string()),
-                push_remote: Some("origin".to_string()),
+                pulls_from: Some(crate::git::RemoteBranch::new("origin".to_string(), "main")),
             })
         }
 
@@ -2961,6 +2997,10 @@ mod tests {
 
         fn upstream(&self, _: &Path) -> Result<crate::git::Upstream, GitSyncError> {
             Ok(crate::git::Upstream::IN_STEP)
+        }
+
+        fn push_destination(&self, _: &Path) -> Result<crate::git::PushDestination, GitSyncError> {
+            Ok(crate::git::PushDestination::upstream())
         }
 
         fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
@@ -4162,8 +4202,7 @@ mod credential_egress_tests {
             Ok(RepoInfo {
                 root: path.to_path_buf(),
                 branch: Some("main".to_string()),
-                fetch_remote: Some("origin".to_string()),
-                push_remote: Some("origin".to_string()),
+                pulls_from: Some(crate::git::RemoteBranch::new("origin".to_string(), "main")),
             })
         }
 
@@ -4182,6 +4221,10 @@ mod credential_egress_tests {
 
         fn upstream(&self, _: &Path) -> Result<crate::git::Upstream, GitSyncError> {
             Ok(crate::git::Upstream::IN_STEP)
+        }
+
+        fn push_destination(&self, _: &Path) -> Result<crate::git::PushDestination, GitSyncError> {
+            Ok(crate::git::PushDestination::upstream())
         }
 
         fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
@@ -4467,8 +4510,7 @@ mod credential_egress_tests {
                 Ok(RepoInfo {
                     root: path.to_path_buf(),
                     branch: Some("main".to_string()),
-                    fetch_remote: Some("origin".to_string()),
-                    push_remote: Some("origin".to_string()),
+                    pulls_from: Some(crate::git::RemoteBranch::new("origin".to_string(), "main")),
                 })
             }
 
@@ -4482,6 +4524,13 @@ mod credential_egress_tests {
                 } else {
                     crate::git::Upstream::IN_STEP
                 })
+            }
+
+            fn push_destination(
+                &self,
+                _: &Path,
+            ) -> Result<crate::git::PushDestination, GitSyncError> {
+                Ok(crate::git::PushDestination::upstream())
             }
 
             fn stage_files(&self, _: &Path, files: &[PathBuf]) -> Result<(), GitSyncError> {
@@ -4730,6 +4779,13 @@ mod credential_egress_tests {
                 unreachable!("a refused run reads no upstream")
             }
 
+            fn push_destination(
+                &self,
+                _: &Path,
+            ) -> Result<crate::git::PushDestination, GitSyncError> {
+                unreachable!("a refused run reads no push destination")
+            }
+
             fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
                 unreachable!("{NEVER}")
             }
@@ -4972,8 +5028,7 @@ mod name_collision_tests {
                     .expect("the fixture nests the package directory")
                     .to_path_buf(),
                 branch: Some("main".to_string()),
-                fetch_remote: Some("origin".to_string()),
-                push_remote: Some("origin".to_string()),
+                pulls_from: Some(crate::git::RemoteBranch::new("origin".to_string(), "main")),
             })
         }
 
@@ -4983,6 +5038,10 @@ mod name_collision_tests {
 
         fn upstream(&self, _: &Path) -> Result<crate::git::Upstream, GitSyncError> {
             Ok(crate::git::Upstream::IN_STEP)
+        }
+
+        fn push_destination(&self, _: &Path) -> Result<crate::git::PushDestination, GitSyncError> {
+            Ok(crate::git::PushDestination::upstream())
         }
 
         fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
@@ -6381,8 +6440,7 @@ mod git_failure_words {
                 _ => Ok(RepoInfo {
                     root: path.to_path_buf(),
                     branch: Some("main".to_string()),
-                    fetch_remote: Some("origin".to_string()),
-                    push_remote: Some("origin".to_string()),
+                    pulls_from: Some(crate::git::RemoteBranch::new("origin".to_string(), "main")),
                 }),
             }
         }
@@ -6403,6 +6461,10 @@ mod git_failure_words {
 
         fn upstream(&self, _: &Path) -> Result<crate::git::Upstream, GitSyncError> {
             Ok(crate::git::Upstream::IN_STEP)
+        }
+
+        fn push_destination(&self, _: &Path) -> Result<crate::git::PushDestination, GitSyncError> {
+            Ok(crate::git::PushDestination::upstream())
         }
 
         fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {

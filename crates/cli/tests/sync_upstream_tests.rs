@@ -502,9 +502,9 @@ fn push_and_pull_each_name_the_remote_they_use() {
                 git_output(&packages, &["rev-parse", "HEAD"]),
                 "{case}"
             );
-            // The upstream is on the other remote, so this push creates nothing.
+            // The upstream is on the other remote, so this push creates nothing there.
             let shown = common::shown(&push);
-            assert!(!shown.contains("creates it"), "{case}: {shown}");
+            assert!(!shown.contains("on remote 'origin'"), "{case}: {shown}");
             let pull = common::shown(&run_sandboxed(&temp_dir, &["sync", "pull"]));
             assert!(
                 pull.contains("Fetching from remote 'origin'"),
@@ -512,6 +512,311 @@ fn push_and_pull_each_name_the_remote_they_use() {
             );
         }
     }
+}
+
+// The settings that send a push to `backup`, with the upstream on `origin`.
+const TO_BACKUP: [&str; 2] = ["branch.main.pushRemote", "remote.pushDefault"];
+
+// A repository level with its upstream whose pushes go to an empty `backup.git`.
+fn repo_pushed_to_backup(key: &str) -> TempDir {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    let backup = temp_dir.path().join("backup.git");
+    let url = backup.to_str().unwrap();
+    git(&packages, &["init", "-q", "--bare", url]);
+    git(&packages, &["remote", "add", "backup", url]);
+    git(&packages, &["config", key, "backup"]);
+    temp_dir
+}
+
+// The branches of the bare repository `name`, by name and commit.
+fn branches_of(temp_dir: &TempDir, name: &str) -> String {
+    let format = "--format=%(refname:short) %(objectname)";
+    git_output(&temp_dir.path().join(name), &["for-each-ref", format])
+}
+
+fn main_at_head(temp_dir: &TempDir) -> String {
+    let packages = temp_dir.path().join("packages");
+    format!("main {}", git_output(&packages, &["rev-parse", "HEAD"]))
+}
+
+// The upstream has every commit and the push remote has none, so there is
+// something to push. Once it is there, there is not.
+#[test]
+fn a_clean_branch_its_push_remote_lacks_is_sent_there() {
+    for key in TO_BACKUP {
+        let temp_dir = repo_pushed_to_backup(key);
+        let origin = branches_of(&temp_dir, "remote.git");
+
+        let push = run_sandboxed(&temp_dir, &["sync", "push"]);
+
+        assert_says(&push, CLEAN, "Pushing to remote 'backup'", key);
+        let creates = "A push of branch 'main' goes to 'main' on remote 'backup', which has no \
+                       copy here, so this push creates it unless the remote already has it";
+        assert!(push.stderr.contains(creates), "{key}: {}", push.stderr);
+        assert_eq!(
+            branches_of(&temp_dir, "backup.git"),
+            main_at_head(&temp_dir)
+        );
+        assert_eq!(branches_of(&temp_dir, "remote.git"), origin, "{key}");
+
+        let again = run_sandboxed(&temp_dir, &["sync", "push"]);
+        let shown = common::shown(&again);
+        assert_eq!(again.code, Some(CLEAN), "{key}: {shown}");
+        assert!(shown.contains("Nothing to push"), "{key}: {shown}");
+        assert!(!shown.contains("creates it"), "{key}: {shown}");
+    }
+}
+
+// A commit counts as waiting until the push remote has it, whatever the upstream
+// has.
+#[test]
+fn commits_wait_for_the_push_remote_and_not_for_the_upstream() {
+    let nightly = ["sync", "push", "--batch", "--yes", "--message", "nightly"];
+    for key in TO_BACKUP {
+        let temp_dir = repo_pushed_to_backup(key);
+        let packages = temp_dir.path().join("packages");
+        git(&packages, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+        git(&packages, &["push", "-q", "backup", "main"]);
+
+        // `backup` has the commit and `origin` lacks it.
+        for args in [&["sync", "push"][..], &nightly] {
+            let push = run_sandboxed(&temp_dir, args);
+            let shown = common::shown(&push);
+            assert_eq!(push.code, Some(CLEAN), "{key}: {shown}");
+            assert!(shown.contains("Nothing to push"), "{key}: {shown}");
+        }
+
+        // `origin` has the next commit and `backup` lacks it.
+        git(&packages, &["commit", "-q", "--allow-empty", "-m", "next"]);
+        git(&packages, &["push", "-q", "origin", "main"]);
+        let refused = run_sandboxed(&temp_dir, &nightly);
+        assert_says(
+            &refused,
+            FAILED,
+            "1 commit is already made and waiting",
+            key,
+        );
+        let push = run_sandboxed(&temp_dir, &[&nightly[..], &["--push-waiting"]].concat());
+        assert_says(&push, CLEAN, "1 existing commit not yet pushed", key);
+        assert!(push.stdout.contains("Pushed 1 commit to remote"), "{key}");
+        assert_eq!(
+            branches_of(&temp_dir, "backup.git"),
+            main_at_head(&temp_dir)
+        );
+    }
+}
+
+// With no copy of the push remote's branch here, git is asked before anything is
+// committed, as it is for a branch with no upstream.
+#[test]
+fn a_push_to_a_remote_without_the_branch_asks_before_it_commits() {
+    for key in TO_BACKUP {
+        let temp_dir = repo_pushed_to_backup(key);
+        let packages = temp_dir.path().join("packages");
+        edit_bat(&temp_dir);
+        let head = git_output(&packages, &["rev-parse", "HEAD"]);
+
+        // git sends nothing the remote lacks under `matching`.
+        git(&packages, &["config", "push.default", "matching"]);
+        let refused = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+        assert_eq!(refused.code, Some(FAILED), "{}", common::shown(&refused));
+        assert!(refused.stderr.contains("Nothing was committed"), "{key}");
+        assert_eq!(git_output(&packages, &["rev-parse", "HEAD"]), head, "{key}");
+
+        git(&packages, &["config", "--unset", "push.default"]);
+        let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+        assert_says(&push, CLEAN, "Asking the remote whether", key);
+        assert!(push.stderr.contains("on remote 'backup'"), "{key}");
+        assert_eq!(
+            branches_of(&temp_dir, "backup.git"),
+            main_at_head(&temp_dir)
+        );
+
+        // The branch is there now, so git is not asked and nothing is created.
+        git(&packages, &["rm", "-q", "bat.yml"]);
+        let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+        assert_says(&push, CLEAN, "Pushed 1 commit to remote", key);
+        for claim in ["Asking", "creates it"] {
+            assert!(!push.stderr.contains(claim), "{key}: {}", push.stderr);
+        }
+    }
+}
+
+#[test]
+fn status_says_which_remote_each_count_is_about() {
+    for key in TO_BACKUP {
+        let temp_dir = repo_pushed_to_backup(key);
+        let packages = temp_dir.path().join("packages");
+        let status = |code_says: [&str; 2], success: bool| {
+            let out = run_sandboxed(&temp_dir, &["sync", "status"]);
+            let shown = common::shown(&out);
+            assert_eq!(out.code, Some(CLEAN), "{key}: {shown}");
+            for says in code_says {
+                assert!(out.stdout.contains(says), "{key}: {says:?}: {shown}");
+            }
+            assert_eq!(
+                out.stdout.contains("✓ Repository"),
+                success,
+                "{key}: {shown}"
+            );
+            assert!(!shown.contains("with remote\n"), "{key}: {shown}");
+        };
+        let level = "  Pull from 'main' on remote 'origin': up to date\n";
+
+        let absent = "⚠ A push of branch 'main' goes to 'main' on remote 'backup', which has no \
+                      copy here. Pushing a commit creates it unless the remote already has it.";
+        status([absent, level], false);
+
+        git(&packages, &["push", "-q", "backup", "main"]);
+        status(
+            ["  Push to 'main' on remote 'backup': up to date\n", level],
+            true,
+        );
+
+        git(&packages, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&packages, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        git(&packages, &["push", "-q", "origin", "main"]);
+        status(
+            [
+                "  Push to 'main' on remote 'backup': 2 commits ahead\n",
+                level,
+            ],
+            true,
+        );
+
+        git(&packages, &["push", "-q", "backup", "main"]);
+        git(&packages, &["reset", "-q", "--hard", "HEAD~1"]);
+        status(
+            [
+                "  Push to 'main' on remote 'backup': up to date\n",
+                "  Pull from 'main' on remote 'origin': 1 commit behind\n",
+            ],
+            true,
+        );
+    }
+}
+
+// The push goes elsewhere, so it does not bring back the upstream that is gone.
+#[test]
+fn an_upstream_that_is_gone_is_not_said_to_be_created_by_a_push_elsewhere() {
+    for pruned in [true, false] {
+        let temp_dir = repo_pushed_to_backup("remote.pushDefault");
+        let packages = temp_dir.path().join("packages");
+        git(&packages, &["push", "-q", "backup", "main"]);
+        delete_remote_branch(&temp_dir, pruned);
+
+        let pull = run_sandboxed(&temp_dir, &["sync", "pull"]);
+
+        let says = if pruned {
+            "A push does not create it, because git's settings send the branch elsewhere"
+        } else {
+            "'origin/main' here is left from an earlier fetch, and 'sync status' compares with it."
+        };
+        assert_says(&pull, FAILED, says, "pull");
+        if pruned {
+            let status = run_sandboxed(&temp_dir, &["sync", "status"]);
+            assert!(status.stdout.contains(says), "{}", status.stdout);
+            let counted = "Push to 'main' on remote 'backup': up to date";
+            assert!(status.stdout.contains(counted), "{}", status.stdout);
+        }
+    }
+}
+
+// git refuses to push under each of these settings, so a clean tree is not
+// nothing to push, and the reason given is git's.
+#[test]
+fn a_push_git_has_no_destination_for_gives_gits_reason() {
+    const NOTHING: &[&str] = &["config", "push.default", "nothing"];
+    const UPSTREAM: &[&str] = &["config", "push.default", "upstream"];
+    const RENAMED: &[&str] = &["branch", "-q", "-u", "origin/trunk"];
+    for (key, setting, reason) in [
+        (None, NOTHING, "push.default is \"nothing\""),
+        (
+            None,
+            RENAMED,
+            "does not match the name of your current branch",
+        ),
+        (
+            Some("remote.pushDefault"),
+            NOTHING,
+            "push.default is \"nothing\"",
+        ),
+        (
+            Some("remote.pushDefault"),
+            UPSTREAM,
+            "You are pushing to remote 'backup'",
+        ),
+        (
+            Some("branch.main.pushRemote"),
+            UPSTREAM,
+            "You are pushing to remote 'backup'",
+        ),
+    ] {
+        let temp_dir = key.map_or_else(pushed_repo, repo_pushed_to_backup);
+        let packages = temp_dir.path().join("packages");
+        git(&packages, &["push", "-q", "origin", "main:trunk"]);
+        git(&packages, setting);
+        let head = git_output(&packages, &["rev-parse", "HEAD"]);
+        let case = format!("{key:?}, {setting:?}");
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        let clean = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+        assert_git_refused(&clean, reason, &case);
+        let status = run_sandboxed(&temp_dir, &["sync", "status"]);
+        assert_eq!(
+            status.code,
+            Some(CLEAN),
+            "{case}: {}",
+            common::shown(&status)
+        );
+        let stdout = words(&status.stdout);
+        assert!(
+            stdout.contains("git would not push branch 'main':"),
+            "{case}: {stdout}"
+        );
+        assert!(stdout.contains(reason), "{case}: {stdout}");
+        assert!(
+            stdout.contains("on remote 'origin': up to date"),
+            "{case}: {stdout}"
+        );
+
+        edit_bat(&temp_dir);
+        let edited = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+        assert_git_refused(&edited, reason, &case);
+        assert!(
+            words(&edited.stderr).contains("Nothing was committed"),
+            "{case}"
+        );
+        assert_eq!(
+            git_output(&packages, &["rev-parse", "HEAD"]),
+            head,
+            "{case}"
+        );
+    }
+}
+
+// Under `push.default=current` a push goes to the branch's own name, so an
+// upstream of another name says nothing of what waits.
+#[test]
+fn a_push_to_another_branch_of_the_same_remote_is_counted_there() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    git(&packages, &["push", "-q", "origin", "main:trunk"]);
+    git(&packages, &["branch", "-q", "-u", "origin/trunk"]);
+    git(&packages, CURRENT);
+    git(&packages, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+    git(&packages, &["push", "-q", "origin", "main:trunk"]);
+
+    let status = run_sandboxed(&temp_dir, &["sync", "status"]);
+    for says in [
+        "Push to 'main' on remote 'origin': 1 commit ahead",
+        "Pull from 'trunk' on remote 'origin': up to date",
+    ] {
+        assert!(status.stdout.contains(says), "{says:?}: {}", status.stdout);
+    }
+    let push = run_sandboxed(&temp_dir, &["sync", "push"]);
+    assert_says(&push, CLEAN, "Pushed 1 commit to remote", "push");
 }
 
 // The remotes and settings of a push from a branch with no upstream, and what the

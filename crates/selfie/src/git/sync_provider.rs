@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::commands::BoundedText;
-use crate::parts::{Composed, Parts, SuggestedCommand};
+use crate::parts::{Composed, Message, Parts, SuggestedCommand};
 
 /// Errors from git sync operations.
 ///
@@ -327,6 +327,8 @@ pub enum MissingUpstream {
         /// is set only by the fetch that finds the upstream gone. While that ref
         /// is there, [`GitSyncProvider::upstream`] compares with it.
         stale_ref: Option<String>,
+        /// Whether a push of the branch goes to the upstream, and so creates it.
+        pushed_to: bool,
         /// Whether the branch has no commit yet, so there is nothing to push.
         unborn: bool,
     },
@@ -362,8 +364,9 @@ impl Upstream {
         }
     }
 
-    /// How many commits a push would send, or `None` when they cannot be
-    /// counted, which is no reason to skip the push.
+    /// How many commits a push to the upstream would send, or `None` when they
+    /// cannot be counted, which is no reason to skip the push. A push can go
+    /// elsewhere: see [`PushDestination::unpushed`].
     ///
     /// # Errors
     ///
@@ -410,6 +413,181 @@ impl MissingUpstream {
     pub fn label(&self) -> &'static str {
         self.into()
     }
+}
+
+/// A branch on a named remote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteBranch {
+    /// The remote's name.
+    pub remote: String,
+    /// The branch's name on the remote, or the full name of any other reference.
+    pub branch: String,
+}
+
+impl RemoteBranch {
+    // `reference` is a full name, such as `refs/heads/main`.
+    pub(crate) fn new(remote: String, reference: &str) -> Self {
+        Self {
+            remote,
+            branch: reference
+                .strip_prefix("refs/heads/")
+                .unwrap_or(reference)
+                .to_string(),
+        }
+    }
+}
+
+/// Where `git push` sends the current branch, which git's settings can make
+/// another place than the upstream.
+#[derive(Debug, Clone)]
+pub struct PushDestination {
+    /// The remote's name. `None` when that is a URL, or nowhere.
+    pub remote: Option<String>,
+    /// What on that remote the branch is sent to.
+    pub target: PushTarget,
+    /// Whether the branch has no commit yet, so there is nothing to push.
+    pub unborn: bool,
+}
+
+/// What a push of the current branch is sent to.
+#[derive(Debug, Clone)]
+pub enum PushTarget {
+    /// The upstream, so [`Upstream`] says how the two compare. Also what a branch
+    /// with no upstream has while no setting names another remote to push to.
+    Upstream,
+    /// Another branch than the upstream.
+    Other {
+        /// The current branch.
+        branch: String,
+        to: RemoteBranch,
+        waiting: Waiting,
+    },
+    /// Nothing here says where, so only a push can tell.
+    Unresolved {
+        /// The current branch.
+        branch: String,
+        /// Why git would refuse the push, in its words. `None` when it might not.
+        refusal: Option<BoundedText>,
+    },
+}
+
+/// What waits to be pushed to a branch that is not the upstream, as of the last
+/// fetch from its remote or push to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waiting {
+    /// This many commits.
+    Counted(usize),
+    /// The remote's fetch settings keep no copy of the branch to compare with.
+    Uncounted,
+    /// There is no copy here, because the remote lacks the branch or because
+    /// nothing has been fetched from it.
+    NotThere,
+}
+
+impl PushDestination {
+    // A push that goes to the upstream, for fixtures about something else.
+    #[cfg(test)]
+    pub(crate) fn upstream() -> Self {
+        Self {
+            remote: Some("origin".to_string()),
+            target: PushTarget::Upstream,
+            unborn: false,
+        }
+    }
+
+    /// The label for what is known of the destination: `"counted"`,
+    /// `"uncounted"`, `"not_there"` or `"unresolved"`. `None` when it is the
+    /// upstream, whose own label says that.
+    #[must_use]
+    pub fn label(&self) -> Option<&'static str> {
+        match &self.target {
+            PushTarget::Upstream => None,
+            PushTarget::Other { waiting, .. } => Some(match waiting {
+                Waiting::Counted(_) => "counted",
+                Waiting::Uncounted => "uncounted",
+                Waiting::NotThere => "not_there",
+            }),
+            PushTarget::Unresolved { .. } => Some("unresolved"),
+        }
+    }
+
+    /// How many commits a push would send, or `None` when they cannot be
+    /// counted, which is no reason to skip the push. `upstream` is the current
+    /// branch's.
+    ///
+    /// # Errors
+    ///
+    /// Why there is nowhere to push the branch.
+    pub fn unpushed(&self, upstream: &Upstream) -> Result<Option<usize>, GitSyncError> {
+        match &self.target {
+            PushTarget::Upstream => upstream.unpushed(),
+            _ if self.unborn => Ok(Some(0)),
+            PushTarget::Other {
+                waiting: Waiting::Counted(waiting),
+                ..
+            } => Ok(Some(*waiting)),
+            PushTarget::Other { .. } | PushTarget::Unresolved { .. } => Ok(None),
+        }
+    }
+
+    /// Why there is no count of the commits waiting. `None` when there is one, or
+    /// when a push goes to the upstream, which says so itself.
+    #[must_use]
+    pub fn uncounted_message(&self) -> Option<Message> {
+        let parts = match &self.target {
+            PushTarget::Upstream
+            | PushTarget::Other {
+                waiting: Waiting::Counted(_),
+                ..
+            } => return None,
+            PushTarget::Other {
+                branch,
+                to,
+                waiting: Waiting::Uncounted,
+            } => goes_to(branch, to).text(
+                "', and 'git fetch' keeps no copy of that here, so the commits to push cannot be \
+                 counted.",
+            ),
+            PushTarget::Other {
+                branch,
+                to,
+                waiting: Waiting::NotThere,
+            } => not_there(branch, to)
+                .text(". Pushing a commit creates it unless the remote already has it."),
+            PushTarget::Unresolved {
+                branch,
+                refusal: Some(reason),
+            } => Parts::new()
+                .text("git would not push branch '")
+                .name(branch)
+                .text("': ")
+                .git(reason),
+            PushTarget::Unresolved {
+                branch,
+                refusal: None,
+            } => Parts::new()
+                .text("The commits to push cannot be counted. Git's settings send branch '")
+                .name(branch)
+                .text("' somewhere other than its upstream, and nothing here says what is there."),
+        };
+        Some(parts.into())
+    }
+}
+
+// Up to the quote that closes the remote's name, which the caller writes.
+fn goes_to<'a>(branch: &'a str, to: &'a RemoteBranch) -> Parts<'a> {
+    Parts::new()
+        .text("A push of branch '")
+        .name(branch)
+        .text("' goes to '")
+        .name(&to.branch)
+        .text("' on remote '")
+        .name(&to.remote)
+}
+
+// The clause every sentence about a destination with no copy here opens with.
+pub(crate) fn not_there<'a>(branch: &'a str, to: &'a RemoteBranch) -> Parts<'a> {
+    goes_to(branch, to).text("', which has no copy here")
 }
 
 /// What a fetch found of the current branch's upstream.
@@ -469,19 +647,25 @@ impl Composed for MissingUpstream {
                 remote,
                 remote_branch,
                 stale_ref,
+                pushed_to,
                 unborn: _,
             } => {
                 let sentence = gone(branch, remote, remote_branch);
                 let Some(stale_ref) = stale_ref else {
-                    return sentence.text(
+                    return sentence.text(if *pushed_to {
                         ". Pushing a commit creates it; to track another branch, run \
-                         'git branch -u'.",
-                    );
+                         'git branch -u'."
+                    } else {
+                        ". A push does not create it, because git's settings send the branch \
+                         elsewhere; to track another branch, run 'git branch -u'."
+                    });
                 };
-                let sentence = sentence.text(". '").name(stale_ref).text(
+                let sentence = sentence.text(". '").name(stale_ref).text(if *pushed_to {
                     "' here is left from an earlier fetch, and 'sync status' and 'sync push' \
-                     compare with it.",
-                );
+                     compare with it."
+                } else {
+                    "' here is left from an earlier fetch, and 'sync status' compares with it."
+                });
                 // The ref can be the last name of commits the remote dropped.
                 match SuggestedCommand::remove_tracking_ref(stale_ref) {
                     Some(command) => sentence
@@ -539,12 +723,9 @@ pub struct RepoInfo {
     pub root: PathBuf,
     /// Current branch name (e.g., `"main"`), if on a branch.
     pub branch: Option<String>,
-    /// Name of the remote the current branch's upstream is on (e.g., `"origin"`),
-    /// which a fetch talks to. `None` when no upstream names one.
-    pub fetch_remote: Option<String>,
-    /// Name of the remote a push of the current branch goes to, which git's
-    /// settings can make another one. `None` when that is a URL, or nowhere.
-    pub push_remote: Option<String>,
+    /// The current branch's upstream, whose remote a fetch talks to. `None` when
+    /// there is none on a named remote.
+    pub pulls_from: Option<RemoteBranch>,
 }
 
 /// The repository's uncommitted changes.
@@ -688,6 +869,16 @@ pub trait GitSyncProvider: Send + Sync {
     /// [`GitSyncError::OperationFailed`] when the upstream is there and could
     /// not be compared with.
     fn upstream(&self, repo_root: &Path) -> Result<Upstream, GitSyncError>;
+
+    /// Where [`push`](Self::push) sends the current branch, and what waits to be
+    /// sent there. It does not talk to the remote. A detached HEAD, which has no
+    /// branch to send, gives [`PushTarget::Upstream`].
+    ///
+    /// # Errors
+    ///
+    /// [`GitSyncError::OperationFailed`] when git's settings could not be read, or
+    /// the branch there could not be compared with.
+    fn push_destination(&self, repo_root: &Path) -> Result<PushDestination, GitSyncError>;
 
     /// Stage `files`, relative to the repository root, as `git add` stages
     /// them: the repository's attributes and filters apply, a symlink is
@@ -892,6 +1083,80 @@ mod tests {
     // The labels are the MCP contract for a repository's upstream, and a
     // refused push or pull carries the label the status does. A push has
     // somewhere to go unless there is no remote or no branch.
+    // Each destination a push can have, with its label, its count and what is said
+    // where there is no count. The upstream has seven commits waiting, which none
+    // but the first may answer with.
+    #[test]
+    fn each_push_destination_counts_its_own_commits_and_says_why_it_cannot() {
+        let upstream = Upstream::Tracked {
+            ahead: 7,
+            behind: 0,
+        };
+        let other = |waiting| PushTarget::Other {
+            branch: "a".to_string(),
+            to: RemoteBranch::new("o".to_string(), "refs/heads/b"),
+            waiting,
+        };
+        let unresolved = |refusal: Option<&str>| PushTarget::Unresolved {
+            branch: "a".to_string(),
+            refusal: refusal.map(|reason| BoundedText::of(&reason)),
+        };
+        let goes = "A push of branch 'a' goes to 'b' on remote 'o'";
+        for (target, label, unpushed, says) in [
+            (PushTarget::Upstream, None, Some(7), None),
+            (other(Waiting::Counted(2)), Some("counted"), Some(2), None),
+            (
+                other(Waiting::Uncounted),
+                Some("uncounted"),
+                None,
+                Some(format!(
+                    "{goes}, and 'git fetch' keeps no copy of that here, so the commits to push \
+                     cannot be counted."
+                )),
+            ),
+            (
+                other(Waiting::NotThere),
+                Some("not_there"),
+                None,
+                Some(format!(
+                    "{goes}, which has no copy here. Pushing a commit creates it unless the \
+                     remote already has it."
+                )),
+            ),
+            (
+                unresolved(Some("fatal: no")),
+                Some("unresolved"),
+                None,
+                Some("git would not push branch 'a': fatal: no".to_string()),
+            ),
+            (
+                unresolved(None),
+                Some("unresolved"),
+                None,
+                Some(
+                    "The commits to push cannot be counted. Git's settings send branch 'a' \
+                     somewhere other than its upstream, and nothing here says what is there."
+                        .to_string(),
+                ),
+            ),
+        ] {
+            let elsewhere = !matches!(target, PushTarget::Upstream);
+            let mut push = PushDestination {
+                remote: None,
+                target,
+                unborn: false,
+            };
+            assert_eq!(push.label(), label);
+            assert_eq!(push.unpushed(&upstream).ok(), Some(unpushed), "{label:?}");
+            assert_eq!(push.uncounted_message().map(|m| m.to_string()), says);
+
+            // A branch with no commit has nothing waiting, wherever it goes.
+            push.unborn = true;
+            let none = if elsewhere { Some(0) } else { unpushed };
+            assert_eq!(push.unpushed(&upstream).ok(), Some(none), "{label:?}");
+        }
+    }
+
     #[test]
     fn each_upstream_state_has_one_label_and_says_whether_a_push_can_go() {
         use strum::VariantNames;
@@ -913,6 +1178,7 @@ mod tests {
             remote: "o".to_string(),
             remote_branch: "b".to_string(),
             stale_ref: None,
+            pushed_to: true,
             unborn: false,
         };
         assert_eq!(Upstream::Missing(gone).unpushed().ok(), Some(None));
@@ -996,6 +1262,7 @@ mod tests {
                     remote: "o".to_string(),
                     remote_branch: "b".to_string(),
                     stale_ref: None,
+                    pushed_to: true,
                     unborn: false,
                 }),
                 "Branch 'a' tracks 'b' on remote 'o', which was not there at the last fetch. \

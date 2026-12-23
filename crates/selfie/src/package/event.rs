@@ -4099,6 +4099,11 @@ pub enum PackageEvent {
         staged_count: usize,
         /// Where the branch stands against the remote branch it syncs with.
         upstream: crate::git::Upstream,
+        /// The upstream's own name, when it is on a named remote.
+        pulls_from: Option<crate::git::RemoteBranch>,
+        /// Where a push sends the branch. Unless that is the upstream, `upstream`
+        /// says nothing of the commits waiting to be pushed.
+        push: crate::git::PushDestination,
         /// Changed files that only their owner can access, relative to
         /// `repo_root`. Each may hold a credential, and a push would send its
         /// content to the remote.

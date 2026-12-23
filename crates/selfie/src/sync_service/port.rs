@@ -3,7 +3,8 @@
 use std::future::Future;
 use std::path::PathBuf;
 
-use crate::git::sync_provider::gone;
+use crate::git::RemoteBranch;
+use crate::git::sync_provider::{gone, not_there};
 use crate::package::event::EventStream;
 use crate::parts::{Message, Parts};
 
@@ -351,8 +352,8 @@ pub struct PendingCommit {
 pub struct PrepareResult {
     /// Proposed commits for uncommitted changes.
     pub pending_commits: Vec<PendingCommit>,
-    /// Number of local commits the upstream lacks, or `None` when they cannot be
-    /// counted. Unless this is `Some(0)`, a caller with no `pending_commits`
+    /// Number of local commits that the branch a push goes to lacks, or `None`
+    /// when they cannot be counted. Unless this is `Some(0)`, a caller with no `pending_commits`
     /// should still call [`SyncService::execute_push`] to push existing commits.
     pub ahead: Option<usize>,
     /// Non-fatal warnings the caller should display.
@@ -381,6 +382,13 @@ pub enum PushWarning {
         remote: String,
         /// The branch of `remote` it tracks.
         remote_branch: String,
+    },
+    /// The push goes to another branch than the upstream, one with no copy here,
+    /// and makes it unless the remote has it.
+    CreatesBranch {
+        /// The local branch.
+        branch: String,
+        to: RemoteBranch,
     },
     /// The commit message given, which [`PushOptions::push_waiting`] let the push
     /// go ahead without.
@@ -413,6 +421,12 @@ impl PushWarning {
             } => gone(branch, remote, remote_branch).text(match fate {
                 PushFate::GoingAhead => ", so this push creates it",
                 PushFate::Refused => ", so a push would create it",
+            }),
+            Self::CreatesBranch { branch, to } => not_there(branch, to).text(match fate {
+                PushFate::GoingAhead => {
+                    ", so this push creates it unless the remote already has it"
+                }
+                PushFate::Refused => ", so a push would create it unless the remote already has it",
             }),
             Self::UnusedMessage => Parts::new().text(
                 "The commit message given was not used: there is nothing to commit, so only \
@@ -488,9 +502,9 @@ pub trait SyncService: Send + Sync {
     /// detached HEAD or with no remote, is one, whether or not there is anything
     /// to push.
     ///
-    /// With changes to commit on a branch that has no upstream, this asks git
-    /// whether it would push the branch, which contacts the remote, and git's
-    /// refusal is an error. `before_asking` is called with the branch's name just
+    /// With changes to commit on a branch that has no upstream, or that is pushed
+    /// to a branch with no copy here, this asks git whether it would push the
+    /// branch, which contacts the remote, and git's refusal is an error. `before_asking` is called with the branch's name just
     /// before that, and not otherwise, so a caller can say why git may ask for a
     /// key or a credential.
     ///
@@ -547,6 +561,11 @@ mod tests {
             remote: "o".to_string(),
             remote_branch: "r".to_string(),
         };
+        let elsewhere = PushWarning::CreatesBranch {
+            branch: "l".to_string(),
+            to: RemoteBranch::new("o".to_string(), "refs/heads/r"),
+        };
+        let goes = "A push of branch 'l' goes to 'r' on remote 'o', which has no copy here";
         let owner_only = PushWarning::OwnerOnly {
             files: vec![PathBuf::from("a"), PathBuf::from("b")],
         };
@@ -563,6 +582,16 @@ mod tests {
                 &creates,
                 PushFate::Refused,
                 format!("{gone}, so a push would create it"),
+            ),
+            (
+                &elsewhere,
+                PushFate::GoingAhead,
+                format!("{goes}, so this push creates it unless the remote already has it"),
+            ),
+            (
+                &elsewhere,
+                PushFate::Refused,
+                format!("{goes}, so a push would create it unless the remote already has it"),
             ),
             (
                 &owner_only,

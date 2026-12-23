@@ -900,6 +900,100 @@ async fn a_push_git_sends_without_an_upstream_is_not_refused() {
     assert_eq!(status["data"][0]["upstream"], "no_upstream", "{status}");
 }
 
+// With pushes going to another remote than the upstream's, `ahead` is about the
+// push and `behind` about the upstream, and the row names both branches.
+#[tokio::test]
+async fn status_names_the_branch_each_count_is_about_when_pushes_go_elsewhere() {
+    for key in ["remote.pushDefault", "branch.main.pushRemote"] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let git = |args: &[&str]| {
+            let done = test_common::isolated_git()
+                .args(args)
+                .current_dir(temp.path())
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {done:?}");
+            String::from_utf8(done.stdout).unwrap()
+        };
+        git(&["init", "-q", "--bare", "remote.git"]);
+        git(&["init", "-q", "--bare", "backup.git"]);
+        git(&["init", "-q", "-b", "main", "packages"]);
+        let packages = temp.path().join("packages");
+        let in_packages = |args: &[&str]| git(&[&["-C", "packages"], args].concat());
+        for args in [
+            &["config", "user.name", "t"][..],
+            &["config", "user.email", "t@t.example"],
+            &["config", "commit.gpgsign", "false"],
+            &["commit", "-q", "--allow-empty", "-m", "init"],
+            &["remote", "add", "origin", "../remote.git"],
+            &["remote", "add", "backup", "../backup.git"],
+            &["push", "-q", "-u", "origin", "main"],
+        ] {
+            in_packages(args);
+        }
+        let server = server_with(&packages, None, Some(&temp.path().join("state")));
+        let row = async || {
+            let status = server.selfie_sync_status(no_params()).await.unwrap();
+            tool_json(&status)["data"][0].clone()
+        };
+
+        // One remote for both leaves the row as it is.
+        let row_of_one = row().await;
+        assert_eq!(row_of_one["ahead"], 0, "{row_of_one}");
+        for field in ["push", "push_remote", "upstream_remote"] {
+            assert!(row_of_one.get(field).is_none(), "{field}: {row_of_one}");
+        }
+
+        in_packages(&["config", key, "backup"]);
+        let absent = row().await;
+        assert_eq!(absent["push"], "not_there", "{absent}");
+        assert!(absent.get("ahead").is_none(), "{absent}");
+        assert_eq!(absent["behind"], 0, "{absent}");
+        assert!(
+            absent["push_message"]
+                .as_str()
+                .is_some_and(|message| message.contains("'main' on remote 'backup'")),
+            "{absent}"
+        );
+
+        let pushed = server.selfie_sync_push(push(&[])).await.unwrap();
+        assert!(!is_error(&pushed), "{pushed:?}");
+        assert_eq!(
+            git(&["-C", "backup.git", "rev-parse", "refs/heads/main"]),
+            in_packages(&["rev-parse", "HEAD"])
+        );
+        let again = server.selfie_sync_push(push(&[])).await.unwrap();
+        assert_eq!(tool_json(&again)["status"], "nothing_to_push");
+
+        // Two commits wait for the backup, and the upstream has both and one more.
+        for message in ["one", "two", "three"] {
+            in_packages(&["commit", "-q", "--allow-empty", "-m", message]);
+        }
+        in_packages(&["push", "-q", "origin", "main"]);
+        in_packages(&["reset", "-q", "--hard", "HEAD~1"]);
+        let row = row().await;
+        let fields = [
+            "push",
+            "ahead",
+            "push_remote",
+            "push_branch",
+            "upstream",
+            "behind",
+            "upstream_remote",
+            "upstream_branch",
+        ];
+        let found: Vec<_> = fields.iter().map(|field| row[field].clone()).collect();
+        assert_eq!(
+            serde_json::Value::from(found),
+            serde_json::json!([
+                "counted", 2, "backup", "main", "tracked", 1, "origin", "main"
+            ]),
+            "{key}"
+        );
+        assert!(row.get("push_message").is_none(), "{row}");
+    }
+}
+
 // Sync status runs its drift check on the request's dotfile service, so a
 // canceled request is reported as canceled rather than completing.
 #[tokio::test]

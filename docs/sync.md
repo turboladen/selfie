@@ -79,6 +79,23 @@ Status compares with the last fetch, as `git status` does, and so does push. Nei
 the remote's branch has moved or been deleted since, they do not know it until `sync pull` or
 `git fetch` runs.
 
+Git can push a branch to another remote than it pulls from, by `branch.<name>.pushRemote` or
+`remote.pushDefault`. Commits waiting to be pushed are then counted against the branch a push goes
+to, and commits to pull against the upstream, and the status names both:
+
+```
+✓ Repository: ~/selfie-packages (main)
+  No uncommitted changes
+  Push to 'main' on remote 'backup': 2 commits ahead
+  Pull from 'main' on remote 'origin': up to date
+```
+
+The same goes for `push.default = current` with an upstream of another name. Until the push remote's
+branch has been pushed or fetched here there is nothing to count against, and the status says so.
+`sync pull` fetches from the upstream's remote alone, so run `git fetch backup` to see what others
+have pushed to the other one. When git's settings make it refuse to push the branch, as
+`push.default = nothing` does, the status gives git's reason in place of a count.
+
 An upstream can be configured and still have no copy here to count against. A clone made with
 `--depth` or `--single-branch` fetches only the branch it was made from, so a branch you push from
 it later is one. The status says so, and names the `git remote set-branches` command that ends it.
@@ -185,8 +202,10 @@ that selfie did not group stays staged and out of selfie's commits. A file in a 
 as it is on disk, so a partial `git add -p` of it is replaced by the whole file.
 
 Push goes where `git push` goes. Your git settings choose the remote and what is sent, and selfie
-adds nothing to them. Push refuses, exits `1` and commits nothing when the repository has no remote
-or HEAD is detached.
+adds nothing to them. What is waiting to be pushed is counted there too, so a branch your upstream
+has in full is still pushed to a push remote that lacks it, and "Nothing to push" means that the
+place a push goes to has everything as of the last fetch or push. Push refuses, exits `1` and
+commits nothing when the repository has no remote or HEAD is detached.
 
 When the branch has no upstream and there are changes to commit, push first asks git whether it
 would push the branch, by running `git push --dry-run`. If git would refuse, or would push other
@@ -198,9 +217,12 @@ a branch. Settings such as these let it go:
 - `push.default = current` pushes to the branch of the same name and sets no upstream, so
   `sync pull` still refuses.
 
-Asking contacts the remote, so a push of new changes from a branch with no upstream contacts it
-twice, and can ask for a key or a credential twice. A line on stderr says so before it asks. If the
-remote cannot be reached, nothing is committed. A `pre-push` hook runs once, for the push itself.
+Push asks in the same way when it goes to a branch other than the upstream that has no copy here,
+and when git's settings name no place it can push the branch to.
+
+Asking contacts the remote, so such a push of new changes contacts it twice, and can ask for a key
+or a credential twice. A line on stderr says so before it asks. If the remote cannot be reached,
+nothing is committed. A `pre-push` hook runs once, for the push itself.
 
 git cannot be asked about a branch with no commit yet, so there push commits first. When git refuses
 a push after a commit was made, the commit stays on your branch, and the next `sync push` tries
@@ -292,14 +314,15 @@ When the fetch finds that the upstream is no longer on the remote, the pull says
 Selfie itself never removes a branch or tag, but the fetch is git's and follows your git settings:
 with `fetch.prune` or `remote.<name>.prune` on, git removes the remote-tracking branch of a deleted
 one. With neither, the remote-tracking branch from an earlier fetch, such as `origin/main`, stays,
-and `sync status` and `sync push` go on comparing with it. The message names the command that
-removes it:
+and `sync status` goes on comparing with it, as `sync push` does when it pushes there. The message
+names the command that removes it:
 
 ```bash
 git branch -dr origin/main
 ```
 
-After that, status reports that the upstream is gone, and the next push creates it.
+After that, status reports that the upstream is gone, and the next push creates it if your pushes go
+there.
 
 An earlier fetch can have left commits in that remote-tracking branch that your branch lacks. Pull
 then fast-forwards to them, with the same message as a warning. If your branch has commits of its

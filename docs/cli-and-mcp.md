@@ -93,6 +93,21 @@ an error flag. An operation that ran carries an `outcome`:
 - **Cancellation.** Ctrl+C ends a CLI run with exit code `130`. A client that cancels a tool call
   gets no result for it, as MCP specifies.
 
+## Sync status fields
+
+When git sends a push to another branch than the upstream, `sync status` prints a line for each and
+`selfie_sync_status` adds these fields to its `sync_repo_status` row. Without them, `ahead` and
+`behind` are both about the upstream.
+
+| Field                                | Meaning                                                                              |
+| ------------------------------------ | ------------------------------------------------------------------------------------ |
+| `push`                               | `counted`, `not_there`, `uncounted` or `unresolved`                                  |
+| `ahead`                              | Commits waiting to be pushed to `push_branch`. Present only when `push` is `counted` |
+| `push_message`                       | Why they are not counted, for any other `push`                                       |
+| `push_remote`, `push_branch`         | Where a push goes. Absent when `push` is `unresolved`                                |
+| `behind`                             | Commits to pull from the upstream, as in any row                                     |
+| `upstream_remote`, `upstream_branch` | The upstream, when it is on a named remote                                           |
+
 ## Output while a command runs
 
 The CLI shows progress and an install's output as it runs. A tool call returns one result at the

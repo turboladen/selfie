@@ -149,8 +149,8 @@ fn a_test_repository_reads_no_global_git_configuration() {
     // it calls `origin`, and the excludes file that hides the marker, through the
     // git CLI, gix's status and the status provider.
     let user = GixGitAdapter::default();
-    let info = user.discover_repo(&repo).unwrap();
-    assert_eq!(info.push_remote.as_deref(), Some("origin"), "{info:?}");
+    let push = user.push_destination(&repo).unwrap();
+    assert_eq!(push.remote.as_deref(), Some("origin"), "{push:?}");
     let status = user.repo_status(&repo).unwrap();
     assert!(
         !status
@@ -167,8 +167,8 @@ fn a_test_repository_reads_no_global_git_configuration() {
 
     // A test's adapter reads none of it, by any of the three routes.
     let isolated = test_common::isolated_git_adapter();
-    let info = isolated.discover_repo(&repo).unwrap();
-    assert_eq!(info.push_remote, None, "{info:?}");
+    let push = isolated.push_destination(&repo).unwrap();
+    assert_eq!(push.remote, None, "{push:?}");
     let status = isolated.repo_status(&repo).unwrap();
     assert!(
         status.changes.iter().any(|change| {
@@ -227,8 +227,8 @@ fn a_test_repository_reads_no_global_git_configuration() {
     assert!(plain_git(&repo, &["remote"]).contains("outer-marker"));
     plain_git(&repo, &["config", "user.name", "plain"]);
     assert!(fs::read_to_string(&redirected).unwrap().contains("plain"));
-    let info = isolated.discover_repo(&repo).unwrap();
-    assert_eq!(info.push_remote, None, "{info:?}");
+    let push = isolated.push_destination(&repo).unwrap();
+    assert_eq!(push.remote, None, "{push:?}");
     isolated_git(&repo, &["config", "user.name", "isolated"]);
     assert!(
         !fs::read_to_string(&redirected)
