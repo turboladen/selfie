@@ -93,6 +93,11 @@ const STYLE: Rule = Rule {
     remedy: "style through Shown::painted, whose Style is forced in terminal_text.rs",
     allowed_in: &["terminal_text.rs"],
 };
+const PARSER: Rule = Rule {
+    name: "the CLI reads no escape sequence in a tool's output itself",
+    remedy: "build an Output from the raw text; the library cleans it before it redacts",
+    allowed_in: &["tables.rs", "typed_line.rs"],
+};
 const INDICATIF: Rule = Rule {
     name: "only display_manager.rs uses indicatif",
     remedy: "show a waiting step through DisplayManager::start_waiting",
@@ -677,6 +682,11 @@ fn findings(source: &Source) -> Vec<Finding> {
     found.extend(find(&INDICATIF, source, &shipped, |trees, index| {
         ident_is(trees.get(index), "indicatif")
     }));
+    found.extend(find(&PARSER, source, &shipped, |trees, index| {
+        ["strip_ansi_codes", "AnsiCodeIterator"]
+            .iter()
+            .any(|name| ident_is(trees.get(index), name))
+    }));
     found.extend(find(&INDENT, source, &shipped, indented_literal));
     found.extend(find(&COMPOSED, source, &shipped, |trees, index| {
         kind_arguments(trees, index).is_some_and(composes)
@@ -760,7 +770,7 @@ fn findings(source: &Source) -> Vec<Finding> {
 
 const RULES: &[&Rule] = &[
     &DISPLAY, &HANG, &PRETTY, &HIDDEN, &TABLE, &INDENT, &COMPOSED, &LAX, &MESSAGE, &PRINTER,
-    &CONSOLE, &SETTER, &STYLE, &WRITER, &HANDLE, &INDICATIF,
+    &CONSOLE, &SETTER, &STYLE, &WRITER, &HANDLE, &INDICATIF, &PARSER,
 ];
 
 // Whether `trees[index]` starts a tracing macro, such as `debug!`, with a
@@ -1662,6 +1672,20 @@ fn indicatif_is_seen_outside_display_manager() {
         [(INDICATIF.name, 1), (INDICATIF.name, 2)]
     );
     assert_eq!(found_in("display_manager.rs", text), []);
+}
+
+// A second parser of escape sequences beside the library's would leave text the
+// redaction does not expect. A table's own styling and a prompt selfie draws are no
+// tool's output.
+#[test]
+fn the_parser_rule_sees_consoles_parser_outside_tables() {
+    let text = "use console::AnsiCodeIterator;\nfn a(t: &str) { console::strip_ansi_codes(t); }\n";
+
+    assert_eq!(
+        found_in("terminal_text.rs", text),
+        [(PARSER.name, 1), (PARSER.name, 2)]
+    );
+    assert_eq!(found_in("tables.rs", text), []);
 }
 
 // Each library type whose sentence is built from parts, by name: the type of

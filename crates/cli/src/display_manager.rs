@@ -796,21 +796,20 @@ impl FailedStep {
     }
 
     // `unshown` for a bound with no positions to compare. The step's stderr
-    // ended with the lines it showed, so those are left out from the end back,
-    // each compared as the bound would redact it. A line that does not match,
-    // as the marker's does not, stops that, so it may repeat a line but never
-    // hides one, and an older copy in the kept head still prints. The step shows
-    // no blank line, so a blank one here never counts as a line that differs.
+    // ended with the lines it showed, so those are left out from the end back. A
+    // line that does not match, as the marker's does not, stops that, so it may
+    // repeat a line but never hides one, and an older copy in the kept head
+    // still prints. The step shows no blank line, so a blank one here never
+    // counts as a line that differs.
     fn unshown_as_text(&self, stderr: &BoundedText) -> Vec<Output> {
         let mut lines = bound_lines(stderr);
         if self.whole {
             for shown in self.shown.iter().rev() {
-                let shown = Output::line(BoundedText::bound(shown.as_str().as_bytes()).as_str());
                 let last = lines
                     .iter()
                     .rposition(|line| !line.as_str().trim().is_empty());
                 match last {
-                    Some(at) if lines[at] == shown => lines.truncate(at),
+                    Some(at) if lines[at] == *shown => lines.truncate(at),
                     _ => break,
                 }
             }

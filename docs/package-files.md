@@ -836,12 +836,11 @@ The user name goes too, since a personal access token is usually the _username_:
 fatal: could not read Password for 'https://***@github.com': terminal prompts disabled
 ```
 
-This covers what a failed install, `check`, `audit` or dotfile command reports, a passing check's
-output, a question a command asks on its terminal, and
+This covers an install's output as the terminal shows it, what a failed install, `check`, `audit` or
+dotfile command reports, a passing check's output, a question a command asks on its terminal, and
 [git's own errors](sync.md#credentials-in-git-error-messages) — in the terminal and through the MCP
-server. It does not cover three things:
+server. It does not cover two things:
 
-- **An install's output as it runs**, which the terminal shows as the command wrote it.
 - **The sources an `audit` command prints when it succeeds**, which are its answer.
 - **What a `command` or `vars` dotfile entry prints to standard output.** That is the file's
   content, and it is deployed byte for byte.
@@ -889,6 +888,9 @@ server. It does not cover three things:
 unescaped `/`, `?` or `#` in a password when an `@` or what reads as a host and port stands before
 it, as in `https://user:12/<rest>@host`, or a password that holds a space. In the other direction, a
 few harmless texts have one of the shapes and are hidden, as the table shows.
+
+While output is still arriving, the last word is left out as long as it may turn out to hold a
+credential. A short word shows.
 
 In a word longer than 8 KiB, the part after a `://` or around an `@` whose end selfie has yet to
 read reads as `***`. A user that is longer than 8 KiB itself shows its start.

@@ -115,6 +115,8 @@ pub(super) struct CleanLine {
     pub(super) text: String,
     /// Where in the line the character of each byte of `text` starts.
     pub(super) origins: Vec<usize>,
+    /// Where the last escape sequence starts, when the line ends inside it.
+    pub(super) unended: Option<usize>,
 }
 
 impl CleanLine {
@@ -123,7 +125,12 @@ impl CleanLine {
         let mut cleaner = Cleaner::default();
         let mut text = String::with_capacity(line.len());
         let mut origins = Vec::with_capacity(line.len());
+        let mut sequence = None;
         for (start, c) in line.char_indices() {
+            // Any of these starts a sequence, also inside another one.
+            if c == '\u{1b}' || ('\u{80}'..'\u{a0}').contains(&c) {
+                sequence = Some(start);
+            }
             let bytes = &line.as_bytes()[start..start + c.len_utf8()];
             // A character is kept or removed whole.
             if !cleaner.clean(bytes).is_empty() {
@@ -131,7 +138,11 @@ impl CleanLine {
                 origins.resize(text.len(), start);
             }
         }
-        Self { text, origins }
+        Self {
+            text,
+            origins,
+            unended: sequence.filter(|_| cleaner.state != State::Ground),
+        }
     }
 }
 

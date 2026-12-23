@@ -310,8 +310,9 @@ fn cut_long(word: &[u8]) -> Cut {
         // or a line of dots would not show as it is drawn. That shows the start of
         // a user only when it is longer than any token.
         Open::User(at) => {
+            let is_long = at == 0 && word.len() >= LONGEST_WORD / 2;
             return Cut {
-                release: if at == 0 { word.len() } else { at },
+                release: if is_long { word.len() } else { at },
                 hold: None,
             };
         }
@@ -401,7 +402,7 @@ pub(super) fn redact_diff_line(line: &str) -> Cow<'_, str> {
     if !line.contains(|c| c == '@' || is_escaped(c)) {
         return Cow::Borrowed(line);
     }
-    let CleanLine { text, origins } = CleanLine::of(line);
+    let CleanLine { text, origins, .. } = CleanLine::of(line);
     // An `@` follows each credential, so its end has an origin.
     let mut hidden: Vec<_> = hidden_in_a_diff(text.as_bytes())
         .into_iter()
@@ -489,12 +490,124 @@ fn before_at_signs(word: &[u8]) -> Vec<Range<usize>> {
 /// [`BoundedText`](super::BoundedText), which redacts the same way and limits
 /// the length. Never build content from the result.
 ///
-/// Pass a whole line. The rest of a URL cut in two may not be recognized.
+/// Pass a whole line. The rest of a URL cut in two may not be recognized, so for
+/// text that is still arriving, ask [`LineCut::of`] where to cut it and
+/// [`open_word_start`] how much of it to show.
 #[must_use]
 pub fn redact_urls(text: &str) -> Cow<'_, str> {
     match redact(text.as_bytes()) {
         Cow::Borrowed(_) => Cow::Borrowed(text),
         Cow::Owned(redacted) => Cow::Owned(into_text(redacted)),
+    }
+}
+
+// The shortest word taken for a token before its `@` arrives. A shorter one is
+// almost always just a word, and no service issues tokens this short.
+const SHORTEST_TOKEN: usize = 20;
+
+/// Where the last word of `text` starts, when text that has yet to arrive could
+/// make part of that word a credential.
+///
+/// It is for text that is shown until the rest arrives, so it answers `None` for
+/// a short word with no `@` and no `://` in it, which almost always turns out
+/// harmless.
+#[must_use]
+pub fn open_word_start(text: &str) -> Option<usize> {
+    let start = last_word_start(text);
+    let word = &text.as_bytes()[start..];
+    let is_open = match read(word).1 {
+        Open::Url(_) => true,
+        Open::User(user) => {
+            word.len() - user >= SHORTEST_TOKEN || memchr(b'@', &word[user..]).is_some()
+        }
+        Open::Rest(_) => false,
+    };
+    is_open.then_some(start)
+}
+
+// Where the last word of `text` starts, which is its end after whitespace.
+fn last_word_start(text: &str) -> usize {
+    text.trim_end_matches(|c: char| !c.is_whitespace()).len()
+}
+
+/// What to do with a line that is still arriving and is too long to keep.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LineCut {
+    /// Forget this many bytes of it, which a carriage return has since redrawn.
+    Drop(usize),
+    /// Give this many bytes of it to [`RedactedText::new`], and keep the rest. No
+    /// credential and no escape sequence is split there. The rest can be too long
+    /// as well.
+    At(usize),
+    /// Show none of it, since it may hold a credential that has yet to end, and
+    /// keep this shorter text in its place. What arrives next is added to it.
+    Hold(String),
+}
+
+impl LineCut {
+    /// Decides for `line`, the start of a line as the command wrote it. The cut is
+    /// before the last word, or in it when it is the only one.
+    // The decision is made on the text the redaction will read. What is held is that
+    // text too, so escape sequences never add up.
+    #[must_use]
+    pub fn of(line: &str) -> Self {
+        let CleanLine {
+            text,
+            origins,
+            unended,
+        } = CleanLine::of(line);
+        if let Some(last) = text.trim_end_matches('\r').rfind('\r') {
+            return Self::Drop(origins[last + 1]);
+        }
+        let word_start = last_word_start(&text);
+        let (release, held) = if word_start > 0 {
+            (word_start, String::new())
+        } else {
+            let Cut { release, hold } = cut_long(text.as_bytes());
+            match hold {
+                // What comes before the credential, such as the `https` of its URL,
+                // stays with it, so that they show on one line. It is cut beside an
+                // ASCII byte, so it is still text.
+                Some(hold) => (0, text[..release].to_string() + &into_text(hold)),
+                None if release == 0 => (0, text.clone()),
+                None => (release, String::new()),
+            }
+        };
+        let unended = unended.unwrap_or(line.len());
+        // A line that shows nothing is not worth printing.
+        if held.is_empty() && !text.is_empty() {
+            let cut = origins.get(release).map_or(unended, |&at| at);
+            // Nothing comes before a sequence at the start, and a cut of nothing
+            // would be asked for again.
+            if cut > 0 {
+                return Self::At(cut);
+            }
+        }
+        // The first two characters of a sequence say how it ends, so the rest, which
+        // shows nowhere, is dropped and a title that never ends takes no room.
+        let sequence: String = line[unended..].chars().take(2).collect();
+        Self::Hold(held + &sequence)
+    }
+}
+
+/// One line of a command's output with the credentials in it replaced and its
+/// escape sequences removed, as [`redact_urls`] does.
+// Holding one proves the text was cleaned and redacted, so a field of this type
+// cannot be filled with raw output.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RedactedText(String);
+
+impl RedactedText {
+    /// Redacts `text`, which must be whole.
+    #[must_use]
+    pub fn new(text: &str) -> Self {
+        Self(redact_urls(text).into_owned())
+    }
+}
+
+impl AsRef<str> for RedactedText {
+    fn as_ref(&self) -> &str {
+        &self.0
     }
 }
 
@@ -1014,6 +1127,7 @@ mod tests {
                     let (before, after) = text.split_at(at);
                     let text = format!("{before}{gap}{after}");
                     assert_eq!(redact_credentials(&text), shown, "{text:?}");
+                    assert_eq!(RedactedText::new(&text).as_ref(), shown, "{text:?}");
                 }
             }
         }
@@ -1168,6 +1282,59 @@ mod tests {
         }
     }
 
+    // Cutting a line where `LineCut` says, wherever it stopped arriving, hides
+    // what redacting it whole hides, and what is held stays short however much
+    // arrives.
+    #[test]
+    fn a_cut_line_hides_every_credential() {
+        let long = "k".repeat(LONGEST_WORD);
+        // The cut is before the last word, which may be the start of a token.
+        assert_eq!(
+            LineCut::of(&format!("{long} {FIXTURE_TOKEN}")),
+            LineCut::At(long.len() + 1)
+        );
+        for filler in ["", "k", &long] {
+            for text in [
+                format!("é get git+https://a@b:{filler}{FIXTURE_TOKEN}@host/a, then"),
+                format!("https://{filler}{FIXTURE_TOKEN}@h"),
+                format!("https://a.example/x,https://u:p,{filler}{FIXTURE_TOKEN}@h"),
+                format!("https://a.example/{filler},https://u:{FIXTURE_TOKEN}@h"),
+                format!("{FIXTURE_TOKEN}@h:x"),
+                format!("get x={FIXTURE_TOKEN}@h:x"),
+                format!("x=a@{filler}{FIXTURE_TOKEN}@h:x"),
+            ] {
+                let is_near_an_end = |at: usize| at < 80 || text.len() - at < 80;
+                for at in (1..=text.len()).filter(|&at| text.is_char_boundary(at)) {
+                    if !is_near_an_end(at) {
+                        continue;
+                    }
+                    let mut shown = String::new();
+                    let mut line = text[..at].to_string();
+                    // What was held is cut again, as when more has arrived.
+                    for _ in 0..2 {
+                        match LineCut::of(&line) {
+                            LineCut::Drop(_) => unreachable!("no carriage return"),
+                            LineCut::At(cut) => {
+                                shown.push_str(&redact_urls(&line[..cut]));
+                                line.drain(..cut);
+                                break;
+                            }
+                            LineCut::Hold(held) => {
+                                assert!(held.len() < LONGEST_WORD / 2 + 20, "{held}");
+                                line = held;
+                            }
+                        }
+                    }
+                    line.push_str(&text[at..]);
+                    shown.push_str(&redact_urls(&line));
+
+                    assert_secret_free(&shown, FIXTURE_TOKEN, &format!("cut at {at}: {text}"));
+                    assert!(shown.contains("***@h"), "cut at {at}: {shown}");
+                }
+            }
+        }
+    }
+
     // One word that never ends, such as a line of compact JSON, is read a bounded
     // number of times and held in bounded memory, and each cut releases all of it
     // that is no credential, not a piece at a time.
@@ -1201,6 +1368,55 @@ mod tests {
             let ats = text.matches('@').count();
             let written = redactor.finish().0.0;
             assert!(written <= 2 * ats + 300, "{unit}: {written} pieces");
+
+            let mut line = String::new();
+            let mut cuts = 0;
+            for piece in text.as_bytes().chunks(100) {
+                line.push_str(std::str::from_utf8(piece).unwrap());
+                while line.len() >= LONGEST_WORD {
+                    match LineCut::of(&line) {
+                        LineCut::Drop(_) => unreachable!("no carriage return"),
+                        LineCut::At(cut) => {
+                            line.drain(..cut);
+                            cuts += 1;
+                        }
+                        LineCut::Hold(held) => line = held,
+                    }
+                }
+            }
+            assert!(cuts <= 300, "{unit}: {cuts} cuts");
+        }
+    }
+
+    // The cut is a place in the raw line, before a sequence that has yet to end, of
+    // which only the start is held. A carriage return inside one redraws nothing.
+    #[test]
+    fn a_cut_is_made_around_the_sequences_of_the_raw_line() {
+        let title = "k".repeat(LONGEST_WORD);
+        for (line, cut) in [
+            ("a\u{1b}[1mb \u{1b}[0mtok".to_string(), LineCut::At(11)),
+            ("a b\u{1b}]0;x".to_string(), LineCut::At(2)),
+            ("a \u{1b}]0;x".to_string(), LineCut::At(2)),
+            ("\u{1b}[1m".to_string(), LineCut::Hold(String::new())),
+            (format!("\u{1b}]0;{title}"), LineCut::Hold("\u{1b}]".into())),
+            (format!("\u{9d}0;{title}"), LineCut::Hold("\u{9d}0".into())),
+            (
+                format!("\u{1b}]0;{title}\u{1b}"),
+                LineCut::Hold("\u{1b}".into()),
+            ),
+            ("\u{1b}[1\t".to_string(), LineCut::Hold("\u{1b}[".into())),
+            // The rest is `:` and the sequence, which a `//` can still follow.
+            (format!("https:\u{1b}_{title}"), LineCut::At(5)),
+            (
+                format!("https://us\u{1b}[1mer:\u{1b}X{title}"),
+                LineCut::Hold("https://***\u{1b}X".into()),
+            ),
+            ("1%\r\u{1b}[1m2%\r\u{1b}[0m".to_string(), LineCut::Drop(7)),
+            ("https:\u{1b}]0;a\rb\u{7}//u".to_string(), {
+                LineCut::Hold("https://***".into())
+            }),
+        ] {
+            assert_eq!(LineCut::of(&line), cut, "{:?}", &line[..line.len().min(40)]);
         }
     }
 
@@ -1226,6 +1442,33 @@ mod tests {
                     assert!(end.contains("***@"), "{before}, {at}: {end}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_word_that_may_still_become_a_credential_is_open() {
+        for (text, start) in [
+            ("get https://ghcr.io", Some(4)),
+            ("get https://", Some(4)),
+            ("get https://u:p@ho", Some(4)),
+            ("get https://ghcr.io/x,https://u", Some(4)),
+            ("get https://user:pa/x", Some(4)),
+            ("get tok@ho", Some(4)),
+            ("get tok@host:", Some(4)),
+            ("get tok@[::1", Some(4)),
+            ("get tok@host:x", None),
+            ("get abcdefghijklmnopqrst", Some(4)),
+            ("get x=abcdefghijklmnopqrst", Some(4)),
+            ("get x=abcdefghijklmnopqrs", None),
+            ("get /abcdefghijklmnopqrst", None),
+            ("50% [00:12<1:02:34,", None),
+            ("get https://ghcr.io/", None),
+            ("get https://ghcr.io/abcdefghijklmnop", None),
+            ("get https://ghcr.io ", None),
+            ("Password:", None),
+            ("", None),
+        ] {
+            assert_eq!(open_word_start(text), start, "{text}");
         }
     }
 

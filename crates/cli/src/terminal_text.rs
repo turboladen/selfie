@@ -20,6 +20,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use selfie::commands::{RedactedText, open_word_start};
 use selfie::parts::SuggestedCommand;
 use selfie_escape::{Sgr, escape_with, in_base_set, in_guard_set, in_strict_set, shows_nothing};
 
@@ -33,9 +34,6 @@ enum Policy {
     Content,
     // The guard set and a tab; a newline stays.
     Prose,
-    // One line of a tool's output, cleaned as a terminal would leave it, then
-    // the guard set.
-    Output,
     // The guard set, a newline and a tab kept, with selfie's own SGR sequences
     // handled as the `Sgr` says. A command a spec's author wrote takes it with
     // `Sgr::Escape`.
@@ -53,7 +51,6 @@ fn escape(text: &str, policy: Policy) -> Cow<'_, str> {
         Policy::Strict => escape_with(text, in_strict_set, Sgr::Escape),
         Policy::Content => escape_with(text, |c| c != '\t' && in_base_set(c), Sgr::Escape),
         Policy::Prose => escape_with(text, |c| c == '\t' || in_guard_set(c), Sgr::Escape),
-        Policy::Output => Cow::Owned(cleaned(text)),
         Policy::Guard(sgr) => escape_with(text, in_guard_set, sgr),
         Policy::CommandLine => escape_with(text, |c| !in_line_set(c), Sgr::Escape),
     }
@@ -72,29 +69,24 @@ pub(crate) fn last_line(text: &str) -> &str {
     text.rsplit_once('\n').map_or(text, |(_, last)| last)
 }
 
-// `line`, one line of a command's output, as a terminal would leave it: its
-// colors removed, only the text after its last carriage return kept, tabs as
-// spaces, and no other control character left, a line break included, with
-// what could still reorder the text written as an escape. Cleaning removes
-// every control character, so only the guard set's other members are left to
-// escape.
-fn cleaned(line: &str) -> String {
-    if line.chars().all(in_line_set) {
-        return line.to_string();
-    }
-    let line = console::strip_ansi_codes(line);
+// `line`, one line of a command's output, as a terminal would leave it: only the
+// text after its last carriage return kept, tabs and line breaks as spaces, and
+// what could still reorder the text written as an escape.
+//
+// It takes the library's type, and no other function here reads a command's
+// output, so what is shown has been cleaned by the parser that the redaction
+// relies on. A second parser would leave text of a sequence it does not know in
+// the middle of a URL, where the redaction no longer finds it.
+fn on_screen(line: &RedactedText) -> String {
     // A carriage return redraws the line in place, so only the text after the
     // last one is still on screen: a progress meter shows its final state.
     let shown = line
+        .as_ref()
         .rsplit('\r')
         .find(|part| !part.trim().is_empty())
-        .unwrap_or_default();
-    let kept: String = shown
-        .chars()
-        .map(|c| if c == '\t' { ' ' } else { c })
-        .filter(|c| !c.is_control())
-        .collect();
-    escape_with(&kept, in_guard_set, Sgr::Escape).into_owned()
+        .unwrap_or_default()
+        .replace(['\t', '\n'], " ");
+    escape_with(&shown, in_guard_set, Sgr::Escape).into_owned()
 }
 
 /// `block`, text a printer is about to write, as the stream gets it. Every
@@ -431,7 +423,8 @@ kinds! {
     /// Holds what a tool printed, as a terminal would leave it: its colors are
     /// removed, a line redrawn by carriage returns shows its final state, tabs
     /// become spaces, no control character is left but the line breaks between
-    /// its lines, and what could reorder the text is escaped.
+    /// its lines, what could reorder the text is escaped, and a URL's user name
+    /// and password show as `***`.
     Output;
     /// Holds a command for the user to run, or one a spec runs, escaped only
     /// where showing it would act on the terminal or reorder the text, so it
@@ -500,16 +493,24 @@ impl Output {
         Self(
             text.trim()
                 .lines()
-                .map(|line| escape(line, Policy::Output).into_owned())
+                .map(|line| on_screen(&RedactedText::new(line)))
                 .collect::<Vec<_>>()
                 .join("\n"),
         )
     }
 
     /// Cleans `line`, one line of a tool's output as it streams, without
-    /// trimming it. A line break inside it is removed.
+    /// trimming it. A line break inside it shows as a space.
     pub(crate) fn line(line: &str) -> Self {
-        Self(escape(line, Policy::Output).into_owned())
+        Self(on_screen(&RedactedText::new(line)))
+    }
+
+    /// Cleans `line`, a line that is still arriving, as [`Output::line`] does,
+    /// less a last word that may hold a credential whose `@` has yet to arrive.
+    pub(crate) fn unfinished(line: &str) -> Self {
+        let mut text = on_screen(&RedactedText::new(line));
+        text.truncate(open_word_start(&text).unwrap_or(text.len()));
+        Self(text)
     }
 
     /// Returns the cleaned text.
@@ -643,6 +644,7 @@ pub(crate) fn noted(text: Shown, command: &Command) -> Shown {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use selfie::commands::LineCut;
 
     // Trusted requires the seal, which is private to this module, so no other
     // module can mark a type Trusted. This stops compiling once it does not.
@@ -685,7 +687,7 @@ mod tests {
                 "a\\u{1b}[2Jb",
             ),
             ("a\rb", "a\\rb", "a\\rb", "a\\rb", "b", "a\\rb", "a\\rb"),
-            ("a\nb", "a\\nb", "a\nb", "a\\nb", "ab", "a\nb", "a\nb"),
+            ("a\nb", "a\\nb", "a\nb", "a\\nb", "a b", "a\nb", "a\nb"),
             ("a\tb", "a\\tb", "a\\tb", "a\tb", "a b", "a\tb", "a\tb"),
             (
                 "a\u{7f}b",
@@ -1004,13 +1006,127 @@ mod tests {
 
     // A tool's whole output loses the blank space around it and keeps the line
     // breaks and indentation inside it. One streamed line is not trimmed, and a
-    // line break inside it is removed.
+    // line break inside it shows as a space, since it ends a word.
     #[test]
     fn output_trims_a_whole_output_and_not_a_line() {
         assert_eq!(Output::new("\n  1.2.3\n").to_string(), "1.2.3");
         assert_eq!(Output::new("\n\none\n  two\n\n").to_string(), "one\n  two");
         assert_eq!(Output::line("  indented").to_string(), "  indented");
-        assert_eq!(Output::line("a\nb").to_string(), "ab");
+        assert_eq!(Output::line("a\nb").to_string(), "a b");
+    }
+
+    // One of each kind of sequence a terminal hides, some of them unknown to
+    // `console`: a private control sequence, a title ended either way and one
+    // opened by U+009D, and the strings that `ESC P`, `ESC _`, `ESC ^` and `ESC X`
+    // open.
+    const SEQUENCES: [&str; 8] = [
+        "\u{1b}[>4;2m",
+        "\u{1b}]0;a b\u{7}",
+        "\u{1b}]0;a b\u{1b}\\",
+        "\u{9d}0;x\u{7}",
+        "\u{1b}Px\u{1b}\\",
+        "\u{1b}_x\u{1b}\\",
+        "\u{1b}^x\u{1b}\\",
+        "\u{1b}Xx\u{1b}\\",
+    ];
+
+    // The text of a sequence shows nowhere, so it splits no credential.
+    #[test]
+    fn output_hides_a_credential_that_any_sequence_splits() {
+        for sequence in SEQUENCES {
+            let text = format!("https:{sequence}//user:{sequence}hunter2@host/r");
+            assert_eq!(
+                Output::line(&text).as_str(),
+                "https://***@host/r",
+                "{text:?}"
+            );
+            assert_eq!(
+                Output::new(&text).as_str(),
+                "https://***@host/r",
+                "{text:?}"
+            );
+            let text = text + " ";
+            assert_eq!(Output::unfinished(&text).as_str(), "https://***@host/r ");
+        }
+    }
+
+    // Every tool's output is redacted here, whichever printer shows it, also when
+    // a color splits the URL. A package's version is not a credential.
+    #[test]
+    fn output_hides_a_url_credential() {
+        for text in [
+            "get https://user:hunter2@host/r",
+            "get \u{1b}[4mhttps:\u{1b}[0m//user:hunter2\u{1b}[1m@host/r",
+        ] {
+            assert_eq!(Output::line(text).as_str(), "get https://***@host/r");
+            assert_eq!(Output::new(text).as_str(), "get https://***@host/r");
+        }
+        assert_eq!(
+            Output::line("python@3.14 from git@github.com:o/r").as_str(),
+            "python@3.14 from ***@github.com:o/r"
+        );
+    }
+
+    // Every byte of a URL can be the last to have arrived, with an escape
+    // sequence or a control character inside its scheme or not. A frame then
+    // shows none of the credential, and a cut leaves none to show.
+    #[test]
+    fn an_arriving_url_shows_no_credential() {
+        for gap in SEQUENCES
+            .into_iter()
+            .chain(["", "\u{1b}[0m", "\u{8}", "\u{b}"])
+        {
+            for text in [
+                format!("get https:{gap}//user:hunter2@host/r"),
+                format!("https:/{gap}/hunter2@host/r"),
+                format!("https{gap}://user{gap}:hunter2{gap}@host/r"),
+                format!("get x=hunter2hunter2hunter2{gap}@host:r"),
+                format!("https://a.example/?next=hunter2hunter2hunter2{gap}@host:r"),
+            ] {
+                let whole = Output::line(&text);
+                let hidden = format!("***{}", &text[text.len() - "@host/r".len()..]);
+                assert!(whole.as_str().contains(&hidden), "{whole}");
+                for at in (1..=text.len()).filter(|&at| text.is_char_boundary(at)) {
+                    let frame = Output::unfinished(&text[..at]);
+                    // A user this short is not taken for a token.
+                    let shows_no_token = match frame.as_str().split_once('=') {
+                        Some((_, user)) => user.len() < 20,
+                        None => !frame.as_str().contains("hu"),
+                    };
+                    assert!(
+                        shows_no_token || frame.as_str().contains("***@"),
+                        "{at} bytes of {text:?}"
+                    );
+                    let shown = match LineCut::of(&text[..at]) {
+                        LineCut::Drop(_) => panic!("{text:?} has no carriage return"),
+                        LineCut::At(cut) => {
+                            let (first, rest) = text.split_at(cut);
+                            format!("{}{}", Output::line(first), Output::line(rest))
+                        }
+                        LineCut::Hold(held) => Output::line(&(held + &text[at..])).to_string(),
+                    };
+                    // A cut this early can hide the name of the scheme as well.
+                    assert!(
+                        shown.ends_with(&hidden) && !shown.contains("hu"),
+                        "{at} bytes of {text:?}: {shown}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_keeps_a_last_word_that_holds_no_credential() {
+        for (text, shown) in [
+            ("get https://ghcr.io/a", "get https://ghcr.io/a"),
+            ("Resolving deltas:", "Resolving deltas:"),
+            ("50% 00:12<00:34", "50% 00:12<00:34"),
+            ("get 12345:67890", "get 12345:67890"),
+            ("get tok@host", "get "),
+            ("get https://ghcr.io", "get "),
+        ] {
+            assert_eq!(Output::unfinished(text).as_str(), shown);
+        }
     }
 
     // A redrawn line whose last part is blank shows its last part with text, so

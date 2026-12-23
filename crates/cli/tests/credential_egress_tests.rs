@@ -52,20 +52,27 @@ fn a_failing_command_reports_its_stderr_with_no_url_credential() {
     }
 }
 
-// An install's own output is shown as it runs, so the claim is about what the
-// failure prints after it: the lines older than those the step showed.
+// The leaky lines print in the step's tail when they are its last, in the
+// failure's report when later lines push them out, and as they arrive under
+// `--verbose`.
 #[test]
-fn a_failing_install_reports_its_stderr_with_no_url_credential() {
-    let temp = sandbox("cat leaky.txt >&2; seq 1 20 >&2; exit 3");
+fn an_install_shows_its_output_with_no_url_credential() {
+    let install = ["package", "install", "p"].as_slice();
+    let verbose = ["--verbose", "package", "install", "p"].as_slice();
+    for (command, args) in [
+        ("cat leaky.txt; exit 3", install),
+        ("cat leaky.txt >&2; exit 3", install),
+        ("cat leaky.txt >&2; seq 1 20 >&2; exit 3", install),
+        ("cat leaky.txt; exit 3", verbose),
+    ] {
+        let temp = sandbox(command);
 
-    let output = run_sandboxed(&temp, &["package", "install", "p"]);
+        let output = run_sandboxed(&temp, args);
 
-    assert_eq!(output.code, Some(FAILED), "{}", output.stderr);
-    let (_, report) = output
-        .stderr
-        .split_once("Command error:")
-        .unwrap_or_else(|| panic!("no failure report:\n{}", output.stderr));
-    assert_redacted(report, "the failure report");
+        let shown = format!("{}{}", output.stdout, output.stderr);
+        assert_eq!(output.code, Some(FAILED), "{command}: {shown}");
+        assert_redacted(&shown, command);
+    }
 }
 
 // A provider's stdout becomes the file, URL credentials included.

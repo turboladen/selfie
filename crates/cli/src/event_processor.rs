@@ -8,6 +8,7 @@
 use crate::received;
 use crate::terminal_text::{Command, DisplayPath, Name, Output, Prose, Shown, lit, shown};
 use futures::StreamExt;
+use selfie::commands::{LONGEST_WORD, LineCut};
 use selfie::package::{
     event::{
         ComposedWarning, ConflictReport, ConsoleOutput, DotfileSource, EventStream, OperationInfo,
@@ -310,7 +311,7 @@ impl EventProcessor {
                                 .command_output(step, channel, start, Output::line(&line));
                         }
                         Piece::Frame(frame) => {
-                            self.display.command_frame(step, Output::line(&frame));
+                            self.display.command_frame(step, Output::unfinished(&frame));
                         }
                     }
                 }
@@ -793,27 +794,6 @@ impl EventProcessor {
     }
 }
 
-/// Returns where the escape sequence that `buffer` ends inside of begins, if
-/// it ends inside one.
-// A control sequence (`ESC [`) ends at its final byte, an operating-system
-// command or device control string (`ESC ]`, `ESC P`) at BEL or `ESC \`, and
-// any other escape at the byte after ESC. `ESC \` finishes a string because
-// its ESC is the last one, followed by a byte. A control sequence unfinished
-// past 32 bytes, or a string past 512, is not a real one, so the cut goes where
-// it falls. 512 covers a hyperlink's URL and keeps the carry small beside the
-// cap.
-fn unfinished_escape(buffer: &str) -> Option<usize> {
-    let esc = buffer.rfind('\x1b')?;
-    let rest = &buffer.as_bytes()[esc + 1..];
-    let (finished, limit) = match rest.split_first() {
-        None => (false, 1),
-        Some((b'[', params)) => (params.iter().any(|b| (0x40..=0x7e).contains(b)), 32),
-        Some((b']' | b'P', body)) => (body.contains(&0x07), 512),
-        Some(_) => (true, 0),
-    };
-    (!finished && rest.len() < limit).then_some(esc)
-}
-
 /// Returns the pipe `output` came from, as the stream its lines belong to.
 fn channel_of(output: &ConsoleOutput) -> Channel {
     match output {
@@ -824,7 +804,8 @@ fn channel_of(output: &ConsoleOutput) -> Channel {
 
 /// Sets how many bytes an unfinished line may hold before it prints as a line
 /// anyway.
-const LINE_CAP: usize = 4096;
+// A line of one word is then as long as the redaction reads whole.
+const LINE_CAP: usize = LONGEST_WORD;
 
 /// Holds what one read of a command's output completed.
 #[derive(Debug)]
@@ -858,6 +839,9 @@ struct OpenLine {
     // It is `streamed - text.len()` after every line the buffer gives out. Only
     // dropping redrawn frames moves the text's start past it, since the line
     // still began where its first frame did.
+    // Shortening a held word does not move it, since what stays after a cut is the
+    // end of the stream as it came. Escape sequences dropped from that word can,
+    // but the bound of a stream that has any is compared as text.
     start: u64,
     /// Says that the stream held a U+FFFD, which may be one its decoding put
     /// there.
@@ -871,9 +855,10 @@ impl PartialLines {
     /// Add `text`, the next read from `step`'s `pipe`, and return what it
     /// completed: its lines, then the unfinished line as a frame if the read
     /// added to it. An unfinished line that reaches [`LINE_CAP`] bytes is
-    /// returned as a line instead, unless it holds a carriage return: then the
-    /// frames already redrawn are dropped, and only a frame that alone reaches
-    /// the cap is returned as a line.
+    /// returned as a line instead, less a word or an escape sequence it ends
+    /// inside of, unless it holds a carriage return: then the frames already
+    /// redrawn are dropped, and only a frame that alone reaches the cap is
+    /// returned as a line.
     fn push(&mut self, step: StepId, channel: Channel, text: &str) -> Vec<Piece> {
         let index = match self
             .open
@@ -921,31 +906,34 @@ impl PartialLines {
             buffer.drain(..=end);
             open.start = open.streamed - buffer.len() as u64;
         }
-        let buffer = &mut open.text;
         // A progress bar redraws with `\r` and may end no line until it is
         // done. Once its frames reach the cap, those already redrawn are dropped,
         // keeping the frame being drawn, or the last complete one when the next
         // has not begun. The cap then prints a frame only when one frame alone
         // reaches it.
-        if buffer.len() >= LINE_CAP
-            && let Some(last) = buffer.trim_end_matches('\r').rfind('\r')
-        {
-            buffer.drain(..=last);
-        }
+        //
         // A command that never ends a line still streams, and the buffer stays
         // bounded. The cut never lands inside a character, and an escape
-        // sequence it would split moves on to the next line whole.
-        if buffer.len() >= LINE_CAP {
-            let cut = unfinished_escape(buffer).unwrap_or(buffer.len());
-            let rest = buffer.split_off(cut);
-            pieces.push(Piece::Line(std::mem::replace(buffer, rest), open.start));
-            open.start = open.streamed - open.text.len() as u64;
+        // sequence or a word it would split moves on to the next line whole: the
+        // second half of a URL would show its credential. One word that may hold
+        // a credential stays in the buffer until it ends, shortened as it grows.
+        while open.text.len() >= LINE_CAP {
+            let buffer = &mut open.text;
+            match LineCut::of(buffer) {
+                LineCut::Drop(redrawn) => drop(buffer.drain(..redrawn)),
+                LineCut::At(cut) => {
+                    let rest = buffer.split_off(cut);
+                    pieces.push(Piece::Line(std::mem::replace(buffer, rest), open.start));
+                    open.start = open.streamed - open.text.len() as u64;
+                }
+                LineCut::Hold(held) => *buffer = held,
+            }
         }
-        // The spinner shows what a terminal would show now: `Output::line` keeps
-        // the frame being drawn, or the last complete one before the next
-        // begins. A read that only ended lines leaves the spinner on its last.
-        // A buffer holding only an escape the cap carried shows as blank, since
-        // `Output::line` strips a cut sequence, and the spinner skips a blank.
+        // The spinner shows what a terminal would show now: `Output::unfinished`
+        // keeps the frame being drawn, or the last complete one before the next
+        // begins. A read that only ended lines leaves the spinner on its last. A
+        // buffer holding only an escape the cap carried shows as blank, since
+        // `Output::unfinished` strips a cut sequence, and the spinner skips it.
         let added = &text[text.rfind('\n').map_or(0, |end| end + 1)..];
         if !added.is_empty() && !open.text.is_empty() {
             pieces.push(Piece::Frame(open.text.clone()));
@@ -2005,9 +1993,8 @@ mod tests {
         assert_each_once(&texts, &lines);
     }
 
-    // A failure's stderr is redacted and the step's tail is not, so the two
-    // differ in length and in the lines naming a URL. The lines the tail showed
-    // are still left out, and the older ones print once, redacted.
+    // A redacted stderr has no positions to compare with the step's tail. The
+    // lines the tail showed are still left out, and the older ones print once.
     #[tokio::test]
     async fn a_redacted_stderr_prints_only_the_lines_its_tail_left_out() {
         let mut lines: Vec<String> = (1..=15).map(|i| format!("err-{i}\n")).collect();
@@ -2017,7 +2004,7 @@ mod tests {
 
         assert_eq!(count_containing(&texts, "old "), 1, "{texts:?}");
         assert_eq!(count_of(&texts, "old https://***@host/a"), 1, "{texts:?}");
-        assert_eq!(count_containing(&texts, "new "), 1, "{texts:?}");
+        assert_eq!(count_of(&texts, "new https://***@host/b"), 1, "{texts:?}");
         for i in (1..=15).filter(|i| ![2, 14].contains(i)) {
             assert_eq!(count_of(&texts, &format!("err-{i}")), 1, "{i}: {texts:?}");
         }
@@ -2027,7 +2014,7 @@ mod tests {
         let mut events = stderr_failure(&lines);
         events.insert(events.len() - 2, output_lost());
         let texts = normal_texts(events).await;
-        assert_eq!(count_of(&texts, "new https://***@host/b"), 1, "{texts:?}");
+        assert_eq!(count_of(&texts, "new https://***@host/b"), 2, "{texts:?}");
 
         // The step skips a line that shows as blank, so one between the lines it
         // showed, or after them, does not make the failure repeat them. Ten
@@ -2093,7 +2080,7 @@ mod tests {
     #[tokio::test]
     async fn a_long_stderr_line_its_tail_showed_prints_once() {
         let mut short = padded_lines("short", 5, 20, "\n");
-        short.push(format!("long-start{}", "x".repeat(4096)));
+        short.push(format!("long-start{}", "x".repeat(LINE_CAP)));
         short.push(format!("{}long-end\n", "x".repeat(900)));
         let one_write = vec![format!("long-start{}long-end\n", "x".repeat(4980))];
         let three_k = vec![format!("long-start{}long-end\n", "x".repeat(2980))];
@@ -2123,12 +2110,60 @@ mod tests {
         }
     }
 
+    // A long URL that may still hold a credential is shortened while it is held.
+    // Every line after it keeps its place in the stream, and the failure prints
+    // the URL's line, which the bound cuts, and only the lines the step's tail
+    // left out.
+    #[tokio::test]
+    async fn the_lines_after_a_shortened_url_show_once() {
+        let long = "k".repeat(LINE_CAP + 800);
+        for after in 1..=12 {
+            let mut reads = vec![
+                "first\n".to_string(),
+                format!("https://{long}"),
+                long.clone(),
+                format!(" cut {}half", "w ".repeat(LINE_CAP / 2)),
+                "rest\nlast-0\n".to_string(),
+            ];
+            reads.extend((1..=after).map(|i| format!("last-{i}\n")));
+            let last: Vec<String> = (0..=after).map(|i| format!("last-{i}")).collect();
+
+            let stream = reads.concat();
+            let mut partial = PartialLines::default();
+            let mut pieces = reads
+                .iter()
+                .flat_map(|read| partial.push(StepId::from_raw(1), Channel::Stderr, read))
+                .filter_map(|piece| match piece {
+                    Piece::Line(line, start) => Some((line, usize::try_from(start).unwrap())),
+                    Piece::Frame(_) => None,
+                });
+            assert_eq!(pieces.next(), Some(("first".to_string(), 0)));
+            let (url, start) = pieces.next().unwrap();
+            assert!(url.starts_with("https://*** cut w "), "{url}");
+            assert_eq!(start, "first\n".len());
+            let (lines, starts): (Vec<_>, Vec<_>) = pieces.unzip();
+            assert_eq!(lines[0], "halfrest");
+            assert_eq!(lines[1..], last);
+            for (line, start) in lines.iter().zip(starts) {
+                assert_eq!(stream.find(&format!("{line}\n")), Some(start), "{line}");
+            }
+
+            let texts = normal_texts(stderr_failure(&reads)).await;
+            let failure = at(&texts, "brew install bat") + 1;
+            assert_eq!(texts[failure], "first");
+            assert!(texts[failure + 1].starts_with("https://***k"), "{texts:?}");
+            let left_out = last.len().saturating_sub(10);
+            assert_eq!(texts[failure + 2..], last[..left_out]);
+            assert_each_once(&texts, &last);
+        }
+    }
+
     // A long line among warnings shows in the step's tail, and the failure
     // prints only the warning older than the tail.
     #[tokio::test]
     async fn a_long_line_among_warnings_shows_once_in_the_tail() {
         let mut reads = padded_lines("warn", 6, 300, "\n");
-        reads.push(format!("json-start{}", "x".repeat(4096)));
+        reads.push(format!("json-start{}", "x".repeat(LINE_CAP)));
         reads.push(format!("{}json-end\n", "x".repeat(900)));
         reads.extend(padded_lines("after", 3, 400, "\n"));
         let texts = normal_texts(stderr_failure(&reads)).await;
@@ -2160,7 +2195,7 @@ mod tests {
             )),
         };
         let reads = vec![
-            err(&format!("long-start{}", "x".repeat(4096))),
+            err(&format!("long-start{}", "x".repeat(LINE_CAP))),
             err(&format!("{}long-end\n", "x".repeat(900))),
         ];
         let texts = normal_texts(failed_install(reads, failure)).await;
@@ -2479,7 +2514,7 @@ mod tests {
     #[tokio::test]
     async fn a_verbose_long_stderr_line_prints_once() {
         let reads = [
-            format!("long-start{}", "x".repeat(4096)),
+            format!("long-start{}", "x".repeat(LINE_CAP)),
             format!("{}long-end\n", "x".repeat(900)),
         ];
         let texts = shown_texts(&printed_for(verbose(), stderr_failure(&reads)).await);
@@ -2746,8 +2781,8 @@ mod tests {
     // frames start or end with the carriage return.
     #[tokio::test]
     async fn a_long_bar_with_no_line_end_prints_only_its_last_frame() {
-        let frames = || (0..300).map(|i| info(1, err(&format!("\r{i:04} frames drawn so far"))));
-        assert!(300 * "\r0000 frames drawn so far".len() > LINE_CAP);
+        let frames = || (0..600).map(|i| info(1, err(&format!("\r{i:04} frames drawn so far"))));
+        assert!(600 * "\r0000 frames drawn so far".len() > LINE_CAP);
 
         let mut events = vec![installing(1, "bat")];
         events.extend(frames());
@@ -2755,12 +2790,12 @@ mod tests {
         let printed = printed_for(verbose(), events).await;
         assert_eq!(
             output_lines(&printed),
-            [labeled("bat", "0299 frames drawn so far")]
+            [labeled("bat", "0599 frames drawn so far")]
         );
 
         let mut events = vec![installing(1, "bat")];
         // One read, so the cap meets a buffer that ends at a carriage return.
-        let trailing: String = (0..300)
+        let trailing: String = (0..600)
             .map(|i| format!("{i:04} frames drawn so far\r"))
             .collect();
         events.push(info(1, err(&trailing)));
@@ -2768,7 +2803,7 @@ mod tests {
         let printed = printed_for(verbose(), events).await;
         assert_eq!(
             output_lines(&printed),
-            [labeled("bat", "0299 frames drawn so far")]
+            [labeled("bat", "0599 frames drawn so far")]
         );
 
         let mut events = vec![installing(1, "bat")];
@@ -2780,7 +2815,7 @@ mod tests {
             .filter(|line| line.contains("frames drawn"))
             .map(str::trim)
             .collect();
-        assert_eq!(drawn, ["0299 frames drawn so far"], "{printed:?}");
+        assert_eq!(drawn, ["0599 frames drawn so far"], "{printed:?}");
     }
 
     // An escape sequence the cap would cut moves whole onto the next line, so
@@ -2801,6 +2836,236 @@ mod tests {
             output_lines(&printed),
             [labeled("bat", &long), labeled("bat", "red")]
         );
+    }
+
+    // A URL the cap would cut moves whole onto the next line, so neither line
+    // shows its credential, also when an escape sequence splits its scheme. One
+    // that fills the cap waits for its end.
+    #[tokio::test]
+    async fn a_url_cut_by_the_cap_shows_no_credential() {
+        let plain = "https://user:hunter2@host/r";
+        let titled = "https:\u{1b}]0;a b\u{7}//user:hunter2@host/r";
+        for (url, before) in [plain, titled]
+            .into_iter()
+            .flat_map(|url| (1..=url.len()).map(move |before| (url, before)))
+        {
+            let long = format!("{} ", "x".repeat(LINE_CAP - before - 1));
+            let (first, rest) = url.split_at(before);
+            let printed = printed_for(
+                verbose(),
+                vec![
+                    installing(1, "bat"),
+                    info(1, out(&format!("{long}{first}"))),
+                    info(1, out(&format!("{rest}\n"))),
+                ],
+            )
+            .await;
+            let lines = output_lines(&printed).concat();
+            assert!(!lines.contains("hunter2"), "cut after {before} bytes");
+            assert_eq!(
+                lines.matches("://***@host").count(),
+                1,
+                "cut after {before} bytes"
+            );
+        }
+
+        let printed = printed_for(
+            verbose(),
+            vec![
+                installing(1, "bat"),
+                info(1, out(&format!("https://{}", "k".repeat(LINE_CAP)))),
+                info(1, out("@host/r\n")),
+            ],
+        )
+        .await;
+        assert_eq!(
+            output_lines(&printed),
+            [labeled("bat", "https://***@host/r")]
+        );
+    }
+
+    // The spinner gets its frame less a last word that may hold a credential.
+    #[tokio::test]
+    async fn the_spinner_waits_for_a_url_to_end() {
+        let display = DisplayManager::new(false).drawing_as_a_terminal();
+        let mut processor = running_bat(&display);
+        processor.handle_event(info(1, out("get https:\u{1b}[0m//user:hunter2")));
+        assert_eq!(display.waiting_messages(), ["get "]);
+    }
+
+    // An escape sequence whose end has yet to arrive does not make the word
+    // before it a complete one.
+    #[test]
+    fn a_frame_shows_no_token_before_a_cut_escape_sequence() {
+        for (gap, at) in [
+            "]0;a b\u{1b}\\",
+            "]0;a b\u{7}",
+            "Pq a b\u{1b}\\",
+            "[38;5;1m",
+        ]
+        .into_iter()
+        .flat_map(|gap| (1..=gap.len() + 36).map(move |at| (gap, at)))
+        {
+            let text = format!("get x=hunter2hunter2hunter2\u{1b}{gap}@host:r");
+            let at = at.min(text.len());
+            let mut partial = PartialLines::default();
+            let pieces = partial.push(StepId::from_raw(1), Channel::Stdout, &text[..at]);
+            let [Piece::Frame(frame)] = pieces.as_slice() else {
+                panic!("{pieces:?}");
+            };
+            let shown = Output::unfinished(frame);
+            // A user of 19 bytes is the longest not taken for a token.
+            assert!(shown.as_str().len() < 26, "{at} bytes: {shown}");
+        }
+    }
+
+    // A buffer full of escape sequences holds only the start of a token, which
+    // waits for the rest of it.
+    #[test]
+    fn a_token_after_many_escape_sequences_is_not_cut() {
+        let colors = "\u{1b}[0m".repeat(LINE_CAP / 4);
+        for (start, end) in [("", "@host:r\n"), ("https://", "@host/r\n")] {
+            for text in [
+                format!("{start}{colors}hunter2"),
+                format!("{start}hunter2{colors}"),
+                format!("{start}hu{colors}nter2"),
+            ] {
+                let mut partial = PartialLines::default();
+                let mut push =
+                    |text: &str| partial.push(StepId::from_raw(1), Channel::Stdout, text);
+                let first = push(&text);
+                assert!(!first.iter().any(|piece| matches!(piece, Piece::Line(..))));
+                let last = push(end);
+                let [Piece::Line(line, _)] = last.as_slice() else {
+                    panic!("{last:?}");
+                };
+                let shown = format!("{start}***{}", end.trim_end());
+                assert_eq!(Output::line(line).as_str(), shown);
+            }
+        }
+        // A `:` alone is held as well.
+        let mut partial = PartialLines::default();
+        partial.push(StepId::from_raw(1), Channel::Stdout, &format!(":{colors}"));
+        assert_eq!(partial.open[0].text, ":");
+    }
+
+    // A megabyte of JSON on one line, with no space in it, prints as a few long
+    // lines or is held, and never fills the buffer, however small the reads are.
+    #[test]
+    fn a_line_with_no_space_in_it_prints_in_few_pieces() {
+        let started = std::time::Instant::now();
+        for unit in [r#""key","#, r#""key":"value","#, r#"{"n":1},"#] {
+            let text = unit.repeat(1024 * 1024 / unit.len());
+            let mut partial = PartialLines::default();
+            let mut lines = 0;
+            for read in text.as_bytes().chunks(1000) {
+                let read = std::str::from_utf8(read).unwrap();
+                let pieces = partial.push(StepId::from_raw(1), Channel::Stdout, read);
+                lines += pieces
+                    .iter()
+                    .filter(|piece| matches!(piece, Piece::Line(..)))
+                    .count();
+                assert!(partial.open[0].text.len() < LINE_CAP);
+            }
+            assert!(lines <= 300, "{unit}: {lines} lines");
+        }
+        // One large read can need more than one cut.
+        let read = format!("{},{}", "k".repeat(3000), r#"{"n":1},"#.repeat(LINE_CAP));
+        let mut partial = PartialLines::default();
+        partial.push(StepId::from_raw(1), Channel::Stdout, &read);
+        assert!(partial.open[0].text.len() < LINE_CAP);
+        // Reading the line again from its start on every read takes minutes.
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    }
+
+    // A word that may hold a credential is never printed before it ends, and the
+    // buffer stays short however long it grows and whatever it is made of. The
+    // lines after it keep their place in the stream.
+    #[test]
+    fn a_held_word_never_fills_the_buffer() {
+        for unit in ["k", "\u{1b}[0m", "k@"] {
+            let mut partial = PartialLines::default();
+            let mut streamed = 0;
+            let mut push = |text: &str| {
+                streamed += text.len() as u64;
+                let pieces = partial.push(StepId::from_raw(1), Channel::Stdout, text);
+                assert!(partial.open[0].text.len() < 3 * LINE_CAP);
+                (pieces, streamed)
+            };
+            push("https://us:");
+            for _ in 0..100 {
+                let (pieces, _) = push(&unit.repeat(400));
+                assert!(
+                    !pieces.iter().any(|piece| matches!(piece, Piece::Line(..))),
+                    "{pieces:?}"
+                );
+            }
+            let (pieces, before) = push("hunter2@host/r\nsame read\n");
+            let [Piece::Line(..), Piece::Line(same, start)] = pieces.as_slice() else {
+                panic!("{pieces:?}");
+            };
+            let same_start = before - "same read\n".len() as u64;
+            assert_eq!((same.as_str(), *start), ("same read", same_start));
+            let (pieces, _) = push("next\n");
+            let [Piece::Line(next, start)] = pieces.as_slice() else {
+                panic!("{pieces:?}");
+            };
+            assert_eq!((next.as_str(), *start), ("next", before));
+        }
+    }
+
+    // A sequence can be longer than the cap and hold a carriage return. None of its
+    // text prints, it splits no credential, and it takes no room.
+    #[test]
+    fn a_long_sequence_splits_no_credential() {
+        let long = "k\r".repeat(2 * LINE_CAP);
+        for (open, close) in [
+            ("\u{1b}]0;", "\u{7}"),
+            ("\u{9d}0;", "\u{9c}"),
+            ("\u{1b}P", "\u{1b}\\"),
+            ("\u{1b}_", "\u{1b}\\"),
+            ("\u{1b}^", "\u{1b}\\"),
+            ("\u{1b}X", "\u{1b}\\"),
+        ] {
+            for (before, after) in [
+                ("https:", "//user:hunter2@host/r"),
+                ("https://user:hun", "ter2@host/r"),
+                ("get hunter2hunter2hunter2", "@host:r"),
+            ] {
+                let text = format!("{before}{open}{long}{close}{after}\n");
+                let mut partial = PartialLines::default();
+                let mut printed = String::new();
+                let mut read = String::new();
+                for c in text.chars() {
+                    read.push(c);
+                    if read.len() < 1000 && c != '\n' {
+                        continue;
+                    }
+                    for piece in partial.push(StepId::from_raw(1), Channel::Stdout, &read) {
+                        let shown = match piece {
+                            Piece::Line(line, _) => Output::line(&line),
+                            Piece::Frame(frame) => {
+                                let shown = Output::unfinished(&frame);
+                                assert!(!shown.as_str().contains("hun"), "{shown}");
+                                continue;
+                            }
+                        };
+                        printed.push_str(shown.as_str());
+                    }
+                    read.clear();
+                    assert!(partial.open[0].text.len() < LINE_CAP);
+                }
+                let end = &after[after.find('@').unwrap()..];
+                assert!(
+                    printed.ends_with(&format!("***{end}")),
+                    "{open:?} {printed}"
+                );
+                assert!(
+                    !printed.contains("hun") && !printed.contains('k'),
+                    "{printed}"
+                );
+            }
+        }
     }
 
     // A bar whose frames are too wide for two to fit under the cap still prints
@@ -2831,29 +3096,6 @@ mod tests {
         let lines = output_lines(&printed);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].ends_with("xred"), "{lines:?}");
-    }
-
-    // Each kind of escape sequence counts as unfinished until its own end, and
-    // only within its bound.
-    #[test]
-    fn unfinished_escape_finds_only_a_sequence_the_end_cuts() {
-        let csi = |params: usize| format!("x\u{1b}[{}", "1".repeat(params));
-        let osc = |body: usize| format!("x\u{1b}]{}", "a".repeat(body));
-        let rows: [(String, Option<usize>); 10] = [
-            ("x\u{1b}".to_string(), Some(1)),
-            ("x\u{1b}[31mred".to_string(), None),
-            ("x\u{1b}(".to_string(), None),
-            (csi(30), Some(1)),
-            (csi(31), None),
-            (osc(510), Some(1)),
-            (osc(511), None),
-            ("x\u{1b}]8;;https://e.example\u{7}".to_string(), None),
-            ("x\u{1b}]8;;https://e.example\u{1b}\\".to_string(), None),
-            ("x\u{1b}Pq".to_string(), Some(1)),
-        ];
-        for (buffer, expected) in rows {
-            assert_eq!(unfinished_escape(&buffer), expected, "{buffer:?}");
-        }
     }
 
     // A bar whose frames total exactly the cap drops its redrawn frame rather
