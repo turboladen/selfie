@@ -384,6 +384,13 @@ name, and selfie will not write over it. A symlink at the path counts as taken w
 points anywhere. Something that appears at the path after that check, while selfie is writing the
 spec, is left as it is, and the command fails saying so; run it again to see what is there.
 
+A second file can still claim the name while selfie writes the new spec, such as a `tool.yaml` that
+a `git pull` brings in beside the `tool.yml` being created. Once the spec is written, selfie looks
+once more in the same directory. When another file claims the name, the command fails, says which
+file it wrote, and names every file that claims the name. It removes none of them, so rename or
+remove all but one. `selfie spec edit`, when it creates the spec, then opens no editor.
+`selfie dotfiles track` does the same and keeps its copy too, because either spec may use it.
+
 The rewriting commands also refuse a file selfie could not read back, even though no key is known to
 be wrong with it, and so does apply — a rewrite would delete whatever the file carries that selfie
 does not model, and a deploy would write content the unread key may have changed. What differs is
@@ -1839,23 +1846,27 @@ spec that has it and, for a package, the `selfie package track-dotfile` command 
 A spec selfie could not read, or one of several files claiming one name, may track the file as well;
 the track names each one it could not check and goes on.
 
-Those three steps are ordered so a failure leaves nothing half-finished. A spec that cannot be saved
-takes the copy with it: selfie removes the file it had just written, so a retry after fixing the
-cause does not trip over a file you never knowingly created. If that removal fails too, or selfie
-cannot read the copy back to be sure it is its own, selfie says so and names the file to check. The
-causes are ordinary ones: a permission problem, a spec carrying a key selfie will not rewrite, an
-existing spec that changed after selfie read it, or, for a new spec, something that appeared at the
-spec's path while selfie was writing it. Either change is left as it is. If the copy itself is
+Those three steps are ordered so a failure leaves little behind. A spec that cannot be saved takes
+the copy with it: selfie removes the file it had just written, so a retry after fixing the cause
+does not trip over a file you never knowingly created. If that removal fails too, or selfie cannot
+read the copy back to be sure it is its own, selfie says so and names the file to check. The causes
+are ordinary ones: a permission problem, a spec carrying a key selfie will not rewrite, or an
+existing spec that changed after selfie read it, which is left as it is. If the copy itself is
 refused, no spec is written, so no entry ever names a file that is not there.
 
-The deploy state is recorded last, and a failure there is the one case that leaves work in place:
-the copy and the spec entry are both correct and only the record is missing. Selfie says so and
-names both files. Run `selfie apply` once the state file can be written: the target already matches
-the copy, so it records the deployment without asking. Running the track command again does not
-finish the job. `selfie package track-dotfile` and `selfie track` report the entry as already
-tracked and record nothing; `selfie dotfiles track` refuses, because the spec it would create is now
-there. The exception at both is a target selfie could never deploy to — a relative path, or one
-naming another user's home — which is refused before either answer is reached.
+The copy stays when another spec takes the new spec's name while selfie is writing it, whether at
+the same path or under another spelling. That spec may use the copy, so selfie says where the copy
+is and leaves it to you. When the new spec was written as well, the deployment is not recorded. Run
+`selfie apply` once one file claims the name, and it records the deployment.
+
+The deploy state is recorded last, and a failure there leaves work in place too: the copy and the
+spec entry are both correct and only the record is missing. Selfie says so and names both files. Run
+`selfie apply` once the state file can be written: the target already matches the copy, so it
+records the deployment without asking. Running the track command again does not finish the job.
+`selfie package track-dotfile` and `selfie track` report the entry as already tracked and record
+nothing; `selfie dotfiles track` refuses, because the spec it would create is now there. The
+exception at both is a target selfie could never deploy to — a relative path, or one naming another
+user's home — which is refused before either answer is reached.
 
 The recorded `target` is `~/…` whenever the file lives under your home directory, whichever form you
 passed on the command line — so a spec tracked on one machine works on the next. A file elsewhere is

@@ -1673,15 +1673,18 @@ mod tests {
             package_file: "/p/a.yml".into(),
             required_by: None,
         };
-        let exists = PackageError::PackageAlreadyExists {
+        let occupied = PackageError::PackagePathOccupied {
             name: "a".to_string(),
             file_path: "/p\u{200B}k/a.yml".into(),
         };
 
         let shown = failure(&OperationFailure::Package(environment)).into_string();
         assert_eq!(shown, r"Environment `w\u{200b}k` not found in package `a`");
-        let shown = composed(&PackageRepoError::from(exists)).into_string();
-        assert_eq!(shown, r"Package `a` already exists at /p\u{200b}k/a.yml");
+        let shown = composed(&PackageRepoError::from(occupied)).into_string();
+        assert_eq!(
+            shown,
+            r"Cannot create `a`: /p\u{200b}k/a.yml is already taken by something selfie did not find under that name; selfie will not write over it."
+        );
     }
 
     // A repository failure shows its file and a symlink's destination escaped.

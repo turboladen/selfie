@@ -10,7 +10,7 @@ use crate::{
             EventSender, OperationFailure, OperationResult, OperationSuccess, SpecWrite,
             Uncreatable, UnplacedWrite,
         },
-        port::PackageRepository,
+        port::{Created, PackageRepository},
         service::{
             ProgressTracker,
             validate::{OnWrite, all_issues, collisions_with_other_specs, refuse_or_report},
@@ -68,10 +68,10 @@ where
                 ),
             ))
             .await;
-        // A distinct variant from `PackageAlreadyExists`: the name really is
-        // free, and reporting that the package exists would send someone
-        // looking for a spec that answers to it. Consumers that only see the
-        // error -- the MCP server among them -- get the accurate reason.
+        // The name really is free, so the error says only that the path is taken.
+        // Reporting that the package exists would send someone looking for a spec
+        // that answers to it. Consumers that only see the error, the MCP server
+        // among them, get the accurate reason.
         return OperationResult::Failure(
             crate::package::port::PackageError::PackagePathOccupied {
                 name: package_name,
@@ -146,8 +146,17 @@ where
     // Not over anything, within `IfPresent::Keep`'s guarantee: a file that appeared
     // at the path since the check above is left in place, and the create fails
     // saying so.
-    if let Err(err) = repo.create_package(&package, &file_path) {
-        return OperationResult::Failure(err.into());
+    match repo.create_package(&package, &file_path) {
+        Ok(Created::Alone) => {}
+        // Written, and refused by every later command until one file is left, so the
+        // run fails, saying which file it wrote.
+        Ok(Created::NameShared(shared)) => {
+            return OperationResult::Failure(OperationFailure::NameShared {
+                shared,
+                track: None,
+            });
+        }
+        Err(err) => return OperationResult::Failure(err.into()),
     }
 
     sender
@@ -290,7 +299,7 @@ mod tests {
         repo.expect_path_is_occupied().returning(|_| false);
         repo.expect_create_package()
             .times(saves)
-            .returning(|_, _| Ok(()));
+            .returning(|_, _| Ok(Created::Alone));
         repo
     }
 
@@ -606,7 +615,7 @@ mod tests {
         repo.expect_path_is_occupied().returning(|_| false);
         repo.expect_create_package()
             .times(1)
-            .returning(|_, _| Ok(()));
+            .returning(|_, _| Ok(Created::Alone));
 
         let result = create(package, &repo, &config, &sender, &mut progress).await;
 

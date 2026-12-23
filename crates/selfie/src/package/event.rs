@@ -1610,6 +1610,14 @@ pub enum OperationFailure {
     /// A track refused or failed: what was in the way of the copy or the spec,
     /// and what became of anything it had already written.
     Track(crate::parts::Message),
+    /// A new spec was written, and another file of its directory claims its
+    /// name. Nothing was removed.
+    NameShared {
+        /// The spec written, and every file claiming its name.
+        shared: crate::package::port::SharedName,
+        /// What a track left beside the spec, `None` for a create.
+        track: Option<crate::dotfile_service::track::UnrecordedTrack>,
+    },
     /// A sync command's git step failed.
     Git(crate::sync_service::port::GitFailure),
     /// A check gave no answer, for a reason that is not the command's own
@@ -1906,6 +1914,10 @@ impl Composed for OperationFailure {
             OperationFailure::UnusableDotfilesDirectory(refusal) => refusal.parts(),
             OperationFailure::Stopped(stop) => stop.parts(),
             OperationFailure::Track(message) => message.parts(),
+            OperationFailure::NameShared { shared, track } => match track {
+                None => shared.parts(),
+                Some(track) => shared.parts().text(" ").append(track.parts()),
+            },
             OperationFailure::Git(failure) => failure.parts(),
             OperationFailure::Check(failure) => failure.parts(),
             OperationFailure::SpecUpdate(refusal) => refusal.parts(),
@@ -3488,7 +3500,6 @@ impl OperationFailure {
                     | crate::package::port::PackageError::ParseError { .. }
                     | crate::package::port::PackageError::UnreadableFile { .. }
                     | crate::package::port::PackageError::UnusableName { .. }
-                    | crate::package::port::PackageError::PackageAlreadyExists { .. }
                     | crate::package::port::PackageError::PackagePathOccupied { .. }
             )
         )
@@ -5695,7 +5706,7 @@ mod tests {
             message: crate::parts::Parts::new().text("no shell").into(),
         });
         let error = UnknownStatus::Error(
-            crate::package::port::PackageError::PackageAlreadyExists {
+            crate::package::port::PackageError::PackagePathOccupied {
                 name: "dep".to_string(),
                 file_path: "/p/dep.yml".into(),
             }
@@ -7133,7 +7144,6 @@ mod tests {
                 | PackageError::ParseError { .. }
                 | PackageError::UnreadableFile { .. }
                 | PackageError::UnusableName { .. }
-                | PackageError::PackageAlreadyExists { .. }
                 | PackageError::PackagePathOccupied { .. } => "package",
             }
         }
@@ -7658,7 +7668,7 @@ mod tests {
         let named: Vec<(OperationFailure, &[&str])> = vec![
             (
                 OperationFailure::Package(
-                    crate::package::port::PackageError::PackageAlreadyExists {
+                    crate::package::port::PackageError::PackagePathOccupied {
                         name: "a\u{200B}b".to_string(),
                         file_path: "/p\u{200B}k/a.yml".into(),
                     },
@@ -7724,6 +7734,27 @@ mod tests {
                         .path(std::path::Path::new("/t\u{200B}x")),
                 )),
                 &["/t\u{200B}x"],
+            ),
+            (
+                OperationFailure::NameShared {
+                    shared: crate::package::port::SharedName {
+                        name: "a\u{200B}b".to_string(),
+                        written: "/p\u{200B}k/w.yml".into(),
+                        directory: "/p\u{200B}k".into(),
+                        conflicting_paths: vec!["/p\u{200B}k/w.yml".into()],
+                    },
+                    track: Some(crate::dotfile_service::track::UnrecordedTrack {
+                        name: "a\u{200B}b".to_string(),
+                        copy: "/p\u{200B}k/copy".into(),
+                    }),
+                },
+                &[
+                    "/p\u{200B}k/w.yml",
+                    "a\u{200B}b",
+                    "/p\u{200B}k",
+                    "w.yml",
+                    "/p\u{200B}k/copy",
+                ],
             ),
             (
                 OperationFailure::UnreadableSpec {

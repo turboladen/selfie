@@ -57,6 +57,13 @@ fn failure_json(failure: &OperationFailure, operation: Option<&OperationInfo>) -
     if let OperationFailure::Repository(repository) = failure {
         payload["kind"] = repository.error().kind().into();
     }
+    // Which file selfie wrote, beside every file claiming its name, so an assistant
+    // neither takes the write for refused nor removes the wrong file.
+    if let OperationFailure::NameShared { shared, .. } = failure {
+        payload["kind"] = failure.kind().into();
+        payload["spec_path"] = shared.written.display().to_string().into();
+        payload["conflicting_paths"] = paths_json(&shared.conflicting_paths);
+    }
     // A refused create carries its reason as a label.
     if let OperationFailure::Uncreatable { reason, .. } = failure {
         payload["kind"] = reason.kind().into();
@@ -2386,6 +2393,49 @@ mod tests {
         );
 
         assert_eq!(payload["kind"], "invalid_name");
+    }
+
+    // A spec saved under a name another file claims says which file selfie wrote,
+    // once, and lists every claimant, for a create and for a track.
+    #[test]
+    fn a_saved_spec_that_shares_its_name_carries_its_path_and_every_claimant() {
+        let tracked = selfie::dotfile_service::track::UnrecordedTrack {
+            name: "x".to_string(),
+            copy: "/d/x/rc".into(),
+        };
+        for track in [None, Some(tracked)] {
+            let left = track.as_ref().map(ToString::to_string);
+            let payload = failure_json(
+                &OperationFailure::NameShared {
+                    shared: selfie::package::port::SharedName {
+                        name: "x".to_string(),
+                        written: "/d/x.yml".into(),
+                        directory: "/d".into(),
+                        conflicting_paths: vec!["/d/x.yaml".into(), "/d/x.yml".into()],
+                    },
+                    track,
+                },
+                None,
+            );
+
+            assert_eq!(payload["status"], "failure");
+            assert_eq!(payload["kind"], "name_shared");
+            assert_eq!(payload["spec_path"], "/d/x.yml");
+            assert_eq!(
+                payload["conflicting_paths"],
+                serde_json::json!(["/d/x.yaml", "/d/x.yml"])
+            );
+            let error = payload["error"].as_str().unwrap();
+            assert!(
+                error.starts_with("The spec was saved at /d/x.yml, "),
+                "{error}"
+            );
+            assert_eq!(error.matches("/d/x.yml").count(), 1, "{error}");
+            let unrecorded = "The deployment was not recorded. Once one file claims the \
+                              name, record the deployment with: selfie apply x";
+            assert_eq!(error.contains(unrecorded), left.is_some(), "{error}");
+            assert!(error.ends_with(&left.unwrap_or_default()), "{error}");
+        }
     }
 
     fn asked_for_input() -> OperationFailure {
@@ -4814,7 +4864,7 @@ mod tests {
     #[test]
     fn a_failed_recommend_carries_its_failures_sentence() {
         let failure =
-            OperationFailure::from(selfie::package::port::PackageError::PackageAlreadyExists {
+            OperationFailure::from(selfie::package::port::PackageError::PackagePathOccupied {
                 name: "b".to_string(),
                 file_path: "/p\u{200B}k/b.yml".into(),
             });

@@ -173,8 +173,10 @@ pub(super) enum Answers {
 ///
 /// # Errors
 ///
-/// The [`Exit`] when the spec was not created: [`Exit::Failed`],
-/// [`Exit::Canceled`] or [`Exit::Usage`]. A create that scored
+/// The [`Exit`] when the create did not succeed: [`Exit::Failed`],
+/// [`Exit::Canceled`] or [`Exit::Usage`]. The spec was not written, except when
+/// another file took its name meanwhile: that is [`Exit::Failed`] with the spec
+/// in place, and the printed error names every file. A create that scored
 /// [`Exit::Clean`] or [`Exit::Found`] returns `Ok` with that score.
 pub(super) async fn write_spec(
     service: &impl SpecService,

@@ -21,7 +21,7 @@ use crate::{
     package::{
         DotfileEntry, Package, SpecOrigin,
         event::{EventSender, OperationFailure, OperationResult, OperationSuccess, StepCount},
-        port::{PackageRepoError, PackageRepository},
+        port::{Created, PackageRepoError, PackageRepository},
     },
     parts::{Composed, Message, Parts, SuggestedCommand},
     paths::{is_within, normalize_path},
@@ -29,7 +29,7 @@ use crate::{
 
 use super::refusal::{TargetState, directory_at_target, guard_refusal, read_target_state};
 use super::state_file::{
-    DeployStateFailure, Recorder, StateLoad, load_deploy_state, save_deploy_state,
+    DeployStateFailure, Recorder, StateLoad, load_deploy_state, save_deploy_state, unrecorded_parts,
 };
 use crate::package::collect::unchecked::{Checking, Others};
 
@@ -348,6 +348,8 @@ enum CopyRemoval {
     Unconfirmed,
     /// Removal was attempted on selfie's own copy and failed.
     Failed(FileSystemError),
+    /// Left alone: something in place may use it.
+    MayBeUsed,
 }
 
 // Remove a copy this call wrote, and only that.
@@ -393,6 +395,40 @@ fn copy_fate<'a>(copy: &'a Path, removal: &'a CopyRemoval) -> Parts<'a> {
                 ". Check it, and remove it yourself before retrying if it is the copy selfie \
                  wrote.",
             ),
+        CopyRemoval::MayBeUsed => kept_copy_parts(copy),
+    }
+}
+
+// What a failed track says of a copy it leaves in place because something may use
+// it.
+fn kept_copy_parts(copy: &Path) -> Parts<'_> {
+    Parts::new()
+        .text("The copy at '")
+        .path(copy)
+        .text("' was kept, because something else may use it. Remove it if nothing does.")
+}
+
+/// What a track leaves when it saved its spec under a name another file claims:
+/// the copy stays, and the deployment is not recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnrecordedTrack {
+    /// The name the spec was tracked under, as typed.
+    pub name: String,
+    /// The copy the track made.
+    pub copy: PathBuf,
+}
+
+crate::parts::display_from_parts!(UnrecordedTrack);
+
+impl Composed for UnrecordedTrack {
+    fn parts(&self) -> Parts<'_> {
+        kept_copy_parts(&self.copy)
+            .text(" ")
+            .append(unrecorded_parts(
+                None,
+                &self.name,
+                "one file claims the name",
+            ))
     }
 }
 
@@ -406,10 +442,10 @@ fn copy_fate<'a>(copy: &'a Path, removal: &'a CopyRemoval) -> Parts<'a> {
 // counting rather than by checking presence, so a variant that stops naming the
 // spec fails a test instead of going quiet.
 fn spec_save_failure(error: &PackageRepoError, copy: &Path, removal: &CopyRemoval) -> Message {
-    // Several errors end their own sentence, so the frame does not add a second
-    // period. Only one is stripped: an error ending in an ellipsis keeps it.
     Parts::new()
         .text("Cannot save the spec: ")
+        // Several errors end their own sentence, so the frame does not add a second
+        // period. Only one is stripped: an error ending in an ellipsis keeps it.
         .append(error.parts().without_final('.'))
         .text(". ")
         .append(copy_fate(copy, removal))
@@ -905,21 +941,37 @@ where
     // save fails.
     let saved = match spec.kind {
         SpecKind::New => repo.create_package(&spec.package, &spec.spec_path),
-        SpecKind::Existing => repo.save_package(&spec.package, &spec.spec_path),
+        // A rewrite adds no file, so it brings in no other claimant.
+        SpecKind::Existing => repo
+            .save_package(&spec.package, &spec.spec_path)
+            .map(|()| Created::Alone),
     };
-    if let Err(e) = saved {
-        // Only the file, and only selfie's own. `remove_own_copy` establishes the
-        // second by content; the directory is the part selfie leaves, because it
-        // cannot tell one it created from one that was already there and an empty
-        // directory refuses nothing on a retry.
-        let removal = remove_own_copy(filesystem, &source_path, &content);
-        if access == TargetAccess::OwnerOnly && !matches!(removal, CopyRemoval::Removed) {
-            sender
-                .send_composed_warning(surviving_copy_warning(&expanded_target, &source_path))
-                .await;
+    let created = match saved {
+        Ok(created) => created,
+        Err(e) => {
+            // Only the file, and only selfie's own. `remove_own_copy` establishes the
+            // second by content; the directory is the part selfie leaves, because it
+            // cannot tell one it created from one that was already there and an empty
+            // directory refuses nothing on a retry.
+            //
+            // The copy stays when anything has appeared at a new spec's path. It can be a
+            // spec, or a link to one, that names the copy as its source, and a directory
+            // or fifo is not worth telling apart.
+            let may_be_used =
+                matches!(spec.kind, SpecKind::New) && repo.path_is_occupied(&spec.spec_path);
+            let removal = if may_be_used {
+                CopyRemoval::MayBeUsed
+            } else {
+                remove_own_copy(filesystem, &source_path, &content)
+            };
+            if access == TargetAccess::OwnerOnly && !matches!(removal, CopyRemoval::Removed) {
+                sender
+                    .send_composed_warning(surviving_copy_warning(&expanded_target, &source_path))
+                    .await;
+            }
+            return track_failed(spec_save_failure(&e, &source_path, &removal));
         }
-        return track_failed(spec_save_failure(&e, &source_path, &removal));
-    }
+    };
 
     // Once the copy is there to stay, and ahead of the record: a record that fails
     // leaves the copy in place.
@@ -927,6 +979,18 @@ where
         sender
             .send_composed_warning(owner_only_copy_warning(&expanded_target, &source_path))
             .await;
+    }
+
+    // Not recorded: a record holds the name of one spec, and which file keeps the name
+    // is the user's to settle. The apply the failure names records it then.
+    if let Created::NameShared(shared) = created {
+        return OperationResult::Failure(OperationFailure::NameShared {
+            shared,
+            track: Some(UnrecordedTrack {
+                name: spec.name,
+                copy: source_path,
+            }),
+        });
     }
 
     let checksum = compute_checksum(content.as_bytes());
@@ -984,7 +1048,9 @@ where
 mod tests {
     use super::*;
     use crate::fs::MockFileSystem;
-    use crate::package::port::{UntrustedLevel, UntrustedLevels};
+    use crate::package::port::{
+        MockPackageRepository, SharedName, UntrustedLevel, UntrustedLevels,
+    };
 
     // selfie-yw7i. Track copies the user's file *into* the dotfiles repository, so
     // a refusal is about a repository path -- but every `FileSystemError` variant
@@ -1048,13 +1114,11 @@ mod tests {
         assert!(unusable_copy_directory(spec, "python3.11").is_none());
     }
 
-    // A path can be taken by something no spec name matches, or that appeared after
-    // the service's name check. It is refused in its own words before the copy is
-    // written.
-    #[tokio::test]
-    async fn a_spec_path_the_name_check_did_not_see_is_refused_before_the_copy() {
+    // A standalone track of a file `cfg` as `fresh` over `repo`, with files written
+    // for real. Returns the temporary directory, the dotfiles directory in it, and
+    // what the failure says.
+    async fn failed_track(mut repo: MockPackageRepository) -> (tempfile::TempDir, PathBuf, String) {
         use crate::package::event::{OperationContext, metadata::OperationType};
-        use crate::package::port::MockPackageRepository;
 
         let temp = tempfile::TempDir::new().unwrap();
         let target = temp.path().join("cfg");
@@ -1066,10 +1130,7 @@ mod tests {
             .dotfiles_directory(dotfiles.clone())
             .state_directory(temp.path().join("state"))
             .build();
-        let mut repo = MockPackageRepository::new();
         repo.expect_find_package_files().returning(|_| Ok(vec![]));
-        repo.expect_path_is_occupied().return_const(true);
-        repo.expect_create_package().never();
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let sender = EventSender::new_with_context(
             tx,
@@ -1095,10 +1156,24 @@ mod tests {
         .await;
 
         let OperationResult::Failure(failure) = result else {
-            panic!("an occupied path must refuse the track, got {result:?}");
+            panic!("the track must fail, got {result:?}");
         };
+        (temp, dotfiles, failure.to_string())
+    }
+
+    // A path can be taken by something no spec name matches, or that appeared after
+    // the service's name check. It is refused in its own words before the copy is
+    // written.
+    #[tokio::test]
+    async fn a_spec_path_the_name_check_did_not_see_is_refused_before_the_copy() {
+        let mut repo = MockPackageRepository::new();
+        repo.expect_path_is_occupied().return_const(true);
+        repo.expect_create_package().never();
+
+        let (_temp, dotfiles, failure) = failed_track(repo).await;
+
         assert_eq!(
-            failure.to_string(),
+            failure,
             format!(
                 "Something is already at {}, where the spec for 'fresh' would be written. Remove \
                  it first or choose a different name.",
@@ -1106,6 +1181,34 @@ mod tests {
             )
         );
         assert!(!dotfiles.exists(), "the copy was written");
+    }
+
+    // The new spec can be gone again by the time the track fails over its name.
+    // The other files that claim the name may still use the copy, so it stays.
+    #[tokio::test]
+    async fn a_copy_stays_after_a_name_clash_with_nothing_at_the_new_specs_path() {
+        let mut repo = MockPackageRepository::new();
+        repo.expect_path_is_occupied().return_const(false);
+        repo.expect_create_package().returning(|_, _| {
+            Ok(Created::NameShared(SharedName {
+                name: "fresh".to_string(),
+                written: "/d/fresh.yml".into(),
+                directory: "/d".into(),
+                conflicting_paths: vec!["/d/fresh.YAML".into(), "/d/fresh.yaml".into()],
+            }))
+        });
+
+        let (_temp, dotfiles, failure) = failed_track(repo).await;
+
+        assert!(dotfiles.join("fresh/cfg").exists(), "{failure}");
+        assert!(failure.contains("was kept"), "{failure}");
+        assert!(
+            failure.ends_with(
+                "The deployment was not recorded. Once one file claims the name, record the \
+                 deployment with: selfie apply fresh"
+            ),
+            "{failure}"
+        );
     }
 
     // The copy is removed only when the path still holds what this call wrote.

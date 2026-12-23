@@ -634,26 +634,45 @@ impl Composed for DeployStateFailure {
                 target,
                 spec_path,
                 copy,
-            } => {
-                // A name holding NUL has no shell word, so no command is offered.
-                let remedy = SuggestedCommand::apply(name).map_or_else(Parts::new, |command| {
-                    Parts::new()
-                        .text(" Once the state file can be written, record the deployment with: ")
-                        .command(command)
-                });
-                parts
-                    .text("Tracked '")
-                    .path(Path::new(target))
-                    .text("': the copy at '")
-                    .path(copy)
-                    .text("' and the entry in '")
-                    .path(spec_path)
-                    .text("' are written. The deployment was not recorded: ")
-                    .append(error.parts())
-                    .text(".")
-                    .append(remedy)
-            }
+            } => parts
+                .text("Tracked '")
+                .path(Path::new(target))
+                .text("': the copy at '")
+                .path(copy)
+                .text("' and the entry in '")
+                .path(spec_path)
+                .text("' are written. ")
+                .append(unrecorded_parts(
+                    Some(error.parts()),
+                    name,
+                    "the state file can be written",
+                )),
         }
+    }
+}
+
+// What a track that wrote its copy and its spec says of the deployment it did not
+// record: why, when the sentences ahead do not say, and the apply that records it
+// once `when` holds. The command ends the text, since its name can hold any delimiter.
+pub(crate) fn unrecorded_parts<'a>(
+    why: Option<Parts<'a>>,
+    name: &'a str,
+    when: &'static str,
+) -> Parts<'a> {
+    let said = Parts::new().text("The deployment was not recorded");
+    let said = match why {
+        Some(why) => said.text(": ").append(why),
+        None => said,
+    }
+    .text(".");
+    // A name holding NUL has no shell word, so no command is offered.
+    match SuggestedCommand::apply(name) {
+        Some(command) => said
+            .text(" Once ")
+            .text(when)
+            .text(", record the deployment with: ")
+            .command(command),
+        None => said,
     }
 }
 
