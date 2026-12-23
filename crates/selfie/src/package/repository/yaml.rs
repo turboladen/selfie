@@ -6,7 +6,7 @@ use std::{
 
 use crate::{
     fs::{
-        DirectoryState, FileSystem,
+        DirectoryState, ExecuteBits, FileSystem,
         filesystem::{
             FileSystemError, IfPresent, IoFailure, Placed, Removal, repository_read_refusal,
         },
@@ -497,6 +497,18 @@ impl<F: FileSystem> PackageRepository for YamlPackageRepository<F> {
 
     fn home_directory(&self) -> Result<PathBuf, FileSystemError> {
         crate::fs::target::HomeDir::home(&self.fs)
+    }
+
+    fn referenced_execute_bits(
+        &self,
+        package_path: &Path,
+        relative_path: &str,
+    ) -> Option<ExecuteBits> {
+        let base_dir = package_path.parent().unwrap_or_else(|| Path::new("."));
+        let resolved = base_dir.join(relative_path);
+        crate::paths::is_within(&resolved, base_dir)
+            .then(|| self.fs.execute_bits(&resolved))
+            .flatten()
     }
 
     fn read_referenced_file(

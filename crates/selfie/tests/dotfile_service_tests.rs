@@ -723,7 +723,7 @@ impl selfie::fs::FileSystem for CancelOnReadOf {
         self.0
             .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+    fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
         self.0.execute_bits(path)
     }
 
@@ -1094,7 +1094,7 @@ impl selfie::fs::FileSystem for RecordsTargetReads {
         self.inner
             .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+    fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
         self.inner.execute_bits(path)
     }
 
@@ -1313,7 +1313,7 @@ impl selfie::fs::FileSystem for HomeAt {
         self.0
             .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+    fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
         self.0.execute_bits(path)
     }
     fn symlink_refusal(
@@ -1487,7 +1487,7 @@ impl selfie::fs::FileSystem for SymlinkAppearsAfterFirstLook {
         self.inner
             .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+    fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
         self.inner.execute_bits(path)
     }
 
@@ -1666,7 +1666,7 @@ impl selfie::fs::FileSystem for FollowingStatPanicsAt {
         self.inner
             .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+    fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
         self.inner.execute_bits(path)
     }
 
@@ -1856,7 +1856,7 @@ impl selfie::fs::FileSystem for SecondLookIsAnUnknownRefusal {
         self.inner
             .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+    fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
         self.inner.execute_bits(path)
     }
 
@@ -2045,7 +2045,7 @@ impl selfie::fs::FileSystem for StateWritesFailAfter {
         self.inner
             .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+    fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
         self.inner.execute_bits(path)
     }
     fn symlink_refusal(
@@ -9416,7 +9416,7 @@ mod symlinked_targets {
                 self.0
                     .write_file_no_follow_with_mode(path, data, if_present, mode)
             }
-            fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+            fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
                 self.0.execute_bits(path)
             }
             fn new_file_mode(

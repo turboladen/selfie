@@ -648,12 +648,11 @@ pub trait FileSystem: Send + Sync {
     /// The execute bits of the regular file `path` resolves to, following
     /// symlinks.
     ///
-    /// [`ExecuteBits::NONE`] for anything that does not resolve to a regular
-    /// file, or that cannot be stat'd, so a caller that only wants to carry a
-    /// mode along never fails over it. Do not use it to decide anything about a
+    /// `None` for anything that does not resolve to a regular file, or that cannot
+    /// be stat'd. Do not use it to decide anything about a
     /// target a link may have been planted at: it reports the link's
     /// destination.
-    fn execute_bits(&self, path: &Path) -> ExecuteBits;
+    fn execute_bits(&self, path: &Path) -> Option<ExecuteBits>;
 
     /// The refusal [`write_file_no_follow`](FileSystem::write_file_no_follow) would
     /// give for `path`, if it would refuse

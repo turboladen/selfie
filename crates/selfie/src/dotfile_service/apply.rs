@@ -19,7 +19,7 @@ use crate::{
         port::{Asked, ConflictDetail, ConflictResolution, put_to_resolver},
         state::DeployState,
     },
-    fs::filesystem::FileSystem,
+    fs::{filesystem::FileSystem, mode::execute_disagreement},
     package::{
         Package,
         event::{
@@ -620,6 +620,12 @@ where
                         break 'entry EntryOutcome::Refused;
                     }
                 };
+                if let Some(mode) = entry.mode()
+                    && let Some(warning) =
+                        execute_disagreement(&repo.source_path, source_execute, mode)
+                {
+                    sender.send_composed_warning(warning).await;
+                }
                 let RepoFile {
                     source,
                     event_source,

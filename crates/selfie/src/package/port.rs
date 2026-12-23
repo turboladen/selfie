@@ -12,8 +12,8 @@ use std::{
 
 use crate::{
     fs::{
-        DirectoryState, FileSystem, RepositoryDirectories, RepositoryPlace, TargetPath,
-        filesystem::FileSystemError,
+        DirectoryState, ExecuteBits, FileSystem, RepositoryDirectories, RepositoryPlace,
+        TargetPath, filesystem::FileSystemError,
     },
     package::{GetPackage, Package},
     parts::{Composed, Message, Parts},
@@ -42,6 +42,16 @@ pub trait PackageRepository: Send + Sync {
     /// [`Self::get_package`] cannot answer it, because a name and a path do not
     /// have to agree about what is stored.
     fn path_is_occupied(&self, path: &Path) -> bool;
+
+    /// The execute bits of a file a package refers to, whose `relative_path`
+    /// resolves as [`read_referenced_file`](Self::read_referenced_file) resolves it.
+    ///
+    /// `None` when that is not a regular file, or is outside the package directory.
+    fn referenced_execute_bits(
+        &self,
+        package_path: &Path,
+        relative_path: &str,
+    ) -> Option<ExecuteBits>;
 
     /// Read a file a package refers to but does not contain, such as a dotfile
     /// template whose contents validation inspects.

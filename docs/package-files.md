@@ -1285,6 +1285,18 @@ Apply reads a target before it sets its mode, so a mode that takes your own read
 as `0200`, makes the next apply refuse the target as unreadable. A mode apply may not change, as for
 a file another user owns, counts the entry as failed.
 
+The `mode` also decides whether the target is executable, whatever the repository file's own execute
+bit, which Git does record, says. While the two disagree, `selfie spec validate` and every
+`selfie apply` warn, since one of them is probably a mistake. For an entry that only another
+environment has, `spec validate` gives a note instead:
+
+```
+The repository file 'bin/backup' is executable, but its entry's mode 0600 makes the target not executable. The mode is used.
+```
+
+selfie reads the bit from the file in your working copy. To settle it, change the mode or `chmod`
+the repository file.
+
 An entry without a `mode` is written as described [above](#how-targets-are-written): apply does not
 look after its mode, and drift compares its content only. Nor is it [private](#private-entries).
 

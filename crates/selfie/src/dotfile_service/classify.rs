@@ -643,7 +643,7 @@ pub(super) fn read_repo_file<F: FileSystem>(
 
     Ok(RepoRead {
         source_content,
-        source_execute: filesystem.execute_bits(source_path),
+        source_execute: filesystem.execute_bits(source_path).unwrap_or_default(),
         current,
     })
 }

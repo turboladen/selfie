@@ -362,7 +362,7 @@ impl FileSystem for PlantsBeforeWrite {
         self.plant_if_first(path.path());
         RealFileSystem.write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &Path) -> ExecuteBits {
+    fn execute_bits(&self, path: &Path) -> Option<ExecuteBits> {
         RealFileSystem.execute_bits(path)
     }
     fn symlink_refusal(&self, path: &TargetPath) -> Option<FileSystemError> {

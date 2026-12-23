@@ -21,7 +21,7 @@ use crate::{
         service::{ProgressTracker, info::RepoHome},
         validate::{
             CrossSpecCollision, asked_environments, cross_spec_collisions,
-            unreadable_template_issue, validate_template_vars,
+            execute_disagreement_issue, unreadable_template_issue, validate_template_vars,
         },
     },
     parts::{Composed as _, Message, Parts},
@@ -47,6 +47,31 @@ where
                 Err(e) => vec![unreadable_template_issue(reference, &e)],
             },
         )
+        .collect()
+}
+
+/// The issue with each entry whose `mode` and repository file disagree about whether the
+/// target is executable.
+fn validate_execute_bits<PR>(
+    package: &Package,
+    repo: &PR,
+    current_env: &str,
+) -> Vec<ValidationIssue>
+where
+    PR: PackageRepository,
+{
+    package
+        .scoped_entries()
+        .filter_map(|scoped| {
+            let entry = scoped.entry;
+            // The content of any other entry is not a copy of its source.
+            if entry.runs_commands() {
+                return None;
+            }
+            let (source, mode) = (entry.source()?, entry.mode()?);
+            let found = repo.referenced_execute_bits(package.path(), source)?;
+            execute_disagreement_issue(&scoped, current_env, source, found, mode)
+        })
         .collect()
 }
 
@@ -144,6 +169,7 @@ where
         .to_vec();
     issues.extend(validate_package_templates(package, repo));
     issues.extend(secrets_in_repository(package, repo, config));
+    issues.extend(validate_execute_bits(package, repo, config.environment()));
     issues.into()
 }
 

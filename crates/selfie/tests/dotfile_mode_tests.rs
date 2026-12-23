@@ -988,3 +988,68 @@ async fn an_owner_only_source_deploys_like_any_other() {
     assert_eq!(fixture.apply().await, ["deployed", "1/0/0"]);
     assert_eq!(fixture.holds(), ("newer\n".to_string(), 0o644));
 }
+
+fn warnings(events: &[PackageEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            PackageEvent::ComposedWarning { warning, .. } => Some(warning.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+// The key wins over the execute bit of the repository file, and every run says so while
+// they disagree, one that writes nothing included. An entry with no key has nothing to
+// disagree with.
+#[tokio::test]
+async fn a_mode_that_disagrees_with_the_files_execute_bit_wins_with_a_warning() {
+    for (mode, in_repository, disagrees) in [
+        (
+            Some("0600"),
+            0o755,
+            Some("is executable, but its entry's mode 0600"),
+        ),
+        (
+            Some("0755"),
+            0o644,
+            Some("is not executable, but its entry's mode 0755"),
+        ),
+        (Some("0700"), 0o755, None),
+        (Some("0644"), 0o600, None),
+        (None, 0o755, None),
+    ] {
+        let fixture = Fixture::copying(mode);
+        let source = fixture.root.join("packages/app/config");
+        write(&source, "repo\n", in_repository);
+
+        for (run, dry_run) in [("preview", true), ("first", false), ("second", false)] {
+            let options = ApplyOptions {
+                dry_run,
+                ..Default::default()
+            };
+            let events = fixture.events(RealFileSystem, options).await;
+
+            let about: Vec<String> = warnings(&events)
+                .into_iter()
+                .filter(|warning| warning.contains("The mode is used"))
+                .collect();
+            assert_eq!(
+                about.len(),
+                usize::from(disagrees.is_some()),
+                "{run}: {about:?}"
+            );
+            if let Some(said) = disagrees {
+                let named = source.canonicalize().unwrap().display().to_string();
+                assert!(about[0].contains(said), "{run}: {about:?}");
+                assert!(
+                    about[0].contains(&named) || about[0].contains(&source.display().to_string()),
+                    "{run}: {about:?}"
+                );
+            }
+        }
+        if let Some(mode) = mode {
+            assert_eq!(format!("{:04o}", fixture.holds().1), mode);
+        }
+    }
+}

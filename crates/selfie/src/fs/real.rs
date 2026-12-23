@@ -1116,13 +1116,11 @@ impl FileSystem for RealFileSystem {
 
     // A following stat, because a dotfiles repository may hold a source as a
     // link and its content is read through that link too.
-    fn execute_bits(&self, path: &Path) -> ExecuteBits {
+    fn execute_bits(&self, path: &Path) -> Option<ExecuteBits> {
         fs::metadata(path)
             .ok()
             .filter(fs::Metadata::is_file)
-            .map_or(ExecuteBits::NONE, |metadata| {
-                ExecuteBits::of_mode(metadata.permissions().mode())
-            })
+            .map(|metadata| ExecuteBits::of_mode(metadata.permissions().mode()))
     }
 
     fn symlink_refusal(&self, path: &TargetPath) -> Option<FileSystemError> {
@@ -2425,7 +2423,10 @@ mod no_follow_write_tests {
         fs::write(&file, b"x").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o4751)).unwrap();
 
-        assert_eq!(RealFileSystem.execute_bits(&file).bits(), 0o111 & 0o751);
+        assert_eq!(
+            RealFileSystem.execute_bits(&file).unwrap().bits(),
+            0o111 & 0o751
+        );
     }
 
     // A directory, a missing path and a dangling link carry no execute bits, so
@@ -2441,11 +2442,7 @@ mod no_follow_write_tests {
             dir.path().join("missing"),
             dangling,
         ] {
-            assert_eq!(
-                RealFileSystem.execute_bits(&path),
-                ExecuteBits::NONE,
-                "{path:?}"
-            );
+            assert_eq!(RealFileSystem.execute_bits(&path), None, "{path:?}");
         }
     }
 
@@ -2460,7 +2457,10 @@ mod no_follow_write_tests {
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&file, &link).unwrap();
 
-        assert_eq!(RealFileSystem.execute_bits(&link).bits(), 0o111 & 0o751);
+        assert_eq!(
+            RealFileSystem.execute_bits(&link).unwrap().bits(),
+            0o111 & 0o751
+        );
     }
 
     #[test]

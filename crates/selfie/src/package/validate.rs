@@ -17,7 +17,10 @@ use super::{Override, overrides, seen_in};
 // cannot match is `~/x` against the absolute path of the same file, or a pair that
 // meets only after a `..` climbs out of home and back in. Apply compares against the
 // real home and decides those.
-use crate::fs::target::{NoHome, expand_target_path};
+use crate::fs::{
+    ExecuteBits, FileMode,
+    target::{NoHome, expand_target_path},
+};
 
 /// A templated dotfile entry whose file has still to be read.
 ///
@@ -347,6 +350,48 @@ pub(crate) fn level_in(
     } else {
         ValidationIssue::info
     }
+}
+
+/// The issue with a `mode` that selfie accepts and that is probably a mistake, located
+/// at the mode: a notice for an entry only another environment than `current_env`
+/// deploys, and a warning for any other.
+fn doubtful_mode(
+    scoped: &ScopedEntry<'_>,
+    current_env: &str,
+    message: IssueMessage,
+    suggestion: &str,
+) -> ValidationIssue {
+    // Every environment deploys a shared entry, so it counts as this one's.
+    let make = level_in(scoped.environment.unwrap_or(current_env), current_env);
+    make(
+        ValidationErrorCategory::InvalidValue,
+        &format!("{}.mode", scoped.field()),
+        message,
+        Some(suggestion),
+    )
+    .at(scoped
+        .entry
+        .mode_location()
+        .and_then(SourceLocation::from_location))
+}
+
+/// The issue with an entry whose `mode` disagrees with `found`, the execute bits of
+/// its repository file.
+pub(crate) fn execute_disagreement_issue(
+    scoped: &ScopedEntry<'_>,
+    current_env: &str,
+    source: &str,
+    found: ExecuteBits,
+    mode: FileMode,
+) -> Option<ValidationIssue> {
+    crate::fs::mode::execute_disagreement(Path::new(source), found, mode).map(|message| {
+        doubtful_mode(
+            scoped,
+            current_env,
+            message.into(),
+            "Change the mode, or the file's execute bit in the repository.",
+        )
+    })
 }
 
 /// The error for an entry whose `mode` is not a mode, located at the value.

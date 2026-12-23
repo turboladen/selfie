@@ -429,7 +429,8 @@ where
             // gives content from one file and the bit from another. The target is
             // owner-only either way, so the race can only add or drop the owner
             // execute bit.
-            let execute = OwnerExecute::of(filesystem.execute_bits(&template_path));
+            let execute =
+                OwnerExecute::of(filesystem.execute_bits(&template_path).unwrap_or_default());
 
             // Built fresh for this entry. Sharing or reusing a binding map across
             // entries would splice one entry's secret into another entry's file.
@@ -636,7 +637,7 @@ mod tests {
         fs.expect_read_repository_file()
             .returning(move |_| Ok(body.to_string()));
         fs.expect_execute_bits()
-            .returning(move |_| ExecuteBits::of_mode(mode));
+            .returning(move |_| Some(ExecuteBits::of_mode(mode)));
         fs
     }
 

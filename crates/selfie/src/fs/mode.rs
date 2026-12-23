@@ -1,8 +1,9 @@
 //! A file's permission bits, as a spec writes them.
 
-use std::str::FromStr;
+use std::{path::Path, str::FromStr};
 
-use crate::parts::{Composed, Parts, display_from_parts};
+use super::filesystem::{ExecuteBits, OwnerExecute};
+use crate::parts::{Composed, Message, Parts, display_from_parts};
 
 const PERMISSION_BITS: u32 = 0o777;
 const OWNER_EXECUTE: u32 = 0o100;
@@ -46,6 +47,35 @@ impl FileMode {
     pub fn is_executable(self) -> bool {
         self.0 & OWNER_EXECUTE != 0
     }
+}
+
+/// What to say of an entry whose `mode` makes the target of the repository file `file`
+/// executable when the file is not, or the other way round. `None` when they agree.
+pub(crate) fn execute_disagreement(
+    file: &Path,
+    found: ExecuteBits,
+    mode: FileMode,
+) -> Option<Message> {
+    let executable = matches!(OwnerExecute::of(found), OwnerExecute::Yes);
+    if executable == mode.is_executable() {
+        return None;
+    }
+    // Which of the two is wrong is the user's to say.
+    let (is, becomes) = if executable {
+        ("' is executable", "not executable")
+    } else {
+        ("' is not executable", "executable")
+    };
+    Some(
+        Parts::new()
+            .text("The repository file '")
+            .path(file)
+            .text(is)
+            .text(format!(
+                ", but its entry's mode {mode} makes the target {becomes}. The mode is used."
+            ))
+            .into(),
+    )
 }
 
 impl std::fmt::Display for FileMode {
@@ -144,6 +174,35 @@ mod tests {
         ] {
             let mode: FileMode = text.parse().unwrap();
             assert_eq!((mode.bits(), mode.to_string().as_str()), (bits, shown));
+        }
+    }
+
+    // Only the owner's bit is compared, since git records no other.
+    #[test]
+    fn a_disagreement_about_the_execute_bit_names_the_file_and_both_values() {
+        let said = |found, mode| {
+            let found = ExecuteBits::of_mode(found);
+            execute_disagreement(Path::new("bin/run"), found, FileMode::of_bits(mode))
+                .map(|message| message.to_string())
+        };
+
+        assert_eq!(
+            said(0o755, 0o600).unwrap(),
+            "The repository file 'bin/run' is executable, but its entry's mode 0600 makes the \
+             target not executable. The mode is used."
+        );
+        assert_eq!(
+            said(0o644, 0o755).unwrap(),
+            "The repository file 'bin/run' is not executable, but its entry's mode 0755 makes \
+             the target executable. The mode is used."
+        );
+        for (found, mode) in [
+            (0o755, 0o700),
+            (0o644, 0o600),
+            (0o744, 0o755),
+            (0o654, 0o611),
+        ] {
+            assert_eq!(said(found, mode), None, "{found:o}, {mode:o}");
         }
     }
 
