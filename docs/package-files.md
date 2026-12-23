@@ -837,13 +837,15 @@ fatal: could not read Password for 'https://***@github.com': terminal prompts di
 ```
 
 This covers an install's output as the terminal shows it, what a failed install, `check`, `audit` or
-dotfile command reports, a passing check's output, a question a command asks on its terminal, and
-[git's own errors](sync.md#credentials-in-git-error-messages) — in the terminal and through the MCP
-server. It does not cover two things:
+dotfile command reports, a passing check's output, the sources an `audit` prints, a question a
+command asks on its terminal, and [git's own errors](sync.md#credentials-in-git-error-messages) — in
+the terminal and through the MCP server. It does not cover **what a `command` or `vars` dotfile
+entry prints to standard output**. That is the file's content, and it is deployed byte for byte.
 
-- **The sources an `audit` command prints when it succeeds**, which are its answer.
-- **What a `command` or `vars` dotfile entry prints to standard output.** That is the file's
-  content, and it is deployed byte for byte.
+A [conflict's diff](#conflict-detection) that the MCP server returns hides more: whatever stands
+before an `@` in a word, back to the start of the word, a `://`, or a `=` or `,` in a path. A
+dotfile's lines go to an assistant there, and one such as `proxy = alice:<password>@proxy.corp:8080`
+holds a credential in neither shape. An email address and a `package@version` lose their start too.
 
 | Text                                             | In a command's output               | In a dotfile diff                   |
 | ------------------------------------------------ | ----------------------------------- | ----------------------------------- |

@@ -4524,7 +4524,9 @@ mod tests {
                     environment: "macos".to_string(),
                     audit_command: Some("audit-cmd".to_string()),
                     result: AuditResult::Conflicts {
-                        sources: vec!["bun".to_string(), "npm".to_string()],
+                        sources: ["bun", "npm"]
+                            .map(selfie::commands::RedactedText::new)
+                            .to_vec(),
                         expected: vec!["bun".to_string(), "prettier".to_string()],
                     },
                 },

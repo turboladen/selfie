@@ -603,6 +603,12 @@ impl RedactedText {
     pub fn new(text: &str) -> Self {
         Self(redact_urls(text).into_owned())
     }
+
+    /// The text without the whitespace around it.
+    #[must_use]
+    pub fn trimmed(&self) -> Self {
+        Self(self.0.trim().to_owned())
+    }
 }
 
 impl AsRef<str> for RedactedText {

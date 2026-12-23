@@ -5382,11 +5382,15 @@ pub struct AuditResultData {
 /// Result of an audit operation
 #[derive(Debug, Clone, strum::Display)]
 pub enum AuditResult {
+    /// Every source the audit command printed is expected. `sources` holds its
+    /// lines.
     #[strum(to_string = "clean")]
-    Clean { sources: Vec<String> },
+    Clean {
+        sources: Vec<crate::commands::RedactedText>,
+    },
     #[strum(to_string = "with conflicts")]
     Conflicts {
-        sources: Vec<String>,
+        sources: Vec<crate::commands::RedactedText>,
         expected: Vec<String>,
     },
     #[strum(to_string = "not installed")]
@@ -7334,14 +7338,14 @@ mod tests {
             (
                 "audit clean",
                 audited(AuditResult::Clean {
-                    sources: vec!["brew".to_string()],
+                    sources: vec![crate::commands::RedactedText::new("brew")],
                 }),
                 Outcome::Clean,
             ),
             (
                 "audit conflict",
                 audited(AuditResult::Conflicts {
-                    sources: vec!["npm".to_string()],
+                    sources: vec![crate::commands::RedactedText::new("npm")],
                     expected: vec!["brew".to_string()],
                 }),
                 Outcome::Found,

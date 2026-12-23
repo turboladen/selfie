@@ -75,6 +75,23 @@ fn an_install_shows_its_output_with_no_url_credential() {
     }
 }
 
+// A successful audit's stdout is its sources, which selfie prints.
+#[test]
+fn a_successful_audit_shows_its_sources_with_no_url_credential() {
+    let temp = sandbox("cat leaky.txt");
+
+    for args in [
+        ["package", "audit", "p"].as_slice(),
+        &["package", "audit", "--all"],
+    ] {
+        let output = run_sandboxed(&temp, args);
+
+        let shown = format!("{}{}", output.stdout, output.stderr);
+        assert_eq!(output.code, Some(FOUND), "{args:?}: {shown}");
+        assert_redacted(&shown, &format!("{args:?}"));
+    }
+}
+
 // A provider's stdout becomes the file, URL credentials included.
 #[test]
 fn a_provider_deploys_a_url_credential_byte_for_byte() {

@@ -288,7 +288,11 @@ const COMMANDS: &[(&[&str], &str, bool)] = &[
     (&["spec", "validate", "--all"], r"bad\u{1b}[2Jname", false),
     (&["package", "list"], r"bad\u{1b}[2Jname", false),
     (&["package", "check", "torture"], "torture", false),
-    (&["package", "audit", "torture"], r"a\u{1b}[2J", false),
+    (
+        &["package", "audit", "torture"],
+        r"a\u{202e}\u{200b}",
+        false,
+    ),
     (&["package", "status", "torture"], r"c\u{1b}[2J", false),
     (
         &["package", "install", "torture"],

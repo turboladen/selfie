@@ -2,7 +2,7 @@
 
 use super::steps;
 use crate::{
-    commands::runner::CommandRunner,
+    commands::{RedactedText, runner::CommandRunner},
     config::SelfieConfig,
     package::{
         GetPackage,
@@ -433,11 +433,15 @@ where
     match result {
         Ok(output) => {
             if output.is_success() {
-                let stdout = output.stdout_str().to_string();
-                let sources: Vec<String> = stdout
+                // Redacted here, since both the terminal and the MCP client show
+                // the sources. A source that is a package name, `python@3.14`
+                // included, is unchanged, so it still matches the names below.
+                // Trimmed after that, since a line may hold only escape sequences.
+                let stdout = output.stdout_str();
+                let sources: Vec<RedactedText> = stdout
                     .lines()
-                    .map(|line| line.trim().to_string())
-                    .filter(|line| !line.is_empty())
+                    .map(|line| RedactedText::new(line).trimmed())
+                    .filter(|source| !source.as_ref().is_empty())
                     .collect();
 
                 if sources.is_empty() {
@@ -457,7 +461,7 @@ where
 
                     let has_unexpected = sources
                         .iter()
-                        .any(|source| !AuditResult::is_expected_source(source, &expected));
+                        .any(|source| !AuditResult::is_expected_source(source.as_ref(), &expected));
 
                     if has_unexpected {
                         AuditResultData {
@@ -1944,6 +1948,45 @@ mod tests {
                 assert!(matches!(audit_result, AuditResult::Conflicts { .. }));
             }
             other => panic!("Expected PackageAudited conflicts, got: {other:?}"),
+        }
+    }
+
+    // A source is what a line shows: one that shows nothing is no source, and
+    // spaces inside the color of a name are not part of it.
+    #[tokio::test]
+    async fn an_audit_reads_its_sources_without_their_escape_sequences() {
+        for (stdout, expected) in [
+            ("brew\n\u{1b}[0m", &["brew"][..]),
+            ("brew\n\u{1b}[0m \u{1b}[0m\n\u{7}\n", &["brew"]),
+            ("\u{1b}[32m brew\u{1b}[0m\n", &["brew"]),
+            ("\u{1b}[32mbrew \u{1b}[0m\r\n", &["brew"]),
+            ("\u{1b}[0m\n", &[]),
+        ] {
+            let mut runner = MockCommandRunner::new();
+            runner.expect_execute().returning(move |_, _, _| {
+                Box::pin(async { Ok(mock_command_output(stdout, true)) })
+            });
+            let (sender, _rx) = test_sender();
+            let data = execute_audit_command(
+                "brew",
+                "test",
+                Some("echo audit"),
+                &[],
+                std::path::Path::new("/"),
+                &runner,
+                &sender,
+                &mut ProgressTracker::new(1),
+                &CancellationToken::new(),
+            )
+            .await;
+            match data.result {
+                AuditResult::Clean { sources } => {
+                    let sources: Vec<&str> = sources.iter().map(AsRef::as_ref).collect();
+                    assert_eq!(sources, expected, "{stdout:?}");
+                }
+                AuditResult::NotInstalled => assert!(expected.is_empty(), "{stdout:?}"),
+                other => panic!("{stdout:?}: {other:?}"),
+            }
         }
     }
 

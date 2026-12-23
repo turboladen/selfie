@@ -402,8 +402,48 @@ fn a_failing_command_sends_the_client_no_url_credential() {
     assert_secret_free(&logged, FIXTURE_TOKEN, "the server's log");
 }
 
+// A successful audit's sources reach the client. A name holding an `@` is no
+// credential, so it still matches the package it names.
+#[test]
+fn a_successful_audit_sends_the_client_no_url_credential() {
+    let (_temp, home) = sandbox();
+    let packages = home.join("packages");
+    std::fs::write(packages.join("leaky.txt"), leaky_text()).unwrap();
+    for (name, audit) in [
+        ("leaky", "cat leaky.txt"),
+        ("python@3.14", "echo python@3.14"),
+    ] {
+        std::fs::write(
+            packages.join(format!("{name}.yaml")),
+            format!(
+                "name: \"{name}\"\nenvironments:\n  sandbox:\n    install: \"true\"\n    \
+                 audit: \"{audit}\"\n"
+            ),
+        )
+        .unwrap();
+    }
+    let mut server = Server::spawn(&home);
+    server.initialize();
+
+    let (body, failed) = server.call_with("selfie_package_audit", &json!({ "package": "leaky" }));
+    let text = body.to_string();
+    assert!(!failed, "{text}");
+    assert_eq!(body["result"]["outcome"], "found", "{text}");
+    assert_secret_free(&text, FIXTURE_TOKEN, "the audit's sources");
+    for line in LEAKY_TEXT_REDACTED {
+        assert!(text.contains(line), "no {line:?}: {text}");
+    }
+
+    let (body, failed) =
+        server.call_with("selfie_package_audit", &json!({ "package": "python@3.14" }));
+    let text = body.to_string();
+    assert!(!failed, "{text}");
+    assert_eq!(body["result"]["outcome"], "clean", "{text}");
+    assert!(text.contains(r#""sources":["python@3.14"]"#), "{text}");
+}
+
 // A file's lines reach the client as a diff, which hides whatever stands before an
-// `@`.
+// `@`. A command's output keeps the same `python@3.14`, as the test above shows.
 #[test]
 fn a_conflicts_diff_sends_the_client_nothing_before_an_at_sign() {
     let (_temp, home) = sandbox();

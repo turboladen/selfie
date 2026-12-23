@@ -201,6 +201,7 @@ fn display_audit_result_card(audit_result: &AuditResultData, display: &DisplayMa
 mod tests {
     use super::*;
     use crate::display_manager::column;
+    use selfie::commands::RedactedText;
     use selfie::package::event::AuditResult;
     use selfie::package::event::CheckFailure;
 
@@ -216,10 +217,10 @@ mod tests {
         ));
         let results = [
             AuditResult::Clean {
-                sources: vec!["brew\u{200B}".to_string()],
+                sources: vec![RedactedText::new("brew\u{200B}")],
             },
             AuditResult::Conflicts {
-                sources: vec!["brew\u{200B}".to_string(), "npm".to_string()],
+                sources: ["brew\u{200B}", "npm"].map(RedactedText::new).to_vec(),
                 expected: vec!["npm".to_string()],
             },
             AuditResult::NotInstalled,

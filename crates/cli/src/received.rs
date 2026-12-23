@@ -142,8 +142,8 @@ pub(crate) enum AuditFinding {
     Error(Shown),
 }
 
-fn names(texts: &[String]) -> Vec<Name> {
-    texts.iter().map(|text| Name::new(text)).collect()
+fn names(texts: &[impl AsRef<str>]) -> Vec<Name> {
+    texts.iter().map(|text| Name::new(text.as_ref())).collect()
 }
 
 impl From<&AuditResultData> for Audit {
@@ -157,8 +157,9 @@ impl From<&AuditResultData> for Audit {
                 expected: names(expected),
                 unexpected: sources
                     .iter()
+                    .map(AsRef::as_ref)
                     .filter(|source| !AuditResult::is_expected_source(source, expected))
-                    .map(|source| Name::new(source))
+                    .map(Name::new)
                     .collect(),
             },
             AuditResult::NotInstalled => AuditFinding::NotInstalled,
