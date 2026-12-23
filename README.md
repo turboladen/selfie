@@ -152,6 +152,52 @@ it, parts of the test suite do not compile there, and dotfile deployment assumes
 permissions throughout. A Windows build is not expected to work, and a green one would not mean
 selfie had been verified on it.
 
+### Release Binaries
+
+Each [release](https://github.com/turboladen/selfie/releases) has two archives per platform:
+
+- `selfie-<target>.tar.gz` holds the `selfie` command.
+- `selfie-mcp-<target>.tar.gz` holds only `selfie-mcp`, the server that lets AI assistants use
+  selfie. It is optional: `selfie` does not need it.
+
+Set `target` to your platform:
+
+| Platform             | `target`                    |
+| -------------------- | --------------------------- |
+| macOS, Apple silicon | `aarch64-apple-darwin`      |
+| macOS, Intel         | `x86_64-apple-darwin`       |
+| Linux, x86-64        | `x86_64-unknown-linux-gnu`  |
+| Linux, arm64         | `aarch64-unknown-linux-gnu` |
+
+```bash
+target=aarch64-apple-darwin
+binary=selfie # or selfie-mcp
+url=https://github.com/turboladen/selfie/releases/latest/download
+curl -fLO "$url/$binary-$target.tar.gz" -fLO "$url/$binary-$target.tar.gz.sha256"
+```
+
+Check the download before you unpack it. The checksum shows that the file arrived intact. The
+attestation shows that this repository's release workflow built it, and needs the
+[GitHub CLI](https://cli.github.com/), signed in:
+
+```bash
+shasum -a 256 -c "$binary-$target.tar.gz.sha256" # or sha256sum -c
+gh attestation verify "$binary-$target.tar.gz" --repo turboladen/selfie
+```
+
+Then put the binary in a directory on your `PATH`:
+
+```bash
+tar -xzf "$binary-$target.tar.gz"
+mkdir -p ~/.local/bin
+install -m 755 "$binary-$target/$binary" ~/.local/bin/
+```
+
+The Linux binaries need glibc 2.34 or newer, which Debian 12, Ubuntu 22.04 and RHEL 9 have. On an
+older system, or one that uses musl such as Alpine, they do not run. The macOS binaries are not
+notarized, so macOS may refuse to open one you downloaded with a browser. Downloading with `curl`,
+as above, avoids that.
+
 ### From Source
 
 Building selfie needs [Rust](https://rustup.rs) 1.95 or later and a C linker, such as the one in
@@ -164,6 +210,9 @@ cargo install --path crates/cli --locked
 ```
 
 ### MCP Server (for AI assistants)
+
+The MCP server is optional and has its own [release archive](#release-binaries),
+`selfie-mcp-<target>.tar.gz`. To build it from source instead:
 
 ```bash
 cargo install --path crates/mcp-server --locked

@@ -5,6 +5,12 @@ creating your first packages.
 
 ## Installation
 
+### Release Binaries
+
+Each release has prebuilt binaries for macOS and Linux. This guide needs only the `selfie` archive;
+the MCP server for AI assistants is a separate, optional download. The
+[README](../README.md#release-binaries) shows how to download, verify and install either.
+
 ### From Source
 
 Building selfie needs [Rust](https://rustup.rs) 1.95 or later and a C linker, such as the one in
@@ -360,7 +366,8 @@ here on, [`selfie sync`](sync.md) can commit, push and pull them for you.
 
 If `selfie` isn't found after installation:
 
-1. Ensure `~/.cargo/bin` is in your PATH
+1. Ensure the directory it was installed into is in your PATH: `~/.cargo/bin` for a build from
+   source, or wherever you put the release binary
 2. Try restarting your shell
 3. Rebuild from source: `cargo install --path crates/cli --locked`
 

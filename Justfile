@@ -152,6 +152,80 @@ build:
         exit 1
     fi
 
+# The release workflow (`.github/workflows/release.yml`) runs this once per
+# target, each on a runner of that target's own architecture, because the recipe
+# runs the `selfie` it built. One build makes both binaries. The archive names
+# carry no version, so that `releases/latest/download/<name>` is a link that
+# never changes. shasum writes the format that both `shasum -c` and
+# `sha256sum -c` read. COPYFILE_DISABLE keeps macOS tar from adding a `._` file
+# beside each entry.
+
+# Build a target's CLI and MCP server archives, with checksums, into `dist` in the target directory
+[positional-arguments]
+dist target:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    target="$1"
+    {{ find_target }}
+    cargo build --release --locked --target "$target" -p selfie-cli -p selfie-mcp
+
+    built="$target_directory/$target/release"
+    dist="$target_directory/dist"
+    "$built/selfie" --version
+
+    package() {
+        local binary="$1" readme="$2" name="$1-$target"
+        rm -rf "${dist:?}/$name"*
+        mkdir -p "$dist/$name"
+        cp "$built/$binary" LICENSE "$readme" "$dist/$name/"
+        COPYFILE_DISABLE=1 tar -czf "$dist/$name.tar.gz" -C "$dist" "$name"
+        rm -rf "${dist:?}/$name"
+        (cd "$dist" && shasum -a 256 "$name.tar.gz" | tee "$name.tar.gz.sha256")
+    }
+    package selfie README.md
+    package selfie-mcp crates/mcp-server/README.md
+
+# The section is the text between the version's `## [X.Y.Z]` heading and the
+# next `## ` heading or link definition. A missing section, or one still headed
+# "Unreleased", is an error. Notes generated from commit subjects would hide the
+# mistake until after the release is public.
+
+# Print the CHANGELOG.md section for a tag, or for the current version when no tag is given
+[positional-arguments]
+release-notes tag="":
+    #!/usr/bin/env python3
+    import json, re, subprocess, sys
+
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"]))
+    versions = {p["name"]: p["version"] for p in metadata["packages"]
+                if p["name"] in ("selfie-cli", "selfie-mcp")}
+    if len(versions) != 2 or len(set(versions.values())) != 1:
+        sys.exit(f"selfie-cli and selfie-mcp must have the same version, got {versions}")
+    version = versions["selfie-cli"]
+
+    tag = sys.argv[1] if len(sys.argv) > 1 else ""
+    if tag and tag != f"v{version}":
+        sys.exit(f"the tag '{tag}' does not match the crates' version; expected 'v{version}'")
+
+    try:
+        changelog = open("CHANGELOG.md", encoding="utf-8").read()
+    except FileNotFoundError:
+        sys.exit("CHANGELOG.md does not exist, so there are no release notes")
+    section = re.search(
+        rf"^## \[{re.escape(version)}\](?P<rest>.*)\n(?P<body>(?:(?!## |\[[^\]]+\]: ).*(?:\n|\Z))*)",
+        changelog, re.MULTILINE)
+    if not section or not section["body"].strip():
+        sys.exit(f"CHANGELOG.md has no '## [{version}]' section with text in it")
+    if "unreleased" in section["rest"].lower():
+        sys.exit(f"the CHANGELOG.md section for {version} is still marked Unreleased; give it a date")
+    # GitHub shows a newline inside a release's paragraph as a line break, and the
+    # changelog is wrapped, so each paragraph and list item is joined onto one
+    # line. Fenced code keeps its lines.
+    parts = re.split(r"(^```.*?^```$)", section["body"].strip(), flags=re.MULTILINE | re.DOTALL)
+    parts[::2] = [re.sub(r"(?<=\S)\n(?! *(?:[-*+] |[>|#]|\d+\. )|\n|\Z) *", " ", p) for p in parts[::2]]
+    print("".join(parts))
+
 # `--all-features` documents the `with_mocks` items too; without it their
 # links go unchecked. The previous run's output is removed first: with a reused
 # target directory, `cargo doc` exits 101 because `doc/selfie` is not empty,

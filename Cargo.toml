@@ -45,8 +45,9 @@ tracing-subscriber = "0.3.19"
 uuid = { version = "1.16", features = ["serde", "v4"] }
 zeroize = "1"
 
+# LTO and `codegen-units` keep cargo's defaults so that `cargo install` works on
+# a machine with little memory. With `lto = true` and `codegen-units = 1`, one
+# rustc process needs more than 2 GiB and is killed on a 2 GiB machine.
 [profile.release]
-lto = true
-codegen-units = 1
 panic = "abort"
 strip = true
