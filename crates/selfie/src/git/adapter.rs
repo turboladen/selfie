@@ -1003,17 +1003,20 @@ impl GitSyncProvider for GixGitAdapter {
             .flatten()
             .map(|name| name.shorten().to_string());
 
-        let remote_name = repo.head_name().ok().flatten().and_then(|name| {
-            match ConfiguredUpstream::of(&repo, name.as_ref()).ok().flatten() {
-                Some(configured) => Some(configured.remote),
-                None => push_remote(&repo, name.as_ref())?.name(),
-            }
-        });
+        let name = repo.head_name().ok().flatten();
+        let name = name.as_ref().map(|name| name.as_ref());
+        let fetch_remote = name
+            .and_then(|name| ConfiguredUpstream::of(&repo, name).ok().flatten())
+            .map(|configured| configured.remote);
+        let push_remote = name
+            .and_then(|name| push_remote(&repo, name))
+            .and_then(PushRemote::name);
 
         Ok(RepoInfo {
             root,
             branch,
-            remote_name,
+            fetch_remote,
+            push_remote,
         })
     }
 
@@ -4255,11 +4258,22 @@ mod tests {
         let url = remote.to_str().unwrap();
         git(&local, &["remote", "add", "a", url]).unwrap();
         git(&local, &["remote", "rename", "origin", "z"]).unwrap();
-        let name = || isolated().discover_repo(&local).unwrap().remote_name;
+        let names = || {
+            let info = isolated().discover_repo(&local).unwrap();
+            (info.fetch_remote, info.push_remote)
+        };
+        let named = |name: &str| Some(name.to_string());
 
-        assert_eq!(name().as_deref(), Some("z"));
+        assert_eq!(names(), (named("z"), named("z")));
+        // git pushes to another remote than it fetches from when told to.
+        git(&local, &["config", "remote.pushDefault", "a"]).unwrap();
+        assert_eq!(names(), (named("z"), named("a")));
+        git(&local, &["config", "branch.main.pushRemote", "z"]).unwrap();
+        assert_eq!(names(), (named("z"), named("z")));
+        git(&local, &["config", "--unset", "branch.main.pushRemote"]).unwrap();
+        git(&local, &["config", "--unset", "remote.pushDefault"]).unwrap();
         git(&local, &["branch", "--unset-upstream"]).unwrap();
-        assert_eq!(name(), None);
+        assert_eq!(names(), (None, None));
     }
 
     // git can push to a URL in place of a remote's name. The URL stays out of the
@@ -4281,7 +4295,7 @@ mod tests {
         assert_eq!(upstream.label(), "no_upstream");
         assert_eq!(upstream.unpushed().ok(), Some(None));
         assert!(!format!("{upstream:?}").contains("secret"), "{upstream:?}");
-        assert_eq!(isolated().discover_repo(&local).unwrap().remote_name, None);
+        assert_eq!(isolated().discover_repo(&local).unwrap().push_remote, None);
     }
 
     // Asking changes nothing: not the remote, nor the upstream that

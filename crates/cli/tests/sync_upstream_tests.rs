@@ -474,6 +474,46 @@ fn a_push_without_an_upstream_names_the_remote_git_picks() {
     }
 }
 
+// A branch can be pushed to another remote than the one its upstream is on, and
+// each command names the one it talks to.
+#[test]
+fn push_and_pull_each_name_the_remote_they_use() {
+    for key in ["remote.pushDefault", "branch.main.pushRemote"] {
+        for gone in [false, true] {
+            let case = format!("{key}, upstream gone: {gone}");
+            let temp_dir = pushed_repo();
+            let packages = temp_dir.path().join("packages");
+            let backup = temp_dir.path().join("backup.git");
+            let url = backup.to_str().unwrap();
+            git(&packages, &["init", "-q", "--bare", url]);
+            git(&packages, &["remote", "add", "backup", url]);
+            git(&packages, &["config", key, "backup"]);
+            if gone {
+                git(&packages, CURRENT);
+                delete_remote_branch(&temp_dir, true);
+            }
+            edit_bat(&temp_dir);
+
+            let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+            assert_says(&push, CLEAN, "Pushing to remote 'backup'", &case);
+            assert_eq!(
+                git_output(&backup, &["rev-parse", "main"]),
+                git_output(&packages, &["rev-parse", "HEAD"]),
+                "{case}"
+            );
+            // The upstream is on the other remote, so this push creates nothing.
+            let shown = common::shown(&push);
+            assert!(!shown.contains("creates it"), "{case}: {shown}");
+            let pull = common::shown(&run_sandboxed(&temp_dir, &["sync", "pull"]));
+            assert!(
+                pull.contains("Fetching from remote 'origin'"),
+                "{case}: {pull}"
+            );
+        }
+    }
+}
+
 // The remotes and settings of a push from a branch with no upstream, and what the
 // refusal says. git is asked before anything is committed, so each run leaves the
 // edit as it was.

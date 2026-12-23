@@ -539,9 +539,12 @@ pub struct RepoInfo {
     pub root: PathBuf,
     /// Current branch name (e.g., `"main"`), if on a branch.
     pub branch: Option<String>,
-    /// Name of the remote the current branch syncs with (e.g., `"origin"`), or
-    /// of the default remote when the branch has no upstream.
-    pub remote_name: Option<String>,
+    /// Name of the remote the current branch's upstream is on (e.g., `"origin"`),
+    /// which a fetch talks to. `None` when no upstream names one.
+    pub fetch_remote: Option<String>,
+    /// Name of the remote a push of the current branch goes to, which git's
+    /// settings can make another one. `None` when that is a URL, or nowhere.
+    pub push_remote: Option<String>,
 }
 
 /// The repository's uncommitted changes.

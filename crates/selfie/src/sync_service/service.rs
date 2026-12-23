@@ -349,6 +349,8 @@ where
             ..
         }) = &upstream
             && (ahead != Some(0) || !all_changed.is_empty())
+            // git's settings can send the push elsewhere, which creates nothing here.
+            && repo_info.push_remote.as_ref() == Some(remote)
         {
             warnings.push(PushWarning::CreatesUpstream {
                 branch: branch.clone(),
@@ -620,7 +622,10 @@ where
                 .send_waiting_progress(
                     total_steps,
                     total_steps,
-                    format!("Pushing to {}", remote_label(&repo_info)),
+                    format!(
+                        "Pushing to {}",
+                        remote_label(repo_info.push_remote.as_deref())
+                    ),
                 )
                 .await;
 
@@ -723,7 +728,14 @@ where
 
             // Step 3: Fetch
             let step = sender
-                .send_waiting_progress(1, 3, format!("Fetching from {}", remote_label(&repo_info)))
+                .send_waiting_progress(
+                    1,
+                    3,
+                    format!(
+                        "Fetching from {}",
+                        remote_label(repo_info.fetch_remote.as_deref())
+                    ),
+                )
                 .await;
             let fetched = blocking_git(crate::git::adapter::FETCH.label, {
                 let git = git.clone();
@@ -1584,9 +1596,9 @@ fn git_ending<T, E>(result: &Result<T, E>) -> StepEnding {
     }
 }
 
-// The remote a fetch or push talks to, named for its waiting step.
-fn remote_label(repo_info: &crate::git::sync_provider::RepoInfo) -> String {
-    match &repo_info.remote_name {
+// The remote a fetch or push talks to, for its waiting step.
+fn remote_label(name: Option<&str>) -> String {
+    match name {
         Some(name) => format!("remote '{name}'"),
         None => "the remote".to_string(),
     }
@@ -2840,7 +2852,8 @@ mod tests {
             Ok(crate::git::RepoInfo {
                 root: path.to_path_buf(),
                 branch: Some("main".to_string()),
-                remote_name: Some("origin".to_string()),
+                fetch_remote: Some("origin".to_string()),
+                push_remote: Some("origin".to_string()),
             })
         }
 
@@ -4063,7 +4076,8 @@ mod credential_egress_tests {
             Ok(RepoInfo {
                 root: path.to_path_buf(),
                 branch: Some("main".to_string()),
-                remote_name: Some("origin".to_string()),
+                fetch_remote: Some("origin".to_string()),
+                push_remote: Some("origin".to_string()),
             })
         }
 
@@ -4367,7 +4381,8 @@ mod credential_egress_tests {
                 Ok(RepoInfo {
                     root: path.to_path_buf(),
                     branch: Some("main".to_string()),
-                    remote_name: Some("origin".to_string()),
+                    fetch_remote: Some("origin".to_string()),
+                    push_remote: Some("origin".to_string()),
                 })
             }
 
@@ -4871,7 +4886,8 @@ mod name_collision_tests {
                     .expect("the fixture nests the package directory")
                     .to_path_buf(),
                 branch: Some("main".to_string()),
-                remote_name: Some("origin".to_string()),
+                fetch_remote: Some("origin".to_string()),
+                push_remote: Some("origin".to_string()),
             })
         }
 
@@ -6279,7 +6295,8 @@ mod git_failure_words {
                 _ => Ok(RepoInfo {
                     root: path.to_path_buf(),
                     branch: Some("main".to_string()),
-                    remote_name: Some("origin".to_string()),
+                    fetch_remote: Some("origin".to_string()),
+                    push_remote: Some("origin".to_string()),
                 }),
             }
         }
