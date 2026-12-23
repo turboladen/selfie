@@ -3,7 +3,7 @@
 use super::steps;
 use crate::{
     commands::{
-        BoundedText,
+        BoundedText, redact_urls,
         runner::{CommandError, CommandRunner},
     },
     config::SelfieConfig,
@@ -392,7 +392,10 @@ where
 // falls back to the other stream when one is blank, and the elision marker
 // would make a long run of blank lines look like output.
 fn bound_output(bytes: &[u8]) -> BoundedText {
-    if String::from_utf8_lossy(bytes).trim().is_empty() {
+    if redact_urls(&String::from_utf8_lossy(bytes))
+        .trim()
+        .is_empty()
+    {
         BoundedText::bound(b"")
     } else {
         BoundedText::bound(bytes)
@@ -494,5 +497,16 @@ mod tests {
 
         assert_eq!(timed_out, StepEnding::Failed);
         assert_eq!(unreadable, StepEnding::Canceled);
+    }
+
+    // A stream of blank lines and escape sequences shows nothing, however long it
+    // is, so the reader falls back to the other stream.
+    #[test]
+    fn a_stream_that_shows_nothing_is_empty() {
+        let blank = "\n".repeat(3000);
+        for shows_nothing in [blank.clone(), format!("\u{1b}[32m{blank}\u{1b}[0m")] {
+            assert_eq!(bound_output(shows_nothing.as_bytes()).as_str(), "");
+        }
+        assert_eq!(bound_output(b"\x1b[32m ok\x1b[0m").as_str(), " ok");
     }
 }
