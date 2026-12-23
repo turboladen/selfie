@@ -22,7 +22,7 @@ use super::status_provider::{
 };
 use super::sync_provider::{
     ChangeType, ChangedFile, CommitId, FastForwardResult, GitSyncError, GitSyncProvider,
-    InProgressOperation, PathChange, RepoInfo, RepoStatus,
+    InProgressOperation, MergeCommitStrategy, PathChange, RepoInfo, RepoStatus,
 };
 use crate::commands::BoundedText;
 
@@ -398,11 +398,107 @@ const ADD: GitRun = GitRun::new(
     ],
 );
 const REV_PARSE_HEAD: GitRun = GitRun::new("git rev-parse HEAD", &["rev-parse", "HEAD"]);
-const MERGE_FF: GitRun = GitRun::new("git merge --ff-only @{u}", &["merge", "--ff-only", "@{u}"]);
+// Followed by what to merge. Each option here overrides a git default or a user
+// setting under which a pull loses or rewrites a local file, or reports success
+// without pulling.
+const MERGE_FF: GitRun = GitRun::new(
+    "git merge --ff-only",
+    &[
+        // With autostash on, git stashes a conflicting edit, merges, and exits 0
+        // leaving conflict markers. The key is set with `-c` because git 2.25 and
+        // 2.26 fail on `--no-autostash` and ignore a key they do not know.
+        "-c",
+        "merge.autoStash=false",
+        "merge",
+        "--ff-only",
+        // A `--squash` in `branch.<name>.mergeOptions` stages the changes, leaves
+        // the branch where it was and exits 0.
+        "--no-squash",
+        // git replaces an ignored file by default, and that file's content is
+        // in no commit.
+        "--no-overwrite-ignore",
+        // `pull.twohead` names the strategies used when none is given, and under
+        // `ours` or `subtree` git makes a merge commit in spite of `--ff-only`. A
+        // fast-forward runs no strategy, so which one is given does not matter.
+        "-s",
+        "resolve",
+    ],
+);
 const AHEAD_BEHIND: GitRun = GitRun::new(
     "git rev-list --left-right --count HEAD...@{u}",
     &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
 );
+
+// Whether a branch's merge options hold a word that turns autostash on.
+//
+// A yes only turns autostash off, so it may be given too often: a later
+// `--no-autostash`, or a word that is another option's value, does not matter.
+// git accepts a prefix that names one option, and `--au` is the shortest here.
+fn merges_with_autostash(options: &[String]) -> bool {
+    options
+        .iter()
+        .any(|word| word.starts_with("--au") && "--autostash".starts_with(word.as_str()))
+}
+
+// The strategy among a branch's merge options under which `--ff-only` makes a
+// merge commit. The command line cannot take it back, since git adds the
+// strategies given there to the branch's.
+//
+// Short options can share a word, as in `-ns ours`. `--strategy` has no shorter
+// form, because `--strategy-option` starts the same.
+fn merge_commit_strategy(options: &[String]) -> Option<MergeCommitStrategy> {
+    options.iter().enumerate().find_map(|(at, word)| {
+        let attached = match word.strip_prefix("--") {
+            Some("strategy") => "",
+            Some(long) => long.strip_prefix("strategy=")?,
+            None => word.strip_prefix('-')?.split_once('s')?.1,
+        };
+        let name = if attached.is_empty() {
+            options.get(at + 1)?
+        } else {
+            attached
+        };
+        name.parse().ok()
+    })
+}
+
+// The words of `branch.<name>.mergeOptions` for the branch HEAD names, and that
+// branch.
+fn branch_merge_options(
+    repo: &gix::Repository,
+) -> Result<Option<(String, Vec<String>)>, GitSyncError> {
+    let Some(head) = repo.head_name().map_err(|e| git_sync_err("read HEAD", e))? else {
+        return Ok(None);
+    };
+    let branch = head.shorten().to_string();
+    let options = repo
+        .config_snapshot()
+        .string(format!("branch.{branch}.mergeOptions").as_str());
+    Ok(options.map(|options| (branch, merge_option_words(&options.to_string()))))
+}
+
+// The words git reads in a `mergeOptions` value, by the rules of `split_cmdline`
+// in git's alias.c. They are not a shell's, so `shlex` would miss words: `#`
+// starts no comment, and a backslash in double quotes always escapes the next
+// character. git refuses a value with an unclosed quote or a trailing backslash,
+// so the words returned for one do not matter.
+fn merge_option_words(value: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' | '\n' | '\r' if quote.is_none() => words.push(std::mem::take(&mut word)),
+            '\'' | '"' if quote.is_none() => quote = Some(c),
+            _ if quote == Some(c) => quote = None,
+            '\\' if quote != Some('\'') => word.extend(chars.next()),
+            _ => word.push(c),
+        }
+    }
+    words.push(word);
+    words
+}
 
 // The two commands whose arguments come from git's own output, commit IDs, so
 // only their labels are fixed.
@@ -1151,13 +1247,48 @@ impl GitSyncProvider for GixGitAdapter {
             REV_PARSE_HEAD.label,
             REV_PARSE_HEAD.args,
         )?;
-        run_git(self.scope, repo_root, MERGE_FF.label, MERGE_FF.args)?;
+        let options = branch_merge_options(&open_repo(self.scope, repo_root)?)?;
+        if let Some((branch, words)) = &options
+            && let Some(strategy) = merge_commit_strategy(words)
+        {
+            return Err(GitSyncError::MergeCommitStrategy {
+                branch: branch.clone(),
+                strategy,
+            });
+        }
+        let mut merge = MERGE_FF.args.to_vec();
+        // The command line overrides the branch's options and leaves the rest of
+        // them, such as `--verify-signatures`, in force. The flag is given only
+        // here because a git older than 2.27 fails on it, and such a git fails on
+        // the configured `--autostash` too.
+        if options.is_some_and(|(_, words)| merges_with_autostash(&words)) {
+            merge.push("--no-autostash");
+        }
+        // The commit itself, so that the check below is against what was merged.
+        let target = run_git(
+            self.scope,
+            repo_root,
+            MERGE_FF.label,
+            &["rev-parse", "--verify", "@{u}"],
+        )?;
+        merge.push(&target);
+        run_git(self.scope, repo_root, MERGE_FF.label, &merge)?;
         let new_head = run_git(
             self.scope,
             repo_root,
             REV_PARSE_HEAD.label,
             REV_PARSE_HEAD.args,
         )?;
+
+        // git exits 0 for other endings than a fast-forward, and a hook can move
+        // the branch after one.
+        if new_head != target {
+            return Err(GitSyncError::NotFastForwarded {
+                before: CommitId(old_head),
+                now: CommitId(new_head),
+                remote: CommitId(target),
+            });
+        }
 
         let commit_count = run_git(
             self.scope,
@@ -2750,6 +2881,19 @@ mod tests {
         git(&other, &["push"]).unwrap();
     }
 
+    // The second clone commits `file` holding `content` and pushes it, whatever
+    // any ignore rule says, and the local clone fetches it.
+    fn remote_writes(temp: &Path, remote: &Path, local: &Path, file: &str, content: &str) {
+        let other = other_clone(temp, remote);
+        let path = other.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+        git(&other, &["add", "--force", file]).unwrap();
+        git(&other, &["commit", "-m", "remote work"]).unwrap();
+        git(&other, &["push"]).unwrap();
+        git(local, &["fetch"]).unwrap();
+    }
+
     #[test]
     fn fast_forward_reports_up_to_date_from_an_unmoved_head() {
         let (_temp, _remote, local) = clone_with_upstream();
@@ -2798,12 +2942,7 @@ mod tests {
         let (temp, remote, local) = clone_with_upstream();
         // The remote adds a file that an untracked local file is in the way of,
         // so the fast-forward is refused although nothing has diverged.
-        let other = other_clone(temp.path(), &remote);
-        fs::write(other.join("f"), "remote").unwrap();
-        git(&other, &["add", "f"]).unwrap();
-        git(&other, &["commit", "-m", "add f"]).unwrap();
-        git(&other, &["push"]).unwrap();
-        git(&local, &["fetch"]).unwrap();
+        remote_writes(temp.path(), &remote, &local, "f", "remote");
         fs::write(local.join("f"), "local").unwrap();
 
         let result = isolated().fast_forward(&local);
@@ -2812,6 +2951,294 @@ mod tests {
             matches!(result, Err(GitSyncError::OperationFailed { .. })),
             "got {result:?}"
         );
+    }
+
+    // Runs a fast-forward and checks that it is refused by an error naming
+    // `named`, with `kept` still holding `content`, HEAD where it was and nothing
+    // stashed.
+    fn assert_refused(local: &Path, kept: &str, content: &str, named: &str) {
+        let before = head(local);
+
+        let result = isolated().fast_forward(local);
+
+        assert_eq!(fs::read_to_string(local.join(kept)).unwrap(), content);
+        assert_eq!(head(local), before);
+        assert_eq!(git(local, &["stash", "list"]).unwrap(), "");
+        let error = result.expect_err("the merge touches the file").to_string();
+        assert!(
+            error.lines().any(|line| line.trim() == named),
+            "{named} is not named: {error}"
+        );
+    }
+
+    // `remote_file` arrives while an ignored local file is at `local_file`.
+    fn assert_an_ignored_file_is_kept(local_file: &str, remote_file: &str) {
+        let (temp, remote, local) = clone_with_upstream();
+        fs::create_dir_all(local.join(".git/info")).unwrap();
+        fs::write(local.join(".git/info/exclude"), "/private\n").unwrap();
+        let kept = local.join(local_file);
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::write(&kept, "local only").unwrap();
+        git(&local, &["check-ignore", local_file]).unwrap();
+        remote_writes(temp.path(), &remote, &local, remote_file, "remote");
+
+        assert_refused(&local, local_file, "local only", "private");
+    }
+
+    #[test]
+    fn fast_forward_keeps_an_ignored_file_the_remote_adds() {
+        assert_an_ignored_file_is_kept("private", "private");
+    }
+
+    #[test]
+    fn fast_forward_keeps_an_ignored_file_where_the_remote_adds_a_directory() {
+        assert_an_ignored_file_is_kept("private", "private/conf");
+    }
+
+    #[test]
+    fn fast_forward_keeps_an_ignored_directory_where_the_remote_adds_a_file() {
+        assert_an_ignored_file_is_kept("private/key", "private");
+    }
+
+    // The remote changes a line that has a local edit, with the git setting `key`
+    // at `value`. With autostash on, git puts the edit back as conflict markers
+    // and exits 0.
+    fn assert_a_conflicting_edit_is_kept(key: &str, value: &str) {
+        let (temp, remote, local) = clone_with_upstream();
+        remote_writes(temp.path(), &remote, &local, "bat.yml", "one\n");
+        isolated().fast_forward(&local).unwrap();
+        remote_writes(temp.path(), &remote, &local, "bat.yml", "remote\n");
+        fs::write(local.join("bat.yml"), "local\n").unwrap();
+        git(&local, &["config", key, value]).unwrap();
+
+        assert_refused(&local, "bat.yml", "local\n", "bat.yml");
+    }
+
+    #[test]
+    fn fast_forward_refuses_a_conflicting_edit_when_autostash_is_configured() {
+        assert_a_conflicting_edit_is_kept("merge.autoStash", "true");
+    }
+
+    #[test]
+    fn fast_forward_refuses_a_conflicting_edit_when_the_branch_autostashes() {
+        assert_a_conflicting_edit_is_kept("branch.main.mergeOptions", "--autostash");
+    }
+
+    #[test]
+    fn fast_forward_refuses_a_conflicting_edit_when_the_branch_abbreviates_autostash() {
+        assert_a_conflicting_edit_is_kept("branch.main.mergeOptions", "--no-edit --auto");
+    }
+
+    #[test]
+    fn fast_forward_refuses_a_conflicting_edit_when_autostash_follows_a_hash() {
+        assert_a_conflicting_edit_is_kept("branch.main.mergeOptions", "--stat # --autostash");
+    }
+
+    // The answers in this table are git 2.54.0's: each value was set on a branch
+    // with a conflicting edit, and `git merge` either stashed the edit or did not.
+    #[test]
+    fn merge_options_are_read_as_git_reads_them() {
+        let (_temp, path) = init_repo_for_commits();
+        let branch = git(&path, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
+        let key = format!("branch.{branch}.mergeOptions");
+        for (value, stashes) in [
+            ("--autostash", true),
+            ("--auto", true),
+            ("--au", true),
+            ("--no-autostash --autostash", true),
+            ("--stat # --autostash", true),
+            ("--stat #x --autostash", true),
+            ("'--autostash'", true),
+            (r#""--autostash""#, true),
+            ("--auto'stash'", true),
+            (r#""--auto"stash"#, true),
+            (r"--auto\stash", true),
+            (r#""--auto\stash""#, true),
+            (r#""it's" --autostash"#, true),
+            ("--stat\t--autostash", true),
+            ("--stat\n--autostash", true),
+            ("--stat\r--autostash", true),
+            ("--stat", false),
+            ("--no-autostash", false),
+            ("--a", false),
+            ("--autostash-x", false),
+            ("--autostash=1", false),
+            ("#--autostash", false),
+            (r"'--auto\stash'", false),
+            (r#""--stat --autostash""#, false),
+            (r"--stat\ --autostash", false),
+            ("--stat\\\n--autostash", false),
+            ("--stat\u{b}--autostash", false),
+        ] {
+            git(&path, &["config", &key, value]).unwrap();
+            let repo = open_repo(ConfigScope::Isolated, &path).unwrap();
+
+            assert_eq!(
+                branch_merge_options(&repo)
+                    .unwrap()
+                    .is_some_and(|(_, words)| merges_with_autostash(&words)),
+                stashes,
+                "{value:?}"
+            );
+        }
+    }
+
+    // Turning autostash off leaves the branch's other merge options in force: the
+    // remote's commit is unsigned, so `--verify-signatures` refuses it.
+    #[test]
+    fn fast_forward_keeps_the_other_merge_options() {
+        let (temp, remote, local) = clone_with_upstream();
+        remote_writes(temp.path(), &remote, &local, "bat.yml", "remote\n");
+        let options = "--autostash --verify-signatures";
+        git(&local, &["config", "branch.main.mergeOptions", options]).unwrap();
+        let before = head(&local);
+
+        let error = isolated()
+            .fast_forward(&local)
+            .expect_err("the commit is unsigned")
+            .to_string();
+
+        assert!(error.contains("does not have a GPG signature"), "{error}");
+        assert_eq!(head(&local), before);
+    }
+
+    // `git merge --ff-only` makes a merge commit under either strategy, and `ours`
+    // drops the remote's file with it.
+    #[test]
+    fn fast_forward_refuses_a_strategy_that_makes_a_merge_commit() {
+        for (options, name) in [
+            ("-s ours", "'ours'"),
+            ("--strategy=ours", "'ours'"),
+            ("--no-stat -ns ours", "'ours'"),
+            ("-s subtree", "'subtree'"),
+        ] {
+            let (temp, remote, local) = clone_with_upstream();
+            remote_writes(temp.path(), &remote, &local, "bat.yml", "remote\n");
+            git(&local, &["config", "branch.main.mergeOptions", options]).unwrap();
+            let before = head(&local);
+
+            let error = isolated().fast_forward(&local).expect_err(options);
+
+            assert_eq!(error.kind(), "merge_commit_strategy", "{options}");
+            assert!(error.is_refusal());
+            assert!(error.to_string().contains(name), "{options}: {error}");
+            assert_eq!(head(&local), before, "{options}");
+            assert_eq!(git(&local, &["status", "--porcelain"]).unwrap(), "");
+        }
+    }
+
+    // No strategy runs for a fast-forward, so none of these is a reason to refuse.
+    #[test]
+    fn fast_forward_reaches_the_upstream_under_every_other_merge_setting() {
+        for (key, value) in [
+            ("pull.twohead", "ours"),
+            ("pull.twohead", "subtree"),
+            ("pull.octopus", "ours"),
+            ("branch.main.mergeOptions", "-s octopus"),
+            ("branch.main.mergeOptions", "-X ours"),
+            ("branch.main.mergeOptions", "--no-ff"),
+            ("merge.ff", "false"),
+            ("pull.ff", "false"),
+            ("pull.rebase", "true"),
+            ("branch.main.rebase", "true"),
+        ] {
+            let (temp, remote, local) = clone_with_upstream();
+            remote_writes(temp.path(), &remote, &local, "bat.yml", "remote\n");
+            git(&local, &["config", key, value]).unwrap();
+
+            isolated().fast_forward(&local).expect(key);
+
+            let upstream = git(&local, &["rev-parse", "origin/main"]).unwrap();
+            assert_eq!(head(&local), upstream, "{key} {value}");
+            let pulled = fs::read_to_string(local.join("bat.yml")).unwrap();
+            assert_eq!(pulled, "remote\n", "{key} {value}");
+        }
+    }
+
+    #[test]
+    fn merge_commit_strategies_are_read_as_git_reads_them() {
+        use MergeCommitStrategy::{Ours, Subtree};
+        for (options, strategy) in [
+            ("-s ours", Some(Ours)),
+            ("-sours", Some(Ours)),
+            ("-ns ours", Some(Ours)),
+            ("-qnsours", Some(Ours)),
+            ("--strategy ours", Some(Ours)),
+            ("--strategy=subtree", Some(Subtree)),
+            ("-s resolve -s 'subtree'", Some(Subtree)),
+            ("--stat --strategy", None),
+            ("-s", None),
+            ("-s octopus", None),
+            ("-s oursx", None),
+            ("-s Ours", None),
+            ("-X ours", None),
+            ("-Xours", None),
+            ("-X subtree", None),
+            ("--strategy-option=ours", None),
+            ("--strategy-option ours", None),
+            ("--squash ours", None),
+            ("ours", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                merge_commit_strategy(&merge_option_words(options)),
+                strategy,
+                "{options}"
+            );
+        }
+    }
+
+    // git exits 0 here, and only the branch's place says that the pull did not end
+    // where the remote is.
+    #[cfg(unix)]
+    #[test]
+    fn a_merge_that_ends_elsewhere_than_the_upstream_is_an_error() {
+        let (temp, remote, local) = clone_with_upstream();
+        remote_writes(temp.path(), &remote, &local, "bat.yml", "remote\n");
+        let hook = local.join(".git/hooks/post-merge");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, "#!/bin/sh\ngit commit -q --allow-empty -m hook\n").unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(&hook, mode).unwrap();
+        let was = head(&local);
+
+        let error = isolated().fast_forward(&local).unwrap_err();
+
+        let GitSyncError::NotFastForwarded {
+            before,
+            now,
+            remote,
+        } = &error
+        else {
+            panic!("got {error:?}");
+        };
+        assert_eq!(before.0, was);
+        assert_eq!(now.0, head(&local));
+        assert_eq!(
+            remote.0,
+            git(&local, &["rev-parse", "origin/main"]).unwrap()
+        );
+        assert!(!error.is_refusal());
+        // What the message says to run.
+        git(&local, &["reset", "--keep", &before.0]).unwrap();
+        assert_eq!(head(&local), was);
+    }
+
+    // With `--squash` among the branch's merge options, git stages the remote's
+    // changes, leaves HEAD where it was and exits 0.
+    #[test]
+    fn fast_forward_moves_the_branch_when_squash_is_configured() {
+        let (temp, remote, local) = clone_with_upstream();
+        remote_writes(temp.path(), &remote, &local, "bat.yml", "remote\n");
+        git(&local, &["config", "branch.main.mergeOptions", "--squash"]).unwrap();
+
+        isolated().fast_forward(&local).unwrap();
+
+        assert_eq!(
+            head(&local),
+            git(&local, &["rev-parse", "origin/main"]).unwrap()
+        );
+        assert_eq!(git(&local, &["status", "--porcelain"]).unwrap(), "");
     }
 
     #[test]

@@ -28,6 +28,21 @@ pub enum GitSyncError {
     /// Fast-forward is not possible (histories have diverged).
     Diverged,
 
+    /// The branch's merge options name a strategy that makes a merge commit where
+    /// a pull has to fast-forward, so nothing was merged.
+    MergeCommitStrategy {
+        branch: String,
+        strategy: MergeCommitStrategy,
+    },
+
+    /// The merge ran and left the branch at `now`, not at `remote`, the commit it
+    /// was to fast-forward to. `before` is where the branch was.
+    NotFastForwarded {
+        before: CommitId,
+        now: CommitId,
+        remote: CommitId,
+    },
+
     /// The remote has commits the local branch lacks, so the push was refused.
     PushRejected,
 
@@ -70,9 +85,10 @@ impl GitSyncError {
     pub fn is_refusal(&self) -> bool {
         // Exhaustive, so a new variant has to choose a side.
         match self {
-            Self::StagedChanges | Self::Diverged => true,
+            Self::StagedChanges | Self::Diverged | Self::MergeCommitStrategy { .. } => true,
             Self::NotARepo { .. }
             | Self::NoRemote { .. }
+            | Self::NotFastForwarded { .. }
             | Self::PushRejected
             | Self::OperationInProgress { .. }
             | Self::Conflicted { .. }
@@ -95,6 +111,25 @@ impl Composed for GitSyncError {
             Self::StagedChanges => Parts::new()
                 .text("Staged changes detected. Commit or unstage them before pulling."),
             Self::Diverged => Parts::new().text("Remote has diverged. Resolve manually with git."),
+            Self::MergeCommitStrategy { branch, strategy } => Parts::new()
+                .text("Nothing was merged. Pulling only fast-forwards, and git makes a merge \
+                       commit under the '")
+                .text(<&str>::from(strategy))
+                .text("' strategy, which its setting 'branch.")
+                .name(branch)
+                .text(".mergeOptions' names. Remove the strategy there, or merge with git."),
+            Self::NotFastForwarded {
+                before,
+                now,
+                remote,
+            } => Parts::new()
+                .text("git ended with the branch at ")
+                .name(&now.0)
+                .text(", not at the remote's ")
+                .name(&remote.0)
+                .text(". A merge commit or a hook can do that. The branch was at ")
+                .name(&before.0)
+                .text(" before the pull, and 'git reset --keep' with that commit goes back to it"),
             Self::PushRejected => {
                 Parts::new().text("the remote has commits this machine lacks. Merge or rebase onto them with git, then push again")
             }
@@ -110,6 +145,15 @@ impl Composed for GitSyncError {
             }
         }
     }
+}
+
+/// A merge strategy under which `git merge --ff-only` makes a merge commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
+pub enum MergeCommitStrategy {
+    /// Keeps the branch's files and drops every change of the remote's.
+    Ours,
+    Subtree,
 }
 
 /// An operation git can leave in progress, which owns the index until it is
@@ -340,6 +384,16 @@ pub trait GitSyncProvider: Send + Sync {
     /// Attempt a fast-forward merge of the remote tracking branch.
     ///
     /// Returns the result indicating success, already-up-to-date, or diverged.
+    ///
+    /// # Errors
+    ///
+    /// [`GitSyncError::NotFastForwarded`] when the merge ran and the branch is not
+    /// at the upstream's commit. That is the one failure that can leave the branch
+    /// moved.
+    ///
+    /// Fails, leaving the branch and every file as they were, when the merge
+    /// brings in a change to a file that has a local edit, or would replace an
+    /// untracked or ignored file. The error names the file.
     fn fast_forward(&self, repo_root: &Path) -> Result<FastForwardResult, GitSyncError>;
 
     /// Diff two commits and return the list of changed files.
@@ -368,6 +422,8 @@ mod tests {
                 "no_remote",
                 "staged_changes",
                 "diverged",
+                "merge_commit_strategy",
+                "not_fast_forwarded",
                 "push_rejected",
                 "operation_in_progress",
                 "conflicted",
@@ -415,6 +471,25 @@ mod tests {
             (
                 GitSyncError::Diverged,
                 "Remote has diverged. Resolve manually with git.",
+            ),
+            (
+                GitSyncError::MergeCommitStrategy {
+                    branch: "m\u{200B}n".to_string(),
+                    strategy: MergeCommitStrategy::Ours,
+                },
+                "Nothing was merged. Pulling only fast-forwards, and git makes a merge commit \
+                 under the 'ours' strategy, which its setting 'branch.m\u{200B}n.mergeOptions' \
+                 names. Remove the strategy there, or merge with git.",
+            ),
+            (
+                GitSyncError::NotFastForwarded {
+                    before: CommitId("a1".to_string()),
+                    now: CommitId("b2".to_string()),
+                    remote: CommitId("c3".to_string()),
+                },
+                "git ended with the branch at b2, not at the remote's c3. A merge commit or a \
+                 hook can do that. The branch was at a1 before the pull, and 'git reset --keep' \
+                 with that commit goes back to it",
             ),
             (
                 GitSyncError::PushRejected,

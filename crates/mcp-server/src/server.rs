@@ -889,7 +889,7 @@ Rows are in package-name order, as `selfie package list` prints them."
 
     #[tool(
         name = "selfie_sync_pull",
-        description = "Fetch and fast-forward merge from remote. Refuses if anything is staged, a staged deletion included, and refuses when this machine has commits the remote lacks, since it only fast-forwards. Staged changes refuse with `kind` \"staged_changes\" and `step` \"check_status\", and commits of its own with `kind` \"diverged\" and `step` \"fast_forward\"; the `error` is the same sentence the CLI prints. A failed git step's result carries `step`, such as \"fetch\", and `kind`, git's error as a label, such as \"operation_failed\"."
+        description = "Fetch and fast-forward merge from remote. Refuses if anything is staged, a staged deletion included, and refuses when this machine has commits the remote lacks, since it only fast-forwards. Staged changes refuse with `kind` \"staged_changes\" and `step` \"check_status\", and commits of its own with `kind` \"diverged\" and `step` \"fast_forward\", as does `kind` \"merge_commit_strategy\", when the branch's git merge options name a strategy that makes a merge commit; the `error` is the same sentence the CLI prints. `kind` \"not_fast_forwarded\" means the merge ran and left the branch somewhere else than the remote's commit; the `error` says where. A failed git step's result carries `step`, such as \"fetch\", and `kind`, git's error as a label, such as \"operation_failed\"."
     )]
     async fn selfie_sync_pull(&self, _: Parameters<NoParams>) -> Result<CallToolResult, McpError> {
         let stream = self.sync_service.pull().await;

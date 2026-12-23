@@ -13,7 +13,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use test_common::{FIXTURE_TOKEN, LEAKY_TEXT_REDACTED, assert_secret_free, leaky_text};
+use test_common::{
+    FIXTURE_TOKEN, LEAKY_TEXT_REDACTED, assert_secret_free, leaky_text, package_repo_with_remote,
+    push_from_another_machine,
+};
 
 // The protocol version the test asks for. rmcp shapes `tools/list` by the
 // version the client asks for, so the test pins one.
@@ -438,6 +441,35 @@ fn an_unknown_argument_is_a_tool_error_naming_it() {
             "{tool}"
         );
     }
+}
+
+// A pull that would replace an ignored local file is an error result naming the
+// file, and the file keeps its bytes.
+#[test]
+fn a_pull_over_an_ignored_local_file_is_an_error_naming_it() {
+    let (_temp, home) = sandbox();
+    let packages = home.join("packages");
+    std::fs::write(packages.join(".gitignore"), ".env\n").unwrap();
+    package_repo_with_remote(&home);
+    push_from_another_machine(&home, ".env", "remote\n");
+    std::fs::write(packages.join(".env"), "local only\n").unwrap();
+
+    let mut server = Server::spawn(&home);
+    server.initialize();
+    let (body, is_error) = server.call("selfie_sync_pull");
+
+    assert_eq!(
+        std::fs::read_to_string(packages.join(".env")).unwrap(),
+        "local only\n"
+    );
+    assert!(is_error, "{body}");
+    assert_eq!(body["result"]["step"], "fast_forward", "{body}");
+    assert_eq!(body["result"]["status"], "failure", "{body}");
+    let error = body["result"]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.lines().any(|line| line.trim() == ".env"),
+        "the file is not named: {body}"
+    );
 }
 
 // A package directory that is not an absolute path would be read from the

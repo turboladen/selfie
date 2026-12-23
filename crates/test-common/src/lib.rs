@@ -45,7 +45,9 @@ pub use fixtures::{
     create_service_test_package_file_with_behavior, create_service_test_package_file_with_deps,
     create_test_package_file,
 };
-pub use git::{isolated_git, isolated_git_adapter};
+pub use git::{
+    git, isolated_git, isolated_git_adapter, package_repo_with_remote, push_from_another_machine,
+};
 pub use listing::{every_directory_state, every_listing_error};
 pub use locked::LockedDir;
 pub use messages::{every_message, message};

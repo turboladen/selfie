@@ -335,33 +335,7 @@ fn captured(command: &mut std::process::Command) -> RunOutput {
     }
 }
 
-/// Run `git` with `args` in `dir`, as a fixed identity with commit signing off
-/// and no global or system configuration read, so neither the result nor the
-/// run depends on the developer's git configuration: no signer, credential
-/// helper or hook path of theirs is reached.
-///
-/// # Panics
-///
-/// Panics if git cannot be run or exits non-zero.
-pub fn git(dir: &std::path::Path, args: &[&str]) {
-    let status = isolated_git()
-        .arg("-C")
-        .arg(dir)
-        .args([
-            "-c",
-            "user.email=t@t.example",
-            "-c",
-            "user.name=t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .status()
-        .unwrap();
-    assert!(status.success(), "git {args:?} failed in {dir:?}");
-}
-
-pub use test_common::isolated_git;
+pub use test_common::{git, isolated_git, package_repo_with_remote};
 
 /// Run `git` with `args` in `dir`, reading no configuration but the
 /// repository's own, and return what it printed on stdout, trimmed.
@@ -402,39 +376,4 @@ pub fn pushed_repo() -> TempDir {
     fs::write(packages.join("fd.yml"), valid_spec("fd")).unwrap();
     package_repo_with_remote(&temp_dir);
     temp_dir
-}
-
-/// Make `temp_dir`'s package directory a git repository holding what is there
-/// now as one commit, with a bare clone beside it as its upstream `origin`. The
-/// repository's own config carries a fixed identity with signing off, so a
-/// commit selfie makes there does not depend on the developer's either.
-///
-/// # Panics
-///
-/// Panics if any git command fails.
-pub fn package_repo_with_remote(temp_dir: &TempDir) {
-    let packages = temp_dir.path().join("packages");
-    let remote = temp_dir.path().join("remote.git");
-    git(&packages, &["init", "-q", "-b", "main"]);
-    git(&packages, &["config", "user.email", "t@t.example"]);
-    git(&packages, &["config", "user.name", "t"]);
-    git(&packages, &["config", "commit.gpgsign", "false"]);
-    git(&packages, &["add", "-A"]);
-    git(&packages, &["commit", "-q", "-m", "init"]);
-    git(
-        temp_dir.path(),
-        &[
-            "clone",
-            "-q",
-            "--bare",
-            packages.to_str().unwrap(),
-            remote.to_str().unwrap(),
-        ],
-    );
-    git(
-        &packages,
-        &["remote", "add", "origin", remote.to_str().unwrap()],
-    );
-    git(&packages, &["fetch", "-q", "origin"]);
-    git(&packages, &["branch", "-q", "-u", "origin/main"]);
 }
