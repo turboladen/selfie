@@ -220,8 +220,11 @@ Test egress at the **boundary**, not by listing known paths:
 
 ## Paths and permissions
 
-- **Never canonicalize a target path.** `write_file_private`'s symlink guarantee applies to the path
-  _as given_. Canonicalization forfeits it exactly when it **succeeds**: `canonicalize` resolves the
+- **Never canonicalize a target path to write, read, remove or record through it.** Resolving one is
+  allowed only to compare where it is, as the placement check does for the directory above a secret
+  target and the orphan check does for a recorded target, and the resolved path is then used only in
+  that comparison and in messages. `write_file_private`'s symlink guarantee applies to the path _as
+  given_. Canonicalization forfeits it exactly when it **succeeds**: `canonicalize` resolves the
   link and hands the writer the destination, so the writer sees an ordinary file and the guarantee
   is gone. A path that fails to canonicalize — a dangling link — is the _safe_ input, because it
   reaches the writer unresolved. Do not read this backwards; it has been stated backwards before.
