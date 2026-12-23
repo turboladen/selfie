@@ -6,8 +6,12 @@ Accepted. Staging, the commit and its refusals, and signing are implemented. The
 shell-outs and the preconditions in the last two sections of the decision are decided here and not
 implemented yet.
 
+Amended 2026-12-22: a group is staged and committed in one call, under the index's own lock, so a
+commit that is refused or fails leaves the user's index as it was. Decided here and not implemented
+yet.
+
 Refined by [0017](0017-a-changed-paths-kind-is-decided-once-from-head-and-the-disk.md), which
-decides which paths staging and the commit are handed and what each one is.
+decides what each changed path is, and that only what was checked and shown is committed.
 
 ## Context
 
@@ -62,37 +66,66 @@ to git.**
 
 ### Staging is `git add` over the named paths
 
-`GitSyncProvider::stage_files` runs `git --literal-pathspecs add --all` for exactly the paths of one
-group, non-interactively and reading the user's git configuration, as push and fetch do. The paths
-are given on stdin, since a large group's can be longer than a command line may be. Literal
-pathspecs keep a file name such as `*.yml` from matching other files. `--all` records a named path
-that is gone from the working tree as removed. What a path's blob, mode and index entry are is git's
-decision, so attributes, filters, symlinks and paths beyond a symlink are handled as `git add`
-handles them, and git maintains the index's extensions. Staging runs no hook.
+Staging runs git for exactly the paths of one group, non-interactively and reading the user's git
+configuration, as push and fetch do. Deleted paths are removed with
+`git update-index --force-remove`, and then the others are staged with
+`git --literal-pathspecs add --all`. A deleted path is removed by name because `git add` refuses one
+that is below a symlink. The paths are given on stdin, since a large group's can be longer than a
+command line may be. Literal pathspecs keep a file name such as `*.yml` from matching other files.
+What a path's blob, mode and index entry are is git's decision, so attributes, filters and symlinks
+are handled as `git add` handles them, and git maintains the index's extensions. Staging runs no
+hook.
+
+### A group is staged and committed in one call, under the index's lock
+
+The port has one method for a group, and it works as `git commit --only` does:
+
+1. The identity and the signing configuration are read.
+2. `index.lock` is taken, and the user's index is copied into it, modification time included. From
+   here, any other git command that writes the index refuses.
+3. An operation in progress or a conflicted path refuses the group.
+4. The group is staged into the locked copy, and each path is compared with what the push checked.
+5. The commit is built, signed and written, and the branch moves.
+6. The locked copy is renamed over the user's index.
+
+So the user's index changes only after the branch has moved. After a refused or failed commit it is
+byte for byte what it was, and a blob already written is left for git's own cleanup. After a commit,
+the group's paths match the new HEAD, and everything else the user staged is still staged. The
+working tree is never written.
+
+Selfie removes the lock when it exits, on Ctrl+C included. A killed process leaves `index.lock`,
+which git names and asks the user to remove, as after a killed `git commit`. A process killed
+between steps 5 and 6 leaves the commit made and the index behind it, so `git status` shows the
+commit reversed until `git reset`.
+
+Considered: staging in one call and committing in another. The user's index can change between the
+two, and a commit that fails leaves the group staged, which undoes a removal staged with
+`git rm --cached`.
+
+Considered: taking the lock only for the rename. An index changed by another git command in the
+meantime would then have to be merged or overwritten.
 
 ### A commit changes only the paths it names
 
-`GitSyncProvider::commit` takes the paths to commit. The tree starts from HEAD's tree, or the empty
-tree for a first commit. For each named path, it records the index's stage-0 entry, or removes the
-path when the index has none. No other path is read or written, so nothing is ever deleted by
-inference from what the index lacks. Every other index entry stays staged and uncommitted.
+The tree starts from HEAD's tree, or the empty tree for a first commit. For each named path, it
+records the entry in the locked copy, or removes the path when the copy has none. No other path is
+read or written, so nothing is ever deleted by inference from what the index lacks. Every other
+index entry stays staged and uncommitted.
 
 A path the user staged belongs to selfie's commit only when selfie groups it into that commit. The
 grouping already reads staged changes, and that does not change.
 
 ### A commit refuses rather than guesses
 
-Staging and the commit are both refused, and nothing is written, when:
+A group is refused, and neither the index nor the branch changes, when:
 
 - a merge, rebase, cherry-pick, revert, bisect or `git am` is in progress;
 - a named path has conflict stages in the index;
-- the resulting tree equals the parent's tree, which only the commit can see.
+- a named path is not what it was when the push checked it, as 0017 says.
 
-`sync push` treats the last of these as a package with nothing to commit, not as a failure: it warns
-by the package's name, makes no commit for it, and goes on with the others. A group whose files,
-staged from disk, match the last commit is what a user leaves behind by staging an edit and then
-reverting the file. Stopping the whole push for it would hold back every other package for a change
-that does not exist. The other refusals stop the push.
+Each refusal stops the push. A package whose files match the last commit, as an edit staged and then
+reverted leaves them, has no changed path under 0017, so no commit is proposed for it and it holds
+back no other package.
 
 ### Signing follows the user's git configuration
 
@@ -136,8 +169,9 @@ are removed, because the fast-forward's own guard covers what they would check.
 - Hooks are bypassed. A repository that relies on a `pre-commit` or `commit-msg` hook gets selfie
   commits that the hook never saw. That is documented in `docs/sync.md` until hook support lands.
 - Enabling gix's `command` feature adds `gix-command` to the dependency tree.
-- Staging depends on the git CLI, as push and fetch already do, and on its version. A group's files
-  stay staged when its commit then fails, for example on a signing error.
+- Staging depends on the git CLI, as push and fetch already do, and on its version.
+- While a commit waits on a signing prompt, other git commands that write the index refuse, as they
+  do during `git commit`.
 - The library now reproduces git's commit semantics instead of borrowing them. Any later commit
   behavior, such as `commit.cleanup` or `core.hooksPath`, is work selfie has to do, rather than
   something it inherits from git.
