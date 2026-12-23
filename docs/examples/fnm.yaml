@@ -77,6 +77,6 @@ environments:
 
       # Add to GitHub Actions PATH if in GitHub Actions
       if [ -n "$GITHUB_PATH" ]; then
-        echo "$HOME/.fnm" >> $GITHUB_PATH
+        echo "$HOME/.fnm" >>"$GITHUB_PATH"
       fi
     check: which fnm && fnm --version

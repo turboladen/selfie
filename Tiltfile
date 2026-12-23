@@ -1,4 +1,4 @@
-# Tiltfile for selfie-v4 multi-distribution testing
+# Tiltfile for selfie multi-distribution testing
 
 # Built-in docker-compose support (no extension needed)
 

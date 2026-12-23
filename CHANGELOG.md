@@ -1,0 +1,81 @@
+# Changelog
+
+All notable changes to selfie are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - Unreleased
+
+This is the first release. selfie records how you like to install each tool and where your dotfiles
+go, then does both on any of your macOS and Linux machines. It runs the package managers you already
+use instead of replacing them.
+
+### Added
+
+#### Packages
+
+- A package is one YAML file with an install command for each environment you name, such as `macos`,
+  `ubuntu` or `work`. Each environment can also have a check command, an audit command, dependencies
+  and recommended packages.
+- `selfie package install` installs a package and its dependencies, skips what is already installed,
+  and runs the check again afterward to confirm the install took. A recommended package that fails
+  is a warning, and `--no-recommends` skips them all.
+- `selfie package list`, `status` and `check` report what is installed on this machine.
+- `selfie package audit` reports where a package was installed from and flags conflicting sources.
+- Commands run in the package directory through your login shell. A command that asks for a password
+  can ask it on your terminal.
+- `selfie spec create`, `edit`, `remove`, `list`, `search`, `info` and `validate` manage the package
+  files. Validation reports unknown keys, circular or missing dependencies, and two specs that
+  deploy the same file.
+
+#### Dotfiles
+
+- `selfie apply` copies dotfiles from your repository to their targets. A file you changed by hand
+  is shown as a conflict with a diff, and is never overwritten without your say.
+- An overwrite of an ordinary dotfile first keeps a copy of the content it replaces. The copy of a
+  file selfie had no record of is never pruned.
+- A file only you can access, such as one with mode `0600`, gets an owner-only copy and target.
+  selfie hides its diff unless you ask for it, `--yes` never overwrites it, and `sync push` warns
+  when it commits one.
+- A dotfile can be shared by every environment, overridden in one, or present in only one.
+- A dotfile's content can come from a command, or from a template whose named values come from
+  commands, so a credential can stay in your password manager. These files are readable only by you,
+  and selfie never prints or records their content unless you ask to see it at a conflict prompt.
+- `selfie dotfiles drift` reports deployed files that differ from the repository, and files selfie
+  deployed that no entry deploys to.
+- `selfie track`, `selfie dotfiles track` and `selfie package track-dotfile` bring an existing file
+  under management.
+- Commands that write dotfiles or sync refuse to run under `sudo` unless you pass `--allow-sudo`.
+
+#### Sync
+
+- `selfie sync push` commits changed specs and dotfiles, one conventional commit per package, and
+  pushes them. `--batch` makes a single commit instead.
+- `selfie sync pull` fetches and fast-forwards, then lists the packages that changed.
+- `selfie sync status` shows the state of the repository and any dotfile drift.
+- Credentials in URLs are redacted from git errors and from the output of failed commands.
+
+#### MCP server
+
+- `selfie-mcp` gives AI assistants tools for specs, packages, dotfiles, sync and configuration over
+  stdio.
+- Every result says whether the call was clean, found something, failed or was canceled.
+- Canceling an install, check, audit or dotfile call stops the commands it started.
+- A secret-bearing dotfile's content is never sent to the assistant, and an assistant cannot
+  overwrite a conflicting one. The diff of a file only you can access is withheld too, and only you
+  can accept its conflict.
+
+#### Configuration
+
+- One file, `~/.config/selfie/config.yaml`, names the environment and the package directory. Every
+  other setting has a default.
+- Global flags override the environment and the directories for a single run, and can replace the
+  file entirely.
+- `selfie config validate` checks the file and reports settings selfie does not recognize.
+- Exit codes are the same for every command: `0` clean, `1` failed, `2` usage, `3` something to
+  report, and `130` canceled.
+- Shell completion for bash, zsh and fish includes package names. Static completion scripts are
+  available for bash, zsh, fish, PowerShell and Elvish.
+
+[0.1.0]: https://github.com/turboladen/selfie/releases/tag/v0.1.0

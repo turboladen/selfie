@@ -7,15 +7,24 @@ This directory contains example package definitions for common development tools
 Copy any of these examples to your package directory and customize them for your needs:
 
 ```bash
-# Copy an example to your package directory
-cp docs/examples/ripgrep.yaml ~/my-packages/
+# Copy an example, and each package it depends on, to your package directory
+cp docs/examples/ripgrep.yaml docs/examples/homebrew.yaml ~/.selfie/packages/
 
 # Edit to match your preferences
 selfie spec edit ripgrep
 
-# Install the package
+# Check it, then install it
+selfie spec validate ripgrep
 selfie package install ripgrep
 ```
+
+`selfie package install` refuses a package whose dependencies have no spec in the package directory.
+On macOS, `ripgrep` and `fnm` depend on `homebrew`, and `node` depends on `fnm`. If you already have
+Homebrew, `homebrew.yaml` finds it and installs nothing. If you do not, install that package on its
+own first and follow its note, because the other packages need `brew` on your PATH.
+
+selfie runs a command through your login shell. The longer install scripts here are written for bash
+and zsh, so with fish as your login shell, rewrite the ones that use `set -e`, `if` or variables.
 
 ## Environment Support
 
@@ -53,7 +62,7 @@ If you have package definitions for tools not covered here, consider contributin
 environments:
   macos:
     install: fnm install --lts && fnm use lts-latest
-    check: node --version | grep -q "v20"
+    check: node --version
     dependencies:
       - fnm
 ```

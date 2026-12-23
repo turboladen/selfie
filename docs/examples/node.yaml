@@ -12,7 +12,7 @@ environments:
       fnm use lts-latest
       fnm default lts-latest
     check: |
-      node --version | grep -q "v20" && \
+      node --version && \
         npm --version && \
         which node && \
         which npm
@@ -28,7 +28,7 @@ environments:
       fnm use lts-latest
       fnm default lts-latest
     check: |
-      node --version | grep -q "v20" && \
+      node --version && \
         npm --version && \
         which node && \
         which npm
@@ -47,7 +47,7 @@ environments:
       # Update npm to latest
       npm install -g npm@latest
     check: |
-      node --version | grep -q "v20" && \
+      node --version && \
         npm --version && \
         which node && \
         which npm
@@ -63,7 +63,7 @@ environments:
       fnm use lts-latest
       fnm default lts-latest
     check: |
-      node --version | grep -q "v20" && \
+      node --version && \
         npm --version && \
         which node && \
         which npm
@@ -82,7 +82,7 @@ environments:
       # Update npm to latest
       npm install -g npm@latest
     check: |
-      node --version | grep -q "v20" && \
+      node --version && \
         npm --version && \
         which node && \
         which npm
@@ -90,20 +90,13 @@ environments:
       - fnm
 
   alpine:
-    install: |
-      set -e
-
-      # Install Node.js via fnm for consistency
-      fnm install --lts
-      fnm use lts-latest
-      fnm default lts-latest
+    # fnm downloads the official Node.js builds, which need glibc. Alpine uses musl.
+    install: sudo apk add nodejs npm
     check: |
-      node --version | grep -q "v20" && \
+      node --version && \
         npm --version && \
         which node && \
         which npm
-    dependencies:
-      - fnm
 
   ci:
     install: |
@@ -120,10 +113,10 @@ environments:
 
       # Add to PATH for GitHub Actions
       if [ -n "$GITHUB_PATH" ]; then
-        echo "$(npm bin -g)" >> $GITHUB_PATH
+        echo "$(npm prefix -g)/bin" >>"$GITHUB_PATH"
       fi
     check: |
-      node --version | grep -q "v20" && \
+      node --version && \
         npm --version && \
         which node && \
         which npm

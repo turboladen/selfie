@@ -54,18 +54,10 @@ name: ripgrep
 description: Fast text search tool
 homepage: https://github.com/BurntSushi/ripgrep
 
-dotfiles:
-  - source: ripgrep/ripgreprc
-    target: ~/.config/ripgrep/config
-
 environments:
   macos:
     install: brew install ripgrep
     check: which rg
-    audit: |
-      brew list ripgrep 2>/dev/null && echo "homebrew"
-    dependencies: [homebrew]
-    recommends: [bat] # nice companion tool
 
   arch-linux:
     install: sudo pacman -S ripgrep
@@ -76,10 +68,6 @@ environments:
     check: which rg
 ```
 
-The optional `audit` field lets you detect _how_ a package is installed — useful for finding
-conflicts when the same tool is available via multiple package managers. Run
-`selfie package audit ripgrep` to check, or `selfie package audit --all` to scan everything.
-
 Then simply:
 
 ```bash
@@ -88,6 +76,31 @@ selfie package install ripgrep
 
 Selfie knows your current environment and runs the right commands. No more remembering, no more
 inconsistency.
+
+A package can also carry its dotfiles, the packages it needs, the packages that go well with it, and
+a command that says how it was installed:
+
+```yaml
+dotfiles:
+  - source: ripgrep/ripgreprc # a file beside this spec, in ~/.selfie/packages/ripgrep/
+    target: ~/.config/ripgrep/config
+
+environments:
+  macos:
+    install: brew install ripgrep
+    check: which rg
+    audit: |
+      brew list ripgrep >/dev/null 2>&1 && echo homebrew
+      test -x ~/.cargo/bin/rg && echo cargo
+      true
+    dependencies: [homebrew] # installed first
+    recommends: [bat] # installed after, and allowed to fail
+```
+
+`homebrew` and `bat` are packages too, each with a spec of its own. The
+[example packages](docs/examples/) include `homebrew`. `selfie apply ripgrep` deploys the dotfile,
+and `selfie package audit ripgrep` reports a conflict when ripgrep was installed any other way than
+through Homebrew, one of its dependencies.
 
 ## Key Benefits
 
@@ -119,8 +132,7 @@ Selfie is a **meta-package manager** that orchestrates your existing package man
 preferences and environment. Unlike traditional package managers:
 
 - **Personal**: You control installation methods and preferences
-- **Simple**: Package definitions can be as simple as a name, version, environment, and install
-  command
+- **Simple**: Package definitions can be as simple as a name, an environment, and an install command
 - **Multi-platform**: Same package definition works anywhere you can run a shell script: macOS,
   Linux, CI, k8s, VMs, etc.
 - **Multi-manager**: Use homebrew, apt, npm, cargo, etc. in the same workflow
@@ -140,6 +152,9 @@ permissions throughout. A Windows build is not expected to work, and a green one
 selfie had been verified on it.
 
 ### From Source
+
+Building selfie needs [Rust](https://rustup.rs) 1.95 or later and a C linker, such as the one in
+Xcode's command line tools or Debian's `build-essential`. `selfie sync` needs git 2.25 or later.
 
 ```bash
 git clone https://github.com/turboladen/selfie.git
@@ -337,6 +352,7 @@ none. Each `validation_result` row carries its own spec's `outcome`, in the same
 - [**Getting Started Guide**](docs/getting-started.md) - Detailed setup and first steps
 - [**Configuration Guide**](docs/configuration.md) - Environment setup and options
 - [**Package Files Reference**](docs/package-files.md) - Complete package definition format
+- [**Git Sync Guide**](docs/sync.md) - Syncing specs across machines
 - [**Example Packages**](docs/examples/) - Ready-to-use package definitions
 
 ### Use Cases
@@ -351,10 +367,12 @@ docs/
 ├── getting-started.md           # Installation and first steps
 ├── configuration.md             # Setup and configuration options
 ├── package-files.md             # Package definition reference
+├── sync.md                      # Syncing specs and dotfiles with git
 ├── use-cases/                   # Real-world scenarios
 │   └── polyglot-developer.md    # Individual developer workflow
 └── examples/                    # Example package definitions
     ├── README.md                # Guide to examples
+    ├── homebrew.yaml            # Dependency of the macOS examples
     ├── ripgrep.yaml             # Multi-platform text search tool
     ├── node.yaml                # Node.js with version management
     ├── docker.yaml              # Container platform setup
@@ -398,40 +416,66 @@ selfie --verbose package install package-name
 
 ### Community
 
-- **Issues**: Report bugs and request features in [GitHub Issues](../../issues)
-- **Discussions**: Share usage patterns and ask questions in [GitHub Discussions](../../discussions)
+- **Issues**: Ask questions, report bugs and request features in [GitHub Issues](../../issues)
 - **Contributing**: Open an issue before a large change so the approach can be agreed first
 
 ## Status
 
-Selfie is actively developed and ready for daily use. Current features:
+selfie 0.1.0 is the first release. The features below work and are covered by tests. The file
+formats and command output may still change before 1.0. The [changelog](CHANGELOG.md) lists what the
+release contains.
 
-- ✅ Package installation with environment-specific commands
-- ✅ Dependency resolution and installation
-- ✅ Soft dependencies (`recommends`) with `--no-recommends` flag
-- ✅ Dotfile deployment (`selfie apply`) with conflict and drift detection, keeping a copy of the
-  content an overwrite displaces (not for provider-sourced files — see
-  [What an overwrite keeps](docs/package-files.md#what-an-overwrite-keeps))
-- ✅ Spec validation and package listing
-- ✅ Interactive spec creation and editing
-- ✅ Configuration management
-- ✅ Audit: detect installation sources and flag conflicts
-- ✅ Spec update: structured field modifications via MCP (`selfie_spec_update`); the CLI has no
-  `spec update` command
-- ✅ MCP server for AI assistant integration ([docs](crates/mcp-server/README.md))
-- ✅ Auto-formatting: `dprint fmt` runs on saved package files
-- ✅ Login shell execution for install/check/audit commands
-- ✅ Dotfile tracking: `selfie dotfiles track`, `selfie package track-dotfile`, `selfie track`
-- ✅ Dotfile drift detection: `selfie dotfiles drift`
-- ✅ Orphaned targets: `apply` and `dotfiles drift` report a file selfie deployed that no entry
-  deploys to any more, and never delete it
-- ✅ Sudo refusal: `apply`, the track commands and `sync push`/`pull` decline to run under `sudo`,
-  with `--allow-sudo` as the deliberate override
-- ✅ Dotfile listing: `selfie dotfiles list`
-- ✅ Provider-sourced and templated dotfiles: content from a command, or from a template with named
-  values, resolved at deploy time and never stored
-- ✅ Git sync: `selfie sync status/push/pull` with per-package conventional commits
-- 📋 Package groups and bulk operations (planned)
+### What works
+
+- **Packages**: install, check, list, status and audit, with dependencies, recommended packages and
+  different commands for each environment.
+- **Package files**: create, edit, search, inspect, validate and remove.
+- **Dotfiles**: deploy, track, list and check for drift. selfie reports a file you changed as a
+  conflict, with a diff, and overwrites it only when you accept that or pass `--yes`, which leaves a
+  secret-bearing file, or one only you can access, alone. It
+  [keeps a copy](docs/package-files.md#what-an-overwrite-keeps) of an ordinary dotfile's old
+  content.
+- **Secrets in dotfiles**: content from a command, or from a template with named values, resolved at
+  deploy time. selfie stores none of it in its state or backups.
+- **Git sync**: push with one commit per package, fast-forward pull, and status.
+- **MCP server**: tools for AI assistants covering the same areas. See its
+  [README](crates/mcp-server/README.md).
+
+### Known limitations
+
+- **Packages**
+  - selfie does not upgrade or uninstall packages.
+  - There are no package groups, and `package install` has no dry run.
+  - Commands shared by several environments have to be repeated, or reused through YAML anchors.
+  - selfie reads one package directory, and does not look in its subdirectories for specs.
+- **Package files**
+  - Commands that rewrite a spec, such as `package track-dotfile` and the MCP update tools, drop its
+    comments and anchors. `spec edit` leaves them alone.
+- **Dotfiles**
+  - selfie deploys by copying. It does not create symlinks, and it refuses to write through one.
+  - A `source` file has to be UTF-8 text. A
+    [`command` entry](docs/package-files.md#a-source-has-to-be-utf-8-text) can deploy a binary file.
+  - An entry cannot set the target's permissions.
+  - Drift checks cannot verify a file whose content comes from a command.
+  - selfie reports a deployed file that no entry deploys to, and never deletes it.
+- **Git sync**
+  - The branch needs an upstream, and diverged branches have to be merged with git.
+  - Commits made by `sync push` do not run git hooks.
+  - Git operations have no timeout, so an unresponsive remote can hang a push or pull.
+  - New files are missed when git's `status.showUntrackedFiles` is set to `no`.
+- **Shells**
+  - Commands run through your login shell, and bash, zsh and fish are fully supported. Under Elvish
+    no command runs. Under xonsh and PowerShell, dotfiles whose content comes from a command do not
+    deploy. See
+    [how selfie picks a shell](docs/package-files.md#working-directory-and-output-handling).
+
+### Platform support
+
+| Platform | Support                                                         |
+| -------- | --------------------------------------------------------------- |
+| macOS    | Supported. selfie is developed on it; CI does not run on it.    |
+| Linux    | Supported. CI builds and tests every change on Ubuntu.          |
+| Windows  | Not supported. See [Supported platforms](#supported-platforms). |
 
 ## Contributing
 

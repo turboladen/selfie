@@ -230,8 +230,8 @@ pub(crate) enum SpecSubcommands {
 
         /// Enable interactive mode for package creation
         ///
-        /// Walks through prompts to configure package details like version,
-        /// description, environments, and dependencies interactively.
+        /// Asks for the package's details, such as its description, environment,
+        /// install command and dependencies.
         #[arg(short, long)]
         interactive: bool,
     },
@@ -239,8 +239,8 @@ pub(crate) enum SpecSubcommands {
     /// Edit a package definition file
     ///
     /// Opens an existing package definition file for editing, or creates a new one
-    /// if it doesn't exist. Uses the editor specified in the EDITOR environment
-    /// variable, with fallbacks to common editors like VS Code, vim, or nano.
+    /// if it doesn't exist. Uses the editor named by the EDITOR environment
+    /// variable, and fails when that is not set.
     ///
     /// Example: `selfie spec edit my-tool`
     Edit {
@@ -292,7 +292,7 @@ pub(crate) enum SpecSubcommands {
 
     /// List specs without checking runtime status
     ///
-    /// Displays spec names, versions, descriptions, and environments.
+    /// Displays spec names, descriptions, environments, and git status.
     /// No commands are executed — this is a fast file-only operation.
     ///
     /// Example: `selfie spec list`
@@ -317,9 +317,10 @@ pub(crate) enum SpecSubcommands {
 
     /// Show detailed information about a package definition
     ///
-    /// Displays comprehensive information about a package including its
-    /// configuration, available environments, dependencies, and current
-    /// installation status.
+    /// Displays what the package's spec says: its description, homepage,
+    /// environments and dotfiles, and the spec's git status. Runs no commands, so
+    /// it does not say whether the package is installed; `selfie package status`
+    /// does.
     ///
     /// Example: `selfie spec info node`
     Info {
@@ -351,8 +352,8 @@ pub(crate) enum PackageSubcommands {
     /// Install a package using its configured installation method
     ///
     /// Executes the package's installation command for the current environment.
-    /// If the package is already installed (based on its check command), the
-    /// installation may be skipped unless forced.
+    /// If the package's check command says it is already installed, the install
+    /// command is not run.
     ///
     /// Example: `selfie package install node`
     Install {
@@ -406,7 +407,7 @@ pub(crate) enum PackageSubcommands {
     /// List packages relevant to the current environment
     ///
     /// By default, displays only packages that support the current environment,
-    /// showing name, version, and installation status. Use --all to see all packages
+    /// showing name and installation status. Use --all to see all packages
     /// regardless of environment relevance.
     ///
     /// Example: `selfie package list`
@@ -554,8 +555,9 @@ pub(crate) enum SyncSubcommands {
 
     /// Fetch and fast-forward merge from the remote
     ///
-    /// Refuses if the working tree has uncommitted changes. After pulling,
-    /// shows which packages were updated, added, or removed.
+    /// Refuses if any changes are staged. Unstaged changes are allowed, and git
+    /// refuses the merge if it would overwrite one. After pulling, shows which
+    /// packages were updated, added, or removed.
     ///
     /// Example: `selfie sync pull`
     Pull,

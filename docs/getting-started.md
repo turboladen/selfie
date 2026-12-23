@@ -7,6 +7,9 @@ creating your first packages.
 
 ### From Source
 
+Building selfie needs [Rust](https://rustup.rs) 1.95 or later and a C linker, such as the one in
+Xcode's command line tools or Debian's `build-essential`. `selfie sync` needs git 2.25 or later.
+
 ```bash
 git clone https://github.com/turboladen/selfie.git
 cd selfie
@@ -110,21 +113,24 @@ selfie completion powershell > selfie.ps1
 
 Then source `selfie.ps1` from your PowerShell profile.
 
-### 2. Create Configuration Directory
+`selfie completion elvish` prints a script for Elvish.
 
-Selfie stores its configuration and package files in `~/.config/selfie/`:
+### 2. Create the Directories
+
+Selfie reads its configuration from `~/.config/selfie/`. Your package files can live anywhere; this
+guide keeps them in `~/.selfie/packages`:
 
 ```bash
-mkdir -p ~/.config/selfie/packages
+mkdir -p ~/.config/selfie ~/.selfie/packages
 ```
 
 ### 3. Set Your Environment
 
-Create your configuration file at `~/.config/selfie/config.yml`:
+Create your configuration file at `~/.config/selfie/config.yaml`:
 
 ```yaml
 environment: macos # or linux, ubuntu, arch, etc.
-package_directory: ~/.config/selfie/packages
+package_directory: ~/.selfie/packages
 ```
 
 Choose an environment name that makes sense for your current system and context. This can be:
@@ -141,7 +147,8 @@ Choose an environment name that makes sense for your current system and context.
 selfie config validate
 ```
 
-This will check your configuration file and create default settings if needed.
+This checks your configuration file and prints the settings in effect, defaults included. It changes
+nothing, and fails when there is no configuration file.
 
 ## Your First Package
 
@@ -202,10 +209,11 @@ selfie spec validate ripgrep
 
 This checks your package definition for syntax errors and validates the structure.
 
-`selfie spec validate --all` checks every spec at once. It prints one table row per spec, with its
-status (valid, warnings, errors, unparsable, ambiguous or unlistable) and its issues: a count at
-each level, where an unparsable file failed, or how many files claim an ambiguous name. Then come
-the issues of each spec that has a problem, then a summary line.
+`selfie spec validate --all` checks every spec that has an entry for the current environment, and
+every standalone dotfile spec. It prints one table row per spec, with its status (valid, warnings,
+errors, unparsable, ambiguous or unlistable) and its issues: a count at each level, where an
+unparsable file failed, or how many files claim an ambiguous name. Then come the issues of each spec
+that has a problem, then a summary line.
 
 ### 4. Install the Package
 
@@ -242,7 +250,7 @@ selfie spec create my-tool
 # Edit an existing package
 selfie spec edit my-tool
 
-# Remove a package definition
+# Remove a package definition (asks first; --yes skips the question)
 selfie spec remove my-tool
 ```
 
@@ -309,7 +317,7 @@ git init
 
 ### 2. Update Your Configuration
 
-Edit `~/.config/selfie/config.yml`:
+Edit `~/.config/selfie/config.yaml`:
 
 ```yaml
 environment: macos
@@ -333,10 +341,11 @@ selfie spec create kubectl
 git add .
 git commit -m "Initial package definitions"
 git remote add origin https://github.com/your-username/my-selfie.git
-git push -u origin main
+git push -u origin HEAD
 ```
 
-Now your packages are versioned and can be used across multiple machines or backed up safely.
+Now your packages are versioned and can be used across multiple machines or backed up safely. From
+here on, [`selfie sync`](sync.md) can commit, push and pull them for you.
 
 ## Next Steps
 
