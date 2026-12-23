@@ -67,7 +67,8 @@ This parameter has no flag:
 
 - `messages` on `selfie_sync_push`, which gives single packages their commit messages. The CLI takes
   those at its prompt. A name in `messages` with nothing to commit is refused while there is
-  anything to push, and `push_waiting` does not change that.
+  anything to push, or when what there is to push cannot be counted, and `push_waiting` does not
+  change that.
 
 ## Results
 

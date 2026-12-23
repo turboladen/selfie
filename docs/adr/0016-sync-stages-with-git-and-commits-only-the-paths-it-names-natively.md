@@ -2,9 +2,8 @@
 
 ## Status
 
-Accepted. Staging, the commit and its refusals, and signing are implemented. The deadline on
-shell-outs and the preconditions in the last two sections of the decision are decided here and not
-implemented yet.
+Accepted. Staging, the commit and its refusals, signing and the preconditions are implemented. The
+deadline on shell-outs is decided here and not implemented yet.
 
 Amended 2026-12-22: a group is staged and committed in one call, under the index's own lock, so a
 commit that is refused or fails leaves the user's index as it was. Decided here and not implemented
@@ -153,10 +152,28 @@ than `command_timeout`.
 
 ### Preconditions are checked before anything is written
 
-`sync push` refuses with `NoRemote` before staging anything when the current branch has no upstream.
-A push that cannot happen does not leave local commits behind as a side effect. `sync pull` keeps
-its refusal when changes are staged. `DirtyWorkingTree` and `RepoStatus::has_uncommitted_changes`
-are removed, because the fast-forward's own guard covers what they would check.
+A push that cannot happen does not leave local commits behind as a side effect. `sync push` refuses
+before staging anything when there is no remote or HEAD is detached. For any other branch with no
+upstream, selfie asks git whether it would be pushed, with `git push --dry-run`, and commits nothing
+when git refuses or would not send the branch. It does not work the answer out from the
+configuration: `push.default`, `push.autoSetupRemote`, `remote.pushDefault` and `remote.<name>.push`
+all bear on it, and any reading of them is a copy of git's rules that can be wrong. The cost is a
+second connection to the remote. The choice of remote, of what is sent, and whether an upstream is
+set are git's. selfie does not work against the user's git configuration unless there is a reason
+to.
+
+Two pushes can still fail after a commit: one from a branch that had no commit, which git cannot be
+asked about, and one that git refuses for a reason that arose since it was asked. The commit stays,
+and the next push tries again, because a branch with no upstream is never counted as having nothing
+to push. `git push` can also exit 0 without sending the current branch, so a push succeeds only when
+git's own report lists it.
+
+For the same reason, selfie itself never removes a ref, and the fetch in `sync pull` follows the
+user's `fetch.prune` settings. When a fetch finds the upstream gone from the remote, it says so.
+When the remote-tracking branch is still there, it names the command that removes it, and until the
+user runs that, status and push compare with the ref, as git does. `sync pull` keeps its refusal
+when changes are staged. `DirtyWorkingTree` and `RepoStatus::has_uncommitted_changes` are removed,
+because the fast-forward's own guard covers what they would check.
 
 ## Consequences
 

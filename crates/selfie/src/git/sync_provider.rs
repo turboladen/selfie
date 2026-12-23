@@ -8,19 +8,20 @@
 use std::path::{Path, PathBuf};
 
 use crate::commands::BoundedText;
-use crate::parts::{Composed, Parts};
+use crate::parts::{Composed, Parts, SuggestedCommand};
 
 /// Errors from git sync operations.
 ///
-/// [`kind`](Self::kind) is its label, the variant's name in snake_case.
+/// [`kind`](Self::kind) is its label: the variant's name in snake_case, or the
+/// [`MissingUpstream`]'s or [`PushRefusal`]'s own label.
 #[derive(Debug, Clone, strum::IntoStaticStr, strum::VariantNames)]
 #[strum(serialize_all = "snake_case")]
 pub enum GitSyncError {
     /// The given path is not inside a git repository.
     NotARepo { path: PathBuf },
 
-    /// No remote is configured for the current branch.
-    NoRemote { branch: String },
+    /// The current branch has no remote branch to sync with.
+    MissingUpstream(MissingUpstream),
 
     /// The index holds staged changes, which a pull would disturb.
     StagedChanges,
@@ -45,6 +46,17 @@ pub enum GitSyncError {
 
     /// The remote has commits the local branch lacks, so the push was refused.
     PushRejected,
+
+    /// `git push` succeeded, and the user's git settings had it push other
+    /// branches and not the current one, `branch`.
+    BranchNotSent { branch: String },
+
+    /// git was asked whether it would push the current branch, `branch`, and it
+    /// would not, or could not find out.
+    WouldNotPush {
+        branch: String,
+        refusal: PushRefusal,
+    },
 
     /// git has an operation in progress, so nothing was staged or committed.
     OperationInProgress { operation: InProgressOperation },
@@ -76,19 +88,28 @@ impl GitSyncError {
     /// The label for this error, such as `"push_rejected"`.
     #[must_use]
     pub fn kind(&self) -> &'static str {
-        self.into()
+        match self {
+            Self::MissingUpstream(missing) => missing.label(),
+            Self::WouldNotPush { refusal, .. } => refusal.into(),
+            _ => self.into(),
+        }
     }
 
     /// Whether this error is a refusal a step made after it ran, such as a pull
-    /// that found staged changes, rather than the step itself failing.
+    /// that found staged changes or a push whose branch has no upstream, rather
+    /// than the step itself failing.
     #[must_use]
     pub fn is_refusal(&self) -> bool {
         // Exhaustive, so a new variant has to choose a side.
         match self {
-            Self::StagedChanges | Self::Diverged | Self::MergeCommitStrategy { .. } => true,
+            Self::MissingUpstream(_)
+            | Self::StagedChanges
+            | Self::Diverged
+            | Self::MergeCommitStrategy { .. }
+            | Self::WouldNotPush { .. } => true,
             Self::NotARepo { .. }
-            | Self::NoRemote { .. }
             | Self::NotFastForwarded { .. }
+            | Self::BranchNotSent { .. }
             | Self::PushRejected
             | Self::OperationInProgress { .. }
             | Self::Conflicted { .. }
@@ -104,10 +125,7 @@ impl Composed for GitSyncError {
     fn parts(&self) -> Parts<'_> {
         match self {
             Self::NotARepo { path } => not_a_repository(path),
-            Self::NoRemote { branch } => Parts::new()
-                .text("no remote configured for branch '")
-                .name(branch)
-                .text("'"),
+            Self::MissingUpstream(missing) => missing.parts(),
             Self::StagedChanges => Parts::new()
                 .text("Staged changes detected. Commit or unstage them before pulling."),
             Self::Diverged => Parts::new().text("Remote has diverged. Resolve manually with git."),
@@ -133,6 +151,29 @@ impl Composed for GitSyncError {
             Self::PushRejected => {
                 Parts::new().text("the remote has commits this machine lacks. Merge or rebase onto them with git, then push again")
             }
+            Self::BranchNotSent { branch } => Parts::new()
+                .text("'git push' succeeded and did not send branch '")
+                .name(branch)
+                .text("', so its commits are on this machine alone. ")
+                .text(WHAT_GIT_SENDS),
+            Self::WouldNotPush { branch, refusal } => match refusal {
+                PushRefusal::PushRefused(message) => Parts::new()
+                    .text("Nothing was committed, because git would not push branch '")
+                    .name(branch)
+                    .text("': ")
+                    .git(message),
+                PushRefusal::BranchNotSent => Parts::new()
+                    .text("Nothing was committed, because 'git push' would not send branch '")
+                    .name(branch)
+                    .text("'. ")
+                    .text(WHAT_GIT_SENDS)
+                    .text("."),
+                PushRefusal::RemoteUnreachable(message) => Parts::new()
+                    .text("Could not ask the remote whether git would push branch '")
+                    .name(branch)
+                    .text("', so nothing was committed: ")
+                    .git(message),
+            },
             Self::OperationInProgress { operation } => Parts::new()
                 .text(operation.described())
                 .text(" is in progress. Finish or abort it with git first"),
@@ -154,6 +195,307 @@ pub enum MergeCommitStrategy {
     /// Keeps the branch's files and drops every change of the remote's.
     Ours,
     Subtree,
+}
+
+const WHAT_GIT_SENDS: &str = "Git's 'push.default' and the remote's own 'push' setting choose \
+                              what it sends";
+
+/// Why git would not push the current branch, or could not say.
+///
+/// Its label is the variant's name in snake_case.
+#[derive(Debug, Clone, strum::IntoStaticStr, strum::VariantNames)]
+#[strum(serialize_all = "snake_case")]
+pub enum PushRefusal {
+    /// git refuses the push, for the reason it gives.
+    PushRefused(BoundedText),
+    /// The push would succeed without sending the branch.
+    BranchNotSent,
+    /// The remote could not be asked.
+    RemoteUnreachable(BoundedText),
+}
+
+/// How to give a branch without an upstream one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpstreamRemedy {
+    /// `remote` has a branch of the same name, which the branch can track.
+    Track { remote: String },
+    /// Push the branch to `remote`, which creates its upstream there.
+    Push { remote: String },
+    /// The branch has no commit to push to `remote` yet, so it needs one first.
+    CommitThenPush { remote: String },
+    /// Several remotes are configured, and none of them is the default.
+    ChooseRemote,
+}
+
+impl UpstreamRemedy {
+    fn parts<'a>(&'a self, branch: &'a str) -> Parts<'a> {
+        let (lead, command) = match self {
+            Self::Track { remote } => (
+                "Set one with: ",
+                SuggestedCommand::track_upstream(remote, branch),
+            ),
+            Self::Push { remote } => (
+                "Set one with: ",
+                SuggestedCommand::push_upstream(remote, branch),
+            ),
+            Self::CommitThenPush { remote } => (
+                "Make the branch's first commit, then set one with: ",
+                SuggestedCommand::push_upstream(remote, branch),
+            ),
+            Self::ChooseRemote => ("", None),
+        };
+        match command {
+            Some(command) => Parts::new().text(lead).command(command),
+            None => {
+                Parts::new().text("Set one with 'git push -u', naming the remote and the branch.")
+            }
+        }
+    }
+}
+
+/// Where the current branch stands against its upstream, the remote branch it
+/// syncs with.
+// Only `Tracked` holds counts, so a branch with nothing to be compared with
+// cannot be read as zero commits ahead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Upstream {
+    /// The upstream is there as of the last fetch or pull, and the counts are
+    /// against what that saw. An upstream deleted from the remote since then
+    /// still reads as tracked.
+    Tracked {
+        /// Commits the branch has and the upstream lacks.
+        ahead: usize,
+        /// Commits the upstream has and the branch lacks.
+        behind: usize,
+    },
+    /// The upstream is configured, and no fetch keeps a copy of it to compare
+    /// with. A push and a pull work, and nothing can say beforehand whether
+    /// either has anything to do.
+    Uncounted(UncountedUpstream),
+    /// There is no remote branch to compare with.
+    Missing(MissingUpstream),
+}
+
+/// An upstream the remote's fetch settings leave out, as in a clone made with
+/// `--single-branch` or `--depth` for a branch pushed from it later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UncountedUpstream {
+    /// The current branch.
+    pub branch: String,
+    /// The remote the upstream is on.
+    pub remote: String,
+    /// The upstream's name on the remote: a branch's own name, or the full name
+    /// of any other reference.
+    pub remote_branch: String,
+}
+
+crate::parts::display_from_parts!(UncountedUpstream);
+
+impl Composed for UncountedUpstream {
+    fn parts(&self) -> Parts<'_> {
+        let sentence = tracks(&self.branch, &self.remote, &self.remote_branch).text(
+            "', and 'git fetch' keeps no copy of that here, so the commits to push or pull \
+             cannot be counted.",
+        );
+        // `git remote set-branches` takes branches alone.
+        let command = (!self.remote_branch.starts_with("refs/"))
+            .then(|| SuggestedCommand::fetch_branch(&self.remote, &self.remote_branch))
+            .flatten();
+        match command {
+            Some(command) => sentence
+                .text(" To keep one, run 'git fetch' after: ")
+                .command(command),
+            None => sentence,
+        }
+    }
+}
+
+/// Why the current branch has no remote branch to sync with, and what to do
+/// about it.
+///
+/// [`label`](Self::label) is its label, the variant's name in snake_case.
+#[derive(Debug, Clone, PartialEq, Eq, strum::IntoStaticStr, strum::VariantNames)]
+#[strum(serialize_all = "snake_case")]
+pub enum MissingUpstream {
+    /// The upstream is configured and was not on the remote at the last fetch:
+    /// it was deleted, or nothing has been pushed to it yet. A push creates it.
+    UpstreamGone {
+        branch: String,
+        remote: String,
+        remote_branch: String,
+        /// The tracking ref an earlier fetch left, such as `origin/main`, which
+        /// is set only by the fetch that finds the upstream gone. While that ref
+        /// is there, [`GitSyncProvider::upstream`] compares with it.
+        stale_ref: Option<String>,
+        /// Whether the branch has no commit yet, so there is nothing to push.
+        unborn: bool,
+    },
+    /// The branch has no upstream, and there is somewhere to push it. Whether
+    /// git would is for [`GitSyncProvider::check_push`] to say.
+    NoUpstream {
+        branch: String,
+        remedy: UpstreamRemedy,
+        /// Whether the branch has no commit yet, so there is nothing to push.
+        unborn: bool,
+    },
+    /// The branch has no upstream, and the repository has no remote.
+    NoRemote { branch: String },
+    /// HEAD is on no branch.
+    DetachedHead,
+}
+
+impl Upstream {
+    // A branch level with its upstream, for fixtures about something else.
+    #[cfg(test)]
+    pub(crate) const IN_STEP: Self = Self::Tracked {
+        ahead: 0,
+        behind: 0,
+    };
+
+    /// The label for this state: `"tracked"`, or the label of what is missing.
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Tracked { .. } => "tracked",
+            Self::Uncounted(_) => "uncounted",
+            Self::Missing(missing) => missing.label(),
+        }
+    }
+
+    /// How many commits a push would send, or `None` when they cannot be
+    /// counted, which is no reason to skip the push.
+    ///
+    /// # Errors
+    ///
+    /// Why there is nowhere to push the branch.
+    pub fn unpushed(&self) -> Result<Option<usize>, GitSyncError> {
+        match self {
+            Self::Tracked { ahead, .. } => Ok(Some(*ahead)),
+            Self::Uncounted(_) => Ok(None),
+            // Not counted against the remote's tracking refs: any of them can be
+            // stale, and would hide commits the remote lacks.
+            Self::Missing(
+                MissingUpstream::UpstreamGone { unborn, .. }
+                | MissingUpstream::NoUpstream { unborn, .. },
+            ) => Ok(unborn.then_some(0)),
+            Self::Missing(
+                missing @ (MissingUpstream::NoRemote { .. } | MissingUpstream::DetachedHead),
+            ) => Err(GitSyncError::MissingUpstream(missing.clone())),
+        }
+    }
+
+    /// Whether a pull has an upstream to fetch. One that is gone counts, since it
+    /// can be back on the remote.
+    ///
+    /// # Errors
+    ///
+    /// Why there is none, when no upstream is configured.
+    pub fn check_pullable(&self) -> Result<(), GitSyncError> {
+        match self {
+            Self::Tracked { .. }
+            | Self::Uncounted(_)
+            | Self::Missing(MissingUpstream::UpstreamGone { .. }) => Ok(()),
+            Self::Missing(
+                missing @ (MissingUpstream::NoUpstream { .. }
+                | MissingUpstream::NoRemote { .. }
+                | MissingUpstream::DetachedHead),
+            ) => Err(GitSyncError::MissingUpstream(missing.clone())),
+        }
+    }
+}
+
+impl MissingUpstream {
+    /// The label for this state, such as `"no_upstream"`.
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        self.into()
+    }
+}
+
+/// What a fetch found of the current branch's upstream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fetched {
+    /// The upstream, or that none is configured to look for.
+    Found,
+    /// The upstream is gone, and an earlier fetch left commits of it here that
+    /// the branch lacks. [`GitSyncProvider::fast_forward`] can still merge them.
+    OnlyKeptCommits(MissingUpstream),
+}
+
+// The clause every sentence about an upstream that is gone opens with.
+pub(crate) fn gone<'a>(branch: &'a str, remote: &'a str, remote_branch: &'a str) -> Parts<'a> {
+    tracks(branch, remote, remote_branch).text("', which was not there at the last fetch")
+}
+
+// Up to the quote that closes the remote's name, which the caller writes.
+fn tracks<'a>(branch: &'a str, remote: &'a str, remote_branch: &'a str) -> Parts<'a> {
+    Parts::new()
+        .text("Branch '")
+        .name(branch)
+        .text("' tracks '")
+        .name(remote_branch)
+        .text("' on remote '")
+        .name(remote)
+}
+
+crate::parts::display_from_parts!(MissingUpstream);
+
+impl Composed for MissingUpstream {
+    fn parts(&self) -> Parts<'_> {
+        match self {
+            Self::NoRemote { branch } => {
+                let sentence = Parts::new().text("Branch '").name(branch).text(
+                    "' has no upstream, and the repository has no remote. Add one with \
+                         'git remote add origin <url>'",
+                );
+                match SuggestedCommand::push_upstream("origin", branch) {
+                    Some(command) => sentence
+                        .text(", then set the upstream with: ")
+                        .command(command),
+                    None => sentence,
+                }
+            }
+            Self::NoUpstream {
+                branch,
+                remedy,
+                unborn: _,
+            } => Parts::new()
+                .text("Branch '")
+                .name(branch)
+                .text("' has no upstream, so there is nothing to pull from or compare with. ")
+                .append(remedy.parts(branch)),
+            Self::UpstreamGone {
+                branch,
+                remote,
+                remote_branch,
+                stale_ref,
+                unborn: _,
+            } => {
+                let sentence = gone(branch, remote, remote_branch);
+                let Some(stale_ref) = stale_ref else {
+                    return sentence.text(
+                        ". Pushing a commit creates it; to track another branch, run \
+                         'git branch -u'.",
+                    );
+                };
+                let sentence = sentence.text(". '").name(stale_ref).text(
+                    "' here is left from an earlier fetch, and 'sync status' and 'sync push' \
+                     compare with it.",
+                );
+                // The ref can be the last name of commits the remote dropped.
+                match SuggestedCommand::remove_tracking_ref(stale_ref) {
+                    Some(command) => sentence
+                        .text(" Once your branch has its commits, remove it with: ")
+                        .command(command),
+                    None => sentence,
+                }
+            }
+            Self::DetachedHead => Parts::new().text(
+                "HEAD is detached, so there is no branch to sync. Finish any rebase or bisect \
+                 in progress, or check out a branch with 'git switch'.",
+            ),
+        }
+    }
 }
 
 /// An operation git can leave in progress, which owns the index until it is
@@ -197,19 +539,19 @@ pub struct RepoInfo {
     pub root: PathBuf,
     /// Current branch name (e.g., `"main"`), if on a branch.
     pub branch: Option<String>,
-    /// Name of the remote tracking the current branch (e.g., `"origin"`).
-    pub remote_name: Option<String>,
+    /// Name of the remote the current branch's upstream is on (e.g., `"origin"`),
+    /// which a fetch talks to. `None` when no upstream names one.
+    pub fetch_remote: Option<String>,
+    /// Name of the remote a push of the current branch goes to, which git's
+    /// settings can make another one. `None` when that is a URL, or nowhere.
+    pub push_remote: Option<String>,
 }
 
-/// The repository's uncommitted changes and its position against its upstream.
+/// The repository's uncommitted changes.
 #[derive(Debug, Clone, Default)]
 pub struct RepoStatus {
     /// Every changed path, sorted by path, each named once.
     pub changes: Vec<PathChange>,
-    /// Commits ahead of the remote tracking branch.
-    pub ahead: usize,
-    /// Commits behind the remote tracking branch.
-    pub behind: usize,
 }
 
 impl RepoStatus {
@@ -291,6 +633,8 @@ impl std::fmt::Display for CommitId {
 pub enum FastForwardResult {
     /// Successfully fast-forwarded.
     Advanced {
+        /// Where the branch was, or the empty tree when it had no commit. Either
+        /// one can be given to [`GitSyncProvider::diff_commits`].
         from: CommitId,
         to: CommitId,
         commit_count: usize,
@@ -336,6 +680,15 @@ pub trait GitSyncProvider: Send + Sync {
     /// Get the working tree status for the repository.
     fn repo_status(&self, repo_root: &Path) -> Result<RepoStatus, GitSyncError>;
 
+    /// Where the current branch stands against its upstream, as of the last
+    /// fetch. It does not talk to the remote.
+    ///
+    /// # Errors
+    ///
+    /// [`GitSyncError::OperationFailed`] when the upstream is there and could
+    /// not be compared with.
+    fn upstream(&self, repo_root: &Path) -> Result<Upstream, GitSyncError>;
+
     /// Stage `files`, relative to the repository root, as `git add` stages
     /// them: the repository's attributes and filters apply, a symlink is
     /// staged as a link, and a path gone from the working tree is staged as
@@ -375,13 +728,38 @@ pub trait GitSyncProvider: Send + Sync {
         message: &str,
     ) -> Result<CommitId, GitSyncError>;
 
-    /// Push commits to the remote tracking branch.
+    /// Push as the user's git settings say to.
+    ///
+    /// # Errors
+    ///
+    /// [`GitSyncError::BranchNotSent`] when git succeeds and the current branch is
+    /// not among what it pushed.
     fn push(&self, repo_root: &Path) -> Result<(), GitSyncError>;
 
-    /// Fetch from the remote.
-    fn fetch(&self, repo_root: &Path) -> Result<(), GitSyncError>;
+    /// Ask git whether [`push`](Self::push) would send the current branch as it
+    /// is, changing nothing here or on the remote. This contacts the remote as a
+    /// push does, so it can ask for a credential or a key.
+    ///
+    /// Not for a branch that has no commit: git refuses to push one, whatever it
+    /// would do with the first commit.
+    ///
+    /// # Errors
+    ///
+    /// [`GitSyncError::WouldNotPush`] when git would not, or the remote could not
+    /// be asked, and [`GitSyncError::PushRejected`] when the remote's branch has
+    /// commits this one lacks.
+    fn check_push(&self, repo_root: &Path) -> Result<(), GitSyncError>;
 
-    /// Attempt a fast-forward merge of the remote tracking branch.
+    /// Fetch from the remote.
+    ///
+    /// # Errors
+    ///
+    /// [`GitSyncError::MissingUpstream`] when the upstream is gone from the
+    /// remote and nothing fetched from it before is left to merge.
+    fn fetch(&self, repo_root: &Path) -> Result<Fetched, GitSyncError>;
+
+    /// Attempt a fast-forward merge of the upstream, as the
+    /// [`fetch`](Self::fetch) called just before found it.
     ///
     /// Returns the result indicating success, already-up-to-date, or diverged.
     ///
@@ -419,12 +797,14 @@ mod tests {
             GitSyncError::VARIANTS,
             [
                 "not_a_repo",
-                "no_remote",
+                "missing_upstream",
                 "staged_changes",
                 "diverged",
                 "merge_commit_strategy",
                 "not_fast_forwarded",
                 "push_rejected",
+                "branch_not_sent",
+                "would_not_push",
                 "operation_in_progress",
                 "conflicted",
                 "nothing_to_commit",
@@ -448,6 +828,124 @@ mod tests {
         assert_eq!(crate::sync_service::port::GitStep::Push.label(), "push");
     }
 
+    fn no_upstream(remedy: UpstreamRemedy) -> GitSyncError {
+        GitSyncError::MissingUpstream(MissingUpstream::NoUpstream {
+            branch: "m n".to_string(),
+            remedy,
+            unborn: false,
+        })
+    }
+
+    fn would_not_push(refusal: PushRefusal) -> GitSyncError {
+        GitSyncError::WouldNotPush {
+            branch: "m n".to_string(),
+            refusal,
+        }
+    }
+
+    #[test]
+    fn a_push_git_would_not_make_is_labeled_by_its_reason() {
+        use strum::VariantNames;
+
+        let refusals = [
+            PushRefusal::PushRefused(BoundedText::of(&"no")),
+            PushRefusal::BranchNotSent,
+            PushRefusal::RemoteUnreachable(BoundedText::of(&"no")),
+        ];
+        let kinds = refusals.map(|refusal| {
+            let error = would_not_push(refusal);
+            assert!(error.is_refusal());
+            error.kind()
+        });
+        assert_eq!(
+            kinds,
+            ["push_refused", "branch_not_sent", "remote_unreachable"]
+        );
+        assert_eq!(PushRefusal::VARIANTS, kinds);
+    }
+
+    fn uncounted(remote_branch: &str) -> UncountedUpstream {
+        UncountedUpstream {
+            branch: "m n".to_string(),
+            remote: "o".to_string(),
+            remote_branch: remote_branch.to_string(),
+        }
+    }
+
+    // Only a branch can be added to what a remote fetches, so another
+    // reference, such as a pull request's, gets no command.
+    #[test]
+    fn an_uncounted_upstream_names_the_command_that_keeps_a_copy() {
+        assert_eq!(
+            uncounted("b").to_string(),
+            "Branch 'm n' tracks 'b' on remote 'o', and 'git fetch' keeps no copy of that here, \
+             so the commits to push or pull cannot be counted. To keep one, run 'git fetch' \
+             after: git remote set-branches --add o b"
+        );
+        assert_eq!(
+            uncounted("refs/pull/1/head").to_string(),
+            "Branch 'm n' tracks 'refs/pull/1/head' on remote 'o', and 'git fetch' keeps no copy \
+             of that here, so the commits to push or pull cannot be counted."
+        );
+    }
+
+    // The labels are the MCP contract for a repository's upstream, and a
+    // refused push or pull carries the label the status does. A push has
+    // somewhere to go unless there is no remote or no branch.
+    #[test]
+    fn each_upstream_state_has_one_label_and_says_whether_a_push_can_go() {
+        use strum::VariantNames;
+
+        assert_eq!(
+            MissingUpstream::VARIANTS,
+            ["upstream_gone", "no_upstream", "no_remote", "detached_head"]
+        );
+        let tracked = Upstream::Tracked {
+            ahead: 2,
+            behind: 1,
+        };
+        assert_eq!(tracked.label(), "tracked");
+        assert_eq!(tracked.unpushed().ok(), Some(Some(2)));
+
+        let branch = || "main".to_string();
+        let gone = MissingUpstream::UpstreamGone {
+            branch: branch(),
+            remote: "o".to_string(),
+            remote_branch: "b".to_string(),
+            stale_ref: None,
+            unborn: false,
+        };
+        assert_eq!(Upstream::Missing(gone).unpushed().ok(), Some(None));
+        let uncounted = Upstream::Uncounted(uncounted("b"));
+        assert_eq!(uncounted.label(), "uncounted");
+        assert_eq!(uncounted.unpushed().ok(), Some(None));
+
+        for missing in [
+            MissingUpstream::NoRemote { branch: branch() },
+            MissingUpstream::DetachedHead,
+        ] {
+            let label = missing.label();
+            let upstream = Upstream::Missing(missing);
+            assert_eq!(upstream.label(), label);
+            let refusal = upstream.unpushed().expect_err(label);
+            assert_eq!(refusal.kind(), label);
+            assert!(refusal.is_refusal(), "{label}");
+        }
+
+        // Git may push a branch with no upstream. A pull has nothing to fetch.
+        for (unborn, unpushed) in [(false, None), (true, Some(0))] {
+            let missing = MissingUpstream::NoUpstream {
+                branch: branch(),
+                remedy: UpstreamRemedy::ChooseRemote,
+                unborn,
+            };
+            let upstream = Upstream::Missing(missing);
+            assert_eq!(upstream.unpushed().ok(), Some(unpushed));
+            let refusal = upstream.check_pullable().expect_err("no upstream");
+            assert_eq!(refusal.kind(), "no_upstream");
+        }
+    }
+
     // Every git sync error, whole.
     #[test]
     fn each_git_sync_error_is_worded_whole() {
@@ -459,10 +957,54 @@ mod tests {
                 "not a git repository: /r\u{200B}p",
             ),
             (
-                GitSyncError::NoRemote {
+                GitSyncError::MissingUpstream(MissingUpstream::NoRemote {
                     branch: "m\u{200B}n".to_string(),
-                },
-                "no remote configured for branch 'm\u{200B}n'",
+                }),
+                "Branch 'm\u{200B}n' has no upstream, and the repository has no remote. Add \
+                 one with 'git remote add origin <url>', then set the upstream with: \
+                 git push -u origin 'm\u{200B}n'",
+            ),
+            (
+                no_upstream(UpstreamRemedy::Track {
+                    remote: "o".to_string(),
+                }),
+                "Branch 'm n' has no upstream, so there is nothing to pull from or compare with. Set \
+                 one with: git branch -u 'o/m n'",
+            ),
+            (
+                no_upstream(UpstreamRemedy::Push {
+                    remote: "o".to_string(),
+                }),
+                "Branch 'm n' has no upstream, so there is nothing to pull from or compare with. Set \
+                 one with: git push -u o 'm n'",
+            ),
+            (
+                no_upstream(UpstreamRemedy::CommitThenPush {
+                    remote: "o".to_string(),
+                }),
+                "Branch 'm n' has no upstream, so there is nothing to pull from or compare with. Make \
+                 the branch's first commit, then set one with: git push -u o 'm n'",
+            ),
+            (
+                no_upstream(UpstreamRemedy::ChooseRemote),
+                "Branch 'm n' has no upstream, so there is nothing to pull from or compare with. Set \
+                 one with 'git push -u', naming the remote and the branch.",
+            ),
+            (
+                GitSyncError::MissingUpstream(MissingUpstream::UpstreamGone {
+                    branch: "a".to_string(),
+                    remote: "o".to_string(),
+                    remote_branch: "b".to_string(),
+                    stale_ref: None,
+                    unborn: false,
+                }),
+                "Branch 'a' tracks 'b' on remote 'o', which was not there at the last fetch. \
+                 Pushing a commit creates it; to track another branch, run 'git branch -u'.",
+            ),
+            (
+                GitSyncError::MissingUpstream(MissingUpstream::DetachedHead),
+                "HEAD is detached, so there is no branch to sync. Finish any rebase or bisect \
+                 in progress, or check out a branch with 'git switch'.",
             ),
             (
                 GitSyncError::StagedChanges,
@@ -494,6 +1036,30 @@ mod tests {
             (
                 GitSyncError::PushRejected,
                 "the remote has commits this machine lacks. Merge or rebase onto them with git, then push again",
+            ),
+            (
+                GitSyncError::BranchNotSent {
+                    branch: "m\u{200B}n".to_string(),
+                },
+                "'git push' succeeded and did not send branch 'm\u{200B}n', so its commits are \
+                 on this machine alone. Git's 'push.default' and the remote's own 'push' \
+                 setting choose what it sends",
+            ),
+            (
+                would_not_push(PushRefusal::PushRefused(BoundedText::of(&"fatal: no"))),
+                "Nothing was committed, because git would not push branch 'm n': fatal: no",
+            ),
+            (
+                would_not_push(PushRefusal::BranchNotSent),
+                "Nothing was committed, because 'git push' would not send branch 'm n'. Git's \
+                 'push.default' and the remote's own 'push' setting choose what it sends.",
+            ),
+            (
+                would_not_push(PushRefusal::RemoteUnreachable(BoundedText::of(
+                    &"fatal: no route",
+                ))),
+                "Could not ask the remote whether git would push branch 'm n', so nothing was \
+                 committed: fatal: no route",
             ),
             (
                 GitSyncError::OperationInProgress {
@@ -554,7 +1120,6 @@ mod tests {
     fn repo_status_dirty_with_an_unstaged_change() {
         let status = RepoStatus {
             changes: vec![PathChange::new("new.yml", ChangeType::Added, false)],
-            ..Default::default()
         };
         assert!(status.is_dirty());
         assert!(!status.is_clean());
@@ -570,7 +1135,6 @@ mod tests {
                 PathChange::new("b.yml", ChangeType::Deleted, true),
                 PathChange::new("c.yml", ChangeType::Added, false),
             ],
-            ..Default::default()
         };
         assert!(status.has_staged_changes());
         assert_eq!(status.staged_count(), 1);

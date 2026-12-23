@@ -17,8 +17,9 @@ pub use self::status_provider::{
     GitDirectoryStatus, GitFileStatus, GitStatusError, GitStatusProvider,
 };
 pub use self::sync_provider::{
-    ChangeType, ChangedFile, CommitId, FastForwardResult, GitSyncError, GitSyncProvider,
-    InProgressOperation, MergeCommitStrategy, PathChange, RepoInfo, RepoStatus,
+    ChangeType, ChangedFile, CommitId, FastForwardResult, Fetched, GitSyncError, GitSyncProvider,
+    InProgressOperation, MergeCommitStrategy, MissingUpstream, PathChange, PushRefusal, RepoInfo,
+    RepoStatus, UncountedUpstream, Upstream, UpstreamRemedy,
 };
 
 #[cfg(any(test, feature = "with_mocks"))]

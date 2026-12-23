@@ -61,7 +61,7 @@ fn a_test_repository_reads_no_global_git_configuration() {
     fs::write(
         &global,
         format!(
-            "[core]\n\texcludesFile = {}\n[remote \"global-marker\"]\n\turl = /nonexistent\n",
+            "[core]\n\texcludesFile = {}\n[remote \"origin\"]\n\turl = /nonexistent\n",
             ignore.display()
         ),
     )
@@ -118,12 +118,7 @@ fn a_test_repository_reads_no_global_git_configuration() {
     // The controls: plain git reads every marker.
     assert_eq!(
         plain_git(&repo, &["remote"]).lines().collect::<Vec<_>>(),
-        [
-            "global-marker",
-            "marker-count",
-            "marker-param",
-            "system-marker"
-        ]
+        ["marker-count", "marker-param", "origin", "system-marker"]
     );
     assert_eq!(
         plain_git(&repo, &["check-ignore", "marker.txt"]).trim(),
@@ -151,15 +146,11 @@ fn a_test_repository_reads_no_global_git_configuration() {
     );
 
     // A user's adapter reads the global configuration, as git does: the remote
-    // it names first, and the excludes file that hides the marker, through the
+    // it calls `origin`, and the excludes file that hides the marker, through the
     // git CLI, gix's status and the status provider.
     let user = GixGitAdapter::default();
     let info = user.discover_repo(&repo).unwrap();
-    assert_eq!(
-        info.remote_name.as_deref(),
-        Some("global-marker"),
-        "{info:?}"
-    );
+    assert_eq!(info.push_remote.as_deref(), Some("origin"), "{info:?}");
     let status = user.repo_status(&repo).unwrap();
     assert!(
         !status
@@ -177,7 +168,7 @@ fn a_test_repository_reads_no_global_git_configuration() {
     // A test's adapter reads none of it, by any of the three routes.
     let isolated = test_common::isolated_git_adapter();
     let info = isolated.discover_repo(&repo).unwrap();
-    assert_eq!(info.remote_name, None, "{info:?}");
+    assert_eq!(info.push_remote, None, "{info:?}");
     let status = isolated.repo_status(&repo).unwrap();
     assert!(
         status.changes.iter().any(|change| {
@@ -237,7 +228,7 @@ fn a_test_repository_reads_no_global_git_configuration() {
     plain_git(&repo, &["config", "user.name", "plain"]);
     assert!(fs::read_to_string(&redirected).unwrap().contains("plain"));
     let info = isolated.discover_repo(&repo).unwrap();
-    assert_eq!(info.remote_name, None, "{info:?}");
+    assert_eq!(info.push_remote, None, "{info:?}");
     isolated_git(&repo, &["config", "user.name", "isolated"]);
     assert!(
         !fs::read_to_string(&redirected)

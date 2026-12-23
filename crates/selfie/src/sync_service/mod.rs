@@ -15,7 +15,7 @@ pub mod port;
 pub mod service;
 
 pub use self::port::{
-    BLANK_COMMIT_MESSAGE, ConfirmedCommit, NotARepository, PackageValidationFailure,
+    BLANK_COMMIT_MESSAGE, BeforeAsking, ConfirmedCommit, NotARepository, PackageValidationFailure,
     PackageValidationIssue, PendingCommit, PrepareResult, PushFate, PushIssueCategory, PushMode,
     PushOptions, PushWarning, SyncError, SyncService, is_blank_message,
 };

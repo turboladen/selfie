@@ -7,19 +7,19 @@ commands are thin wrappers around git that generate useful per-package commits a
 
 Sync needs git 2.25 or later.
 
-Your package directory must be inside a git repository with a configured remote. Selfie discovers
-the repo by walking up from `package_directory`, and by nothing else: it ignores `GIT_DIR`,
-`GIT_WORK_TREE`, `GIT_INDEX_FILE` and the other variables that point git at a repository, so a sync
-run from another repository's git hook still syncs your packages.
+Your package directory must be inside a git repository whose current branch has an upstream, the
+remote branch it syncs with. Selfie discovers the repo by walking up from `package_directory`, and
+by nothing else: it ignores `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the other variables
+that point git at a repository, so a sync run from another repository's git hook still syncs your
+packages.
 
 `selfie sync push` honors `GIT_AUTHOR_*` and `GIT_COMMITTER_*` as git does, including when it runs
 from another repository's hook. Git sets `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL` and `GIT_AUTHOR_DATE`
 for its commit hooks, so a push from one records the author and date of the commit that triggered
 it.
 
-The branch also needs an upstream, because push, pull and status compare it with the branch it
-tracks. A clone has one already. For a new repository, make the first commit and push it with git,
-which sets the upstream:
+A clone's branch has an upstream already. For a new repository, make the first commit and push it
+with git, which sets the upstream:
 
 ```bash
 cd ~/selfie-packages
@@ -29,6 +29,10 @@ git commit -m "Initial package definitions"
 git remote add origin git@github.com:you/selfie-packages.git
 git push -u origin HEAD
 ```
+
+Selfie never sets the upstream itself. Until the branch has one, `sync pull` refuses and says what
+to do. `sync push` works when git would push the branch without one, as it does with
+`push.autoSetupRemote` on. See [`selfie sync push`](#selfie-sync-push).
 
 If `dotfiles_directory` is a sibling inside the same repo (the recommended layout), it gets synced
 automatically.
@@ -57,6 +61,29 @@ When changes exist:
   ~/.config/starship.toml
   → Run 'selfie apply' to redeploy or 'selfie dotfiles drift' for details
 ```
+
+When the branch has no upstream, there is nothing to count commits against, so the status says that
+in place of "up to date":
+
+```
+ℹ Repository: ~/selfie-packages (main)
+  No uncommitted changes
+⚠ Branch 'main' has no upstream, so there is nothing to pull from or compare with. Set one with: git push -u origin main
+```
+
+It reports a repository with no remote, a detached HEAD, and an upstream that was not on the remote
+at the last fetch the same way. Reporting any of these exits `0`, as reporting uncommitted changes
+or unpushed commits does.
+
+Status compares with the last fetch, as `git status` does, and so does push. Neither one fetches. If
+the remote's branch has moved or been deleted since, they do not know it until `sync pull` or
+`git fetch` runs.
+
+An upstream can be configured and still have no copy here to count against. A clone made with
+`--depth` or `--single-branch` fetches only the branch it was made from, so a branch you push from
+it later is one. The status says so, and names the `git remote set-branches` command that ends it.
+Push and pull work without that. Push cannot tell whether there is anything to push, so it runs
+`git push` every time and reports no count.
 
 The changes line counts each changed path once, by what a push would record for it: added (on disk
 and not in the last commit), modified, or deleted (gone from disk). The count in parentheses says
@@ -105,9 +132,9 @@ selfie sync push --batch --message "nightly" --yes --push-waiting  # For a sched
 A blank `--message`, one that is empty or only whitespace, is refused with exit code 2 before
 anything is committed, as `--message` without `--batch` is. When there is nothing to commit but
 earlier commits wait to be pushed, a `--message` is refused with exit code 1, since no commit could
-carry it. The refusal says how many commits are waiting; `selfie sync push` without a message pushes
-them, and so does adding `--push-waiting`. With none waiting there is nothing to push, and the run
-exits 0.
+carry it. The refusal says how many commits are waiting, or that they cannot be counted, as when the
+remote branch is gone. `selfie sync push` without a message pushes them, and so does adding
+`--push-waiting`. With none waiting there is nothing to push, and the run exits 0.
 
 **Scheduled pushes.** Give a job that runs unattended `--push-waiting`:
 
@@ -156,6 +183,34 @@ collisions.
 apply, and a symlink is committed as a link. Nothing else goes in: anything you had already staged
 that selfie did not group stays staged and out of selfie's commits. A file in a group is committed
 as it is on disk, so a partial `git add -p` of it is replaced by the whole file.
+
+Push goes where `git push` goes. Your git settings choose the remote and what is sent, and selfie
+adds nothing to them. Push refuses, exits `1` and commits nothing when the repository has no remote
+or HEAD is detached.
+
+When the branch has no upstream and there are changes to commit, push first asks git whether it
+would push the branch, by running `git push --dry-run`. If git would refuse, or would push other
+branches and not this one, push says so, exits `1` and commits nothing. By default git refuses such
+a branch. Settings such as these let it go:
+
+- `push.autoSetupRemote = true`, which needs git 2.37 or later, pushes to the branch of the same
+  name and makes that the upstream.
+- `push.default = current` pushes to the branch of the same name and sets no upstream, so
+  `sync pull` still refuses.
+
+Asking contacts the remote, so a push of new changes from a branch with no upstream contacts it
+twice, and can ask for a key or a credential twice. A line on stderr says so before it asks. If the
+remote cannot be reached, nothing is committed. A `pre-push` hook runs once, for the push itself.
+
+git cannot be asked about a branch with no commit yet, so there push commits first. When git refuses
+a push after a commit was made, the commit stays on your branch, and the next `sync push` tries
+again. Push also fails when `git push` succeeds without sending the current branch, as it can with
+`push.default = matching` or a `remote.<name>.push` setting.
+
+An upstream that is configured and has no copy here, because you cloned an empty repository or
+removed the remote-tracking branch of a deleted one, is created by the push, which says so first.
+Without an upstream to count against, push runs `git push` even with nothing to commit, and reports
+no count.
 
 Push stops at the first group it cannot stage or commit, and pushes nothing. Before anything of that
 group is staged, it stops while git has a merge, rebase, cherry-pick, revert, bisect or `git am` in
@@ -223,6 +278,30 @@ After pulling, shows what changed:
   added: fnm
 ```
 
+Pull also refuses, before it fetches, when the current branch has no upstream.
+
+A branch with no commit yet, as in a clone of a repository that was empty, gets the remote's commits
+from its first pull. That pull refuses, and names the file, when any local file is where one of the
+remote's goes.
+
+When the fetch finds that the upstream is no longer on the remote, the pull says so and fails.
+Selfie itself never removes a branch or tag, but the fetch is git's and follows your git settings:
+with `fetch.prune` or `remote.<name>.prune` on, git removes the remote-tracking branch of a deleted
+one. With neither, the remote-tracking branch from an earlier fetch, such as `origin/main`, stays,
+and `sync status` and `sync push` go on comparing with it. The message names the command that
+removes it:
+
+```bash
+git branch -dr origin/main
+```
+
+After that, status reports that the upstream is gone, and the next push creates it.
+
+An earlier fetch can have left commits in that remote-tracking branch that your branch lacks. Pull
+then fast-forwards to them, with the same message as a warning. If your branch has commits of its
+own as well, the pull refuses as for any diverged branch. Merge or rebase before you push or remove
+the remote-tracking branch then, because it can be the last name those commits have.
+
 If dotfile source files changed, suggests redeploying:
 
 ```
@@ -260,8 +339,9 @@ argument: `message` without `batch`, `messages` with `batch`, a blank message in
 in `messages` that differ only in case, a name in it with nothing to commit, or `message` with
 nothing to commit while earlier commits wait to be pushed. When commits are waiting, as after a push
 that failed, the refusal for either of the last two says how many, and a call without the unused
-message pushes them. With nothing to commit and nothing waiting, neither is refused: the call
-succeeds with status `nothing_to_push`.
+message pushes them. When they cannot be counted, as when the remote branch is gone, both are
+refused as well, and the refusal says that. With nothing to commit and nothing waiting, neither is
+refused: the call succeeds with status `nothing_to_push`.
 
 `push_waiting` is `--push-waiting`: with `message` and nothing to commit, the waiting commits are
 pushed and `warnings` in the result says the message was not used. It does not apply to `messages`.

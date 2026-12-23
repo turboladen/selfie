@@ -1469,7 +1469,9 @@ pub enum OperationSuccess {
     },
     /// Sync push completed — all commits created and pushed to remote
     SyncPushComplete {
-        commits_pushed: usize,
+        /// How many commits the upstream lacked before the push, or `None` when
+        /// they could not be counted.
+        commits_pushed: Option<usize>,
         steps_completed: StepCount,
     },
     /// Sync pull completed — new commits pulled from remote
@@ -2526,8 +2528,12 @@ impl Composed for OperationSuccess {
                     .text("'")
             }
             OperationSuccess::SyncPushComplete { commits_pushed, .. } => {
-                let label = crate::pluralize(*commits_pushed, "commit", "commits");
-                Parts::new().text(format!("Pushed {commits_pushed} {label} to remote"))
+                let Some(count) = commits_pushed else {
+                    return Parts::new()
+                        .text("Pushed to remote; the commits it lacked could not be counted");
+                };
+                let label = crate::pluralize(*count, "commit", "commits");
+                Parts::new().text(format!("Pushed {count} {label} to remote"))
             }
             OperationSuccess::SyncPullComplete {
                 commits_pulled,
@@ -4091,8 +4097,8 @@ pub enum PackageEvent {
         /// Changed paths whose index entry differs from HEAD, counted apart
         /// from the three above.
         staged_count: usize,
-        ahead: usize,
-        behind: usize,
+        /// Where the branch stands against the remote branch it syncs with.
+        upstream: crate::git::Upstream,
         /// Changed files that only their owner can access, relative to
         /// `repo_root`. Each may hold a credential, and a push would send its
         /// content to the remote.
@@ -7075,7 +7081,7 @@ mod tests {
             ),
             (
                 OperationSuccess::SyncPushComplete {
-                    commits_pushed: 2,
+                    commits_pushed: Some(2),
                     steps_completed: steps,
                 },
                 false,
