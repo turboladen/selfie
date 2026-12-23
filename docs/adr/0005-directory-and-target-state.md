@@ -15,6 +15,9 @@ Refined by [0013](0013-two-entries-are-one-target-when-their-expanded-targets-ar
 extends §5's rule for two packages to standalone dotfile specs, counts one refusal per entry rather
 than per target, and replaces §5's paragraph on the scope of track's scan.
 
+Refined by [0020](0020-a-dotfile-is-private-when-the-mode-key-of-its-entry-says-so.md), which
+decides the mode a target gets when its entry has a `mode` key.
+
 ## Context
 
 selfie asks two questions about the file system over and over. What is at a directory path, and what
