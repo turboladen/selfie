@@ -587,6 +587,10 @@ fn a_push_of_a_spec_with_an_unusable_mode_is_refused() {
     for (mode, reason) in [
         ("0600", "'mode' is a number without quotes"),
         ("\"4755\"", "setuid, setgid or sticky"),
+        (
+            "\"0200\"",
+            "'mode' is '0200', which does not let you read the target",
+        ),
     ] {
         let temp_dir = changed_below(&spec_with_mode("\"0600\""));
         let spec = temp_dir.path().join("packages/bat.yml");

@@ -1282,8 +1282,9 @@ For an entry with `command` or `vars`, whose content drift does not compare, tha
 mode alone.
 
 Apply reads a target before it sets its mode, so a mode that takes your own read access away, such
-as `0200`, makes the next apply refuse the target as unreadable. A mode apply may not change, as for
-a file another user owns, counts the entry as failed.
+as `0200`, makes the next apply refuse the target as unreadable. `selfie spec validate` warns about
+such a mode, or gives a note when only another environment has the entry. A mode apply may not
+change, as for a file another user owns, counts the entry as failed.
 
 The `mode` also decides whether the target is executable, whatever the repository file's own execute
 bit, which Git does record, says. While the two disagree, `selfie spec validate` and every

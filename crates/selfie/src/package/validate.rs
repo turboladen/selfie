@@ -394,6 +394,24 @@ pub(crate) fn execute_disagreement_issue(
     })
 }
 
+/// The issue with an entry whose `mode` does not let the owner read the target.
+// Not an error, since the first apply does deploy the file.
+fn unreadable_mode_issue(scoped: &ScopedEntry<'_>, current_env: &str) -> Option<ValidationIssue> {
+    let mode = scoped
+        .entry
+        .mode()
+        .filter(|mode| !mode.is_owner_readable())?;
+    Some(doubtful_mode(
+        scoped,
+        current_env,
+        IssueMessage::Text(format!(
+            "'mode' is '{mode}', which does not let you read the target, so 'selfie apply' refuses \
+             the entry once the target has it"
+        )),
+        "Let the owner read the file, as in mode: \"0600\".",
+    ))
+}
+
 /// The error for an entry whose `mode` is not a mode, located at the value.
 fn invalid_mode_issue(entry: &DotfileEntry, field: &str) -> Option<ValidationIssue> {
     entry.invalid_mode().map(|invalid| {
@@ -538,6 +556,10 @@ impl Package {
         issues.extend(self.validate_environments_contents(current_env));
         issues.extend(self.validate_command_syntax());
         issues.extend(self.validate_dotfiles());
+        issues.extend(
+            self.scoped_entries()
+                .filter_map(|scoped| unreadable_mode_issue(&scoped, current_env)),
+        );
         issues.extend(self.validate_filename_consistency());
 
         ValidationResult {
@@ -1407,7 +1429,7 @@ mod tests {
     }
 
     #[test]
-    fn each_refused_mode_is_one_error_at_its_value() {
+    fn each_unusable_mode_is_one_issue_at_its_value() {
         // The whole package's issues, since more than one check looks at an entry.
         let mode_issues = |entry: &str| {
             let entry = entry.replace('\n', "\n    ");
@@ -1434,6 +1456,27 @@ mod tests {
             assert_eq!(issue.level(), ValidationLevel::Error, "{rest}");
             assert!(issue.message().contains(message), "{rest}: {issue:?}");
             assert_eq!(issue.location().map(|at| at.line()), Some(8), "{rest}");
+        }
+        // Deployed once and refused from then on, so a warning.
+        for unreadable in [
+            "source: a\nmode: \"0200\"",
+            "source: a\nmode: \"0000\"",
+            "command: true\nmode: \"0300\"",
+        ] {
+            let issues = mode_issues(unreadable);
+            let [issue] = &issues[..] else {
+                panic!("{unreadable}: {issues:?}");
+            };
+            assert_eq!(issue.level(), ValidationLevel::Warning, "{unreadable}");
+            assert!(
+                issue.message().contains("does not let you read"),
+                "{issue:?}"
+            );
+            assert_eq!(
+                issue.location().map(|at| at.line()),
+                Some(8),
+                "{unreadable}"
+            );
         }
         for accepted in ["source: a\nmode: \"0644\"", "command: true\nmode: \"0400\""] {
             let issues = mode_issues(accepted);

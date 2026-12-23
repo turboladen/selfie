@@ -82,6 +82,8 @@ fn a_doubtful_mode_for_another_environment_is_a_notice() {
     for (mode, environment, code, says) in [
         ("0600", SELFIE_ENV, FOUND, "is executable"),
         ("0600", "elsewhere", CLEAN, "is executable"),
+        ("0300", SELFIE_ENV, FOUND, "does not let you read"),
+        ("0300", "elsewhere", CLEAN, "does not let you read"),
     ] {
         let temp = setup_default_test_config();
         let packages = temp.path().join("packages");

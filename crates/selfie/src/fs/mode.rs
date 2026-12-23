@@ -6,6 +6,7 @@ use super::filesystem::{ExecuteBits, OwnerExecute};
 use crate::parts::{Composed, Message, Parts, display_from_parts};
 
 const PERMISSION_BITS: u32 = 0o777;
+const OWNER_READ: u32 = 0o400;
 const OWNER_EXECUTE: u32 = 0o100;
 const NOT_OWNER: u32 = 0o077;
 
@@ -40,6 +41,12 @@ impl FileMode {
     #[must_use]
     pub fn is_private(self) -> bool {
         self.0 & NOT_OWNER == 0
+    }
+
+    /// Whether the owner may read the file.
+    #[must_use]
+    pub fn is_owner_readable(self) -> bool {
+        self.0 & OWNER_READ != 0
     }
 
     /// Whether the owner may execute the file.
