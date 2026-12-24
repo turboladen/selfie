@@ -1041,13 +1041,17 @@ selfie apply --yes
 ```
 
 Each file `selfie apply` writes gets a `deployed` row naming its source and target, followed by the
-summary count. A file that is already up to date gets an `up to date` row, and under `--dry-run`
-each file that would be written gets a `would deploy` row. A dry run does not run the commands
-behind a secret-bearing entry, so it shows that entry as `unverified`, or as `would deploy` when a
-symlink is at the target, which a real run always replaces. When the write replaced content, the row
-is followed by a line naming the copy kept (see
-[What an overwrite keeps](#what-an-overwrite-keeps)). A conflict you accept at the prompt prints its
-`conflict` row and then the `deployed` row.
+summary count. When the write replaced content, the row is followed by a line naming the copy kept
+(see [What an overwrite keeps](#what-an-overwrite-keeps)). A conflict you accept at the prompt
+prints its `conflict` row and then the `deployed` row.
+
+A file that is already up to date is only counted. `selfie -v apply` lists each one in an
+`up to date` row on stderr. The exception is a secret-bearing file whose permissions selfie
+narrowed: its content was up to date, and its row shows at every verbosity.
+
+Under `--dry-run` each file that would be written gets a `would deploy` row. A dry run does not run
+the commands behind a secret-bearing entry, so it shows that entry as `unverified`, or as
+`would deploy` when a symlink is at the target, which a real run always replaces.
 
 ### Conflict Detection
 

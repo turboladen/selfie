@@ -357,3 +357,59 @@ fn a_verbose_run_logs_even_when_the_config_fails_to_load() {
         );
     }
 }
+
+// A file apply had nothing to do for would bury the ones it wrote, so only
+// `--verbose` names it, on stderr. stdout reads the same either way, in a dry
+// run too.
+#[test]
+fn apply_names_an_up_to_date_file_only_when_verbose() {
+    for (dry_run, wrote) in [(false, "deployed "), (true, "would deploy ")] {
+        let stdouts = ["quiet", "-v"].map(|verbosity| {
+            let temp_dir = setup_default_test_config();
+            let root = temp_dir.path();
+            write_bat(root);
+            fs::write(root.join("packages/bat/themes"), "dark\n").unwrap();
+            let spec = root.join("packages/bat.yaml");
+            let text = fs::read_to_string(&spec).unwrap().replace(
+                "environments:",
+                "  - source: bat/themes\n    target: ~/.config/bat/themes\nenvironments:",
+            );
+            fs::write(&spec, text).unwrap();
+            fs::create_dir_all(root.join(".config/bat")).unwrap();
+            fs::write(root.join(".config/bat/config"), "cfg\n").unwrap();
+
+            let mut args = vec!["apply"];
+            if verbosity == "-v" {
+                args.insert(0, "-v");
+            }
+            if dry_run {
+                args.push("--dry-run");
+            }
+            let out = run(&temp_dir, &args);
+
+            assert_eq!(out.code, Some(CLEAN), "{}", out.stderr);
+            assert_eq!(count(&out.stdout, "bat/config"), 0, "{}", out.stdout);
+            assert!(
+                out.stdout
+                    .lines()
+                    .any(|l| l.starts_with(wrote) && l.contains("bat/themes")),
+                "{}",
+                out.stdout
+            );
+            assert!(out.stdout.contains("1 up to date"), "{}", out.stdout);
+            let named = out
+                .stderr
+                .lines()
+                .filter(|l| l.starts_with("up to date ") && l.contains("bat/config"))
+                .count();
+            assert_eq!(named, usize::from(verbosity == "-v"), "{}", out.stderr);
+            if verbosity == "quiet" {
+                assert_eq!(count(&out.stderr, "bat/config"), 0, "{}", out.stderr);
+            }
+            // Each run has a home of its own, whose name its paths carry.
+            let home = root.file_name().unwrap().to_str().unwrap();
+            out.stdout.replace(home, "home")
+        });
+        assert_eq!(stdouts[0], stdouts[1]);
+    }
+}

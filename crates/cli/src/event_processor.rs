@@ -12,8 +12,8 @@ use selfie::commands::{LONGEST_WORD, LineCut};
 use selfie::package::{
     event::{
         ComposedWarning, ConflictReport, ConsoleOutput, DotfileSource, EventStream, OperationInfo,
-        OperationResult, OperationType, Outcome, PackageEvent, RefusedPackage, Settled, StepId,
-        StepKind,
+        OperationResult, OperationType, Outcome, PackageEvent, RefusedPackage, Settled, SkipReason,
+        StepId, StepKind,
     },
     port::{PackageError, PackageParseKind},
 };
@@ -632,7 +632,13 @@ impl EventProcessor {
                 backup,
                 ..
             } => {
-                self.print_entry_row(EntryOutcome::Deployed, &source, &target, None);
+                self.print_entry_row(
+                    Channel::Stdout,
+                    EntryOutcome::Deployed,
+                    &source,
+                    &target,
+                    None,
+                );
                 // Only when something was kept. Saying so on every deploy would
                 // train the reader to skip the line that matters.
                 if let Some(backup) = backup {
@@ -650,7 +656,24 @@ impl EventProcessor {
                 reason,
                 ..
             } => {
+                // An entry the run had nothing to do for is commentary on it, so it
+                // shows only under `--verbose` and on stderr: stdout reads the same
+                // at every verbosity. This is asked before anything prints, since
+                // the row's heading must not show without it.
+                let channel = match reason {
+                    SkipReason::UpToDate | SkipReason::InSync => {
+                        if !self.display.is_verbose() {
+                            return;
+                        }
+                        Channel::Stderr
+                    }
+                    SkipReason::PermissionsTightened
+                    | SkipReason::DryRun
+                    | SkipReason::SecretDryRun { .. }
+                    | SkipReason::Unverifiable => Channel::Stdout,
+                };
                 self.print_entry_row(
+                    channel,
                     EntryOutcome::from(&reason),
                     &source,
                     &target,
@@ -667,7 +690,13 @@ impl EventProcessor {
                 // A blank line first, so the diff under the row does not read as
                 // part of the row above.
                 self.display.println(lit!(""));
-                self.print_entry_row(EntryOutcome::Conflict, &source, &target, None);
+                self.print_entry_row(
+                    Channel::Stdout,
+                    EntryOutcome::Conflict,
+                    &source,
+                    &target,
+                    None,
+                );
                 self.private_diffs.print_under_row(&detail, &self.display);
             }
 
@@ -679,6 +708,7 @@ impl EventProcessor {
                 ..
             } => {
                 self.print_entry_row(
+                    Channel::Stdout,
                     EntryOutcome::Drifted,
                     &source,
                     &target,
@@ -775,22 +805,26 @@ impl EventProcessor {
         }
     }
 
-    /// Print the row of an entry `outcome` describes, its source's heading
-    /// first when the base directory changed.
+    /// Print the row of an entry `outcome` describes on `channel`, its source's
+    /// heading first when the base directory changed there.
     fn print_entry_row(
         &self,
+        channel: Channel,
         outcome: EntryOutcome,
         source: &DotfileSource,
         target: &str,
         detail: Option<Shown>,
     ) {
-        let source = source_paths::label(&self.display, Channel::Stdout, source);
-        self.display.print_entry_row(&EntryRow {
-            outcome,
-            source,
-            target: crate::display_manager::shorten_path(target),
-            detail,
-        });
+        let source = source_paths::label(&self.display, channel, source);
+        self.display.print_entry_row(
+            channel,
+            &EntryRow {
+                outcome,
+                source,
+                target: crate::display_manager::shorten_path(target),
+                detail,
+            },
+        );
     }
 }
 
@@ -4009,6 +4043,34 @@ mod tests {
                 "would deploy  bat/config → /h/.config/bat/config",
                 "Dotfiles: /r/d",
                 "would deploy  zshrc      → /h/.zshrc",
+            ]
+        );
+    }
+
+    // A file the run had nothing to do for prints nothing, not even its base
+    // directory's heading, and the first row that does print still gets one. A
+    // file whose permissions the run changed is no such file.
+    #[test]
+    fn an_up_to_date_file_prints_neither_a_row_nor_a_heading() {
+        let up_to_date = |reason| PackageEvent::DotfileSkipped {
+            operation_info: make_operation_info("p"),
+            source: package_file("a"),
+            target: "/h/.a".to_string(),
+            reason,
+        };
+        let display = DisplayManager::new(false);
+        let mut processor = EventProcessor::new(display.clone());
+
+        processor.handle_event(up_to_date(SkipReason::UpToDate));
+        processor.handle_event(up_to_date(SkipReason::InSync));
+        assert_eq!(lines(&display), Vec::<String>::new());
+
+        processor.handle_event(up_to_date(SkipReason::PermissionsTightened));
+        assert_eq!(
+            lines(&display),
+            vec![
+                "Packages: /r/p",
+                "up to date    a → /h/.a  already in sync (permissions set to owner-only)",
             ]
         );
     }

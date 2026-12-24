@@ -316,12 +316,15 @@ impl InteractiveConflictResolver {
         if let Some(base) = source.base() {
             force_heading(&self.display, Channel::Stdout, base.kind, &base.directory);
         }
-        self.display.print_entry_row(&EntryRow {
-            outcome: EntryOutcome::Conflict,
-            source: relative_text(source),
-            target: shorten_path(target),
-            detail: None,
-        });
+        self.display.print_entry_row(
+            Channel::Stdout,
+            &EntryRow {
+                outcome: EntryOutcome::Conflict,
+                source: relative_text(source),
+                target: shorten_path(target),
+                detail: None,
+            },
+        );
         // The prompt asks on stderr. With stdout redirected, the row and the
         // diff land in the file, so the prompt's own stream names the target.
         if self.display.can_prompt() && !self.display.is_tty() {
