@@ -1435,7 +1435,8 @@ mod tests {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfilesApplied {
                 deployed_count: 1,
-                skipped_count: 0,
+                up_to_date_count: 0,
+                dry_run: None,
                 conflict_count: 0,
                 refused_count: 0,
                 failed_count: 0,
@@ -1560,7 +1561,8 @@ mod tests {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfilesApplied {
                 deployed_count: 0,
-                skipped_count: 0,
+                up_to_date_count: 0,
+                dry_run: None,
                 conflict_count: 0,
                 refused_count: 1,
                 failed_count: 0,
@@ -1598,7 +1600,8 @@ mod tests {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfilesApplied {
                 deployed_count: 1,
-                skipped_count: 0,
+                up_to_date_count: 0,
+                dry_run: None,
                 conflict_count: 0,
                 refused_count,
                 failed_count,
@@ -2543,7 +2546,8 @@ mod tests {
                 operation_info: test_op_info(),
                 result: OperationResult::Success(OperationSuccess::DotfilesApplied {
                     deployed_count: 0,
-                    skipped_count: 1,
+                    up_to_date_count: 1,
+                    dry_run: None,
                     conflict_count: 0,
                     refused_count: 0,
                     failed_count: 0,
@@ -2656,7 +2660,8 @@ mod tests {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfilesApplied {
                 deployed_count: 1,
-                skipped_count: 0,
+                up_to_date_count: 0,
+                dry_run: None,
                 conflict_count: 0,
                 refused_count: 0,
                 failed_count: 0,

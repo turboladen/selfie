@@ -338,7 +338,7 @@ below something that is not a directory), a target it cannot read, or a source f
 or that it cannot read. Each refusal is named in the output, and the summary line counts them:
 
 ```
-Dotfiles applied in environment 'macos': 2 deployed, 1 skipped, 0 conflict(s), 1 refused
+Dotfiles applied in environment 'macos': 2 deployed, 1 up to date, 0 conflict(s), 1 refused
 ```
 
 An entry whose deploy selfie started and could not finish fails rather than being refused: the

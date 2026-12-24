@@ -654,7 +654,7 @@ impl EventProcessor {
                     EntryOutcome::from(&reason),
                     &source,
                     &target,
-                    Some(received::skip_reason(&reason)),
+                    received::skip_detail(&reason),
                 );
             }
 
@@ -3373,7 +3373,8 @@ mod tests {
                 operation_info: make_operation_info("bat"),
                 result: OperationResult::Success(OperationSuccess::DotfilesApplied {
                     deployed_count: 0,
-                    skipped_count: 0,
+                    up_to_date_count: 0,
+                    dry_run: None,
                     conflict_count: 0,
                     refused_count: 1,
                     failed_count: 0,
@@ -3835,7 +3836,8 @@ mod tests {
             operation_info: make_operation_info("apply"),
             result: OperationResult::Success(OperationSuccess::DotfilesApplied {
                 deployed_count: 0,
-                skipped_count: 0,
+                up_to_date_count: 0,
+                dry_run: None,
                 conflict_count: 0,
                 refused_count: 1,
                 failed_count: 0,
@@ -3871,7 +3873,8 @@ mod tests {
             operation_info: make_operation_info("apply"),
             result: OperationResult::Success(OperationSuccess::DotfilesApplied {
                 deployed_count: 1,
-                skipped_count: 0,
+                up_to_date_count: 0,
+                dry_run: None,
                 conflict_count: 0,
                 refused_count: 0,
                 failed_count: 0,
@@ -3955,12 +3958,12 @@ mod tests {
         )
     }
 
-    fn skipped(source: selfie::package::event::DotfileSource, target: &str) -> PackageEvent {
+    fn previewed(source: selfie::package::event::DotfileSource, target: &str) -> PackageEvent {
         PackageEvent::DotfileSkipped {
             operation_info: make_operation_info("p"),
             source,
             target: target.to_string(),
-            reason: selfie::package::event::SkipReason::UpToDate,
+            reason: selfie::package::event::SkipReason::DryRun,
         }
     }
 
@@ -3995,17 +3998,17 @@ mod tests {
 
         processor.handle_event(announced(&entries));
         for (source, target) in &entries {
-            processor.handle_event(skipped(source.clone(), target));
+            processor.handle_event(previewed(source.clone(), target));
         }
 
         assert_eq!(
             lines(&display),
             vec![
                 "Packages: /r/p",
-                "skipped     a          → /h/.a                  already up to date",
-                "skipped     bat/config → /h/.config/bat/config  already up to date",
+                "would deploy  a          → /h/.a",
+                "would deploy  bat/config → /h/.config/bat/config",
                 "Dotfiles: /r/d",
-                "skipped     zshrc      → /h/.zshrc              already up to date",
+                "would deploy  zshrc      → /h/.zshrc",
             ]
         );
     }
@@ -4016,7 +4019,7 @@ mod tests {
     fn a_conflict_block_is_set_off_from_the_row_above() {
         let display = DisplayManager::new(false);
         let mut processor = EventProcessor::new(display.clone());
-        processor.handle_event(skipped(package_file("a"), "/h/.a"));
+        processor.handle_event(previewed(package_file("a"), "/h/.a"));
 
         processor.handle_event(PackageEvent::DotfileConflict {
             operation_info: make_operation_info("p"),
@@ -4027,9 +4030,9 @@ mod tests {
         });
 
         let lines = lines(&display);
-        assert_eq!(lines[1], "skipped     a → /h/.a  already up to date");
+        assert_eq!(lines[1], "would deploy  a → /h/.a");
         assert_eq!(lines[2], "", "{lines:?}");
-        assert_eq!(lines[3], "conflict    b → /h/.b", "{lines:?}");
+        assert_eq!(lines[3], "conflict      b → /h/.b", "{lines:?}");
     }
 
     // What a conflict of a file whose diff is `diff` shows, for a target others can
@@ -4101,14 +4104,11 @@ mod tests {
         let display = DisplayManager::new(false);
         let mut processor = EventProcessor::new(display.clone());
 
-        processor.handle_event(skipped(package_file("bat/config"), "/h/.b"));
+        processor.handle_event(previewed(package_file("bat/config"), "/h/.b"));
 
         assert_eq!(
             lines(&display),
-            vec![
-                "Packages: /r/p",
-                "skipped     bat/config → /h/.b  already up to date"
-            ]
+            vec!["Packages: /r/p", "would deploy  bat/config → /h/.b"]
         );
     }
 
@@ -4143,14 +4143,14 @@ mod tests {
             (package_file("b"), "/h/.b"),
         ]))
         .unwrap();
-        send.unbounded_send(skipped(package_file("a"), "/h/.a"))
+        send.unbounded_send(previewed(package_file("a"), "/h/.a"))
             .unwrap();
         assert!(
             printed("a → /h/.a"),
             "the first row was held: {:?}",
             lines(&display)
         );
-        send.unbounded_send(skipped(package_file("b"), "/h/.b"))
+        send.unbounded_send(previewed(package_file("b"), "/h/.b"))
             .unwrap();
         assert!(
             printed("b → /h/.b"),

@@ -549,7 +549,7 @@ mod tests {
             vec![
                 String::new(),
                 "Packages: /r/packages".to_string(),
-                "conflict    bat/config → ~/.config/bat/config".to_string()
+                "conflict      bat/config → ~/.config/bat/config".to_string()
             ]
         );
     }
@@ -683,7 +683,7 @@ mod tests {
             lines,
             vec![
                 String::new(),
-                format!("conflict    {:<30} → /h/.creds", "creds.tpl")
+                format!("conflict      {:<30} → /h/.creds", "creds.tpl")
             ]
         );
     }
@@ -907,7 +907,8 @@ mod tests {
     fn applied(refused_count: usize) -> OperationResult {
         OperationResult::Success(OperationSuccess::DotfilesApplied {
             deployed_count: 0,
-            skipped_count: 0,
+            up_to_date_count: 0,
+            dry_run: None,
             conflict_count: 0,
             refused_count,
             failed_count: 0,

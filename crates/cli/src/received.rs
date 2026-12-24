@@ -361,10 +361,16 @@ pub(crate) fn step(message: &str) -> Name {
     Name::new(message.trim_end_matches(['\r', '\n']))
 }
 
-/// Why an entry was skipped, as an entry row's detail shows it. A secret dry
-/// run names the link it would replace as a path.
-pub(crate) fn skip_reason(reason: &SkipReason) -> Shown {
-    composed(reason)
+/// Returns why an entry was skipped, as an entry row's detail shows it, or
+/// `None` when the row's label already says it. A secret dry run names the link
+/// it would replace as a path.
+pub(crate) fn skip_detail(reason: &SkipReason) -> Option<Shown> {
+    match reason {
+        SkipReason::UpToDate | SkipReason::InSync | SkipReason::DryRun => None,
+        SkipReason::PermissionsTightened
+        | SkipReason::SecretDryRun { .. }
+        | SkipReason::Unverifiable => Some(composed(reason)),
+    }
 }
 
 /// A spec's information, as `spec info` shows it.
@@ -566,7 +572,7 @@ mod tests {
         };
 
         assert_eq!(
-            skip_reason(&reason).as_str(),
+            skip_detail(&reason).unwrap().as_str(),
             r"dry run: would run 1 command(s), then replace the symlink to '/x/de\u{200b}st\nz' with a regular file readable only by you"
         );
     }
@@ -872,7 +878,7 @@ mod tests {
     fn a_secret_dry_run_without_a_destination_reads_as_the_library_words_it() {
         for link in [LinkAtTarget::NoLink, LinkAtTarget::DestinationUnknown] {
             let reason = SkipReason::SecretDryRun { commands: 2, link };
-            assert_eq!(skip_reason(&reason).as_str(), reason.to_string());
+            assert_eq!(skip_detail(&reason).unwrap().as_str(), reason.to_string());
         }
     }
 
@@ -939,7 +945,7 @@ mod tests {
             commands: 3,
             link: LinkAtTarget::To("/etc/real".into()),
         };
-        assert_eq!(skip_reason(&link).as_str(), link.to_string());
+        assert_eq!(skip_detail(&link).unwrap().as_str(), link.to_string());
     }
 
     // An issue's own text is a sentence, so a line break in it stays a line

@@ -28,8 +28,8 @@ use selfie::{
     namespace::{NameLocation, NamespaceValidationError},
     package::{
         event::{
-            Condition, ConflictReport, EntryOperation, LinkAtTarget, Location, OperationFailure,
-            OperationResult, OperationSuccess, PackageEvent, SkipReason,
+            Condition, ConflictReport, DryRunCounts, EntryOperation, LinkAtTarget, Location,
+            OperationFailure, OperationResult, OperationSuccess, PackageEvent, SkipReason,
         },
         repository::YamlPackageRepository,
     },
@@ -267,12 +267,12 @@ fn refused_count(events: &[PackageEvent]) -> usize {
     }
 }
 
-// Entries an apply skipped, from its completion.
-fn entries_skipped_count(events: &[PackageEvent]) -> usize {
+// Entries an apply found up to date, from its completion.
+fn entries_up_to_date_count(events: &[PackageEvent]) -> usize {
     match get_operation_result(events).expect("no Completed event") {
-        OperationResult::Success(OperationSuccess::DotfilesApplied { skipped_count, .. }) => {
-            *skipped_count
-        }
+        OperationResult::Success(OperationSuccess::DotfilesApplied {
+            up_to_date_count, ..
+        }) => *up_to_date_count,
         other => panic!("expected DotfilesApplied, got {other:?}"),
     }
 }
@@ -2200,12 +2200,12 @@ async fn test_apply_all_deploys_new_dotfile() {
     match result {
         OperationResult::Success(OperationSuccess::DotfilesApplied {
             deployed_count,
-            skipped_count,
+            up_to_date_count,
             conflict_count,
             ..
         }) => {
             assert_eq!(*deployed_count, 1);
-            assert_eq!(*skipped_count, 0);
+            assert_eq!(*up_to_date_count, 0);
             assert_eq!(*conflict_count, 0);
         }
         other => panic!("Expected DotfilesApplied success, got: {other:?}"),
@@ -2249,11 +2249,11 @@ async fn test_apply_all_skips_when_up_to_date() {
     match result {
         OperationResult::Success(OperationSuccess::DotfilesApplied {
             deployed_count,
-            skipped_count,
+            up_to_date_count,
             ..
         }) => {
             assert_eq!(*deployed_count, 0);
-            assert_eq!(*skipped_count, 1);
+            assert_eq!(*up_to_date_count, 1);
         }
         other => panic!("Expected DotfilesApplied success, got: {other:?}"),
     }
@@ -2526,12 +2526,14 @@ async fn a_dry_run_reports_a_conflict_even_when_yes_would_accept_it() {
     match get_operation_result(&events).expect("Should have a Completed event") {
         OperationResult::Success(OperationSuccess::DotfilesApplied {
             conflict_count,
-            skipped_count,
+            up_to_date_count,
+            dry_run,
             deployed_count,
             ..
         }) => {
             assert_eq!(*conflict_count, 1, "the conflict must be counted");
-            assert_eq!(*skipped_count, 0, "it is not also a skip");
+            assert_eq!(*up_to_date_count, 0, "it is not also up to date");
+            assert_eq!(*dry_run, Some(DryRunCounts::default()), "nor previewed");
             assert_eq!(*deployed_count, 0, "a dry run deploys nothing");
         }
         other => panic!("expected DotfilesApplied, got: {other:?}"),
@@ -2631,22 +2633,91 @@ async fn test_apply_dry_run_does_not_write() {
         "Target file should NOT exist in dry run"
     );
 
-    // Verify completion counts: deployed should be 0, skipped should include the dry-run skip
+    // The file it would write is counted as that, and as nothing else.
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
         OperationResult::Success(OperationSuccess::DotfilesApplied {
             deployed_count,
-            skipped_count,
+            up_to_date_count,
+            dry_run,
             ..
         }) => {
             assert_eq!(*deployed_count, 0, "deployed_count should be 0 in dry run");
+            assert_eq!(*up_to_date_count, 0, "the target does not hold it yet");
             assert_eq!(
-                *skipped_count, 1,
-                "skipped_count should include the dry-run skip"
+                *dry_run,
+                Some(DryRunCounts {
+                    would_deploy: 1,
+                    unverified: 0
+                })
             );
         }
         other => panic!("Expected DotfilesApplied success, got: {other:?}"),
     }
+}
+
+// A dry run tells apart a file it would write, one already in place and one whose
+// commands did not run, and its step total covers all three. The real run of the
+// same entries carries no preview.
+#[tokio::test]
+async fn a_dry_run_counts_what_it_would_do_apart_from_what_is_in_place() {
+    let dirs = TestDirs::new();
+    let source_dir = dirs.package_dir.join("myapp");
+    std::fs::create_dir_all(&source_dir).unwrap();
+    std::fs::write(source_dir.join("new"), "new\n").unwrap();
+    std::fs::write(source_dir.join("same"), "same\n").unwrap();
+    let target = |name: &str| dirs.target_dir.join(name);
+    std::fs::write(target("same"), "same\n").unwrap();
+    std::fs::write(
+        dirs.package_dir.join("myapp.yaml"),
+        format!(
+            "name: myapp\ndotfiles:\n  - source: myapp/new\n    target: {}\n  \
+             - source: myapp/same\n    target: {}\n  - command: echo token\n    target: {}\n\
+             environments:\n  test:\n    install: \"true\"\n",
+            target("new").display(),
+            target("same").display(),
+            target("token").display(),
+        ),
+    )
+    .unwrap();
+
+    let mut counts = Vec::new();
+    for dry_run in [true, false] {
+        let options = ApplyOptions {
+            dry_run,
+            ..Default::default()
+        };
+        let service =
+            dirs.service_with_runner(FakeCommandRunner::new().succeeding("echo token", b"token\n"));
+        let events = collect_events(service.apply_all(options).await).await;
+        match get_operation_result(&events).expect("the run must complete") {
+            OperationResult::Success(OperationSuccess::DotfilesApplied {
+                deployed_count,
+                up_to_date_count,
+                dry_run,
+                steps_completed,
+                ..
+            }) => counts.push((
+                *deployed_count,
+                *up_to_date_count,
+                *dry_run,
+                *steps_completed,
+            )),
+            other => panic!("expected DotfilesApplied, got: {other:?}"),
+        }
+    }
+
+    let previewed = DryRunCounts {
+        would_deploy: 1,
+        unverified: 1,
+    };
+    assert_eq!(
+        counts,
+        [
+            (0, 1, Some(previewed), (3, 3).into()),
+            (2, 1, None, (3, 3).into()),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -3311,12 +3382,12 @@ environments:
     match result {
         OperationResult::Success(OperationSuccess::DotfilesApplied {
             deployed_count,
-            skipped_count,
+            up_to_date_count,
             conflict_count,
             ..
         }) => {
             assert_eq!(*deployed_count, 0);
-            assert_eq!(*skipped_count, 0);
+            assert_eq!(*up_to_date_count, 0);
             assert_eq!(*conflict_count, 0);
         }
         other => panic!("Expected DotfilesApplied success, got: {other:?}"),
@@ -3359,15 +3430,15 @@ async fn test_apply_rejects_path_traversal() {
     match result {
         OperationResult::Success(OperationSuccess::DotfilesApplied {
             deployed_count,
-            skipped_count,
+            up_to_date_count,
             refused_count,
             ..
         }) => {
             // Refused, not skipped: selfie was asked to deploy this and did not.
-            // The `skipped_count == 0` half is the load-bearing one — it is what
+            // The `up_to_date_count == 0` half is the load-bearing one — it is what
             // fails if the two buckets are merged again (selfie-c28).
             assert_eq!(*refused_count, 1);
-            assert_eq!(*skipped_count, 0);
+            assert_eq!(*up_to_date_count, 0);
             assert_eq!(*deployed_count, 0);
         }
         other => panic!("Expected DotfilesApplied success, got: {other:?}"),
@@ -3402,15 +3473,15 @@ async fn test_apply_missing_source_warns_and_skips() {
     match result {
         OperationResult::Success(OperationSuccess::DotfilesApplied {
             deployed_count,
-            skipped_count,
+            up_to_date_count,
             refused_count,
             ..
         }) => {
             // Refused, not skipped: selfie was asked to deploy this and did not.
-            // The `skipped_count == 0` half is the load-bearing one — it is what
+            // The `up_to_date_count == 0` half is the load-bearing one — it is what
             // fails if the two buckets are merged again (selfie-c28).
             assert_eq!(*refused_count, 1);
-            assert_eq!(*skipped_count, 0);
+            assert_eq!(*up_to_date_count, 0);
             assert_eq!(*deployed_count, 0);
         }
         other => panic!("Expected DotfilesApplied success, got: {other:?}"),
@@ -3786,8 +3857,10 @@ async fn test_deploy_state_persists_across_service_instances() {
     // Should skip (up to date), proving state was read from disk
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
-        OperationResult::Success(OperationSuccess::DotfilesApplied { skipped_count, .. }) => {
-            assert_eq!(*skipped_count, 1);
+        OperationResult::Success(OperationSuccess::DotfilesApplied {
+            up_to_date_count, ..
+        }) => {
+            assert_eq!(*up_to_date_count, 1);
         }
         other => panic!("Expected DotfilesApplied success, got: {other:?}"),
     }
@@ -3852,12 +3925,12 @@ async fn a_source_keyed_state_file_is_refused_with_the_repair_named() {
     match get_operation_result(&events).expect("no Completed event") {
         OperationResult::Success(OperationSuccess::DotfilesApplied {
             deployed_count,
-            skipped_count,
+            up_to_date_count,
             conflict_count,
             ..
         }) => {
             assert_eq!(
-                (*deployed_count, *skipped_count, *conflict_count),
+                (*deployed_count, *up_to_date_count, *conflict_count),
                 (0, 1, 0)
             );
         }
@@ -4062,15 +4135,15 @@ async fn test_apply_target_parent_dir_is_file() {
     match result {
         OperationResult::Success(OperationSuccess::DotfilesApplied {
             deployed_count,
-            skipped_count,
+            up_to_date_count,
             refused_count,
             ..
         }) => {
             // Refused, not skipped: selfie was asked to deploy this and did not.
-            // The `skipped_count == 0` half is the load-bearing one — it is what
+            // The `up_to_date_count == 0` half is the load-bearing one — it is what
             // fails if the two buckets are merged again (selfie-c28).
             assert_eq!(*refused_count, 1);
-            assert_eq!(*skipped_count, 0);
+            assert_eq!(*up_to_date_count, 0);
             assert_eq!(*deployed_count, 0);
         }
         other => panic!("Expected DotfilesApplied success, got: {other:?}"),
@@ -6576,11 +6649,8 @@ mod secret_bearing {
     // outcome does not depend on content it must not fetch: the link is replaced
     // whatever the credential turns out to be.
     //
-    // The rendered summary is asserted, not just the counts. That line is what a
-    // user reads, and it has no dry-run wording of its own -- so counting a preview
-    // as a deployment would print "1 deployed" for a run that wrote nothing. A
-    // preview counts a deploy it would make as a skip, which is what the
-    // repository-file path already does.
+    // That is why it counts as one the run would deploy, where an entry with no
+    // link counts as unverified.
     #[tokio::test]
     async fn a_dry_run_over_a_symlinked_secret_target_previews_the_replacement() {
         let dirs = TestDirs::new();
@@ -6633,7 +6703,8 @@ mod secret_bearing {
         match result {
             OperationResult::Success(OperationSuccess::DotfilesApplied {
                 deployed_count,
-                skipped_count,
+                up_to_date_count,
+                dry_run,
                 refused_count,
                 ..
             }) => {
@@ -6641,7 +6712,15 @@ mod secret_bearing {
                     *deployed_count, 0,
                     "a preview wrote nothing, so nothing was deployed: {rendered}"
                 );
-                assert_eq!(*skipped_count, 1, "counted as a skip: {rendered}");
+                assert_eq!(*up_to_date_count, 0, "not up to date: {rendered}");
+                assert_eq!(
+                    *dry_run,
+                    Some(DryRunCounts {
+                        would_deploy: 1,
+                        unverified: 0
+                    }),
+                    "{rendered}"
+                );
                 assert_eq!(*refused_count, 0, "nothing was refused: {rendered}");
             }
             other => panic!("expected DotfilesApplied, got: {other:?}"),
@@ -6684,11 +6763,11 @@ mod secret_bearing {
         match result {
             OperationResult::Success(OperationSuccess::DotfilesApplied {
                 refused_count,
-                skipped_count,
+                up_to_date_count,
                 ..
             }) => {
                 assert_eq!(*refused_count, 1, "counted as a refusal");
-                assert_eq!(*skipped_count, 0, "not counted as a skip as well");
+                assert_eq!(*up_to_date_count, 0, "not counted as up to date as well");
             }
             other => panic!("expected DotfilesApplied, got: {other:?}"),
         }
@@ -8856,13 +8935,13 @@ mod symlinked_targets {
         match get_operation_result(events).expect("no Completed event") {
             OperationResult::Success(OperationSuccess::DotfilesApplied {
                 deployed_count,
-                skipped_count,
+                up_to_date_count,
                 conflict_count,
                 refused_count,
                 ..
             }) => (
                 *deployed_count,
-                *skipped_count,
+                *up_to_date_count,
                 *conflict_count,
                 *refused_count,
             ),
@@ -10669,7 +10748,7 @@ mod deploy_state_diagnostics {
 
 // What `selfie apply` reports when it refuses.
 //
-// A refusal used to land in `skipped_count` beside "already in sync", so a
+// A refusal used to land in `up_to_date_count` beside "already in sync", so a
 // caller — a script reading the exit code, or an assistant reading the MCP
 // envelope — could not tell a run that deployed nothing from a run that had
 // nothing to deploy (selfie-c28). These pin the buckets apart.
@@ -10681,13 +10760,13 @@ mod refusal_accounting {
         match get_operation_result(events).expect("no Completed event") {
             OperationResult::Success(OperationSuccess::DotfilesApplied {
                 deployed_count,
-                skipped_count,
+                up_to_date_count,
                 conflict_count,
                 refused_count,
                 ..
             }) => (
                 *deployed_count,
-                *skipped_count,
+                *up_to_date_count,
                 *conflict_count,
                 *refused_count,
             ),
@@ -10710,7 +10789,7 @@ mod refusal_accounting {
     // Both entries are repository files with an existing target; the only
     // difference is that one carries an unrecognized key and is therefore
     // refused. A fixture with only the refused entry would pass against an
-    // implementation that renamed `skipped_count` to `refused_count` wholesale,
+    // implementation that renamed `up_to_date_count` to `refused_count` wholesale,
     // which is the change this test exists to reject.
     #[tokio::test]
     async fn a_refused_entry_is_counted_apart_from_an_in_sync_one() {
@@ -10820,7 +10899,7 @@ dotfiles:
 
     // Every outcome is still a step.
     //
-    // Moving refusals out of `skipped_count` shrinks the step total unless
+    // Moving refusals out of `up_to_date_count` shrinks the step total unless
     // `refused_count` is added back into it, and nothing else observes that
     // arithmetic. Without this, a run refusing two of three entries would
     // report `(1/1)`.
@@ -18340,10 +18419,13 @@ environments:
         match get_operation_result(&events).expect("no Completed event") {
             OperationResult::Success(OperationSuccess::DotfilesApplied {
                 deployed_count,
-                skipped_count,
+                up_to_date_count,
                 refused_count,
                 ..
-            }) => assert_eq!((*deployed_count, *skipped_count, *refused_count), (1, 0, 0)),
+            }) => assert_eq!(
+                (*deployed_count, *up_to_date_count, *refused_count),
+                (1, 0, 0)
+            ),
             other => panic!("expected DotfilesApplied, got {other:?}"),
         }
         assert_eq!(std::fs::read_to_string(home.join(".x")).unwrap(), "work");
@@ -18524,10 +18606,11 @@ environments:
         // skipped: one deploy, but two passes over one entry.
         match get_operation_result(&events).expect("no Completed event") {
             OperationResult::Success(OperationSuccess::DotfilesApplied {
-                skipped_count, ..
+                up_to_date_count,
+                ..
             }) => {
                 assert_eq!(
-                    *skipped_count, 0,
+                    *up_to_date_count, 0,
                     "the override must be reached once: {events:?}"
                 );
             }
@@ -20121,7 +20204,7 @@ mod orphans {
     // would warn.
     async fn assert_an_apply_writes_no_state(dirs: &TestDirs) {
         let events = apply_refusing_state_writes(dirs).await;
-        assert_eq!(entries_skipped_count(&events), 1, "{events:#?}");
+        assert_eq!(entries_up_to_date_count(&events), 1, "{events:#?}");
         assert!(
             !events.iter().any(|e| matches!(
                 e,

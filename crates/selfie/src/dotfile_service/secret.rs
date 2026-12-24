@@ -87,7 +87,14 @@ fn secret_conflict_report(incoming: &[u8], current: &[u8]) -> ConflictReport {
 /// Outcome of handling one secret-bearing entry.
 pub(super) enum SecretOutcome {
     Deployed,
-    Skipped,
+    /// The target already holds the content, or was left for the next run to
+    /// tighten.
+    UpToDate,
+    /// A dry run found a symlink a real run would replace.
+    WouldDeploy,
+    /// A dry run did not run the entry's commands, so whether a real one would
+    /// write it is unknown.
+    Unverified,
     Conflicted,
     /// Refused for a condition at its target or its template, and already
     /// reported. The caller decides whether to abort based on `stop_on_error`.
@@ -425,9 +432,8 @@ where
         // a replacement. It still says commands will run: a preview must not imply
         // the credential is already known.
         //
-        // Counted as a skip, because that is how a preview counts every deploy it
-        // would make -- the repository-file path does the same -- so a dry run never
-        // reports a deployment for a run that wrote nothing.
+        // A link is always replaced, so an entry behind one would deploy whatever its
+        // commands print. Any other entry could turn out to be in sync.
         let link = match &target.link {
             Some(link) => match link.destination() {
                 Some(dest) => LinkAtTarget::To(dest.to_path_buf()),
@@ -442,7 +448,10 @@ where
         self.sender
             .send_dotfile_skipped(&target.source, target.path.display(), reason)
             .await;
-        Err(SecretOutcome::Skipped)
+        Err(match target.link {
+            Some(_) => SecretOutcome::WouldDeploy,
+            None => SecretOutcome::Unverified,
+        })
     }
 
     /// Run the entry's commands and produce its content.
@@ -567,7 +576,7 @@ where
                 self.sender
                     .send_dotfile_skipped(&target.source, target.path.display(), SkipReason::InSync)
                     .await;
-                return Err(SecretOutcome::Skipped);
+                return Err(SecretOutcome::UpToDate);
             }
             // What is at the target bars the write, as a guard would have found.
             Err(
@@ -606,7 +615,7 @@ where
                 SkipReason::PermissionsTightened,
             )
             .await;
-        Err(SecretOutcome::Skipped)
+        Err(SecretOutcome::UpToDate)
     }
 
     /// Settle a target that exists and differs.
@@ -836,7 +845,7 @@ where
             Ok(Placed::Written) => {}
             // Nothing was written, so nothing is reported as deployed. Only `create`
             // and `rewrite` keep what they find, and they settle it before reporting.
-            Ok(Placed::Kept) => return SecretOutcome::Skipped,
+            Ok(Placed::Kept) => return SecretOutcome::UpToDate,
             Err(NotWritten::Refused(refusal)) => {
                 return self.refuse(target.entry.target(), refusal).await;
             }
@@ -928,7 +937,7 @@ where
                 .send_composed_warning(appeared::warning(&self.target.path, self.during))
                 .await;
         }
-        SecretOutcome::Skipped
+        SecretOutcome::UpToDate
     }
 
     // Only the path and the summary reach the events, as for any conflict.

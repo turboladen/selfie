@@ -3,7 +3,7 @@
 //! its entry is processed, in columns fixed before the first.
 
 use console::measure_text_width;
-use selfie::package::event::SkipReason;
+use selfie::package::event::{LinkAtTarget, SkipReason};
 
 use crate::source_paths::SourceText;
 use crate::terminal_text::{
@@ -20,9 +20,11 @@ pub(crate) const COLUMN_CAP: usize = 40;
 pub(crate) enum EntryOutcome {
     /// The run wrote the entry's target.
     Deployed,
-    /// The run wrote no content to the target, for the reason the row gives.
-    /// A row may still say it tightened the target's permissions.
-    Skipped,
+    /// A dry run found that a real one would write the entry's target.
+    WouldDeploy,
+    /// The target already holds what would be written. A row may still say the
+    /// run tightened the target's permissions.
+    UpToDate,
     /// The target holds content selfie did not write, and the run did not
     /// overwrite it unasked. When the user accepts at the prompt, a `Deployed`
     /// row follows once the entry is written; if the target changed again
@@ -32,17 +34,18 @@ pub(crate) enum EntryOutcome {
     Conflict,
     /// The target or its source has changed since selfie last wrote it.
     Drifted,
-    /// The entry's content comes from commands, which a drift check does not
-    /// run, so it was not compared.
+    /// The entry's content comes from commands, which a drift check or a dry
+    /// run does not run, so it was not compared.
     Unverified,
 }
 
 impl EntryOutcome {
     // Every outcome, for the tests; a new one joins it.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Deployed,
-        Self::Skipped,
+        Self::WouldDeploy,
+        Self::UpToDate,
         Self::Conflict,
         Self::Drifted,
         Self::Unverified,
@@ -52,7 +55,8 @@ impl EntryOutcome {
     pub(crate) fn label(self) -> Literal {
         match self {
             Self::Deployed => lit!("deployed"),
-            Self::Skipped => lit!("skipped"),
+            Self::WouldDeploy => lit!("would deploy"),
+            Self::UpToDate => lit!("up to date"),
             Self::Conflict => lit!("conflict"),
             Self::Drifted => lit!("drifted"),
             Self::Unverified => lit!("unverified"),
@@ -62,31 +66,39 @@ impl EntryOutcome {
     // How the label is colored, if it is.
     fn paint(self) -> Option<Paint> {
         match self {
-            Self::Deployed => Some(|label| label.green()),
+            Self::Deployed | Self::WouldDeploy => Some(|label| label.green()),
             Self::Conflict | Self::Drifted => Some(|label| label.yellow()),
-            Self::Skipped | Self::Unverified => None,
+            Self::UpToDate | Self::Unverified => None,
         }
     }
 }
 
 impl From<&SkipReason> for EntryOutcome {
-    /// The outcome a skip's row names: unverified for an entry a drift check
-    /// could not compare, skipped for every other reason.
+    /// Returns the outcome a skip's row names: unverified for an entry whose
+    /// commands did not run, unless a symlink at its target means a real run
+    /// would replace it whatever they print.
     fn from(reason: &SkipReason) -> Self {
         // No wildcard, so a new reason has to choose its outcome here.
         match reason {
-            SkipReason::Unverifiable => Self::Unverified,
-            SkipReason::UpToDate
-            | SkipReason::InSync
-            | SkipReason::PermissionsTightened
-            | SkipReason::DryRun
-            | SkipReason::SecretDryRun { .. } => Self::Skipped,
+            SkipReason::UpToDate | SkipReason::InSync | SkipReason::PermissionsTightened => {
+                Self::UpToDate
+            }
+            SkipReason::DryRun
+            | SkipReason::SecretDryRun {
+                link: LinkAtTarget::To(_) | LinkAtTarget::DestinationUnknown,
+                ..
+            } => Self::WouldDeploy,
+            SkipReason::Unverifiable
+            | SkipReason::SecretDryRun {
+                link: LinkAtTarget::NoLink,
+                ..
+            } => Self::Unverified,
         }
     }
 }
 
 // Every label pads to this. A new outcome has to fit or widen it.
-const LABEL_WIDTH: usize = 10;
+const LABEL_WIDTH: usize = 12;
 
 /// How wide a table's source and target columns are, in terminal columns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -213,14 +225,14 @@ mod tests {
     fn columns_line_up_by_display_width() {
         let rows = [
             row(
-                EntryOutcome::Skipped,
+                EntryOutcome::UpToDate,
                 "bat/config",
                 "~/.config/bat/config",
                 Some("dry run"),
             ),
-            row(EntryOutcome::Skipped, "日本/conf", "~/.j", Some("dry run")),
+            row(EntryOutcome::UpToDate, "日本/conf", "~/.j", Some("dry run")),
             row(
-                EntryOutcome::Skipped,
+                EntryOutcome::UpToDate,
                 "git/ignore",
                 "~/.config/git/a-longer-one",
                 Some("dry run"),
@@ -236,7 +248,7 @@ mod tests {
         assert!(all_equal(&details), "{lines:#?}");
         assert_eq!(
             lines[2],
-            "skipped     git/ignore → ~/.config/git/a-longer-one  dry run"
+            "up to date    git/ignore → ~/.config/git/a-longer-one  dry run"
         );
 
         // The widest value decides the width only by its terminal columns:
@@ -256,16 +268,16 @@ mod tests {
     fn a_value_over_the_cap_overflows_alone() {
         let long = format!("deep/{}", "x".repeat(55));
         let rows = [
-            row(EntryOutcome::Skipped, "a/b", "~/.ab", Some("dry run")),
-            row(EntryOutcome::Skipped, &long, "~/.long", Some("dry run")),
-            row(EntryOutcome::Skipped, "abc/def", "~/.cd", Some("dry run")),
+            row(EntryOutcome::UpToDate, "a/b", "~/.ab", Some("dry run")),
+            row(EntryOutcome::UpToDate, &long, "~/.long", Some("dry run")),
+            row(EntryOutcome::UpToDate, "abc/def", "~/.cd", Some("dry run")),
         ];
         let columns = columns_for(&rows);
 
         assert_eq!(columns.source, COLUMN_CAP);
         assert_eq!(
             line(&rows[0], columns),
-            format!("skipped     {:<40} → ~/.ab    dry run", "a/b")
+            format!("up to date    {:<40} → ~/.ab    dry run", "a/b")
         );
         assert_eq!(
             column(&line(&rows[0], columns), " → "),
@@ -273,18 +285,18 @@ mod tests {
         );
         assert_eq!(
             line(&rows[1], columns),
-            format!("skipped     {long} → ~/.long  dry run")
+            format!("up to date    {long} → ~/.long  dry run")
         );
 
         let all_long = [
             row(
-                EntryOutcome::Skipped,
+                EntryOutcome::UpToDate,
                 &"y".repeat(45),
                 "~/.a",
                 Some("dry run"),
             ),
             row(
-                EntryOutcome::Skipped,
+                EntryOutcome::UpToDate,
                 &"z".repeat(50),
                 "~/.a",
                 Some("dry run"),
@@ -294,7 +306,7 @@ mod tests {
         assert_eq!(columns.source, COLUMN_CAP);
         assert_eq!(
             line(&all_long[0], columns),
-            format!("skipped     {} → ~/.a  dry run", "y".repeat(45))
+            format!("up to date    {} → ~/.a  dry run", "y".repeat(45))
         );
     }
 
@@ -304,20 +316,20 @@ mod tests {
     fn a_row_spelled_wider_than_announced_overflows_alone() {
         let columns = EntryColumns::of([("a/b", "~/.ab"), ("c/d", "~/.cd")]);
         let wider = row(
-            EntryOutcome::Skipped,
+            EntryOutcome::UpToDate,
             "a/b-renamed",
             "~/.ab",
             Some("dry run"),
         );
-        let announced = row(EntryOutcome::Skipped, "c/d", "~/.cd", Some("dry run"));
+        let announced = row(EntryOutcome::UpToDate, "c/d", "~/.cd", Some("dry run"));
 
         assert_eq!(
             line(&wider, columns),
-            "skipped     a/b-renamed → ~/.ab  dry run"
+            "up to date    a/b-renamed → ~/.ab  dry run"
         );
         assert_eq!(
             line(&announced, columns),
-            "skipped     c/d → ~/.cd  dry run"
+            "up to date    c/d → ~/.cd  dry run"
         );
     }
 
@@ -328,7 +340,7 @@ mod tests {
 
         assert_eq!(
             line(&row(EntryOutcome::Deployed, "a", "~/.a", None), columns),
-            "deployed    a → ~/.a"
+            "deployed      a → ~/.a"
         );
     }
 
@@ -350,22 +362,28 @@ mod tests {
         assert_eq!(starts[0], under_row().len());
     }
 
-    // An entry a drift check could not compare reads `unverified`; every other
-    // skip reads `skipped`.
+    // Each reason reads as what it means for the target: a dry run's says what a
+    // real run would do, and an entry whose commands did not run is unverified,
+    // unless a link at its target settles that a real run would replace it.
     #[test]
-    fn a_skip_reads_unverified_only_when_it_was_not_compared() {
-        assert_eq!(
-            EntryOutcome::from(&SkipReason::Unverifiable),
-            EntryOutcome::Unverified
-        );
-        assert_eq!(
-            EntryOutcome::from(&SkipReason::DryRun),
-            EntryOutcome::Skipped
-        );
-        assert_eq!(
-            EntryOutcome::from(&SkipReason::UpToDate),
-            EntryOutcome::Skipped
-        );
+    fn a_skip_reads_as_what_it_means_for_the_target() {
+        let secret = |link| SkipReason::SecretDryRun { commands: 1, link };
+        for (reason, label) in [
+            (SkipReason::UpToDate, "up to date"),
+            (SkipReason::InSync, "up to date"),
+            (SkipReason::PermissionsTightened, "up to date"),
+            (SkipReason::DryRun, "would deploy"),
+            (secret(LinkAtTarget::To("/x".into())), "would deploy"),
+            (secret(LinkAtTarget::DestinationUnknown), "would deploy"),
+            (secret(LinkAtTarget::NoLink), "unverified"),
+            (SkipReason::Unverifiable, "unverified"),
+        ] {
+            assert_eq!(
+                EntryOutcome::from(&reason).label().as_str(),
+                label,
+                "{reason:?}"
+            );
+        }
     }
 
     // A colored label takes the room its text does and no more, so a colored
@@ -395,7 +413,7 @@ mod tests {
     fn a_detail_continues_under_the_source_column() {
         let columns = EntryColumns::of([("bat/config", "~/.b")]);
         let row = EntryRow {
-            outcome: EntryOutcome::Skipped,
+            outcome: EntryOutcome::UpToDate,
             source: SourceText::Plain(DisplayPath::new("bat/config").into()),
             target: DisplayPath::new("~/.b"),
             detail: Some(Shown::from(crate::terminal_text::Prose::new("a\nb"))),

@@ -61,7 +61,14 @@ fn rows(stdout: &str) -> Vec<&str> {
 // The rows that open with an outcome label, so an indented line that happens to
 // hold an arrow is not counted as an entry.
 fn outcome_rows(stdout: &str) -> Vec<&str> {
-    const OUTCOMES: [&str; 5] = ["deployed", "skipped", "conflict", "drifted", "unverified"];
+    const OUTCOMES: [&str; 6] = [
+        "deployed",
+        "would deploy",
+        "up to date",
+        "conflict",
+        "drifted",
+        "unverified",
+    ];
     rows(stdout)
         .into_iter()
         .filter(|row| {
@@ -108,29 +115,37 @@ fn a_dry_runs_rows_line_up_by_display_width() {
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
     assert_eq!(rows(&stdout).len(), 5, "{stdout}");
     assert!(all_equal(&columns(&stdout, " → ")), "{stdout}");
-    assert!(all_equal(&columns(&stdout, "dry run")), "{stdout}");
+    // Only the two entries whose commands did not run have a detail.
+    let details: Vec<usize> = rows(&stdout)
+        .into_iter()
+        .filter_map(|row| Some(measure_text_width(&row[..row.find("dry run")?])))
+        .collect();
+    assert_eq!(details.len(), 2, "{stdout}");
+    assert!(all_equal(&details), "{stdout}");
 }
 
-// A deployed row lines up with a skipped one, and the line naming the copy it
+// A deployed row lines up with a conflict's, and the line naming the copy it
 // kept starts under its source.
 #[test]
-fn a_deployed_row_lines_up_with_a_skipped_one() {
+fn a_deployed_row_lines_up_with_a_conflict() {
     let temp_dir = setup_default_test_config();
     let root = temp_dir.path();
     package(root, "app", &["a", "much/longer-name"], "");
     let (code, stdout, stderr) = run(&temp_dir, &["apply"]);
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
-    // Content selfie did not write, so `--yes` overwrites it and keeps a copy.
+    // Both repository files change, and only the second target was edited too, so
+    // the first is overwritten, keeping a copy, and the second is a conflict.
+    fs::write(root.join("packages/app/a"), "changed\n").unwrap();
     fs::write(root.join(".much-longer-name"), "mine\n").unwrap();
     fs::write(root.join("packages/app/much/longer-name"), "changed\n").unwrap();
 
-    let (code, stdout, stderr) = run(&temp_dir, &["apply", "--yes"]);
+    let (code, stdout, stderr) = run(&temp_dir, &["apply"]);
 
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
     let rows = rows(&stdout);
     assert_eq!(rows.len(), 2, "{stdout}");
     assert!(
-        rows[0].starts_with("skipped ") && rows[1].starts_with("deployed "),
+        rows[0].starts_with("deployed ") && rows[1].starts_with("conflict "),
         "{stdout}"
     );
     assert!(all_equal(&columns(&stdout, " → ")), "{stdout}");
