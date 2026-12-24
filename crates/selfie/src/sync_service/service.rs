@@ -4,7 +4,7 @@
 //! Uses [`GitSyncProvider`] for git operations and [`DotfileService`] for
 //! drift checking during `sync status`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
@@ -479,14 +479,8 @@ where
             });
         }
 
-        // From the spec directories, not the repo root. The repositories load
-        // specs from there, and the repo is discovered by walking up from the
-        // package directory, so the two are the same directory only in the flat
-        // layout. Built from the root, this set is empty whenever specs live in a
-        // subdirectory, and every dotfile source is reported ungrouped instead of
-        // committed with its package.
-        let spec_names = specs.spec_names_with(&all_changed);
-        let (commits, ungrouped) = group_changes_by_package(all_changed, options, &spec_names);
+        let owners = specs.owners(all_changed.iter().map(|change| change.path.as_path()));
+        let (commits, ungrouped) = group_changes_by_package(all_changed, options, &owners);
         warnings.extend(ungrouped);
         warnings.extend(private_warnings(
             &crate::fs::RealFileSystem,
@@ -864,12 +858,19 @@ where
                     };
 
                     // One read of the spec directories for both consumers.
-                    let spec_names = spec_names(&config, &repo_info.root);
+                    let owners = SpecDirectories::resolve(
+                        &crate::fs::RealFileSystem,
+                        &repo_info.root,
+                        config.package_directory(),
+                        &config.dotfiles_directory(),
+                    )
+                    .read()
+                    .owners(changed_files.iter().map(|file| file.path.as_path()));
 
                     let (packages_updated, packages_added, packages_removed) =
-                        categorize_pull_changes(&changed_files, &spec_names);
+                        categorize_pull_changes(&changed_files, &owners);
 
-                    if has_dotfile_changes(&changed_files, &spec_names) {
+                    if has_dotfile_changes(&changed_files, &owners, &packages_removed) {
                         sender
                             .send_log(
                                 crate::package::event::LogLevel::Warning,
@@ -965,37 +966,22 @@ fn validate_changes_against<F: crate::fs::FileSystem + ?Sized>(
 
     let mut failures: Vec<PackageValidationFailure> = Vec::new();
 
-    let SpecDirectories {
-        repo_root,
-        package_dir,
-        dotfiles_dir,
-    } = &specs.directories;
+    let repo_root = &specs.directories.repo_root;
     let table = &specs.table;
 
-    // A spec is a direct child of the package directory or the dotfiles
-    // directory, which is where the repositories load them from and how deep they
-    // look. Anything else ending in `.yml` belongs to someone else -- a CI
-    // workflow, a linter config, a Compose file -- and parsing one as a package
-    // refuses the push over fields it was never going to have. The package
-    // directory is asked first, so a directory configured as both holds package
-    // specs, as apply reads it. A dotfiles spec whose name a package spec claims
-    // is one apply does not use, so it is not checked, as validate skips it.
-    let spec_origin = |path: &Path| {
-        let full = repo_root.join(path);
-        let parent = full.parent()?;
-        if !is_spec_file(path) {
-            None
-        } else if parent == package_dir {
-            Some(crate::package::SpecOrigin::PackageDirectory)
-        } else if dotfiles_dir.as_deref() == Some(parent) {
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(crate::package::spec_name_from_file_name)?;
-            (!table.is_set_aside(&name)).then_some(crate::package::SpecOrigin::DotfilesDirectory)
-        } else {
-            None
-        }
+    // Only a spec by its place is parsed as one. Anything else ending in `.yml`
+    // belongs to someone else -- a CI workflow, a linter config, a Compose file --
+    // and parsing it as a package refuses the push over fields it was never going to
+    // have. A dotfiles spec whose name a package spec claims is one apply does not
+    // use, so it is not checked, as validate skips it.
+    let owners = specs.owners([]);
+    let spec_origin = |path: &Path| match owners.of(path) {
+        Owner::Spec {
+            origin: crate::package::SpecOrigin::DotfilesDirectory,
+            package,
+        } if table.is_set_aside(&package) => None,
+        Owner::Spec { origin, .. } => Some(origin),
+        Owner::Source { .. } | Owner::Ungrouped => None,
     };
 
     // The spec directories are scanned whether or not a spec in them changed. A
@@ -1185,34 +1171,32 @@ fn apply_refusal_issue(
 fn group_changes_by_package(
     changes: Vec<PathChange>,
     options: &PushOptions,
-    spec_names: &BTreeSet<String>,
+    owners: &Owners,
 ) -> (Vec<PendingCommit>, Vec<PushWarning>) {
-    let mut groups: HashMap<String, Vec<PathChange>> = HashMap::new();
+    let mut groups: BTreeMap<String, PackageChanges> = BTreeMap::new();
     let mut ungrouped: Vec<PathChange> = Vec::new();
 
     for change in changes {
-        match infer_package_name(&change.path, spec_names) {
-            Some(name) => groups.entry(name).or_default().push(change),
-            None => ungrouped.push(change),
+        match owners.of(&change.path) {
+            Owner::Spec { package, .. } => groups.entry(package).or_default().spec.push(change),
+            Owner::Source { package } => groups.entry(package).or_default().sources.push(change),
+            Owner::Ungrouped => ungrouped.push(change),
         }
     }
 
-    let mut commits = Vec::new();
-
-    // Sort package names for deterministic ordering
-    let mut package_names: Vec<String> = groups.keys().cloned().collect();
-    package_names.sort();
-
-    for name in package_names {
-        let entries = groups.remove(&name).unwrap();
-        let message = generate_commit_message(&name, &entries);
-        let files = entries.into_iter().map(|c| c.path).collect();
-        commits.push(PendingCommit {
+    let mut commits: Vec<PendingCommit> = groups
+        .into_iter()
+        .map(|(name, changes)| PendingCommit {
+            message: generate_commit_message(&name, &changes),
             name,
-            message,
-            files,
-        });
-    }
+            files: changes
+                .spec
+                .into_iter()
+                .chain(changes.sources)
+                .map(|change| change.path)
+                .collect(),
+        })
+        .collect();
 
     let mut warnings = Vec::new();
     if !ungrouped.is_empty() && options.include_ungrouped {
@@ -1254,85 +1238,95 @@ fn private_warnings<F: crate::fs::FileSystem>(
         .collect()
 }
 
-/// Check whether any changed file is a dotfile source — a file inside a
-/// subdirectory named by a spec, e.g. `starship/starship.toml`.
-///
-/// A file at the top of the repository (README.md, .gitignore) is not one, and
-/// neither is a file whose parent directory answers to no package name. The
-/// spec itself need not have changed: `starship/starship.toml` counts whenever
-/// `starship.yml` is on disk.
-///
-/// Its own extension decides nothing. A YAML dotfile source is common
-/// (`lazygit/config.yml`), and skipping it would drop the notice telling the
-/// user their deployed copy is now stale.
+/// Whether a pull changed a dotfile source of a package that is still there, so that
+/// a deployed copy can be out of date. `removed` names the packages the pull removed.
 fn has_dotfile_changes(
     changed_files: &[crate::git::ChangedFile],
-    spec_names: &BTreeSet<String>,
+    owners: &Owners,
+    removed: &[String],
 ) -> bool {
-    changed_files
-        .iter()
-        .any(|f| dotfile_source_package(&f.path, spec_names).is_some())
+    changed_files.iter().any(|file| {
+        matches!(owners.of(&file.path), Owner::Source { package } if !removed.contains(&package))
+    })
 }
 
-/// Infer the folded package name a changed file belongs to.
-///
-/// Rules, applied in this order:
-/// - A file in a subdirectory named by a spec belongs to that package
-///   (`starship/starship.toml` → `starship` when `starship.yml` is on disk,
-///   whether or not the spec itself changed)
-/// - Otherwise a `*.yml` or `*.yaml` file is a spec and names its own package
-///   (`Starship.YML` → `starship`)
-/// - Everything else → `None` (ungrouped)
-fn infer_package_name(path: &Path, spec_names: &BTreeSet<String>) -> Option<String> {
-    // The parent directory is asked first, because a dotfile source is not
-    // always a `.toml`. `lazygit/config.yml` is one, and reading it as the spec
-    // of a package called `config` both invents that package and splits the
-    // file out of the commit its own package gets.
-    if let Some(name) = dotfile_source_package(path, spec_names) {
-        return Some(name);
+/// Which package a path in the repository belongs to, by where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Owner {
+    /// The path is the spec of `package`, in the directory `origin` names.
+    Spec {
+        package: String,
+        origin: crate::package::SpecOrigin,
+    },
+    /// The path is a dotfile source of `package`.
+    Source { package: String },
+    /// No package owns the path.
+    Ungrouped,
+}
+
+/// The one answer to which package a path belongs to, from [`SpecListing::owners`].
+struct Owners {
+    directories: SpecDirectories,
+    /// The folded names of the specs in the package directory.
+    packages: BTreeSet<String>,
+    /// The folded names of the specs in the dotfiles directory.
+    dotfiles: BTreeSet<String>,
+}
+
+impl Owners {
+    /// The owner of `path`, which is relative to the repository root. The package is
+    /// named by its folded name.
+    ///
+    /// Directly in a spec directory, a file with a spec's name is that spec. Below
+    /// one, a file at any depth is a source of the package whose spec, in that same
+    /// spec directory, has the name of the first directory on the way to it.
+    // The place alone decides, not the extension: `lazygit/config.yml` is a source,
+    // and read as a spec it would invent a package called `config`. The same spec
+    // directory is asked for the name, because a `source` is relative to its spec's
+    // directory and cannot climb out of it.
+    fn of(&self, path: &Path) -> Owner {
+        let Some((origin, below)) = self.directories.place(path) else {
+            return Owner::Ungrouped;
+        };
+        if let Some((package, origin)) = self.directories.spec_at(path) {
+            return Owner::Spec { package, origin };
+        }
+        let mut components = below.components();
+        let first = components
+            .next()
+            .and_then(|component| component.as_os_str().to_str());
+        let (Some(first), Some(_)) = (first, components.next()) else {
+            return Owner::Ungrouped;
+        };
+        let names = match origin {
+            crate::package::SpecOrigin::DotfilesDirectory => &self.dotfiles,
+            _ => &self.packages,
+        };
+        let package = first.to_lowercase();
+        if names.contains(&package) {
+            Owner::Source { package }
+        } else {
+            Owner::Ungrouped
+        }
     }
-
-    // Folded, because this is the key changes are grouped under and identity is
-    // folded everywhere else. Returning the spelling on disk splits one package
-    // into two commits as soon as two of its files disagree about case --
-    // `Neovim.yml` grouping as `Neovim` while `neovim/starship.toml` groups as
-    // `neovim`.
-    path.file_name()
-        .and_then(|file_name| file_name.to_str())
-        .and_then(crate::package::spec_name_from_file_name)
 }
 
-/// The package `path` belongs to as a dotfile source: the one its parent
-/// directory names, if a spec answers to that name.
-///
-/// The parent directory has to name a spec, or `docs/sync.md` would claim a
-/// package called `docs`.
-fn dotfile_source_package(path: &Path, spec_names: &BTreeSet<String>) -> Option<String> {
-    path.parent()
-        .and_then(|parent| parent.file_name())
-        .and_then(|dir| spec_named(spec_names, &dir.to_string_lossy()))
+/// The changes to one package's files.
+#[derive(Debug, Default)]
+struct PackageChanges {
+    /// To its spec. There are two when a spec changed its spelling or directory.
+    spec: Vec<PathChange>,
+    /// To its dotfile sources.
+    sources: Vec<PathChange>,
 }
 
 /// Generate a conventional commit message for a package's changes.
-fn generate_commit_message(name: &str, entries: &[PathChange]) -> String {
-    // The group's own spec, not merely any YAML in the group: a dotfile source
-    // can be YAML too, and `lazygit/config.yml` alone would otherwise be
-    // announced as adding lazygit's package spec.
-    let is_the_spec = |path: &Path| {
-        path.file_name()
-            .and_then(|file_name| file_name.to_str())
-            .and_then(crate::package::spec_name_from_file_name)
-            .is_some_and(|spec_name| spec_name == name)
-    };
-
-    let has_yaml_changes = entries.iter().any(|c| is_the_spec(&c.path));
-    let has_non_yaml_changes = entries.iter().any(|c| !is_the_spec(&c.path));
-    let has_new_yaml = entries
-        .iter()
-        .any(|c| is_the_spec(&c.path) && c.kind == ChangeType::Added);
-    let has_deleted_yaml = entries
-        .iter()
-        .any(|c| is_the_spec(&c.path) && c.kind == ChangeType::Deleted);
+fn generate_commit_message(name: &str, changes: &PackageChanges) -> String {
+    let PackageChanges { spec, sources } = changes;
+    let has_yaml_changes = !spec.is_empty();
+    let has_non_yaml_changes = !sources.is_empty();
+    let has_new_yaml = spec.iter().any(|c| c.kind == ChangeType::Added);
+    let has_deleted_yaml = spec.iter().any(|c| c.kind == ChangeType::Deleted);
 
     // One spelling of the spec removed and another added is a rename, as a
     // case-only rename is.
@@ -1345,7 +1339,8 @@ fn generate_commit_message(name: &str, entries: &[PathChange]) -> String {
     }
 
     // A package removed whole: its spec and every other file of the group gone.
-    if has_deleted_yaml && entries.iter().all(|c| c.kind == ChangeType::Deleted) {
+    let mut all = spec.iter().chain(sources);
+    if has_deleted_yaml && all.all(|c| c.kind == ChangeType::Deleted) {
         return format!("chore({name}): remove spec and dotfiles");
     }
 
@@ -1375,37 +1370,6 @@ fn generate_batch_message(entries: &[PathChange]) -> String {
     let count = entries.len();
     let label = crate::pluralize(count, "file", "files");
     format!("chore: update {count} {label}")
-}
-
-/// Check whether a path names a package spec.
-///
-/// Not the same question as whether it is YAML: `.yml` is a hidden file with
-/// no stem, so it names no package and this returns false for it.
-fn is_spec_file(path: &Path) -> bool {
-    // Answered by the same function the package repository resolves names
-    // with. When these disagreed, a `Neovim.YML` the loader read as a spec was
-    // invisible here, so the push guard and per-file validation both skipped it.
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .and_then(crate::package::spec_name_from_file_name)
-        .is_some()
-}
-
-/// The folded names of every spec the repository at `repo_root` carries: the
-/// package specs and, when the dotfiles directory is inside it, the standalone
-/// dotfile specs.
-///
-/// A standalone spec's sources sit in a directory named for it, as a package's
-/// do, so a change to one is grouped with its spec and announced on pull.
-fn spec_names(config: &SelfieConfig, repo_root: &Path) -> BTreeSet<String> {
-    SpecDirectories::resolve(
-        &crate::fs::RealFileSystem,
-        repo_root,
-        config.package_directory(),
-        &config.dotfiles_directory(),
-    )
-    .read()
-    .spec_names()
 }
 
 /// The collisions across specs among every spec `specs` lists that apply would
@@ -1566,7 +1530,7 @@ impl SpecListing {
                     path: file.clone(),
                     because: because.clone(),
                 }),
-                None if !self.is_spec(file) => unplaced.push(path),
+                None if self.directories.spec_at(file).is_none() => unplaced.push(path),
                 None => {}
             }
         }
@@ -1586,49 +1550,39 @@ impl SpecListing {
         }
     }
 
-    /// Whether `path`, relative to the repository's root, is a spec by its name and
-    /// place.
-    fn is_spec(&self, path: &Path) -> bool {
-        let SpecDirectories {
-            repo_root,
-            package_dir,
-            dotfiles_dir,
-        } = &self.directories;
-        is_spec_file(path)
-            && repo_root.join(path).parent().is_some_and(|parent| {
-                parent == package_dir || dotfiles_dir.as_deref() == Some(parent)
-            })
-    }
+    /// Who owns each path, by the specs listed and those `changed` names, which are
+    /// relative to the repository root. A spec that is gone from disk counts when it
+    /// is among `changed`, so a package removed whole still owns its files.
+    fn owners<'p>(&self, changed: impl IntoIterator<Item = &'p Path>) -> Owners {
+        use crate::package::SpecOrigin;
 
-    /// The folded name of every spec either directory holds.
-    fn spec_names(&self) -> BTreeSet<String> {
-        self.table.names().map(str::to_string).collect()
-    }
-
-    /// The names of the specs listed, and of every spec `changes` names in a
-    /// spec directory, removed ones included. A package removed whole is still
-    /// a package to group its removed files under.
-    fn spec_names_with(&self, changes: &[PathChange]) -> BTreeSet<String> {
-        let SpecDirectories {
-            repo_root,
-            package_dir,
-            dotfiles_dir,
-        } = &self.directories;
-        let in_spec_directory = |path: &Path| {
-            repo_root.join(path).parent().is_some_and(|parent| {
-                parent == package_dir || dotfiles_dir.as_deref() == Some(parent)
-            })
+        let names = |claims: Vec<&str>| claims.into_iter().map(str::to_string).collect();
+        let mut owners = Owners {
+            directories: self.directories.clone(),
+            packages: names(self.table.package_claims().map(|(name, ..)| name).collect()),
+            dotfiles: names(
+                self.table
+                    .dotfiles_claims()
+                    .map(|(name, ..)| name)
+                    .collect(),
+            ),
         };
-        let changed = changes
-            .iter()
-            .filter(|change| in_spec_directory(&change.path))
-            .filter_map(|change| change.path.file_name()?.to_str())
-            .filter_map(crate::package::spec_name_from_file_name);
-        self.spec_names().into_iter().chain(changed).collect()
+        for path in changed {
+            match owners.of(path) {
+                Owner::Spec {
+                    package,
+                    origin: SpecOrigin::DotfilesDirectory,
+                } => owners.dotfiles.insert(package),
+                Owner::Spec { package, .. } => owners.packages.insert(package),
+                Owner::Source { .. } | Owner::Ungrouped => false,
+            };
+        }
+        owners
     }
 }
 
 /// The directories a push carries specs from, resolved.
+#[derive(Debug, Clone)]
 struct SpecDirectories {
     repo_root: PathBuf,
     package_dir: PathBuf,
@@ -1639,6 +1593,29 @@ struct SpecDirectories {
 }
 
 impl SpecDirectories {
+    /// The deepest spec directory containing `path`, which is relative to the
+    /// repository root, and the path below it. `None` outside both.
+    fn place(&self, path: &Path) -> Option<(crate::package::SpecOrigin, PathBuf)> {
+        use crate::package::SpecOrigin;
+
+        let full = self.repo_root.join(path);
+        [
+            (SpecOrigin::PackageDirectory, Some(&self.package_dir)),
+            (SpecOrigin::DotfilesDirectory, self.dotfiles_dir.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|(origin, dir)| Some((origin, full.strip_prefix(dir?).ok()?.to_path_buf())))
+        .min_by_key(|(_, below)| below.components().count())
+    }
+
+    /// The folded name of the spec that `path`, which is relative to the repository
+    /// root, is by its name and place, and which directory holds it.
+    fn spec_at(&self, path: &Path) -> Option<(String, crate::package::SpecOrigin)> {
+        let (origin, below) = self.place(path)?;
+        let name = below.to_str().filter(|_| below.components().count() == 1)?;
+        Some((crate::package::spec_name_from_file_name(name)?, origin))
+    }
+
     /// Read each directory once, into the name table every check of a push asks.
     fn read(self) -> SpecListing {
         let dotfiles = self
@@ -1724,17 +1701,6 @@ fn spec_files_in(spec_dir: &Path) -> Vec<PathBuf> {
         .filter(|entry| entry.file_name().to_str().is_some())
         .map(|entry| entry.path())
         .collect()
-}
-
-/// The folded form of `name` if a spec answers to it.
-///
-/// Returns the folded name rather than a `bool` so a caller that needs it --
-/// grouping keys on it -- does not fold a second time.
-fn spec_named(spec_names: &BTreeSet<String>, name: &str) -> Option<String> {
-    // Folded here rather than at each call site, so a caller cannot compare a
-    // raw directory name against a set that holds only folded ones.
-    let folded = name.to_lowercase();
-    spec_names.contains(&folded).then_some(folded)
 }
 
 /// Extract the package name from a conventional commit message.
@@ -1938,19 +1904,21 @@ async fn collect_drift_summary(stream: EventStream) -> DriftSummary {
 /// spec or to a dotfile source updates it.
 fn categorize_pull_changes(
     changed_files: &[crate::git::ChangedFile],
-    spec_names: &BTreeSet<String>,
+    owners: &Owners,
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
     // Each package in the order git lists it, with what happened to its spec
     // files. There can be two: a spec that moved to another directory or changed
     // case is one removed and one added, and its package is still here.
     let mut packages: IndexMap<String, Vec<ChangeType>> = IndexMap::new();
     for file in changed_files {
-        let Some(name) = infer_package_name(&file.path, spec_names) else {
-            continue;
-        };
-        let spec = packages.entry(name).or_default();
-        if dotfile_source_package(&file.path, spec_names).is_none() {
-            spec.push(file.change_type);
+        match owners.of(&file.path) {
+            Owner::Spec { package, .. } => {
+                packages.entry(package).or_default().push(file.change_type);
+            }
+            Owner::Source { package } => {
+                packages.entry(package).or_default();
+            }
+            Owner::Ungrouped => {}
         }
     }
 
@@ -1996,9 +1964,9 @@ fn gate(
 mod tests {
     use super::*;
 
-    // The folded names of the specs in `dir`, through the listing a push reads,
-    // with no dotfiles directory beside it.
-    fn spec_names_in(dir: &Path) -> BTreeSet<String> {
+    // Who owns what in a repository whose root, `dir`, is the package directory, with
+    // no dotfiles directory beside it.
+    fn owners_in(dir: &Path) -> Owners {
         SpecDirectories::resolve(
             &crate::fs::RealFileSystem,
             dir,
@@ -2006,7 +1974,7 @@ mod tests {
             Path::new("/nonexistent/dotfiles"),
         )
         .read()
-        .spec_names()
+        .owners([])
     }
 
     // ─── collect_drift_summary's verdict ─────────────────────────────────────
@@ -2075,9 +2043,9 @@ mod tests {
         }
     }
 
-    // ─── infer_package_name tests ────────────────────────────────────────────
+    // ─── ownership tests ─────────────────────────────────────────────────────
 
-    // Create a temp dir with YAML spec files for testing infer_package_name.
+    // Create a temp dir with YAML spec files.
     fn repo_with_specs(specs: &[&str]) -> (tempfile::TempDir, PathBuf) {
         let temp = tempfile::TempDir::new().unwrap();
         let root = temp.path().to_path_buf();
@@ -2087,132 +2055,157 @@ mod tests {
         (temp, root)
     }
 
-    // The name is the grouping key, so an unfolded one splits a single package
-    // across two commits as soon as two of its files disagree about case. Both
-    // of these belong to the package `neovim` and have to report it identically.
-    #[test]
-    fn a_package_groups_under_one_name_however_its_files_are_spelled() {
-        let (_temp, root) = repo_with_specs(&["Neovim.YML"]);
-        let spec_names = spec_names_in(&root);
-
-        assert_eq!(
-            infer_package_name(Path::new("Neovim.YML"), &spec_names),
-            Some("neovim".to_string()),
-            "the spec itself"
-        );
-        assert_eq!(
-            infer_package_name(Path::new("Neovim/init.lua"), &spec_names),
-            Some("neovim".to_string()),
-            "a dotfile source beside it"
-        );
+    // A letter for the owner's kind and the package it names, `-` for none.
+    fn owned(owners: &Owners, path: &str) -> String {
+        match owners.of(Path::new(path)) {
+            Owner::Spec { package, .. } => format!("spec {package}"),
+            Owner::Source { package } => format!("source {package}"),
+            Owner::Ungrouped => "-".to_string(),
+        }
     }
 
-    // A dotfile source is not always a `.toml`: lazygit, alacritty and yamllint
-    // all keep theirs in YAML. Read as a spec, the file both invents a package
-    // called `config` and leaves lazygit's own commit without it, and the pull
-    // summary drops the notice that a deployed copy has gone stale.
+    // Specs in `selfie/packages` and `selfie/dotfiles`, as a repository of dotfiles
+    // with other things in it has them.
     #[test]
-    fn a_yaml_dotfile_source_belongs_to_its_package() {
-        let (_temp, root) = repo_with_specs(&["lazygit.yml"]);
-        let spec_names = spec_names_in(&root);
-
-        assert_eq!(
-            infer_package_name(Path::new("lazygit/config.yml"), &spec_names),
-            Some("lazygit".to_string())
+    fn a_paths_place_below_a_spec_directory_names_its_package() {
+        let root = tempfile::tempdir().unwrap();
+        let (packages, dotfiles) = (
+            root.path().join("selfie/packages"),
+            root.path().join("selfie/dotfiles"),
         );
+        for (dir, specs) in [
+            (
+                &packages,
+                &["Nvim.YML", "lua.yml", "lazygit.yaml", "selfie.yml"][..],
+            ),
+            (&dotfiles, &["gemrc.yml"]),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+            for spec in specs {
+                std::fs::write(dir.join(spec), "name: x\n").unwrap();
+            }
+        }
+        let gone = ["selfie/packages/gone.yml", "selfie/dotfiles/old.yml"];
+        let owners = SpecDirectories::resolve(
+            &crate::fs::RealFileSystem,
+            root.path(),
+            &packages,
+            &dotfiles,
+        )
+        .read()
+        .owners(gone.map(Path::new));
 
-        let files = [crate::git::ChangedFile {
-            path: PathBuf::from("lazygit/config.yml"),
-            change_type: ChangeType::Modified,
+        for (path, owner) in [
+            ("selfie/packages/Nvim.YML", "spec nvim"),
+            ("selfie/packages/new.yml", "spec new"),
+            ("selfie/packages/compose.yml", "spec compose"),
+            ("selfie/dotfiles/gemrc.yml", "spec gemrc"),
+            // A source sits at any depth, and only the first directory names it.
+            ("selfie/packages/nvim/init.lua", "source nvim"),
+            ("selfie/packages/Nvim/lua/init.lua", "source nvim"),
+            ("selfie/packages/nvim/lua/plugins/ui.lua", "source nvim"),
+            ("selfie/packages/lua/init.lua", "source lua"),
+            ("selfie/packages/lazygit/config.yml", "source lazygit"),
+            ("selfie/packages/lazygit/lazygit.yml", "source lazygit"),
+            ("selfie/dotfiles/gemrc/conf/rc", "source gemrc"),
+            // A spec the change set removes still names its sources.
+            ("selfie/packages/gone/rc", "source gone"),
+            ("selfie/dotfiles/old/rc", "source old"),
+            // The first directory has to name a spec, in the same spec directory.
+            ("selfie/packages/editors/nvim/init.lua", "-"),
+            ("selfie/packages/misc/notes.yaml", "-"),
+            ("selfie/packages/gemrc/rc", "-"),
+            ("selfie/dotfiles/nvim/init.lua", "-"),
+            ("selfie/packages/vimrc", "-"),
+            ("selfie/packages/nvim", "-"),
+            ("selfie/packages/.yml", "-"),
+            // Nothing outside the spec directories is a package's, and no directory
+            // above them is asked.
+            ("README.md", "-"),
+            ("nvim/init.lua", "-"),
+            ("nvim.yml", "-"),
+            (".github/workflows/ci.yml", "-"),
+            ("selfie/notes.md", "-"),
+        ] {
+            assert_eq!(owned(&owners, path), owner, "{path}");
+        }
+    }
+
+    // The package directory can be the repository's root, and the dotfiles directory
+    // can be inside it. The deepest one containing a path decides.
+    #[test]
+    fn the_deepest_spec_directory_containing_a_path_decides() {
+        let (root, packages) = repo_with_specs(&["bat.yml", "dotfiles.yml"]);
+        let dotfiles = packages.join("dotfiles");
+        std::fs::create_dir(&dotfiles).unwrap();
+        std::fs::write(dotfiles.join("gemrc.yml"), "dotfiles: []\n").unwrap();
+        let owners = SpecDirectories::resolve(
+            &crate::fs::RealFileSystem,
+            root.path(),
+            &packages,
+            &dotfiles,
+        )
+        .read()
+        .owners([]);
+
+        for (path, owner) in [
+            ("bat.yml", "spec bat"),
+            ("bat/themes/x", "source bat"),
+            ("dotfiles/gemrc.yml", "spec gemrc"),
+            ("dotfiles/gemrc/rc", "source gemrc"),
+            ("dotfiles/bat/rc", "-"),
+            ("README.md", "-"),
+            (".github/workflows/ci.yml", "-"),
+        ] {
+            assert_eq!(owned(&owners, path), owner, "{path}");
+        }
+    }
+
+    // A change to a nested source is announced on a pull, and one to a package the
+    // pull removed is not: there is nothing of it to apply.
+    #[test]
+    fn a_nested_dotfile_change_is_announced_unless_its_package_is_removed() {
+        let (_temp, root) = repo_with_specs(&["nvim.yml"]);
+        let changed = [crate::git::ChangedFile {
+            path: PathBuf::from("nvim/lua/keys.lua"),
+            change_type: ChangeType::Deleted,
         }];
-        assert!(has_dotfile_changes(&files, &spec_names));
 
-        // And the commit says what changed, rather than announcing a spec.
-        let entries = vec![crate::git::PathChange::new(
-            "lazygit/config.yml",
-            ChangeType::Modified,
-            false,
-        )];
+        assert!(has_dotfile_changes(&changed, &owners_in(&root), &[]));
+        assert!(!has_dotfile_changes(
+            &changed,
+            &owners_in(&root),
+            &["nvim".to_string()]
+        ));
+    }
+
+    // A YAML source is not announced as a new spec.
+    #[test]
+    fn a_yaml_source_is_a_dotfile_in_the_commit_message() {
+        let changes = PackageChanges {
+            spec: Vec::new(),
+            sources: vec![PathChange::new(
+                "lazygit/config.yml",
+                ChangeType::Added,
+                false,
+            )],
+        };
         assert_eq!(
-            generate_commit_message("lazygit", &entries),
+            generate_commit_message("lazygit", &changes),
             "chore(lazygit): update dotfile"
         );
     }
 
-    #[test]
-    fn infer_from_yaml_file_stem() {
-        let temp = tempfile::TempDir::new().unwrap();
-        assert_eq!(
-            infer_package_name(Path::new("starship.yml"), &spec_names_in(temp.path())),
-            Some("starship".to_string())
-        );
-        assert_eq!(
-            infer_package_name(Path::new("fnm.yaml"), &spec_names_in(temp.path())),
-            Some("fnm".to_string())
-        );
-    }
-
-    #[test]
-    fn infer_from_nested_yaml() {
-        let temp = tempfile::TempDir::new().unwrap();
-        assert_eq!(
-            infer_package_name(
-                Path::new("packages/starship.yml"),
-                &spec_names_in(temp.path())
-            ),
-            Some("starship".to_string())
-        );
-    }
-
-    #[test]
-    fn infer_from_subdirectory_with_spec_on_disk() {
-        let (_temp, root) = repo_with_specs(&["starship.yml", "fnm.yml"]);
-
-        assert_eq!(
-            infer_package_name(Path::new("starship/starship.toml"), &spec_names_in(&root)),
-            Some("starship".to_string())
-        );
-        assert_eq!(
-            infer_package_name(Path::new("fnm/init.fish"), &spec_names_in(&root)),
-            Some("fnm".to_string())
-        );
-    }
-
-    #[test]
-    fn infer_dotfile_only_change_still_groups() {
-        // Even when the YAML spec itself didn't change, dotfile-only edits
-        // should be grouped under the package (spec exists on disk).
-        let (_temp, root) = repo_with_specs(&["starship.yml"]);
-        assert_eq!(
-            infer_package_name(Path::new("starship/starship.toml"), &spec_names_in(&root)),
-            Some("starship".to_string())
-        );
-    }
-
-    #[test]
-    fn infer_subdirectory_without_spec_is_ungrouped() {
-        let temp = tempfile::TempDir::new().unwrap();
-        // No docs.yml on disk → should NOT be grouped
-        assert_eq!(
-            infer_package_name(Path::new("docs/sync.md"), &spec_names_in(temp.path())),
-            None
-        );
-    }
-
-    #[test]
-    fn infer_returns_none_for_root_non_yaml() {
-        let temp = tempfile::TempDir::new().unwrap();
-        assert_eq!(
-            infer_package_name(Path::new("README.md"), &spec_names_in(temp.path())),
-            None
-        );
-        assert_eq!(
-            infer_package_name(Path::new(".gitignore"), &spec_names_in(temp.path())),
-            None
-        );
-    }
-
     // ─── generate_commit_message tests ───────────────────────────────────────
+
+    // The message for `entries`, those at the top being the spec.
+    fn message_for(name: &str, entries: &[PathChange]) -> String {
+        let (spec, sources) = entries
+            .iter()
+            .cloned()
+            .partition(|change| change.path.components().count() == 1);
+        generate_commit_message(name, &PackageChanges { spec, sources })
+    }
 
     #[test]
     fn commit_message_new_yaml_only() {
@@ -2222,7 +2215,7 @@ mod tests {
             false,
         )];
         assert_eq!(
-            generate_commit_message("starship", &entries),
+            message_for("starship", &entries),
             "feat(starship): add package spec"
         );
     }
@@ -2235,7 +2228,7 @@ mod tests {
             false,
         )];
         assert_eq!(
-            generate_commit_message("old-tool", &entries),
+            message_for("old-tool", &entries),
             "chore(old-tool): remove package spec"
         );
     }
@@ -2249,7 +2242,7 @@ mod tests {
             crate::git::PathChange::new("lazygit/theme.toml", ChangeType::Deleted, false),
         ];
         assert_eq!(
-            generate_commit_message("lazygit", &entries),
+            message_for("lazygit", &entries),
             "chore(lazygit): remove spec and dotfiles"
         );
     }
@@ -2262,7 +2255,7 @@ mod tests {
             crate::git::PathChange::new("alpha/rc", ChangeType::Modified, false),
         ];
         assert_eq!(
-            generate_commit_message("alpha", &entries),
+            message_for("alpha", &entries),
             "chore(alpha): remove spec, update dotfiles"
         );
     }
@@ -2275,7 +2268,7 @@ mod tests {
             crate::git::PathChange::new("bat.yml", ChangeType::Deleted, true),
         ];
         assert_eq!(
-            generate_commit_message("bat", &entries),
+            message_for("bat", &entries),
             "chore(bat): rename package spec"
         );
     }
@@ -2288,7 +2281,7 @@ mod tests {
             false,
         )];
         assert_eq!(
-            generate_commit_message("starship", &entries),
+            message_for("starship", &entries),
             "chore(starship): update package spec"
         );
     }
@@ -2301,7 +2294,7 @@ mod tests {
             false,
         )];
         assert_eq!(
-            generate_commit_message("starship", &entries),
+            message_for("starship", &entries),
             "chore(starship): update dotfile"
         );
     }
@@ -2313,7 +2306,7 @@ mod tests {
             crate::git::PathChange::new("starship/starship.toml", ChangeType::Modified, false),
         ];
         assert_eq!(
-            generate_commit_message("starship", &entries),
+            message_for("starship", &entries),
             "chore(starship): update spec and dotfiles"
         );
     }
@@ -2380,8 +2373,7 @@ mod tests {
         ];
 
         let temp = tempfile::TempDir::new().unwrap();
-        let (updated, added, removed) =
-            categorize_pull_changes(&changed, &spec_names_in(temp.path()));
+        let (updated, added, removed) = categorize_pull_changes(&changed, &owners_in(temp.path()));
         assert_eq!(updated, vec!["starship"]);
         assert_eq!(added, vec!["fnm"]);
         assert_eq!(removed, vec!["old-tool"]);
@@ -2403,7 +2395,7 @@ mod tests {
             },
         ];
 
-        let (updated, added, removed) = categorize_pull_changes(&changed, &spec_names_in(&root));
+        let (updated, added, removed) = categorize_pull_changes(&changed, &owners_in(&root));
         assert_eq!(updated, vec!["starship"]);
         assert!(added.is_empty());
         assert!(removed.is_empty());
@@ -2453,7 +2445,7 @@ mod tests {
             ),
             (
                 "source listed before its new spec",
-                &[("cat/rc", Added), ("x/cat.yml", Added)],
+                &[("cat/rc", Added), ("cat.yml", Added)],
                 [&[], &["cat"], &[]],
             ),
             (
@@ -2467,9 +2459,9 @@ mod tests {
                 [&[], &["cat"], &["old"]],
             ),
             (
-                "spec moved",
+                "spec moved into the package directory",
                 &[("a/bat.yml", Deleted), ("bat.yml", Added)],
-                [&["bat"], &[], &[]],
+                [&[], &["bat"], &[]],
             ),
             (
                 "spec edited and a source added",
@@ -2487,7 +2479,7 @@ mod tests {
                 })
                 .collect();
 
-            let lists = categorize_pull_changes(&changed, &spec_names_in(&root));
+            let lists = categorize_pull_changes(&changed, &owners_in(&root));
 
             assert_eq!(lists.0, updated, "{case}: updated");
             assert_eq!(lists.1, added, "{case}: added");
@@ -2507,7 +2499,7 @@ mod tests {
         let options = PushOptions::default();
 
         let (commits, warnings) =
-            group_changes_by_package(changes, &options, &spec_names_in(temp.path()));
+            group_changes_by_package(changes, &options, &owners_in(temp.path()));
 
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[0].name, "fnm");
@@ -2525,7 +2517,7 @@ mod tests {
         let options = PushOptions::default();
 
         let (commits, warnings) =
-            group_changes_by_package(changes, &options, &spec_names_in(temp.path()));
+            group_changes_by_package(changes, &options, &owners_in(temp.path()));
 
         assert_eq!(commits.len(), 1);
         assert_eq!(warnings, [PushWarning::Ungrouped { count: 1 }]);
@@ -2544,7 +2536,7 @@ mod tests {
         };
 
         let (commits, warnings) =
-            group_changes_by_package(changes, &options, &spec_names_in(temp.path()));
+            group_changes_by_package(changes, &options, &owners_in(temp.path()));
 
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[1].name, "housekeeping");
@@ -2560,7 +2552,7 @@ mod tests {
         ];
         let options = PushOptions::default();
 
-        let (commits, _) = group_changes_by_package(changes, &options, &spec_names_in(&root));
+        let (commits, _) = group_changes_by_package(changes, &options, &owners_in(&root));
 
         assert_eq!(commits.len(), 1);
         assert_eq!(commits[0].name, "starship");
@@ -2582,8 +2574,7 @@ mod tests {
         )];
         let options = PushOptions::default();
 
-        let (commits, warnings) =
-            group_changes_by_package(changes, &options, &spec_names_in(&root));
+        let (commits, warnings) = group_changes_by_package(changes, &options, &owners_in(&root));
 
         assert_eq!(commits.len(), 1);
         assert_eq!(commits[0].name, "starship");
@@ -2601,7 +2592,7 @@ mod tests {
             path: PathBuf::from("starship/starship.toml"),
             change_type: ChangeType::Modified,
         }];
-        assert!(has_dotfile_changes(&files, &spec_names_in(&root)));
+        assert!(has_dotfile_changes(&files, &owners_in(&root), &[]));
     }
 
     #[test]
@@ -2614,7 +2605,7 @@ mod tests {
             path: PathBuf::from("starship/starship.toml"),
             change_type: ChangeType::Modified,
         }];
-        assert!(has_dotfile_changes(&files, &spec_names_in(&root)));
+        assert!(has_dotfile_changes(&files, &owners_in(&root), &[]));
     }
 
     #[test]
@@ -2626,7 +2617,7 @@ mod tests {
             path: PathBuf::from("docs/sync.md"),
             change_type: ChangeType::Modified,
         }];
-        assert!(!has_dotfile_changes(&files, &spec_names_in(temp.path())));
+        assert!(!has_dotfile_changes(&files, &owners_in(temp.path()), &[]));
     }
 
     #[test]
@@ -2644,7 +2635,7 @@ mod tests {
                 change_type: ChangeType::Modified,
             },
         ];
-        assert!(!has_dotfile_changes(&files, &spec_names_in(temp.path())));
+        assert!(!has_dotfile_changes(&files, &owners_in(temp.path()), &[]));
     }
 
     #[test]
@@ -2656,7 +2647,7 @@ mod tests {
             path: PathBuf::from("starship.yml"),
             change_type: ChangeType::Modified,
         }];
-        assert!(!has_dotfile_changes(&files, &spec_names_in(temp.path())));
+        assert!(!has_dotfile_changes(&files, &owners_in(temp.path()), &[]));
     }
 
     // ─── collect_drift_summary tests ──────────────────────────────────────────
@@ -5958,7 +5949,7 @@ environments:
     // Skipping is loud, because a quietly-skipped test reads as a passing one.
     #[test]
     fn a_dotfile_source_finds_its_spec_under_any_capitalization() {
-        use super::{SpecDirectories, spec_named};
+        use super::SpecDirectories;
 
         let root = tempfile::tempdir().unwrap();
         let spec = "name: starship\nenvironments:\n  test-env:\n    install: \"true\"\n";
@@ -5972,22 +5963,21 @@ environments:
             return;
         }
 
-        let spec_names = SpecDirectories::resolve(
+        let owners = SpecDirectories::resolve(
             &crate::fs::RealFileSystem,
             root.path(),
             root.path(),
             std::path::Path::new("/nonexistent"),
         )
         .read()
-        .spec_names();
+        .owners([]);
 
-        assert!(
-            spec_named(&spec_names, "starship").is_some(),
+        assert_eq!(
+            owners.of(std::path::Path::new("starship/starship.toml")),
+            super::Owner::Source {
+                package: "starship".to_string()
+            },
             "a spec stored as `Starship.YML` must answer to `starship`"
-        );
-        assert!(
-            spec_named(&spec_names, "neovim").is_none(),
-            "a name with no spec behind it must not match"
         );
     }
 
@@ -6192,25 +6182,6 @@ environments:
         assert!(rendered.contains("NameCollision"), "got: {rendered}");
         assert!(rendered.contains("neovim.yaml"), "got: {rendered}");
     }
-
-    // The package repository folds the extension as well as the stem, so
-    // `Neovim.YML` loads as package `neovim`. Everything push does with a spec
-    // is gated on this predicate, so a file it fails to recognize is skipped by
-    // the collision check and by per-file validation while remaining a spec --
-    // which is how an uppercase extension would carry a colliding pair through
-    // a push that reports no problem.
-    #[test]
-    fn an_uppercase_extension_still_names_a_spec() {
-        use super::is_spec_file;
-        use std::path::Path;
-
-        assert!(is_spec_file(Path::new("Neovim.YML")));
-        assert!(is_spec_file(Path::new("neovim.Yaml")));
-        assert!(is_spec_file(Path::new("neovim.yml")));
-        assert!(is_spec_file(Path::new("neovim.yaml")));
-        assert!(!is_spec_file(Path::new("neovim.toml")));
-        assert!(!is_spec_file(Path::new("neovim")));
-    }
 }
 
 // Standalone dotfile specs live in the dotfiles directory, and a push carries
@@ -6220,7 +6191,7 @@ environments:
 mod standalone_specs {
     use std::path::{Path, PathBuf};
 
-    use super::{ChangeType, gate, spec_names};
+    use super::{ChangeType, gate};
 
     // A repository holding `packages/` and `dotfiles/`.
     fn repo() -> (tempfile::TempDir, PathBuf, PathBuf) {
@@ -6514,42 +6485,29 @@ mod standalone_specs {
         assert!(error.is_empty(), "{error}");
     }
 
-    #[test]
-    fn spec_names_include_the_standalone_specs() {
-        let (root, packages, dotfiles) = repo();
-        std::fs::write(packages.join("bat.yml"), "name: bat\n").unwrap();
-        std::fs::write(dotfiles.join("gemrc.yml"), STANDALONE).unwrap();
-        let config = crate::config::SelfieConfigBuilder::default()
-            .environment("test")
-            .package_directory(&packages)
-            .dotfiles_directory(dotfiles)
-            .build();
-
-        let names = spec_names(&config, root.path());
-
-        assert_eq!(
-            names.into_iter().collect::<Vec<_>>(),
-            ["bat".to_string(), "gemrc".to_string()]
-        );
-    }
-
     // A dotfiles directory outside the repository holds nothing a change in it
     // could belong to, so its names group nothing.
     #[test]
-    fn spec_names_leave_out_a_dotfiles_directory_outside_the_repository() {
+    fn a_dotfiles_directory_outside_the_repository_names_no_owner() {
         let (root, packages, _dotfiles) = repo();
         let elsewhere = tempfile::tempdir().unwrap();
-        std::fs::write(packages.join("bat.yml"), "name: bat\n").unwrap();
         std::fs::write(elsewhere.path().join("gemrc.yml"), STANDALONE).unwrap();
-        let config = crate::config::SelfieConfigBuilder::default()
-            .environment("test")
-            .package_directory(&packages)
-            .dotfiles_directory(elsewhere.path().to_path_buf())
-            .build();
+        let owners = super::SpecDirectories::resolve(
+            &crate::fs::RealFileSystem,
+            root.path(),
+            &packages,
+            elsewhere.path(),
+        )
+        .read()
+        .owners([]);
 
-        let names = spec_names(&config, root.path());
-
-        assert_eq!(names.into_iter().collect::<Vec<_>>(), ["bat".to_string()]);
+        for path in ["dotfiles/gemrc/rc", "packages/gemrc/rc"] {
+            assert_eq!(
+                owners.of(std::path::Path::new(path)),
+                super::Owner::Ungrouped,
+                "{path}"
+            );
+        }
     }
 
     // Apply does not use a dotfiles spec whose name a package spec claims, so

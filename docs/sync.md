@@ -171,12 +171,17 @@ still refused.
 
 **File grouping rules:**
 
-- YAML files (`*.yml` / `*.yaml`) -> package name is the file stem (`starship.yml` -> `starship`)
-- Files in a subdirectory -> package name is the directory name (`starship/starship.toml` ->
-  `starship`), when a spec in the package directory, or in a dotfiles directory inside the
-  repository, has that name
-- Files that don't match either pattern are "ungrouped" and skipped unless `--include-ungrouped` is
-  used
+A file's place below a **spec directory** decides. That is the package directory, or the dotfiles
+directory when it is inside the repository.
+
+- A YAML file directly in a spec directory is a spec, and its package is the file stem
+  (`starship.yml` -> `starship`)
+- A file at any depth below a directory named for a spec is a source of that package, when the
+  directory and the spec are in the same spec directory: `nvim/lua/init.lua` -> `nvim` beside
+  `nvim.yml`, even when there is a `lua.yml`
+- Anything else belongs to no package, such as a README, a CI workflow, or a source a spec declares
+  outside its own directory (`editors/nvim/init.lua`)
+- Files that belong to no package are "ungrouped" and skipped unless `--include-ungrouped` is used
 
 **Conventional commit messages** are generated automatically:
 

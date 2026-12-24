@@ -707,3 +707,53 @@ fn a_nested_clone_is_left_out_of_a_push_and_named() {
         }
     }
 }
+
+// The repository has its specs in `packages/`, `nvim` and `lua` both being packages.
+// Each file goes in its package's commit by its place, and what no package owns stays
+// here, YAML included.
+#[test]
+fn each_file_is_committed_with_the_package_its_place_names() {
+    let temp_dir = setup_default_test_config();
+    let root = temp_dir.path().join("packages");
+    let packages = root.join("packages");
+    let config = temp_dir.path().join(".config/selfie/config.yaml");
+    let settings = fs::read_to_string(&config).unwrap();
+    let configured = settings.replace(root.to_str().unwrap(), packages.to_str().unwrap());
+    assert_ne!(configured, settings);
+    fs::write(&config, configured).unwrap();
+    fs::create_dir_all(&packages).unwrap();
+    for name in ["nvim", "lua"] {
+        fs::write(packages.join(format!("{name}.yml")), valid_spec(name)).unwrap();
+    }
+    package_repo_with_remote(&temp_dir);
+    for file in [
+        ".github/workflows/ci.yml",
+        "README.md",
+        "nvim/init.lua",
+        "packages/editors/nvim/init.lua",
+        "packages/lua/init.lua",
+        "packages/misc/notes.yaml",
+        "packages/nvim/init.lua",
+        "packages/nvim/lua/init.lua",
+        "packages/nvim/lua/plugins/ui.lua",
+    ] {
+        fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        fs::write(root.join(file), "x\n").unwrap();
+    }
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    let log = ["log", "-2", "--format=%s", "--name-only", "--reverse"];
+    assert_eq!(
+        git_output(&root, &log),
+        "chore(lua): update dotfile\n\npackages/lua/init.lua\n\
+         chore(nvim): update dotfile\n\npackages/nvim/init.lua\n\
+         packages/nvim/lua/init.lua\npackages/nvim/lua/plugins/ui.lua"
+    );
+    assert_eq!(
+        git_output(&root, &["status", "--porcelain", "-uall"]),
+        "?? .github/workflows/ci.yml\n?? README.md\n?? nvim/init.lua\n\
+         ?? packages/editors/nvim/init.lua\n?? packages/misc/notes.yaml"
+    );
+}
