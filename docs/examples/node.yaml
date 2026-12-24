@@ -113,7 +113,7 @@ environments:
 
       # Add to PATH for GitHub Actions
       if [ -n "$GITHUB_PATH" ]; then
-        echo "$(npm prefix -g)/bin" >>"$GITHUB_PATH"
+        echo "$(npm prefix -g)/bin" >> "$GITHUB_PATH"
       fi
     check: |
       node --version && \

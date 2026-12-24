@@ -103,6 +103,32 @@ fn a_valid_spec_rewritten_after_git_rm_is_pushed_as_an_update() {
     );
 }
 
+// A spec whose command redirects to a relative path, a variable or from a file
+// validates and pushes.
+#[test]
+fn a_spec_with_redirects_validates_and_is_pushed() {
+    let temp_dir = pushed_repo();
+    let spec = valid_spec("bat").replace(
+        "\"true\"",
+        "\"echo x > out.txt; echo x >> $GITHUB_PATH; cat < out.txt\"",
+    );
+    assert!(spec.contains("> out.txt"), "{spec}");
+    fs::write(temp_dir.path().join("packages/bat.yml"), &spec).unwrap();
+
+    let validate = run_sandboxed(&temp_dir, &["spec", "validate", "bat"]);
+    let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(validate.code, Some(CLEAN), "{}", shown(&validate));
+    assert_eq!(push.code, Some(CLEAN), "{}", shown(&push));
+    assert_eq!(
+        git_output(
+            &temp_dir.path().join("remote.git"),
+            &["show", "main:bat.yml"]
+        ),
+        spec.trim()
+    );
+}
+
 // A staged deletion is a staged change, so pull refuses it as it refuses a
 // staged edit.
 #[test]
