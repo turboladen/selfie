@@ -7,8 +7,8 @@ use std::fs;
 use std::path::Path;
 
 use common::{
-    CLEAN, FAILED, USAGE, git, git_output, package_repo_with_remote, pushed_repo, run_sandboxed,
-    setup_default_test_config, shown, valid_spec,
+    CLEAN, FAILED, SELFIE_ENV, USAGE, git, git_output, package_repo_with_remote, pushed_repo,
+    run_sandboxed, setup_default_test_config, shown, valid_spec,
 };
 use tempfile::TempDir;
 
@@ -127,6 +127,53 @@ fn a_spec_with_redirects_and_backticks_validates_and_is_pushed() {
         ),
         spec.trim()
     );
+}
+
+// A spec with nothing for this machine's environment draws a notice, which
+// neither fails validation nor stops the push.
+#[test]
+fn a_spec_for_another_environment_only_validates_and_is_pushed() {
+    let temp_dir = pushed_repo();
+    let spec = valid_spec("bat").replace(SELFIE_ENV, "elsewhere");
+    fs::write(temp_dir.path().join("packages/bat.yml"), &spec).unwrap();
+
+    let validate = run_sandboxed(&temp_dir, &["spec", "validate", "bat"]);
+    let all = run_sandboxed(&temp_dir, &["spec", "validate", "--all"]);
+    let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(validate.code, Some(CLEAN), "{}", shown(&validate));
+    assert!(
+        shown(&validate).contains("is not configured"),
+        "{}",
+        shown(&validate)
+    );
+    assert_eq!(all.code, Some(CLEAN), "{}", shown(&all));
+    assert_eq!(push.code, Some(CLEAN), "{}", shown(&push));
+    assert_eq!(
+        git_output(
+            &temp_dir.path().join("remote.git"),
+            &["show", "main:bat.yml"]
+        ),
+        spec.trim()
+    );
+}
+
+// A stub for a machine not set up yet is a notice, and the spec is pushed.
+#[test]
+fn a_blank_install_for_another_environment_is_pushed() {
+    let temp_dir = pushed_repo();
+    let spec = format!(
+        "{}  elsewhere:\n    install: \"# TODO\"\n",
+        valid_spec("bat")
+    );
+    fs::write(temp_dir.path().join("packages/bat.yml"), &spec).unwrap();
+
+    let validate = run_sandboxed(&temp_dir, &["spec", "validate", "bat"]);
+    let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(validate.code, Some(CLEAN), "{}", shown(&validate));
+    assert!(shown(&validate).contains("blank"), "{}", shown(&validate));
+    assert_eq!(push.code, Some(CLEAN), "{}", shown(&push));
 }
 
 // A staged deletion is a staged change, so pull refuses it as it refuses a

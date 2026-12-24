@@ -322,7 +322,7 @@ impl<S: ServiceSet> SelfieServer<S> {
 
     #[tool(
         name = "selfie_spec_create",
-        description = "Create a new package spec file. Requires name, environment, and install command; a blank install command (empty, or only whitespace, invisible characters or a comment) is refused and nothing is written. Use selfie_config_get to check the current environment. The spec is validated as selfie_spec_validate validates it, before it is written, except that its dependency graph is not resolved, including the check against the other specs for a shared target; a spec this tool creates has no dotfile entry, so that check finds nothing for it: with errors nothing is written, the call fails, and the result carries every issue under issues, each with `line` and `column` (null when it has no place in the file); warnings, such as an environment other than the current one, are reported as a validation_result entry and the spec is still written. An issue's `category` is \"required_field\", \"invalid_value\", \"environment\", \"command_syntax\", \"url_format\", \"path_format\" or \"advisory\". The validation_result entry carries the spec's own `outcome`: \"found\" for warnings, or \"clean\" for notices alone. When the package or dotfiles directory cannot be read, or something other than a directory is at the package directory's path, the call is refused rather than reported as invalid params: the result carries status 'refused' with a reason and the directory's path under package_directory or dotfiles_directory. A package directory with nothing at its path is not refused; the first spec creates it. The name may be free and nothing could check it, so retrying with another name fails the same way. A name that breaks the spec-name rule is refused after the name is checked for a clash and before anything is written: the error result carries `kind` (\"invalid_name\"). A write the repository refused carries `kind` too, such as \"occupied\" when a file appeared at the spec's path. A name another spec already claims is refused as invalid params, and the error's `data.conflicting_paths` lists every spec file claiming it. When another file claims the name while the spec is written, the spec is still written, the call fails and every file stays. The result carries `kind` \"name_shared\", `spec_path`, the spec this call wrote, and `conflicting_paths`, every spec file claiming the name. Rename or remove all but one."
+        description = "Create a new package spec file. Requires name, environment, and install command; a blank install command (empty, or only whitespace, invisible characters or a comment) is refused and nothing is written. Use selfie_config_get to check the current environment. The spec is validated as selfie_spec_validate validates it, before it is written, except that its dependency graph is not resolved, including the check against the other specs for a shared target; a spec this tool creates has no dotfile entry, so that check finds nothing for it: with errors nothing is written, the call fails, and the result carries every issue under issues, each with `line` and `column` (null when it has no place in the file); warnings, such as a command that does not parse as POSIX sh, and notices, such as an environment other than the current one, are reported as a validation_result entry and the spec is still written. An issue's `category` is \"required_field\", \"invalid_value\", \"environment\", \"command_syntax\", \"url_format\", \"path_format\" or \"advisory\". The validation_result entry carries the spec's own `outcome`: \"found\" for warnings, or \"clean\" for notices alone. When the package or dotfiles directory cannot be read, or something other than a directory is at the package directory's path, the call is refused rather than reported as invalid params: the result carries status 'refused' with a reason and the directory's path under package_directory or dotfiles_directory. A package directory with nothing at its path is not refused; the first spec creates it. The name may be free and nothing could check it, so retrying with another name fails the same way. A name that breaks the spec-name rule is refused after the name is checked for a clash and before anything is written: the error result carries `kind` (\"invalid_name\"). A write the repository refused carries `kind` too, such as \"occupied\" when a file appeared at the spec's path. A name another spec already claims is refused as invalid params, and the error's `data.conflicting_paths` lists every spec file claiming it. When another file claims the name while the spec is written, the spec is still written, the call fails and every file stays. The result carries `kind` \"name_shared\", `spec_path`, the spec this call wrote, and `conflicting_paths`, every spec file claiming the name. Rename or remove all but one."
     )]
     async fn spec_create(
         &self,
@@ -535,7 +535,7 @@ impl<S: ServiceSet> SelfieServer<S> {
 
     #[tool(
         name = "selfie_spec_validate",
-        description = "Validate a single spec file for correctness. The package directory is searched first, then the dotfiles directory for a standalone dotfile spec. Returns validation issues at three levels: errors, warnings, and informational notices. An issue's `category` is \"required_field\", \"invalid_value\", \"environment\", \"command_syntax\", \"url_format\", \"path_format\", \"dependency\" or \"advisory\"; branch on it. Each issue carries a `level` field — do not filter on the word 'error' or 'warning' alone, or you will drop the notice reporting that 'selfie apply' executes commands for this package's dotfiles. An issue's place in the file is `line` and `column`, both null when it has none. Each `validation_result` row carries the spec's own `outcome`: \"clean\", \"found\" (warnings) or \"failed\" (errors). A spec with warnings is a successful call with status 'found'; a notice alone leaves it 'success'. A spec with errors is an error result with status 'failed', whose message counts its errors and warnings; its issues are still in the data rows. Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call. The spec is also checked against the other specs, as selfie_spec_validate_all checks them: two specs that deploy one target in an environment are an error on each, naming both, and the call reports the named spec's own entries only. A spec that could not be read takes no part. When the named spec has a dotfile entry in any environment it declares, the call names each place it could not check as a warning row, saying why, and reports a warning about the dotfiles directory, such as one that is not there, as selfie_spec_validate_all does; a spec with no dotfile entry cannot collide and hears neither. None of that changes the named spec's result. A package spec is also resolved as 'selfie package install' resolves it, in every environment it declares: a dependency cycle, including one through recommends, a missing dependency, or a dependency with no entry for that environment is an error, and a recommend install would skip is a warning, each with category \"dependency\"."
+        description = "Validate a single spec file for correctness. The package directory is searched first, then the dotfiles directory for a standalone dotfile spec. Returns validation issues at three levels: errors, warnings, and informational notices. An issue's `category` is \"required_field\", \"invalid_value\", \"environment\", \"command_syntax\", \"url_format\", \"path_format\", \"dependency\" or \"advisory\"; branch on it. Each issue carries a `level` field — do not filter on the word 'error' or 'warning' alone, or you will drop the notice reporting that 'selfie apply' executes commands for this package's dotfiles. An issue's place in the file is `line` and `column`, both null when it has none. Each `validation_result` row carries the spec's own `outcome`: \"clean\", \"found\" (warnings) or \"failed\" (errors). A spec with warnings is a successful call with status 'found'; a notice alone leaves it 'success'. A spec with errors is an error result with status 'failed', whose message counts its errors and warnings; its issues are still in the data rows. Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call. The spec is also checked against the other specs, as selfie_spec_validate_all checks them: two specs that deploy one target in an environment are an error on each, naming both, and the call reports the named spec's own entries only. A spec that could not be read takes no part. When the named spec has a dotfile entry in any environment it declares, the call names each place it could not check as a warning row, saying why, and reports a warning about the dotfiles directory, such as one that is not there, as selfie_spec_validate_all does; a spec with no dotfile entry cannot collide and hears neither. None of that changes the named spec's result. A package spec is also resolved as 'selfie package install' resolves it, in every environment it declares: a dependency cycle, including one through recommends, a missing dependency, or a dependency with no entry for that environment is an error (one whose only fault is a blank install command in an environment other than the current one is a notice), and a recommend install would skip is a warning in the current environment and a notice in another, each with category \"dependency\"."
     )]
     async fn spec_validate(
         &self,
@@ -558,7 +558,7 @@ impl<S: ServiceSet> SelfieServer<S> {
 
     #[tool(
         name = "selfie_spec_validate_all",
-        description = "Validate all spec files for correctness: the package specs and the standalone dotfile specs in the dotfiles directory, read as 'selfie apply' reads them. Every spec is validated, whatever environments it declares, and reports what selfie_spec_validate reports for it, including a warning for a package spec with no entry for the current environment. A name several files claim fails the run and is reported as a `package_refused` row with `package`, `paths` (every file claiming the name), `kind` \"ambiguous_name\" and `reason`. A dotfiles directory that cannot be listed fails the run with a warning naming it. Returns per-spec validation issues at three levels: errors, warnings, and informational notices. An issue's `category` is \"required_field\", \"invalid_value\", \"environment\", \"command_syntax\", \"url_format\", \"path_format\", \"dependency\" or \"advisory\"; branch on it. Each issue carries a `level` field — do not filter on the word 'error' or 'warning' alone, or you will drop the notice reporting that 'selfie apply' executes commands for a package's dotfiles. An issue's place in the file is `line` and `column`, both null when it has none. Each `validation_result` row carries the spec's own `outcome`: \"clean\", \"found\" (warnings) or \"failed\" (errors). A spec that could not be loaded is reported as structured fields — `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching. A run whose specs have warnings but no errors is a successful call with status 'found'. A run with a spec that has errors, a spec file that could not be loaded, or a name several files claim is an error result with status 'failed', whose message counts each. Each package spec is also resolved as 'selfie package install' resolves it, in every environment it declares: a dependency cycle, including one through recommends, a missing dependency, or a dependency with no entry for that environment is an error, and a recommend install would skip is a warning, each with category \"dependency\". Fast — no commands executed."
+        description = "Validate all spec files for correctness: the package specs and the standalone dotfile specs in the dotfiles directory, read as 'selfie apply' reads them. Every spec is validated, whatever environments it declares, and reports what selfie_spec_validate reports for it, including a notice for a package spec with no entry for the current environment. A name several files claim fails the run and is reported as a `package_refused` row with `package`, `paths` (every file claiming the name), `kind` \"ambiguous_name\" and `reason`. A dotfiles directory that cannot be listed fails the run with a warning naming it. Returns per-spec validation issues at three levels: errors, warnings, and informational notices. An issue's `category` is \"required_field\", \"invalid_value\", \"environment\", \"command_syntax\", \"url_format\", \"path_format\", \"dependency\" or \"advisory\"; branch on it. Each issue carries a `level` field — do not filter on the word 'error' or 'warning' alone, or you will drop the notice reporting that 'selfie apply' executes commands for a package's dotfiles. An issue's place in the file is `line` and `column`, both null when it has none. Each `validation_result` row carries the spec's own `outcome`: \"clean\", \"found\" (warnings) or \"failed\" (errors). A spec that could not be loaded is reported as structured fields — `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching. A run whose specs have warnings but no errors is a successful call with status 'found'. A run with a spec that has errors, a spec file that could not be loaded, or a name several files claim is an error result with status 'failed', whose message counts each. Each package spec is also resolved as 'selfie package install' resolves it, in every environment it declares: a dependency cycle, including one through recommends, a missing dependency, or a dependency with no entry for that environment is an error (one whose only fault is a blank install command in an environment other than the current one is a notice), and a recommend install would skip is a warning in the current environment and a notice in another, each with category \"dependency\". Fast — no commands executed."
     )]
     async fn spec_validate_all(&self, _: Parameters<NoParams>) -> Result<CallToolResult, McpError> {
         let stream = SpecService::validate_all(&*self.service).await;
@@ -2219,11 +2219,11 @@ mod tests {
         let packages = temp.path().join("packages");
         std::fs::create_dir_all(&packages).unwrap();
         let server = server_over(&packages, None);
-        // The server's environment is `test`; this spec configures only `other`.
+        // An open quote draws a warning.
         let params: CreateParam = serde_json::from_value(serde_json::json!({
             "package": "elsewhere",
-            "install": "true",
-            "environment": "other",
+            "install": "echo 'open",
+            "environment": "test",
         }))
         .unwrap();
 
@@ -2238,7 +2238,7 @@ mod tests {
                         issue["level"] == "warning"
                             && issue["message"]
                                 .as_str()
-                                .is_some_and(|m| m.contains("Current environment 'test'"))
+                                .is_some_and(|m| m.contains("does not parse as POSIX sh"))
                     })
                 })),
             "got {json}"
@@ -2250,6 +2250,18 @@ mod tests {
         std::fs::write(
             packages.join(format!("{name}.yml")),
             format!("name: {name}\nenvironments:\n  {environment}:\n    install: \"true\"\n"),
+        )
+        .unwrap();
+    }
+
+    // A spec whose homepage is not http, which draws a warning.
+    fn write_spec_with_a_warning(packages: &std::path::Path, name: &str) {
+        std::fs::write(
+            packages.join(format!("{name}.yml")),
+            format!(
+                "name: {name}\nhomepage: \"ftp://example.com\"\nenvironments:\n  test:\n    \
+                 install: \"true\"\n"
+            ),
         )
         .unwrap();
     }
@@ -2300,8 +2312,7 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let packages = temp.path().join("packages");
         std::fs::create_dir_all(&packages).unwrap();
-        // The server's environment is `test`; this spec configures only `other`.
-        write_spec(&packages, "elsewhere", "other");
+        write_spec_with_a_warning(&packages, "elsewhere");
         let server = server_over(&packages, None);
 
         let json = tool_json(
@@ -2323,7 +2334,7 @@ mod tests {
                     |issues| issues.iter().any(|issue| issue["level"] == "warning"
                         && issue["message"]
                             .as_str()
-                            .is_some_and(|m| m.contains("Current environment 'test'")))
+                            .is_some_and(|m| m.contains("http or https")))
                 ),
             "got {json}"
         );
@@ -2461,7 +2472,7 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let packages = temp.path().join("packages");
         std::fs::create_dir_all(&packages).unwrap();
-        write_spec(&packages, "elsewhere", "other");
+        write_spec_with_a_warning(&packages, "elsewhere");
         write_spec(&packages, "fine", "test");
         let server = server_over(&packages, None);
         let params: BatchUpdateParam = serde_json::from_value(serde_json::json!({

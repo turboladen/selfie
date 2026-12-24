@@ -3,8 +3,7 @@ pub mod common;
 use std::fs;
 
 use common::{
-    CLEAN, FAILED, FOUND, SELFIE_ENV, package_repo_with_remote, run_sandboxed,
-    setup_default_test_config,
+    CLEAN, FAILED, SELFIE_ENV, package_repo_with_remote, run_sandboxed, setup_default_test_config,
 };
 
 // A failure's explanation and its remedy are about the run, so they go to
@@ -207,7 +206,7 @@ fn spec_validate_shows_a_suggestion_in_its_table() {
 
     let out = run_sandboxed(&temp_dir, &["--no-color", "spec", "validate", "other"]);
 
-    assert_eq!(out.code, Some(FOUND), "{}", out.stderr);
+    assert_eq!(out.code, Some(CLEAN), "{}", out.stderr);
     let header = out
         .stdout
         .lines()
@@ -255,7 +254,9 @@ fn sync_push_shows_a_suggestion_in_its_table() {
     write_spec(
         &temp_dir,
         "other",
-        "name: other\nenvironments:\n  else:\n    install: \"true\"\n    audt: \"true\"\n",
+        &format!(
+            "name: other\nhomepage: \"ftp://example.com\"\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n"
+        ),
     );
 
     let out = run_sandboxed(&temp_dir, &["--no-color", "sync", "push"]);
@@ -263,8 +264,7 @@ fn sync_push_shows_a_suggestion_in_its_table() {
     assert_eq!(out.code, Some(FAILED), "{}{}", out.stdout, out.stderr);
     assert_eq!(out.stdout, "");
     assert!(
-        out.stderr
-            .contains("Add an environment section for this machine's environment if it needs one."),
+        out.stderr.contains("Use https:// prefix for the URL."),
         "{}",
         out.stderr
     );

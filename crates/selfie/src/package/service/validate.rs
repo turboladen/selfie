@@ -167,7 +167,10 @@ where
 {
     let mut issues = all_issues(package, source, config).all_issues().to_vec();
     issues.extend(across);
-    issues.extend(super::validate_deps::dependency_issues(packages, package, sender).await);
+    issues.extend(
+        super::validate_deps::dependency_issues(packages, package, config.environment(), sender)
+            .await,
+    );
     issues.into()
 }
 
