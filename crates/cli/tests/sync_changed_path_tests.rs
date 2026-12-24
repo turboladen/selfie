@@ -103,14 +103,14 @@ fn a_valid_spec_rewritten_after_git_rm_is_pushed_as_an_update() {
     );
 }
 
-// A spec whose command redirects to a relative path, a variable or from a file
-// validates and pushes.
+// A spec whose command redirects to a relative path, a variable or from a file,
+// or substitutes with backticks, validates and pushes.
 #[test]
-fn a_spec_with_redirects_validates_and_is_pushed() {
+fn a_spec_with_redirects_and_backticks_validates_and_is_pushed() {
     let temp_dir = pushed_repo();
     let spec = valid_spec("bat").replace(
         "\"true\"",
-        "\"echo x > out.txt; echo x >> $GITHUB_PATH; cat < out.txt\"",
+        "\"echo x > out.txt; echo x >> $GITHUB_PATH; cat < out.txt; echo `date`\"",
     );
     assert!(spec.contains("> out.txt"), "{spec}");
     fs::write(temp_dir.path().join("packages/bat.yml"), &spec).unwrap();

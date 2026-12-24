@@ -346,8 +346,7 @@ fn not_posix_sh(field_name: &str, why: &str) -> ValidationIssue {
 }
 
 /// The issues with `command` as the `field` command, such as `install`, of
-/// `environment`: where it does not parse as POSIX sh, or uses a form worth a
-/// second look. Each is a warning.
+/// `environment`: where it does not parse as POSIX sh. Each is a warning.
 #[must_use]
 pub fn command_issues(environment: &str, field: &str, command: &str) -> Vec<ValidationIssue> {
     single_command_issues(command, &environment_field(environment, field))
@@ -376,16 +375,6 @@ fn single_command_issues(command: &str, field_name: &str) -> Vec<ValidationIssue
         issues.push(not_posix_sh(
             field_name,
             "it has an empty pipeline stage, `| |`",
-        ));
-    }
-
-    // Check for command injection risks with backticks
-    if command.contains('`') {
-        issues.push(ValidationIssue::warning(
-            ValidationErrorCategory::CommandSyntax,
-            field_name,
-            "Contains command substitution with backticks",
-            Some("Consider using $() for command substitution instead of backticks."),
         ));
     }
 
@@ -2692,18 +2681,17 @@ dotfiles:
         }
     }
 
+    // Backticks are command substitution, which is valid shell.
     #[test]
-    fn test_validate_command_syntax() {
-        // Test backticks (warning)
-        let package = PackageBuilder::default()
-            .name("test-package")
-            .environment("test-env", |b| b.install("echo `date`"))
-            .build();
-
-        let issues = package.validate_command_syntax();
-        assert_eq!(issues.len(), 1);
-        assert_eq!(issues[0].level(), ValidationLevel::Warning);
-        assert!(issues[0].message().contains("backticks"));
+    fn backticks_draw_no_syntax_issue() {
+        for command in ["echo `date`", "echo 'use `x`'"] {
+            let package = PackageBuilder::default()
+                .name("test-package")
+                .environment("test-env", |b| b.install(command))
+                .build();
+            let issues = package.validate_command_syntax();
+            assert!(issues.is_empty(), "{command}: {issues:?}");
+        }
     }
 
     #[test]
@@ -2723,7 +2711,7 @@ dotfiles:
         let package = PackageBuilder::default()
             .name("")
             .homepage("invalid-url")
-            .environment("other-env", |b| b.install("echo `test`"))
+            .environment("other-env", |b| b.install("echo 'test"))
             .build();
 
         let result = package.validate("test-env");

@@ -899,12 +899,12 @@ mod tests {
             answer("ftp://example.com".to_string()), // homepage
             answer(String::new()),                   // description
             answer("elsewhere".to_string()),
-            answer("echo 'open".to_string()),  // install
-            answer(true),                      // keep it?
-            answer("echo `date`".to_string()), // check
-            answer(true),                      // keep it?
-            answer(false),                     // another environment?
-            answer(false),                     // open the editor now?
+            answer("echo 'open".to_string()), // install
+            answer(true),                     // keep it?
+            answer("echo 'open".to_string()), // check
+            answer(true),                     // keep it?
+            answer(false),                    // another environment?
+            answer(false),                    // open the editor now?
         ]);
 
         let exit = handle_create(&service, "arg", &config, &display, true).await;
@@ -1111,7 +1111,7 @@ mod tests {
         use crate::display_manager::answer;
 
         let display = DisplayManager::new(false).answering(vec![
-            answer("echo `date`".to_string()),
+            answer("echo 'open".to_string()),
             answer(false),
             answer("command -v x".to_string()),
         ]);

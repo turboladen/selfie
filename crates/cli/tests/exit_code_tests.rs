@@ -526,14 +526,18 @@ fn spec_validate_exits_clean_for_a_valid_spec() {
     assert_eq!(code, Some(CLEAN), "{output}");
 }
 
-// Backticks draw a warning: the spec is usable, and the warning is the finding.
+// A homepage that is not http draws a warning: the spec is usable, and the
+// warning is the finding.
 #[test]
 fn spec_validate_exits_three_on_a_warning() {
     let temp = sandbox();
     write_spec(
         &temp,
         "tool",
-        &format!("name: tool\nenvironments:\n  {SELFIE_ENV}:\n    install: \"echo `true`\"\n"),
+        &format!(
+            "name: tool\nhomepage: \"ftp://example.com\"\nenvironments:\n  {SELFIE_ENV}:\n    \
+             install: \"true\"\n"
+        ),
     );
 
     let (code, output) = run(&temp, &["spec", "validate", "tool"]);

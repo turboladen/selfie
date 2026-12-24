@@ -359,7 +359,9 @@ fn validate_all_shows_a_row_per_spec_and_details_for_problems_only() {
     for (name, body) in [
         (
             "warn",
-            format!("environments:\n  {env}:\n    install: \"echo `true`\"\n"),
+            format!(
+                "homepage: \"ftp://example.com\"\nenvironments:\n  {env}:\n    install: \"true\"\n"
+            ),
         ),
         ("noenv", "description: x\n".to_string()),
         (
