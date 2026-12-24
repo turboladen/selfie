@@ -668,3 +668,42 @@ fn a_push_of_shared_files_does_not_mention_access() {
     assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
     assert!(!out.stderr.contains("only you"), "{}", shown(&out));
 }
+
+// A git clone below a package is named and left out, whatever the flags, and the
+// rest of the package is pushed. git would record an empty pointer to one with a
+// commit, and refuse one without.
+#[test]
+fn a_nested_clone_is_left_out_of_a_push_and_named() {
+    for has_commit in [false, true] {
+        for flags in [
+            &[][..],
+            &["--include-ungrouped"],
+            &["--batch", "--include-ungrouped"],
+        ] {
+            let case = format!("commit: {has_commit}, {flags:?}");
+            let temp_dir = pushed_repo();
+            let clone = temp_dir.path().join("packages/bat/plugin");
+            fs::create_dir_all(&clone).unwrap();
+            fs::write(temp_dir.path().join("packages/bat/config"), "x\n").unwrap();
+            git(&clone, &["init", "-q"]);
+            if has_commit {
+                git(&clone, &["commit", "-q", "--allow-empty", "-m", "x"]);
+            }
+
+            let args = [&["sync", "push", "--yes"], flags].concat();
+            let out = run_sandboxed(&temp_dir, &args);
+
+            assert_eq!(out.code, Some(CLEAN), "{case}: {}", shown(&out));
+            let named = "Not committed, because it is a git repository of its own: 'bat/plugin'.";
+            assert!(out.stderr.contains(named), "{case}: {}", shown(&out));
+            assert_eq!(
+                git_output(
+                    &temp_dir.path().join("remote.git"),
+                    &["ls-tree", "-r", "--name-only", "main"]
+                ),
+                "bat.yml\nbat/config\nfd.yml",
+                "{case}"
+            );
+        }
+    }
+}

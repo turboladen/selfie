@@ -16,7 +16,7 @@ use crate::{
     dotfile_service::port::DotfileService,
     git::sync_provider::{
         ChangeType, FastForwardResult, Fetched, GitSyncError, GitSyncProvider, MissingUpstream,
-        PathChange, PushTarget, Upstream, Waiting,
+        PathChange, PushTarget, Unrecordable, Upstream, Waiting,
     },
     package::event::{
         DriftCheck, EventSender, EventStream, OperationContext, OperationFailure, OperationResult,
@@ -354,9 +354,19 @@ where
         .map_err(SyncError::GitError)?;
 
         let ahead = push.unpushed(&upstream).map_err(SyncError::GitError)?;
-        let all_changed = status.changes;
+        // Ahead of the validation, the grouping and `--include-ungrouped`: nothing
+        // about such a path makes a commit able to hold it.
+        let (nested, all_changed): (Vec<_>, Vec<_>) = status
+            .changes
+            .into_iter()
+            .partition(|change| change.unrecordable == Some(Unrecordable::NestedRepository));
 
         let mut warnings = Vec::new();
+        if !nested.is_empty() {
+            warnings.push(PushWarning::NestedRepositories {
+                paths: nested.into_iter().map(|change| change.path).collect(),
+            });
+        }
         // Pushing the commits already made would drop the message silently. With
         // none waiting nothing is pushed, so a scheduled push stays clean.
         if all_changed.is_empty() && ahead != Some(0) && given_message.is_some() {

@@ -24,8 +24,8 @@ use super::status_provider::{
 use super::sync_provider::{
     ChangeType, ChangedFile, CommitId, FastForwardResult, Fetched, GitSyncError, GitSyncProvider,
     InProgressOperation, MergeCommitStrategy, MissingUpstream, PathChange, PushDestination,
-    PushRefusal, PushTarget, RemoteBranch, RepoInfo, RepoStatus, UncountedUpstream, Upstream,
-    UpstreamRemedy, Waiting,
+    PushRefusal, PushTarget, RemoteBranch, RepoInfo, RepoStatus, UncountedUpstream, Unrecordable,
+    Upstream, UpstreamRemedy, Waiting,
 };
 use crate::commands::BoundedText;
 
@@ -716,18 +716,29 @@ fn changed_paths(repo: &gix::Repository) -> Result<Vec<PathChange>, GitSyncError
         .into_iter()
         .map(|(path, staged)| {
             let in_head = match &head_tree {
-                Some(tree) => in_tree(tree, &path)?,
-                None => false,
+                Some(tree) => mode_in_tree(tree, &path)?,
+                None => None,
             };
-            let kind = change_kind(in_head, disk.has(&path));
-            Ok(PathChange { path, kind, staged })
+            let kind = change_kind(in_head.is_some(), disk.has(&path));
+            let submodule = in_head.is_some_and(|mode| mode.is_commit());
+            let unrecordable =
+                (!submodule && disk.is_repository(&path)).then_some(Unrecordable::NestedRepository);
+            Ok(PathChange {
+                path,
+                kind,
+                staged,
+                unrecordable,
+            })
         })
         .collect()
 }
 
-// Whether `tree` holds a file, link or submodule at `path`. A directory there
+// The mode of the file, link or submodule `tree` holds at `path`. A directory there
 // is not the path's own entry.
-fn in_tree(tree: &gix::Tree<'_>, path: &Path) -> Result<bool, GitSyncError> {
+fn mode_in_tree(
+    tree: &gix::Tree<'_>,
+    path: &Path,
+) -> Result<Option<gix::object::tree::EntryMode>, GitSyncError> {
     let mut components = path
         .components()
         .map(|component| component.as_os_str().as_encoded_bytes())
@@ -736,17 +747,17 @@ fn in_tree(tree: &gix::Tree<'_>, path: &Path) -> Result<bool, GitSyncError> {
     while let Some(name) = components.next() {
         let current = below.as_ref().unwrap_or(tree);
         let Some(entry) = current.find_entry(name) else {
-            return Ok(false);
+            return Ok(None);
         };
         let mode = entry.mode();
         if components.peek().is_none() {
-            return Ok(!mode.is_tree());
+            return Ok((!mode.is_tree()).then_some(mode));
         }
         // A submodule, file or link above the path holds nothing below it in
         // this tree. Descending into a submodule would look its commit up as a
         // tree, which this repository does not have.
         if !mode.is_tree() {
-            return Ok(false);
+            return Ok(None);
         }
         let next = entry.oid().to_owned();
         below = Some(
@@ -755,7 +766,7 @@ fn in_tree(tree: &gix::Tree<'_>, path: &Path) -> Result<bool, GitSyncError> {
                 .map_err(|e| git_sync_err("status", e))?,
         );
     }
-    Ok(false)
+    Ok(None)
 }
 
 // What committing a path's state on disk records against HEAD.
@@ -811,6 +822,14 @@ impl<'a> Disk<'a> {
                 })
             }
         }
+    }
+
+    // Whether `path` is a git repository of its own, a linked worktree or a
+    // submodule's checkout included, whose `.git` is a file.
+    fn is_repository(&self, path: &Path) -> bool {
+        let path = self.root.join(path);
+        std::fs::symlink_metadata(&path).is_ok_and(|found| found.is_dir())
+            && std::fs::symlink_metadata(path.join(".git")).is_ok()
     }
 
     // Whether the index has an entry at exactly `file`.
@@ -2254,6 +2273,56 @@ mod tests {
                 PathChange::new("packages/nvim/lua/keys.lua", ChangeType::Added, false),
             ]
         );
+    }
+
+    // A clone in the working tree cannot be recorded, whether it has a commit or not
+    // and whether it is staged or not. A submodule HEAD has can be, and so can a
+    // directory that is no repository, one in a tracked file's place included.
+    #[test]
+    fn a_nested_repository_is_unrecordable_unless_head_has_it_as_a_submodule() {
+        let (_temp, path) = init_repo_for_commits();
+        for clone in ["unborn", "tmux/tpm", "staged", "module"] {
+            fs::create_dir_all(path.join(clone)).unwrap();
+            git(&path.join(clone), &["init", "-q"]).unwrap();
+            if clone != "unborn" {
+                commit_empty(&path.join(clone));
+            }
+        }
+        fs::write(path.join("swapped"), "x").unwrap();
+        git(&path, &["add", "module", "swapped"]).unwrap();
+        git(&path, &["commit", "-q", "-m", "module"]).unwrap();
+        commit_empty(&path.join("module"));
+        git(&path, &["add", "staged"]).unwrap();
+        fs::remove_file(path.join("swapped")).unwrap();
+        fs::create_dir(path.join("swapped")).unwrap();
+        fs::write(path.join("swapped/file"), "x").unwrap();
+        fs::create_dir(path.join("plain")).unwrap();
+        fs::write(path.join("plain/file"), "x").unwrap();
+
+        let found: Vec<_> = changes(&path)
+            .into_iter()
+            .map(|change| (change.path, change.kind, change.unrecordable))
+            .collect();
+
+        let nested = Some(Unrecordable::NestedRepository);
+        assert_eq!(
+            found,
+            [
+                (PathBuf::from("module"), ChangeType::Modified, None),
+                (PathBuf::from("plain/file"), ChangeType::Added, None),
+                (PathBuf::from("staged"), ChangeType::Added, nested),
+                (PathBuf::from("swapped"), ChangeType::Modified, None),
+                (PathBuf::from("swapped/file"), ChangeType::Added, None),
+                (PathBuf::from("tmux/tpm"), ChangeType::Added, nested),
+                (PathBuf::from("unborn"), ChangeType::Added, nested),
+            ]
+        );
+    }
+
+    fn commit_empty(repo: &Path) {
+        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        let commit = ["commit", "-q", "--allow-empty", "-m", "x"];
+        git(repo, &[&identity[..], &commit].concat()).unwrap();
     }
 
     // A tracked file whose directory is replaced by a link, here to a directory

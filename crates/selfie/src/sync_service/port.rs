@@ -368,6 +368,12 @@ pub enum PushWarning {
         /// How many files were left out.
         count: usize,
     },
+    /// Changed paths left out because each is a git repository of its own, which a
+    /// commit would record as an empty pointer. No option includes them.
+    NestedRepositories {
+        /// The repositories, at least one, relative to the repository root.
+        paths: Vec<PathBuf>,
+    },
     /// Files in the proposed commits that private entries copy.
     Private {
         /// The files, at least one, relative to the repository root.
@@ -480,6 +486,20 @@ impl PushWarning {
                  them",
                 crate::pluralize(*count, "file", "files")
             )),
+            Self::NestedRepositories { paths } => {
+                let (each_is, them, each) = if paths.len() == 1 {
+                    ("it is a git repository of its own", "it", "it")
+                } else {
+                    ("each is a git repository of its own", "them", "each")
+                };
+                Parts::new()
+                    .text(format!("Not committed, because {each_is}: "))
+                    .append(quoted(paths))
+                    .text(format!(
+                        ". Add {them} to .gitignore, or add {each} as a submodule and commit that \
+                     with git."
+                    ))
+            }
             Self::CreatesUpstream {
                 branch,
                 remote,
@@ -617,6 +637,25 @@ pub trait SyncService: Send + Sync {
 mod tests {
     use super::*;
     use crate::parts::Part;
+
+    #[test]
+    fn a_nested_repository_is_named_with_what_to_do_about_it() {
+        let says = |paths: &[&str]| {
+            let paths = paths.iter().map(PathBuf::from).collect();
+            let warning = PushWarning::NestedRepositories { paths };
+            warning.sentence(PushFate::GoingAhead).to_string()
+        };
+        assert_eq!(
+            says(&["a"]),
+            "Not committed, because it is a git repository of its own: 'a'. Add it to .gitignore, \
+             or add it as a submodule and commit that with git."
+        );
+        assert_eq!(
+            says(&["a", "b"]),
+            "Not committed, because each is a git repository of its own: 'a', 'b'. Add them to \
+             .gitignore, or add each as a submodule and commit that with git."
+        );
+    }
 
     // A caller escapes a name or a path for display, so each has to reach it as
     // a part of its own.

@@ -781,6 +781,16 @@ pub struct PathChange {
     pub kind: ChangeType,
     /// Whether the index differs from HEAD at this path.
     pub staged: bool,
+    /// Why no commit can record the path, when none can.
+    pub unrecordable: Option<Unrecordable>,
+}
+
+/// Why no commit records a changed path as it is on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unrecordable {
+    /// It is a git repository of its own that HEAD has no submodule for. A commit
+    /// would record an empty pointer to it.
+    NestedRepository,
 }
 
 impl PathChange {
@@ -792,6 +802,7 @@ impl PathChange {
             path: path.into(),
             kind,
             staged,
+            unrecordable: None,
         }
     }
 }

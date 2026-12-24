@@ -246,6 +246,12 @@ committed locally, and the next `sync push` pushes them. A package whose files m
 once staged, as an edit you staged and then reverted leaves them, gets no commit and a warning
 naming it, and the push goes on with the rest.
 
+**Git repositories inside yours.** A clone below a package, such as a plugin manager in
+`tmux/plugins/tpm`, is never committed, whatever the flags: git would record an empty pointer to it,
+and other machines would get an empty directory. Push names it and commits the rest. Add it to
+`.gitignore`, or add it as a submodule and commit that with git. A submodule already in your last
+commit is pushed as usual.
+
 **Files of private entries.** An entry's `mode` protects the file on your machines and not in the
 repository, so the file of a [private entry](package-files.md#private-entries) goes to the remote
 like any other. Before it proposes commits, push prints a warning naming every such file it would
