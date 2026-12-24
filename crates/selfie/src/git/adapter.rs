@@ -23,8 +23,9 @@ use super::status_provider::{
 };
 use super::sync_provider::{
     ChangeType, ChangedFile, CommitId, FastForwardResult, Fetched, GitSyncError, GitSyncProvider,
-    InProgressOperation, MergeCommitStrategy, MissingUpstream, PathChange, PushRefusal, RepoInfo,
-    RepoStatus, UncountedUpstream, Upstream, UpstreamRemedy,
+    InProgressOperation, MergeCommitStrategy, MissingUpstream, PathChange, PushDestination,
+    PushRefusal, PushTarget, RemoteBranch, RepoInfo, RepoStatus, UncountedUpstream, Upstream,
+    UpstreamRemedy, Waiting,
 };
 use crate::commands::BoundedText;
 
@@ -1029,18 +1030,17 @@ impl GitSyncProvider for GixGitAdapter {
 
         let name = repo.head_name().ok().flatten();
         let name = name.as_ref().map(|name| name.as_ref());
-        let fetch_remote = name
+        let pulls_from = name
             .and_then(|name| ConfiguredUpstream::of(&repo, name).ok().flatten())
-            .map(|configured| configured.remote);
-        let push_remote = name
-            .and_then(|name| push_remote(&repo, name))
-            .and_then(PushRemote::name);
+            .map(|configured| RemoteBranch {
+                remote: configured.remote,
+                branch: configured.remote_branch,
+            });
 
         Ok(RepoInfo {
             root,
             branch,
-            fetch_remote,
-            push_remote,
+            pulls_from,
         })
     }
 
@@ -1091,7 +1091,9 @@ impl GitSyncProvider for GixGitAdapter {
                     }),
                 };
             }
-            return Ok(Upstream::Missing(configured.gone(None, unborn)));
+            return Ok(Upstream::Missing(
+                configured.gone(&repo, name, None, unborn)?,
+            ));
         }
 
         // A push can go to a URL that no remote is named for.
@@ -1112,6 +1114,64 @@ impl GitSyncProvider for GixGitAdapter {
             remedy,
             unborn,
         }))
+    }
+
+    fn push_destination(&self, repo_root: &Path) -> Result<PushDestination, GitSyncError> {
+        let repo = open_repo(self.scope, repo_root)?;
+        let head = repo.head().map_err(|e| git_sync_err("read HEAD", e))?;
+        let unborn = head.is_unborn();
+        let Some(name) = head.referent_name() else {
+            return Ok(PushDestination {
+                remote: None,
+                target: PushTarget::Upstream,
+                unborn,
+            });
+        };
+        let remote = push_remote(&repo, name).and_then(PushRemote::name);
+        let branch = name.shorten().to_string();
+        let target = match pushed_ref(&repo, name)? {
+            PushedRef::Upstream => PushTarget::Upstream,
+            PushedRef::Unknown => PushTarget::Unresolved {
+                branch,
+                refusal: None,
+            },
+            PushedRef::Refused => {
+                let output = self.push_without_connecting(repo_root)?;
+                PushTarget::Unresolved {
+                    branch,
+                    refusal: Some(failure_text(&output, "")),
+                }
+            }
+            PushedRef::Other { remote, reference } => {
+                let waiting = match tracking_ref(&repo, &remote, reference.as_ref())? {
+                    // A mirror's refspec keeps the remote's branch in the branch
+                    // itself, which always compares as level.
+                    Some(tracking) if tracking.as_ref() == name => Waiting::Uncounted,
+                    Some(tracking) => {
+                        let tracking = tracking.as_bstr().to_string();
+                        if !has_reference(&repo, &tracking) {
+                            Waiting::NotThere
+                        } else if unborn {
+                            Waiting::Counted(0)
+                        } else {
+                            let revisions = ["HEAD", "--not", &tracking];
+                            Waiting::Counted(self.count_commits(repo_root, &revisions)?)
+                        }
+                    }
+                    None => Waiting::Uncounted,
+                };
+                PushTarget::Other {
+                    branch,
+                    to: RemoteBranch::new(remote, &reference.as_bstr().to_string()),
+                    waiting,
+                }
+            }
+        };
+        Ok(PushDestination {
+            remote,
+            target,
+            unborn,
+        })
     }
 
     fn stage_files(&self, repo_root: &Path, files: &[PathBuf]) -> Result<(), GitSyncError> {
@@ -1325,11 +1385,10 @@ impl GitSyncProvider for GixGitAdapter {
 
         let repo = open_repo(self.scope, repo_root)?;
         let head = repo.head().map_err(|e| git_sync_err("read HEAD", e))?;
-        let configured = match head.referent_name() {
-            Some(name) => ConfiguredUpstream::of(&repo, name)?,
-            None => None,
+        let Some(name) = head.referent_name() else {
+            return Ok(Fetched::Found);
         };
-        let Some(configured) = configured else {
+        let Some(configured) = ConfiguredUpstream::of(&repo, name)? else {
             return Ok(Fetched::Found);
         };
         if fetched_upstream(&repo)?.is_some() {
@@ -1355,7 +1414,7 @@ impl GitSyncProvider for GixGitAdapter {
             .as_deref()
             .and_then(|tracking| tracking.strip_prefix("refs/remotes/"))
             .map(String::from);
-        let gone = configured.gone(stale_ref, unborn);
+        let gone = configured.gone(&repo, name, stale_ref, unborn)?;
         if keeps_commits {
             Ok(Fetched::OnlyKeptCommits(gone))
         } else {
@@ -1566,15 +1625,22 @@ struct ConfiguredUpstream {
 }
 
 impl ConfiguredUpstream {
-    // What this is once it is not on the remote.
-    fn gone(self, stale_ref: Option<String>, unborn: bool) -> MissingUpstream {
-        MissingUpstream::UpstreamGone {
+    // What this is once it is not on the remote. `name` is the branch it is of.
+    fn gone(
+        self,
+        repo: &gix::Repository,
+        name: &gix::refs::FullNameRef,
+        stale_ref: Option<String>,
+        unborn: bool,
+    ) -> Result<MissingUpstream, GitSyncError> {
+        Ok(MissingUpstream::UpstreamGone {
             branch: self.branch,
             remote: self.remote,
             remote_branch: self.remote_branch,
             stale_ref,
+            pushed_to: matches!(pushed_ref(repo, name)?, PushedRef::Upstream),
             unborn,
-        }
+        })
     }
 
     // `None` as well when the branch names its remote by URL, which leaves
@@ -1603,14 +1669,11 @@ impl ConfiguredUpstream {
             .branch_remote_tracking_ref_name(name, direction)
             .transpose()
             .map_err(|e| git_sync_err("read upstream", e))?;
-        let remote_ref = remote_ref.as_bstr().to_string();
+        let on_remote = RemoteBranch::new(remote, &remote_ref.as_bstr().to_string());
         Ok(Some(Self {
             branch: name.shorten().to_string(),
-            remote,
-            remote_branch: match remote_ref.strip_prefix("refs/heads/") {
-                Some(branch) => branch.to_string(),
-                None => remote_ref,
-            },
+            remote: on_remote.remote,
+            remote_branch: on_remote.branch,
             tracking: tracking.map(|tracking| tracking.as_bstr().to_string()),
         }))
     }
@@ -1676,6 +1739,137 @@ fn push_remote(repo: &gix::Repository, name: &gix::refs::FullNameRef) -> Option<
         gix::remote::Name::Url(_) => Some(PushRemote::Url),
         gix::remote::Name::Symbol(_) => None,
     }
+}
+
+// The reference a `git push` of a branch updates.
+enum PushedRef {
+    // The upstream, or what git makes the upstream of a branch that has none.
+    Upstream,
+    Other {
+        remote: String,
+        reference: gix::refs::FullName,
+    },
+    // git's settings make it refuse.
+    Refused,
+    // No setting read here says.
+    Unknown,
+}
+
+// Follows `git push`, not `@{push}`, which differs when the remote pushed to is
+// not the upstream's. Under `push.default=simple` git then pushes to the branch's
+// own name, while `@{push}` fails. Under `upstream` it refuses, while `@{push}`
+// names the upstream.
+//
+// The answer decides what to count against and is never a reason not to push:
+// whether a push goes ahead is git's to say.
+fn pushed_ref(
+    repo: &gix::Repository,
+    name: &gix::refs::FullNameRef,
+) -> Result<PushedRef, GitSyncError> {
+    use gix::{push::Default as PushDefault, remote::Direction};
+
+    let remote_name = |direction| {
+        repo.branch_remote_name(name.shorten(), direction)
+            .map(|remote| remote.as_bstr().to_owned())
+            .or_else(|| repo.remote_default_name(direction))
+    };
+    let to_the_fetch_remote = remote_name(Direction::Push) == remote_name(Direction::Fetch);
+    let upstream = repo
+        .branch_remote_ref_name(name, Direction::Fetch)
+        .transpose()
+        .map_err(|e| git_sync_err("read upstream", e))?;
+    if upstream.is_none() && to_the_fetch_remote {
+        return Ok(PushedRef::Upstream);
+    }
+
+    let remote = match push_remote(repo, name) {
+        Some(PushRemote::Named(remote)) => Some(remote),
+        None if repo.remote_names().is_empty() && upstream.is_none() => {
+            return Ok(PushedRef::Upstream);
+        }
+        Some(PushRemote::Url) | None => None,
+    };
+    let is_mirror = remote.as_deref().is_some_and(|remote| {
+        let key = format!("remote.{remote}.mirror");
+        repo.config_snapshot().boolean(key.as_str()) == Some(true)
+    });
+    let sends_refspecs = match &remote {
+        Some(remote) => !find_remote(repo, remote)?
+            .refspecs(Direction::Push)
+            .is_empty(),
+        None => false,
+    };
+
+    let reference = if is_mirror {
+        name.to_owned()
+    } else if sends_refspecs {
+        match repo.branch_remote_ref_name(name, Direction::Push) {
+            Some(Ok(reference)) => reference,
+            // gix does not follow `HEAD` in a refspec, as git does.
+            _ if to_the_fetch_remote => return Ok(PushedRef::Upstream),
+            _ => return Ok(PushedRef::Unknown),
+        }
+    } else {
+        let setting = repo.config_snapshot().string("push.default");
+        let setting = match setting {
+            None => PushDefault::Simple,
+            Some(value) => {
+                match gix::config::tree::Push::DEFAULT.try_into_default(value) {
+                    Ok(setting) => setting,
+                    // git fails on it in its own words.
+                    Err(_) => return Ok(PushedRef::Unknown),
+                }
+            }
+        };
+        match setting {
+            PushDefault::Nothing => return Ok(PushedRef::Refused),
+            PushDefault::Upstream if to_the_fetch_remote => return Ok(PushedRef::Upstream),
+            PushDefault::Upstream => return Ok(PushedRef::Refused),
+            PushDefault::Simple
+                if to_the_fetch_remote && upstream.as_ref().map(|u| u.as_ref()) != Some(name) =>
+            {
+                return Ok(PushedRef::Refused);
+            }
+            PushDefault::Simple | PushDefault::Current | PushDefault::Matching => name.to_owned(),
+        }
+    };
+    if to_the_fetch_remote && upstream.as_ref() == Some(&reference) {
+        return Ok(PushedRef::Upstream);
+    }
+    Ok(match remote {
+        Some(remote) => PushedRef::Other { remote, reference },
+        None => PushedRef::Unknown,
+    })
+}
+
+fn find_remote<'repo>(
+    repo: &'repo gix::Repository,
+    remote: &str,
+) -> Result<gix::Remote<'repo>, GitSyncError> {
+    repo.find_remote(remote)
+        .map_err(|e| git_sync_err("read remote", e))
+}
+
+// Where a fetch from `remote` keeps its `reference`, or `None` when the remote's
+// refspecs leave it out.
+fn tracking_ref(
+    repo: &gix::Repository,
+    remote: &str,
+    reference: &gix::refs::FullNameRef,
+) -> Result<Option<gix::refs::FullName>, GitSyncError> {
+    let remote = find_remote(repo, remote)?;
+    let specs = remote.refspecs(gix::remote::Direction::Fetch);
+    let group = gix::refspec::MatchGroup::from_fetch_specs(specs.iter().map(|spec| spec.to_ref()));
+    let item = gix::refspec::match_group::Item {
+        full_ref_name: reference.as_bstr(),
+        target: None,
+        object: None,
+    };
+    let matched = group.match_lhs(std::iter::once(item));
+    Ok(matched
+        .mappings
+        .into_iter()
+        .find_map(|mapping| gix::refs::FullName::try_from(mapping.rhs?.into_owned()).ok()))
 }
 
 // What a `git push` is run for.
@@ -1758,11 +1952,16 @@ impl GixGitAdapter {
         if failed.status.code() != Some(128) {
             return Ok(false);
         }
-        let offline = git_command(self.scope, repo_root, &PushRun::Ask.args())
+        Ok(self.push_without_connecting(repo_root)?.stderr != failed.stderr)
+    }
+
+    // A dry run that git keeps from reaching any remote. It fails either way: with
+    // git's refusal when the settings make it refuse, and at connecting otherwise.
+    fn push_without_connecting(&self, repo_root: &Path) -> Result<Output, GitSyncError> {
+        git_command(self.scope, repo_root, &PushRun::Ask.args())
             .env("GIT_ALLOW_PROTOCOL", "none")
             .output()
-            .map_err(|e| git_sync_err(PUSH.label, e))?;
-        Ok(offline.stderr != failed.stderr)
+            .map_err(|e| git_sync_err(PUSH.label, e))
     }
 
     // How many commits `revisions`, as `git rev-list` reads them, name.
@@ -4112,6 +4311,7 @@ mod tests {
                 remote: "origin".to_string(),
                 remote_branch: "main".to_string(),
                 stale_ref: None,
+                pushed_to: true,
                 unborn: false,
             })
         );
@@ -4411,7 +4611,8 @@ mod tests {
         git(&local, &["remote", "rename", "origin", "z"]).unwrap();
         let names = || {
             let info = isolated().discover_repo(&local).unwrap();
-            (info.fetch_remote, info.push_remote)
+            let push = isolated().push_destination(&local).unwrap();
+            (info.pulls_from.map(|from| from.remote), push.remote)
         };
         let named = |name: &str| Some(name.to_string());
 
@@ -4425,6 +4626,168 @@ mod tests {
         git(&local, &["config", "--unset", "remote.pushDefault"]).unwrap();
         git(&local, &["branch", "--unset-upstream"]).unwrap();
         assert_eq!(names(), (None, None));
+    }
+
+    // `git push` itself is asked where it sends the branch, under each setting that
+    // bears on it, and selfie's answer has to be the same.
+    #[test]
+    fn a_push_destination_is_where_git_push_goes() {
+        const BACKUP: &[&str] = &["config", "remote.pushDefault", "backup"];
+        const BRANCH: &[&str] = &["config", "branch.main.pushRemote", "backup"];
+        const DEFAULTS: [&str; 6] = ["", "simple", "current", "upstream", "matching", "nothing"];
+        const SPECS: [&str; 4] = [
+            "refs/heads/main:refs/heads/trunk",
+            "refs/heads/*:refs/heads/x/*",
+            "main:trunk",
+            "HEAD",
+        ];
+        let mut settings: Vec<(&str, Option<&str>)> =
+            DEFAULTS.iter().map(|default| (*default, None)).collect();
+        settings.extend(SPECS.iter().map(|spec| ("", Some(*spec))));
+
+        // Nothing below sends anything, so the cases share a repository, and each
+        // starts from its own configuration.
+        let (temp, _remote, local) = clone_with_upstream();
+        git(temp.path(), &["init", "-q", "--bare", "backup.git"]).unwrap();
+        let backup = temp.path().join("backup.git");
+        git(
+            &local,
+            &["remote", "add", "backup", backup.to_str().unwrap()],
+        )
+        .unwrap();
+        // `matching` sends only what the remote has already.
+        git(&local, &["push", "-q", "backup", "main"]).unwrap();
+        git(&local, &["push", "-q", "origin", "main:trunk"]).unwrap();
+        let config = local.join(".git/config");
+        let plain = fs::read(&config).unwrap();
+
+        let mut seen = std::collections::BTreeMap::new();
+        for push_remote in [None, Some(BACKUP), Some(BRANCH)] {
+            for upstream_branch in ["main", "trunk"] {
+                for (default, spec) in &settings {
+                    let case = format!("{push_remote:?} {upstream_branch} {default:?} {spec:?}");
+                    fs::write(&config, &plain).unwrap();
+                    let merge = format!("refs/heads/{upstream_branch}");
+                    git(&local, &["config", "branch.main.merge", &merge]).unwrap();
+                    if let Some(setting) = push_remote {
+                        git(&local, setting).unwrap();
+                    }
+                    if !default.is_empty() {
+                        git(&local, &["config", "push.default", default]).unwrap();
+                    }
+                    let to = if push_remote.is_some() {
+                        "backup"
+                    } else {
+                        "origin"
+                    };
+                    if let Some(spec) = spec {
+                        let key = format!("remote.{to}.push");
+                        git(&local, &["config", &key, spec]).unwrap();
+                    }
+
+                    let push = isolated().push_destination(&local).unwrap();
+                    let args = ["push", "--porcelain", "--dry-run"];
+                    let output = git_output(ConfigScope::Isolated, &local, "push", &args).unwrap();
+
+                    let listed = String::from_utf8_lossy(&output.stdout);
+                    // The first field pair is `source:destination`.
+                    let sent = listed.lines().find_map(|line| {
+                        let (source, sent) = line.split('\t').nth(1)?.split_once(':')?;
+                        let of_main = ["refs/heads/main", "HEAD"].contains(&source);
+                        of_main.then(|| sent.trim_start_matches("refs/heads/").to_string())
+                    });
+                    let label = match &push.target {
+                        PushTarget::Upstream if spec.is_some_and(|s| !s.starts_with("refs/")) => {
+                            "upstream, short refspec"
+                        }
+                        PushTarget::Upstream => {
+                            assert_eq!(sent.as_deref(), Some(upstream_branch), "{case}");
+                            "upstream"
+                        }
+                        PushTarget::Other { to: other, .. } => {
+                            assert_eq!(other.remote, to, "{case}");
+                            assert_eq!(sent.as_ref(), Some(&other.branch), "{case}");
+                            "other"
+                        }
+                        PushTarget::Unresolved { refusal: None, .. } => {
+                            assert!(*spec == Some("HEAD"), "{case}");
+                            "unknown"
+                        }
+                        PushTarget::Unresolved {
+                            refusal: Some(reason),
+                            ..
+                        } => {
+                            let stderr = String::from_utf8_lossy(&output.stderr);
+                            let said = BoundedText::of(&stderr.trim());
+                            assert_eq!(reason.to_string(), said.to_string(), "{case}");
+                            "refused"
+                        }
+                    };
+                    assert_eq!(
+                        label == "refused",
+                        output.status.code() == Some(128),
+                        "{case}"
+                    );
+                    assert_eq!(push.remote.as_deref(), Some(to), "{case}");
+                    *seen.entry(label).or_insert(0) += 1;
+                }
+            }
+        }
+        let expected = [
+            ("other", 34),
+            ("refused", 12),
+            ("unknown", 4),
+            ("upstream", 7),
+            ("upstream, short refspec", 3),
+        ];
+        assert_eq!(seen, expected.into());
+    }
+
+    // The counts are against the copy of the push remote's branch, whatever that
+    // remote's refspec calls it.
+    #[test]
+    fn what_waits_is_counted_against_the_push_remotes_branch() {
+        let (temp, _remote, local) = clone_with_upstream();
+        git(temp.path(), &["init", "-q", "--bare", "backup.git"]).unwrap();
+        let backup = temp.path().join("backup.git");
+        git(
+            &local,
+            &["remote", "add", "backup", backup.to_str().unwrap()],
+        )
+        .unwrap();
+        git(&local, &["config", "remote.pushDefault", "backup"]).unwrap();
+        let waiting = || match isolated().push_destination(&local).unwrap().target {
+            PushTarget::Other { waiting, .. } => waiting,
+            other => panic!("{other:?}"),
+        };
+        let refspec = |spec: &str| {
+            git(&local, &["config", "remote.backup.fetch", spec]).unwrap();
+        };
+
+        assert_eq!(waiting(), Waiting::NotThere);
+        refspec("+refs/heads/*:refs/kept/*");
+        git(&local, &["push", "-q", "backup", "main"]).unwrap();
+        git(&local, &["commit", "--allow-empty", "-m", "mine"]).unwrap();
+        assert_eq!(waiting(), Waiting::Counted(1));
+        refspec("+refs/heads/other:refs/remotes/backup/other");
+        assert_eq!(waiting(), Waiting::Uncounted);
+        refspec("+refs/*:refs/*");
+        assert_eq!(waiting(), Waiting::Uncounted);
+    }
+
+    // A URL can hold a credential, and nothing is kept of what is at one.
+    #[test]
+    fn a_push_to_a_url_is_not_counted_against_the_upstream() {
+        let (_temp, _remote, local) = clone_with_upstream();
+        let url = "https://user:secret@h.invalid/r";
+        git(&local, &["config", "remote.pushDefault", url]).unwrap();
+
+        let push = isolated().push_destination(&local).unwrap();
+
+        assert_eq!(push.unpushed(&upstream(&local)).ok(), Some(None));
+        assert_eq!(push.label(), Some("unresolved"));
+        let told = format!("{push:?}{}", push.uncounted_message().unwrap());
+        assert!(!told.contains("secret"), "{told}");
     }
 
     // git can push to a URL in place of a remote's name. The URL stays out of the
@@ -4446,7 +4809,7 @@ mod tests {
         assert_eq!(upstream.label(), "no_upstream");
         assert_eq!(upstream.unpushed().ok(), Some(None));
         assert!(!format!("{upstream:?}").contains("secret"), "{upstream:?}");
-        assert_eq!(isolated().discover_repo(&local).unwrap().push_remote, None);
+        assert_eq!(isolated().push_destination(&local).unwrap().remote, None);
     }
 
     // Asking changes nothing: not the remote, nor the upstream that

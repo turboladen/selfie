@@ -154,19 +154,27 @@ than `command_timeout`.
 
 A push that cannot happen does not leave local commits behind as a side effect. `sync push` refuses
 before staging anything when there is no remote or HEAD is detached. For any other branch with no
-upstream, selfie asks git whether it would be pushed, with `git push --dry-run`, and commits nothing
-when git refuses or would not send the branch. It does not work the answer out from the
-configuration: `push.default`, `push.autoSetupRemote`, `remote.pushDefault` and `remote.<name>.push`
-all bear on it, and any reading of them is a copy of git's rules that can be wrong. The cost is a
-second connection to the remote. The choice of remote, of what is sent, and whether an upstream is
-set are git's. selfie does not work against the user's git configuration unless there is a reason
-to.
+upstream, or one pushed to a branch with no copy here, selfie asks git whether it would be pushed,
+with `git push --dry-run`, and commits nothing when git refuses or would not send the branch. It
+does not work the answer out from the configuration: `push.default`, `push.autoSetupRemote`,
+`remote.pushDefault` and `remote.<name>.push` all bear on it, and any reading of them is a copy of
+git's rules that can be wrong. The cost is a second connection to the remote. The choice of remote,
+of what is sent, and whether an upstream is set are git's. selfie does not work against the user's
+git configuration unless there is a reason to.
 
 Two pushes can still fail after a commit: one from a branch that had no commit, which git cannot be
 asked about, and one that git refuses for a reason that arose since it was asked. The commit stays,
 and the next push tries again, because a branch with no upstream is never counted as having nothing
 to push. `git push` can also exit 0 without sending the current branch, so a push succeeds only when
 git's own report lists it.
+
+What waits to be pushed is counted against the branch `git push` updates, and what a pull would
+bring against the upstream. The two differ when a push remote is set. selfie reads that destination
+from git's settings, because no git command gives it: `@{push}` fails under the default
+`push.default` when the push remote is not the upstream's, where `git push` succeeds, and under
+`push.default=upstream` it names the upstream, where `git push` refuses. The reading decides only
+what to count. A test compares it with what `git push` does under each setting, and a refusal is
+always reported in git's words.
 
 For the same reason, selfie itself never removes a ref, and the fetch in `sync pull` follows the
 user's `fetch.prune` settings. When a fetch finds the upstream gone from the remote, it says so.

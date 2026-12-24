@@ -4,7 +4,7 @@ use crate::terminal_text::{DisplayPath, Name, Shown, lit, shown};
 use tokio_util::sync::CancellationToken;
 
 use selfie::{
-    git::Upstream,
+    git::{PushDestination, PushTarget, RemoteBranch, Upstream, Waiting},
     package::event::{OperationResult, OperationSuccess, Outcome, PackageEvent},
     sync_service::SyncService,
 };
@@ -47,6 +47,8 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
             deleted_count,
             staged_count,
             upstream,
+            pulls_from,
+            push,
             owner_only,
             ..
         } => {
@@ -62,6 +64,16 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
             // The check mark is for a tree with nothing to commit on a branch
             // that was compared with its upstream.
             match upstream {
+                _ if !matches!(push.target, PushTarget::Upstream) => {
+                    print_two_remotes(
+                        display,
+                        repository,
+                        changes,
+                        upstream,
+                        pulls_from.as_ref(),
+                        push,
+                    );
+                }
                 Upstream::Tracked { ahead, behind } => {
                     if changes.is_none() {
                         display.print_success(repository);
@@ -188,6 +200,71 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
     }
 }
 
+// The repository's lines when a push goes to another branch than the upstream, so
+// each count names the branch it is about.
+fn print_two_remotes(
+    display: &DisplayManager,
+    repository: Shown,
+    changes: Option<Shown>,
+    upstream: &Upstream,
+    pulls_from: Option<&RemoteBranch>,
+    push: &PushDestination,
+) {
+    let waiting = match &push.target {
+        PushTarget::Other {
+            to,
+            waiting: Waiting::Counted(count),
+            ..
+        } => Some((to, *count)),
+        _ => None,
+    };
+    let behind = match upstream {
+        Upstream::Tracked { behind, .. } => Some(*behind),
+        Upstream::Uncounted(_) | Upstream::Missing(_) => None,
+    };
+    if changes.is_none() && waiting.is_some() && behind.is_some() {
+        display.print_success(repository);
+    } else {
+        display.print_info(repository);
+    }
+    let label = |count| plural(count, lit!("commit"), lit!("commits"));
+    let named = |of: &RemoteBranch| {
+        shown!(
+            "'{}' on remote '{}'",
+            Name::new(&of.branch),
+            Name::new(&of.remote)
+        )
+    };
+    let push_line = waiting.map(|(to, count)| match count {
+        0 => shown!("Push to {}: up to date", named(to)),
+        _ => shown!("Push to {}: {} {} ahead", named(to), count, label(count)),
+    });
+    // An upstream that is a local branch is on no remote.
+    let from = pulls_from.map_or_else(|| lit!("the upstream").into(), named);
+    let pull_line = behind.map(|count| match count {
+        0 => shown!("Pull from {}: up to date", from),
+        _ => shown!("Pull from {}: {} {} behind", from, count, label(count)),
+    });
+    for line in [Some(changes_or_none(changes)), push_line, pull_line]
+        .into_iter()
+        .flatten()
+    {
+        display.println(shown!("{}{}", INDENT, line));
+    }
+    if let Some(message) = push.uncounted_message() {
+        display.print_result(Outcome::Found, crate::received::composed(&message));
+    }
+    match upstream {
+        Upstream::Tracked { .. } => {}
+        Upstream::Uncounted(uncounted) => {
+            display.print_result(Outcome::Found, crate::received::composed(uncounted));
+        }
+        Upstream::Missing(missing) => {
+            display.print_result(Outcome::Found, crate::received::composed(missing));
+        }
+    }
+}
+
 // The lines under a repository whose branch was compared with its upstream.
 fn tracked_lines(changes: Option<Shown>, ahead: usize, behind: usize) -> Vec<Shown> {
     let label = |count| plural(count, lit!("commit"), lit!("commits"));
@@ -299,6 +376,12 @@ mod tests {
                 ahead: 0,
                 behind: 0,
             },
+            push: selfie::git::PushDestination {
+                remote: Some("origin".to_string()),
+                target: PushTarget::Upstream,
+                unborn: false,
+            },
+            pulls_from: None,
             owner_only: Vec::new(),
         };
 
@@ -320,6 +403,12 @@ mod tests {
                 ahead: 2,
                 behind: 0,
             },
+            push: selfie::git::PushDestination {
+                remote: Some("origin".to_string()),
+                target: PushTarget::Upstream,
+                unborn: false,
+            },
+            pulls_from: None,
             owner_only: Vec::new(),
         };
 

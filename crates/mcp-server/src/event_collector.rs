@@ -1,5 +1,5 @@
 use futures::StreamExt;
-use selfie::git::Upstream;
+use selfie::git::{PushTarget, Upstream, Waiting};
 use selfie::package::SpecOrigin;
 use selfie::package::event::{
     AuditResult, CheckFailure, CommandFailure, ConflictReport, Coverage, DotfileSource,
@@ -942,6 +942,8 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
             deleted_count,
             staged_count,
             upstream,
+            pulls_from,
+            push,
             owner_only,
             ..
         } => {
@@ -971,6 +973,27 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
                 }
                 Upstream::Missing(missing) => {
                     row["upstream_message"] = missing.to_string().into();
+                }
+            }
+            // `ahead` is what waits to be pushed, so with a push that goes
+            // elsewhere the upstream's count of it is not an answer.
+            if let Some(label) = push.label() {
+                let fields = row.as_object_mut().expect("constructed as an object");
+                fields.remove("ahead");
+                fields.insert("push".to_string(), label.into());
+                if let Some(message) = push.uncounted_message() {
+                    fields.insert("push_message".to_string(), message.to_string().into());
+                }
+                if let PushTarget::Other { to, waiting, .. } = &push.target {
+                    fields.insert("push_remote".to_string(), to.remote.clone().into());
+                    fields.insert("push_branch".to_string(), to.branch.clone().into());
+                    if let Waiting::Counted(ahead) = waiting {
+                        fields.insert("ahead".to_string(), (*ahead).into());
+                    }
+                }
+                if let Some(from) = pulls_from {
+                    fields.insert("upstream_remote".to_string(), from.remote.clone().into());
+                    fields.insert("upstream_branch".to_string(), from.branch.clone().into());
                 }
             }
             Some(row)
@@ -2689,6 +2712,12 @@ mod tests {
                     ahead: 5,
                     behind: 6,
                 },
+                push: selfie::git::PushDestination {
+                    remote: Some("origin".to_string()),
+                    target: PushTarget::Upstream,
+                    unborn: false,
+                },
+                pulls_from: None,
                 owner_only: vec![std::path::PathBuf::from("bat/netrc")],
             },
             PackageEvent::Completed {
