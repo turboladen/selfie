@@ -417,22 +417,20 @@ where
         // the remote: what git would refuse then leaves no commit behind, and the
         // caller has prompted for nothing. A branch with no commit cannot be asked
         // about.
+        //
+        // A count elsewhere is no reason not to ask. The copy it is against can be
+        // stale, and `push.default=matching` sends nothing to a remote that has lost
+        // the branch.
         let ask_about = match (&push.target, &upstream) {
             _ if push.unborn => None,
             (
                 PushTarget::Upstream,
                 Upstream::Missing(MissingUpstream::NoUpstream { branch, .. }),
             )
-            | (
-                PushTarget::Other {
-                    branch,
-                    waiting: Waiting::NotThere,
-                    ..
-                }
-                | PushTarget::Unresolved { branch, .. },
-                _,
-            ) => Some(branch),
-            _ => None,
+            | (PushTarget::Other { branch, .. } | PushTarget::Unresolved { branch, .. }, _) => {
+                Some(branch)
+            }
+            (PushTarget::Upstream, _) => None,
         };
 
         if let PushMode::Batch { message } = &options.mode {

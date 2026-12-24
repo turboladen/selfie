@@ -633,13 +633,15 @@ fn a_push_to_a_remote_without_the_branch_asks_before_it_commits() {
             main_at_head(&temp_dir)
         );
 
-        // The branch is there now, so git is not asked and nothing is created.
+        // The branch is there now, so nothing is created.
         git(&packages, &["rm", "-q", "bat.yml"]);
         let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
         assert_says(&push, CLEAN, "Pushed 1 commit to remote", key);
-        for claim in ["Asking", "creates it"] {
-            assert!(!push.stderr.contains(claim), "{key}: {}", push.stderr);
-        }
+        assert!(
+            !push.stderr.contains("creates it"),
+            "{key}: {}",
+            push.stderr
+        );
     }
 }
 
@@ -694,6 +696,48 @@ fn status_says_which_remote_each_count_is_about() {
             ],
             true,
         );
+    }
+}
+
+// Under `matching`, git exits 0 or fails without sending a branch the remote
+// lacks. Whatever is known here of that remote, git is asked first, so no commit
+// is left behind.
+#[test]
+fn nothing_is_committed_when_the_push_remote_would_not_get_the_branch() {
+    const LEFT_OUT: &[&str] = &[
+        "config",
+        "remote.backup.fetch",
+        "+refs/heads/x:refs/remotes/backup/x",
+    ];
+    // A copy of the branch from an earlier push, which `backup` has lost since.
+    const STALE: &[&str] = &["update-ref", "refs/remotes/backup/main", "HEAD~1"];
+    for upstream in [true, false] {
+        for known in [LEFT_OUT, STALE] {
+            let case = format!("upstream: {upstream}, {known:?}");
+            let temp_dir = repo_pushed_to_backup("remote.pushDefault");
+            let packages = temp_dir.path().join("packages");
+            git(&packages, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+            git(&packages, &["config", "push.default", "matching"]);
+            // Another branch the two have in common, so that git exits 0.
+            git(&packages, &["branch", "other"]);
+            git(&packages, &["push", "-q", "backup", "other"]);
+            git(&packages, known);
+            if !upstream {
+                git(&packages, &["branch", "-q", "--unset-upstream"]);
+            }
+            edit_bat(&temp_dir);
+            let head = git_output(&packages, &["rev-parse", "HEAD"]);
+
+            let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+            let says = "Nothing was committed, because 'git push' would not send branch 'main'";
+            assert_says(&push, FAILED, says, &case);
+            assert_eq!(
+                git_output(&packages, &["rev-parse", "HEAD"]),
+                head,
+                "{case}"
+            );
+        }
     }
 }
 

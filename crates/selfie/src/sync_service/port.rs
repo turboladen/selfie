@@ -502,9 +502,9 @@ pub trait SyncService: Send + Sync {
     /// detached HEAD or with no remote, is one, whether or not there is anything
     /// to push.
     ///
-    /// With changes to commit on a branch that has no upstream, or that is pushed
-    /// to a branch with no copy here, this asks git whether it would push the
-    /// branch, which contacts the remote, and git's refusal is an error. `before_asking` is called with the branch's name just
+    /// With changes to commit on a branch that has no upstream, or whose push does
+    /// not go to its upstream, this asks git whether it would push the branch,
+    /// which contacts the remote, and git's refusal is an error. `before_asking` is called with the branch's name just
     /// before that, and not otherwise, so a caller can say why git may ask for a
     /// key or a credential.
     ///

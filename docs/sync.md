@@ -217,8 +217,8 @@ a branch. Settings such as these let it go:
 - `push.default = current` pushes to the branch of the same name and sets no upstream, so
   `sync pull` still refuses.
 
-Push asks in the same way when it goes to a branch other than the upstream that has no copy here,
-and when git's settings name no place it can push the branch to.
+Push asks in the same way whenever git's settings do not send the branch to its upstream, so that
+nothing is committed for a push that would not send it.
 
 Asking contacts the remote, so such a push of new changes contacts it twice, and can ask for a key
 or a credential twice. A line on stderr says so before it asks. If the remote cannot be reached,
