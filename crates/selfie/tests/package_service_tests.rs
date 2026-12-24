@@ -761,7 +761,7 @@ mod a_spec_selfie_cannot_read {
     }
 
     // A listing is not refused for one spec in it. The shadowed spec leaves the
-    // list of packages and joins the refusals, with or without `--all`: without
+    // list of packages and joins the refusals, with or without `--all-environments`: without
     // it is where the spec would otherwise vanish, since the filter reads the
     // mapping the key shadows.
     #[tokio::test]
@@ -865,9 +865,9 @@ mod a_spec_selfie_cannot_read {
             .expect("the listing must be sent")
     }
 
-    // The rule follows the environments a listing shows. Without `--all` it is
+    // The rule follows the environments a listing shows. Without `--all-environments` it is
     // apply's question here: a key only in 'work' leaves the spec readable, and a
-    // spec declaring no environment is refused. With `--all`, or in a search,
+    // spec declaring no environment is refused. With `--all-environments`, or in a search,
     // every environment is shown, so the key in 'work' refuses the spec too. A
     // spec declaring no environment is refused in both, as apply refuses it in
     // every environment.

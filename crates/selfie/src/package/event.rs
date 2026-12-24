@@ -4576,7 +4576,7 @@ pub struct PackageListData {
     pub valid_packages: Vec<PackageListItem>,
     pub invalid_packages: Vec<crate::package::port::PackageParseError>,
     /// Packages that parsed and that selfie will not read in the environments the
-    /// listing shows: the current one, or any of them under `--all`. Listed
+    /// listing shows: the current one, or any of them under `--all-environments`. Listed
     /// whatever the environment filter, since a refused file cannot say which
     /// environments it declares.
     pub refused: Vec<RefusedSpec>,
@@ -4610,7 +4610,7 @@ pub struct SpecListData {
     pub specs: Vec<SpecListItem>,
     pub invalid_packages: Vec<crate::package::port::PackageParseError>,
     /// Specs that parsed and that selfie will not read in the environments the
-    /// listing shows: the current one, or any of them under `--all` and in a
+    /// listing shows: the current one, or any of them under `--all-environments` and in a
     /// search. Listed whatever the filter, as unparsable specs are.
     pub refused: Vec<RefusedSpec>,
     pub current_environment: String,

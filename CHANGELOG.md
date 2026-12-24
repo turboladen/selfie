@@ -33,7 +33,12 @@ use instead of replacing them.
   can ask it on your terminal.
 - `selfie spec create`, `edit`, `remove`, `list`, `search`, `info` and `validate` manage the package
   files. Validation reports unknown keys, circular or missing dependencies, and two specs that
-  deploy the same file. `validate --all` checks every spec, whatever environments it declares.
+  deploy the same file.
+- `--all` stands for every package a command can act on, in place of one named:
+  `spec validate --all` checks every spec file, and `package audit --all` audits every package for
+  the current environment. `spec list` and `package list` take `--all-environments` to list the
+  other environments too. A gap in another environment, such as a blank install command, is a notice
+  and blocks nothing.
 
 #### Dotfiles
 

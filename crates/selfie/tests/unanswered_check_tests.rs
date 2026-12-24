@@ -163,7 +163,7 @@ async fn a_list_with_a_refused_spec_is_found() {
     assert_eq!(success.outcome(), Outcome::Found);
 }
 
-// Under `--all`, a row for another environment has no check here; its spec
+// Under `--all-environments`, a row for another environment has no check here; its spec
 // answered for it.
 #[tokio::test]
 async fn a_list_all_with_a_row_not_in_this_environment_is_clean() {

@@ -195,9 +195,9 @@ pub struct RemoveParam {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListParam {
-    /// Show all packages regardless of environment
+    /// List packages for all environments, not only the current one
     #[serde(default)]
-    pub all: bool,
+    pub all_environments: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -622,20 +622,20 @@ impl<S: ServiceSet> SelfieServer<S> {
 
     #[tool(
         name = "selfie_package_list",
-        description = "List packages with installation status. Set all=true to include packages from other environments. \
-Each `package_list_item` row's `status` is \"installed\", \"not installed\", \"no check command defined\", \"error\" or \"timed out\". For \"not installed\", `exit_code` is the check's exit code (null when it ended on a signal, and on every other status); 127 and 126 are the shell's codes for a command in the check it could not find or execute, which is also the expected answer for a check such as `~/.local/bin/jq --version` before the tool is installed. For \"error\" and \"timed out\", `kind` says why the check gave no answer: \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\", \"result_unreadable\" or \"internal\" (a fault in selfie, not in the check command); `reason` says it in prose, and `working_directory` names the directory for \"working_directory_unusable\". For a timeout, `timeout_seconds` and `limit` say how long the check ran and which limit stopped it, which here is always \"total\". Each is null otherwise. A package with no entry in this environment, listed under all=true, has a null `status`, `kind` and `reason`. A row's `command` is its check command, null when it has none. \
+        description = "List packages with installation status. Set all_environments=true to list packages for all environments, not only the current one. \
+Each `package_list_item` row's `status` is \"installed\", \"not installed\", \"no check command defined\", \"error\" or \"timed out\". For \"not installed\", `exit_code` is the check's exit code (null when it ended on a signal, and on every other status); 127 and 126 are the shell's codes for a command in the check it could not find or execute, which is also the expected answer for a check such as `~/.local/bin/jq --version` before the tool is installed. For \"error\" and \"timed out\", `kind` says why the check gave no answer: \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\", \"result_unreadable\" or \"internal\" (a fault in selfie, not in the check command); `reason` says it in prose, and `working_directory` names the directory for \"working_directory_unusable\". For a timeout, `timeout_seconds` and `limit` say how long the check ran and which limit stopped it, which here is always \"total\". Each is null otherwise. A package with no entry in this environment, listed under all_environments=true, has a null `status`, `kind` and `reason`. A row's `command` is its check command, null when it has none. \
 `unanswered` and `errors` list `{package, kind, reason}`. `unanswered` holds each package selfie could not answer for (a check with no answer, a spec that does not parse or is refused) and makes `status` \"found\"; `errors` holds selfie's own failures (`kind` \"internal\") and fails the call. \
 A spec that could not be loaded is reported in the summary's invalid_packages, with its kind, reason and location. \
 A spec that loaded but that selfie will not read is listed in the summary's `refused` array, with `package`, `path`, `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\", one row per file of a name several spec files claim; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason`, \
-and is not counted in total_packages. Without all=true, a spec is refused when 'selfie apply' would refuse it in the current environment; \
-with all=true, when a key in any environment cannot be trusted or a package spec declares no environment. A result that completed carries `steps`, `{completed, total}`, the operation's step count; no message carries a count, and a result with status 'failure' carries none. \
+and is not counted in total_packages. Without all_environments=true, a spec is refused when 'selfie apply' would refuse it in the current environment; \
+with all_environments=true, when a key in any environment cannot be trusted or a package spec declares no environment. A result that completed carries `steps`, `{completed, total}`, the operation's step count; no message carries a count, and a result with status 'failure' carries none. \
 Rows are in package-name order, as `selfie package list` prints them."
     )]
     async fn package_list(
         &self,
         Parameters(params): Parameters<ListParam>,
     ) -> Result<CallToolResult, McpError> {
-        let stream = PackageService::list(&*self.service, params.all).await;
+        let stream = PackageService::list(&*self.service, params.all_environments).await;
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
     }
@@ -1331,7 +1331,7 @@ mod tests {
         let errors = labels_in(between(&list, "`errors` holds", "."));
         assert!(
             list.contains(
-                "no entry in this environment, listed under all=true, has a null `status`, `kind` \
+                "no entry in this environment, listed under all_environments=true, has a null `status`, `kind` \
                  and `reason`"
             ),
             "{list}"
@@ -2209,6 +2209,19 @@ mod tests {
             json.to_string().contains("does not parse as POSIX sh"),
             "got {json}"
         );
+    }
+
+    // The parameter is `all_environments`, and `all` is refused by name.
+    #[test]
+    fn package_list_takes_all_environments_and_not_all() {
+        let parse = |value| serde_json::from_value::<ListParam>(value);
+
+        let every = parse(serde_json::json!({ "all_environments": true })).unwrap();
+        assert!(every.all_environments);
+        let refused = parse(serde_json::json!({ "all": true }))
+            .err()
+            .expect("`all` is not a parameter");
+        assert!(refused.to_string().contains("`all`"), "{refused}");
     }
 
     // A warning does not stop the create: the spec is written and the warning is

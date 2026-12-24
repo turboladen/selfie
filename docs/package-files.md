@@ -306,8 +306,8 @@ package spec that declares no environment at all, since apply refuses that one i
 
 - `selfie package list` lists such a package as refused, with the reason, and exits `3`
   ([ADR 0010](adr/0010-a-package-selfie-could-not-answer-for-makes-the-run-found.md));
-  `selfie spec list` lists it the same way and exits `0`. With `--all` they show every environment
-  and take the second rule.
+  `selfie spec list` lists it the same way and exits `0`. With `--all-environments` they show every
+  environment and take the second rule.
 - `selfie spec search` shows every environment, so it takes the second rule, and lists a refused
   package when its file name matches.
 - `selfie dotfiles list` shows every environment, so it takes the second rule too: such a package is

@@ -16,7 +16,7 @@ struct ListRow {
     name: String,
     result: RowResult,
     status: Shown,
-    /// The environments cell, filled under `--all`.
+    /// The environments cell, filled under `--all-environments`.
     environments: Option<Shown>,
 }
 
@@ -66,7 +66,7 @@ impl ListCommand<'_> {
 }
 
 /// The row for one checked package: its marker, its status cell and, under
-/// `--all`, its environments cell.
+/// `--all-environments`, its environments cell.
 fn format_list_item(
     package_item: &event::PackageListItem,
     config: &CliConfig,
@@ -147,7 +147,7 @@ fn handle_list_event(
                     .unwrap_or(usize::MAX)
             });
             // One table, the answer: each package's status, and its environments
-            // under `--all`, in their own columns.
+            // under `--all-environments`, in their own columns.
             let mut table = SafeTable::new();
             let mut header = vec![lit!(""), lit!("Package"), lit!("Status")];
             if show_all {
@@ -282,10 +282,10 @@ fn display_environment_stats(
     // Advice about the run, so on stderr, as one suggestion: a second line on
     // its own would read as an unrelated note.
     display.print_suggestion(shown!(
-        "{} to see packages for a different environment, or {} to see all packages regardless \
-         of environment",
+        "{} to see packages for a different environment, or {} to see the packages for all \
+         environments",
         Shown::from(lit!("--environment <env>")).painted(|s| s.yellow()),
-        Shown::from(lit!("--all")).painted(|s| s.yellow())
+        Shown::from(lit!("--all-environments")).painted(|s| s.yellow())
     ));
 }
 
