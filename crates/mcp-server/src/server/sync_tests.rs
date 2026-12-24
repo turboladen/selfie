@@ -963,7 +963,7 @@ async fn status_names_the_branch_each_count_is_about_when_pushes_go_elsewhere() 
             in_packages(&["rev-parse", "HEAD"])
         );
         let again = server.selfie_sync_push(push(&[])).await.unwrap();
-        assert_eq!(tool_json(&again)["status"], "nothing_to_push");
+        assert_eq!(tool_json(&again)["result"]["status"], "success");
 
         // Two commits wait for the backup, and the upstream has both and one more.
         for message in ["one", "two", "three"] {

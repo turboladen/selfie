@@ -235,9 +235,19 @@ fn print_two_remotes(
             Name::new(&of.remote)
         )
     };
-    let push_line = waiting.map(|(to, count)| match count {
-        0 => shown!("Push to {}: up to date", named(to)),
-        _ => shown!("Push to {}: {} {} ahead", named(to), count, label(count)),
+    // `sync pull` fetches from the upstream's remote alone, so the line says how old
+    // this count can be.
+    let push_line = waiting.map(|(to, count)| {
+        let standing = match count {
+            0 => lit!("up to date").into(),
+            _ => shown!("{} {} ahead", count, label(count)),
+        };
+        shown!(
+            "Push to {}: {} as of the last fetch from '{}'",
+            named(to),
+            standing,
+            Name::new(&to.remote)
+        )
     });
     // An upstream that is a local branch is on no remote.
     let from = pulls_from.map_or_else(|| lit!("the upstream").into(), named);

@@ -176,6 +176,10 @@ from git's settings, because no git command gives it: `@{push}` fails under the 
 what to count. A test compares it with what `git push` does under each setting, and a refusal is
 always reported in git's words.
 
+A count against a branch that is not the upstream is shown by status and never used to skip a push.
+Only the upstream's remote is fetched by `sync pull`, as by `git pull`, so the copy of another one
+can go on naming commits that its remote has since lost.
+
 For the same reason, selfie itself never removes a ref, and the fetch in `sync pull` follows the
 user's `fetch.prune` settings. When a fetch finds the upstream gone from the remote, it says so.
 When the remote-tracking branch is still there, it names the command that removes it, and until the

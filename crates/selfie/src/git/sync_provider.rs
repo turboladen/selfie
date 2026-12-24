@@ -513,7 +513,8 @@ impl PushDestination {
 
     /// How many commits a push would send, or `None` when they cannot be
     /// counted, which is no reason to skip the push. `upstream` is the current
-    /// branch's.
+    /// branch's. Zero is an answer only for the upstream: elsewhere the push may
+    /// still have something to send.
     ///
     /// # Errors
     ///
@@ -522,8 +523,10 @@ impl PushDestination {
         match &self.target {
             PushTarget::Upstream => upstream.unpushed(),
             _ if self.unborn => Ok(Some(0)),
+            // `sync pull` fetches from the upstream's remote alone and prunes nothing,
+            // so this copy can go on naming commits its remote has since lost.
             PushTarget::Other {
-                waiting: Waiting::Counted(waiting),
+                waiting: Waiting::Counted(waiting @ 1..),
                 ..
             } => Ok(Some(*waiting)),
             PushTarget::Other { .. } | PushTarget::Unresolved { .. } => Ok(None),
@@ -1108,6 +1111,7 @@ mod tests {
         for (target, label, unpushed, says) in [
             (PushTarget::Upstream, None, Some(7), None),
             (other(Waiting::Counted(2)), Some("counted"), Some(2), None),
+            (other(Waiting::Counted(0)), Some("counted"), None, None),
             (
                 other(Waiting::Uncounted),
                 Some("uncounted"),

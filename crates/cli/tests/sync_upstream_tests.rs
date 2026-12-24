@@ -541,7 +541,8 @@ fn main_at_head(temp_dir: &TempDir) -> String {
 }
 
 // The upstream has every commit and the push remote has none, so there is
-// something to push. Once it is there, there is not.
+// something to push. A later run pushes again, since nothing here says that the
+// remote still has the branch, and brings it back when it does not.
 #[test]
 fn a_clean_branch_its_push_remote_lacks_is_sent_there() {
     for key in TO_BACKUP {
@@ -560,11 +561,23 @@ fn a_clean_branch_its_push_remote_lacks_is_sent_there() {
         );
         assert_eq!(branches_of(&temp_dir, "remote.git"), origin, "{key}");
 
-        let again = run_sandboxed(&temp_dir, &["sync", "push"]);
-        let shown = common::shown(&again);
-        assert_eq!(again.code, Some(CLEAN), "{key}: {shown}");
-        assert!(shown.contains("Nothing to push"), "{key}: {shown}");
-        assert!(!shown.contains("creates it"), "{key}: {shown}");
+        for lost in [false, true] {
+            if lost {
+                let backup = temp_dir.path().join("backup.git");
+                git(&backup, &["update-ref", "-d", "refs/heads/main"]);
+            }
+            let again = run_sandboxed(&temp_dir, &["sync", "push"]);
+            assert_says(&again, CLEAN, "Pushing to remote 'backup'", key);
+            assert!(
+                !again.stderr.contains("creates it"),
+                "{key}: {}",
+                again.stderr
+            );
+            assert_eq!(
+                branches_of(&temp_dir, "backup.git"),
+                main_at_head(&temp_dir)
+            );
+        }
     }
 }
 
@@ -579,13 +592,17 @@ fn commits_wait_for_the_push_remote_and_not_for_the_upstream() {
         git(&packages, &["commit", "-q", "--allow-empty", "-m", "mine"]);
         git(&packages, &["push", "-q", "backup", "main"]);
 
-        // `backup` has the commit and `origin` lacks it.
-        for args in [&["sync", "push"][..], &nightly] {
-            let push = run_sandboxed(&temp_dir, args);
-            let shown = common::shown(&push);
-            assert_eq!(push.code, Some(CLEAN), "{key}: {shown}");
-            assert!(shown.contains("Nothing to push"), "{key}: {shown}");
-        }
+        // `backup` has the commit and `origin` lacks it, so none is known to wait.
+        let refused = run_sandboxed(&temp_dir, &nightly);
+        assert_says(
+            &refused,
+            FAILED,
+            "Commits already made cannot be counted",
+            key,
+        );
+        let push = run_sandboxed(&temp_dir, &["sync", "push"]);
+        assert_says(&push, CLEAN, "Pushed to remote", key);
+        assert!(!push.stdout.contains("1 commit"), "{key}: {}", push.stdout);
 
         // `origin` has the next commit and `backup` lacks it.
         git(&packages, &["commit", "-q", "--allow-empty", "-m", "next"]);
@@ -672,7 +689,10 @@ fn status_says_which_remote_each_count_is_about() {
 
         git(&packages, &["push", "-q", "backup", "main"]);
         status(
-            ["  Push to 'main' on remote 'backup': up to date\n", level],
+            [
+                "  Push to 'main' on remote 'backup': up to date as of the last fetch from 'backup'\n",
+                level,
+            ],
             true,
         );
 
@@ -681,7 +701,7 @@ fn status_says_which_remote_each_count_is_about() {
         git(&packages, &["push", "-q", "origin", "main"]);
         status(
             [
-                "  Push to 'main' on remote 'backup': 2 commits ahead\n",
+                "  Push to 'main' on remote 'backup': 2 commits ahead as of the last fetch from 'backup'\n",
                 level,
             ],
             true,
@@ -691,7 +711,7 @@ fn status_says_which_remote_each_count_is_about() {
         git(&packages, &["reset", "-q", "--hard", "HEAD~1"]);
         status(
             [
-                "  Push to 'main' on remote 'backup': up to date\n",
+                "  Push to 'main' on remote 'backup': up to date as of the last fetch from 'backup'\n",
                 "  Pull from 'main' on remote 'origin': 1 commit behind\n",
             ],
             true,

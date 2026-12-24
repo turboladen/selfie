@@ -86,15 +86,16 @@ to, and commits to pull against the upstream, and the status names both:
 ```
 ✓ Repository: ~/selfie-packages (main)
   No uncommitted changes
-  Push to 'main' on remote 'backup': 2 commits ahead
+  Push to 'main' on remote 'backup': 2 commits ahead as of the last fetch from 'backup'
   Pull from 'main' on remote 'origin': up to date
 ```
 
 The same goes for `push.default = current` with an upstream of another name. Until the push remote's
 branch has been pushed or fetched here there is nothing to count against, and the status says so.
-`sync pull` fetches from the upstream's remote alone, so run `git fetch backup` to see what others
-have pushed to the other one. When git's settings make it refuse to push the branch, as
-`push.default = nothing` does, the status gives git's reason in place of a count.
+`sync pull` fetches from the upstream's remote alone, as `git pull` does. Only `git fetch backup` or
+a push refreshes the copy of the other one, so the status says how old the count can be. When git's
+settings make it refuse to push the branch, as `push.default = nothing` does, the status gives git's
+reason in place of a count.
 
 An upstream can be configured and still have no copy here to count against. A clone made with
 `--depth` or `--single-branch` fetches only the branch it was made from, so a branch you push from
@@ -203,9 +204,10 @@ as it is on disk, so a partial `git add -p` of it is replaced by the whole file.
 
 Push goes where `git push` goes. Your git settings choose the remote and what is sent, and selfie
 adds nothing to them. What is waiting to be pushed is counted there too, so a branch your upstream
-has in full is still pushed to a push remote that lacks it, and "Nothing to push" means that the
-place a push goes to has everything as of the last fetch or push. Push refuses, exits `1` and
-commits nothing when the repository has no remote or HEAD is detached.
+has in full is still pushed to a push remote that lacks it. "Nothing to push" is about the upstream.
+When a push goes anywhere else, the copy kept here can be out of date, so push runs `git push` even
+with nothing to commit. Push refuses, exits `1` and commits nothing when the repository has no
+remote or HEAD is detached.
 
 When the branch has no upstream and there are changes to commit, push first asks git whether it
 would push the branch, by running `git push --dry-run`. If git would refuse, or would push other
