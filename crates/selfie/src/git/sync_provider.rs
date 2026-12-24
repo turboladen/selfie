@@ -566,9 +566,12 @@ impl PushDestination {
                 branch,
                 refusal: None,
             } => Parts::new()
-                .text("The commits to push cannot be counted. Git's settings send branch '")
+                .text(
+                    "The commits to push cannot be counted, because git's settings give a push of \
+                       branch '",
+                )
                 .name(branch)
-                .text("' somewhere other than its upstream, and nothing here says what is there."),
+                .text("' no single destination that is known here."),
         };
         Some(parts.into())
     }
@@ -1134,8 +1137,8 @@ mod tests {
                 Some("unresolved"),
                 None,
                 Some(
-                    "The commits to push cannot be counted. Git's settings send branch 'a' \
-                     somewhere other than its upstream, and nothing here says what is there."
+                    "The commits to push cannot be counted, because git's settings give a push \
+                     of branch 'a' no single destination that is known here."
                         .to_string(),
                 ),
             ),

@@ -697,6 +697,30 @@ fn status_says_which_remote_each_count_is_about() {
     }
 }
 
+// A push refspec without a destination sends the branch to its own name, which the
+// upstream says nothing of, and one for another branch does not send it.
+#[test]
+fn a_push_refspec_decides_what_a_clean_tree_is_compared_with() {
+    for (refspec, says, code) in [
+        ("HEAD", "Pushed 1 commit to remote", CLEAN),
+        ("main", "Pushed 1 commit to remote", CLEAN),
+        ("refs/heads/main", "Pushed 1 commit to remote", CLEAN),
+        ("refs/heads/other", "did not send branch 'main'", FAILED),
+    ] {
+        let temp_dir = pushed_repo();
+        let packages = temp_dir.path().join("packages");
+        git(&packages, &["branch", "other"]);
+        git(&packages, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+        git(&packages, &["push", "-q", "origin", "main:trunk"]);
+        git(&packages, &["branch", "-q", "-u", "origin/trunk"]);
+        git(&packages, &["config", "remote.origin.push", refspec]);
+
+        let push = run_sandboxed(&temp_dir, &["sync", "push"]);
+
+        assert_says(&push, code, says, refspec);
+    }
+}
+
 // The push goes elsewhere, so it does not bring back the upstream that is gone.
 #[test]
 fn an_upstream_that_is_gone_is_not_said_to_be_created_by_a_push_elsewhere() {
@@ -976,19 +1000,36 @@ fn a_push_that_leaves_the_branch_out_fails_though_git_succeeds() {
     let other = "refs/heads/other";
     git(&packages, &["config", "remote.origin.push", other]);
     let pushed = git_output(&remote, &["rev-parse", "main"]);
-    edit_bat(&temp_dir);
+    git(&packages, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+    let head = git_output(&packages, &["rev-parse", "HEAD"]);
 
-    for run in ["first", "second"] {
+    for (edited, says) in [
+        (
+            false,
+            "'git push' succeeded and did not send branch 'main', so its commits are on this \
+             machine alone.",
+        ),
+        (
+            true,
+            "Nothing was committed, because 'git push' would not send branch 'main'.",
+        ),
+    ] {
+        if edited {
+            edit_bat(&temp_dir);
+        }
+        let case = format!("edited: {edited}");
         let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
 
-        let says = "'git push' succeeded and did not send branch 'main', so its commits are on \
-                    this machine alone.";
-        assert_git_refused(&push, says, run);
-        assert_eq!(git_output(&remote, &["rev-parse", "main"]), pushed, "{run}");
+        assert_git_refused(&push, says, &case);
         assert_eq!(
-            git_output(&packages, &["rev-list", "--count", "origin/main..HEAD"]),
-            "1",
-            "{run}"
+            git_output(&remote, &["rev-parse", "main"]),
+            pushed,
+            "{case}"
+        );
+        assert_eq!(
+            git_output(&packages, &["rev-parse", "HEAD"]),
+            head,
+            "{case}"
         );
     }
 }

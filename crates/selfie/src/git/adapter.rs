@@ -1793,21 +1793,19 @@ fn pushed_ref(
         let key = format!("remote.{remote}.mirror");
         repo.config_snapshot().boolean(key.as_str()) == Some(true)
     });
-    let sends_refspecs = match &remote {
-        Some(remote) => !find_remote(repo, remote)?
+    let refspecs = match &remote {
+        Some(remote) => find_remote(repo, remote)?
             .refspecs(Direction::Push)
-            .is_empty(),
-        None => false,
+            .to_vec(),
+        None => Vec::new(),
     };
 
     let reference = if is_mirror {
         name.to_owned()
-    } else if sends_refspecs {
-        match repo.branch_remote_ref_name(name, Direction::Push) {
-            Some(Ok(reference)) => reference,
-            // gix does not follow `HEAD` in a refspec, as git does.
-            _ if to_the_fetch_remote => return Ok(PushedRef::Upstream),
-            _ => return Ok(PushedRef::Unknown),
+    } else if !refspecs.is_empty() {
+        match refspecs_send_to(repo, name, &refspecs) {
+            Some(reference) => reference,
+            None => return Ok(PushedRef::Unknown),
         }
     } else {
         let setting = repo.config_snapshot().string("push.default");
@@ -1840,6 +1838,66 @@ fn pushed_ref(
         Some(remote) => PushedRef::Other { remote, reference },
         None => PushedRef::Unknown,
     })
+}
+
+// The one reference `specs`, a remote's push refspecs, send the branch `name` to.
+// `None` when they send it nowhere, to several places, or where only git can say.
+//
+// Not gix's `branch_remote_ref_name`, which passes over a refspec without a
+// destination, such as `HEAD` or `main`.
+fn refspecs_send_to(
+    repo: &gix::Repository,
+    name: &gix::refs::FullNameRef,
+    specs: &[gix::refspec::RefSpec],
+) -> Option<gix::refs::FullName> {
+    use gix::refspec::{Instruction, instruction::Push};
+
+    let full = name.as_bstr().to_string();
+    let short = name.shorten().to_string();
+    let mut sent_to: Option<String> = None;
+    for spec in specs {
+        let spec = spec.to_ref();
+        let to = match spec.instruction() {
+            // Sends the branches the remote has under the same name.
+            Instruction::Push(Push::AllMatchingBranches { .. }) => full.clone(),
+            Instruction::Push(Push::Matching { src, dst, .. }) => {
+                let (src, dst) = (src.to_string(), dst.to_string());
+                if let Some((before, after)) = src.split_once('*') {
+                    let Some(matched) = full
+                        .strip_prefix(before)
+                        .and_then(|rest| rest.strip_suffix(after))
+                    else {
+                        continue;
+                    };
+                    dst.replacen('*', matched, 1)
+                } else {
+                    let named = src.strip_prefix("heads/").unwrap_or(&src) == short;
+                    // git refuses a short name that a tag has as well.
+                    if src == short && has_reference(repo, &format!("refs/tags/{short}")) {
+                        return None;
+                    }
+                    if !named && src != full && src != "HEAD" {
+                        continue;
+                    }
+                    match spec.destination() {
+                        None => full.clone(),
+                        Some(_) if dst.starts_with("refs/") => dst,
+                        // git looks for a short destination on the remote first. A
+                        // copy of this branch here means that it finds the branch.
+                        Some(_) => format!("refs/heads/{dst}"),
+                    }
+                }
+            }
+            Instruction::Push(Push::Delete { .. }) => continue,
+            // An exclusion, which can take the branch out of any other refspec.
+            _ => return None,
+        };
+        if sent_to.as_ref().is_some_and(|other| *other != to) {
+            return None;
+        }
+        sent_to = Some(to);
+    }
+    gix::refs::FullName::try_from(sent_to?).ok()
 }
 
 fn find_remote<'repo>(
@@ -4635,15 +4693,31 @@ mod tests {
         const BACKUP: &[&str] = &["config", "remote.pushDefault", "backup"];
         const BRANCH: &[&str] = &["config", "branch.main.pushRemote", "backup"];
         const DEFAULTS: [&str; 6] = ["", "simple", "current", "upstream", "matching", "nothing"];
-        const SPECS: [&str; 4] = [
-            "refs/heads/main:refs/heads/trunk",
-            "refs/heads/*:refs/heads/x/*",
-            "main:trunk",
-            "HEAD",
+        const SPECS: [&[&str]; 16] = [
+            // To the branch's own name.
+            &["HEAD"],
+            &["@"],
+            &["main"],
+            &["+main"],
+            &["heads/main"],
+            &["refs/heads/main"],
+            &["refs/heads/*"],
+            &[":"],
+            // To `trunk`.
+            &["refs/heads/main:refs/heads/trunk"],
+            &["main:trunk"],
+            &["HEAD:trunk", "refs/heads/other"],
+            // To a name no upstream here has.
+            &["refs/heads/*:refs/heads/x/*"],
+            &["HEAD:HEAD"],
+            // Nowhere, or to two places.
+            &["refs/heads/other"],
+            &["refs/heads/*", "^refs/heads/main"],
+            &["main", "main:trunk"],
         ];
-        let mut settings: Vec<(&str, Option<&str>)> =
-            DEFAULTS.iter().map(|default| (*default, None)).collect();
-        settings.extend(SPECS.iter().map(|spec| ("", Some(*spec))));
+        let mut settings: Vec<(&str, &[&str])> =
+            DEFAULTS.iter().map(|default| (*default, &[][..])).collect();
+        settings.extend(SPECS.iter().map(|specs| ("", *specs)));
 
         // Nothing below sends anything, so the cases share a repository, and each
         // starts from its own configuration.
@@ -4658,14 +4732,15 @@ mod tests {
         // `matching` sends only what the remote has already.
         git(&local, &["push", "-q", "backup", "main"]).unwrap();
         git(&local, &["push", "-q", "origin", "main:trunk"]).unwrap();
+        git(&local, &["branch", "other"]).unwrap();
         let config = local.join(".git/config");
         let plain = fs::read(&config).unwrap();
 
         let mut seen = std::collections::BTreeMap::new();
         for push_remote in [None, Some(BACKUP), Some(BRANCH)] {
             for upstream_branch in ["main", "trunk"] {
-                for (default, spec) in &settings {
-                    let case = format!("{push_remote:?} {upstream_branch} {default:?} {spec:?}");
+                for (default, specs) in &settings {
+                    let case = format!("{push_remote:?} {upstream_branch} {default:?} {specs:?}");
                     fs::write(&config, &plain).unwrap();
                     let merge = format!("refs/heads/{upstream_branch}");
                     git(&local, &["config", "branch.main.merge", &merge]).unwrap();
@@ -4680,9 +4755,9 @@ mod tests {
                     } else {
                         "origin"
                     };
-                    if let Some(spec) = spec {
+                    for spec in *specs {
                         let key = format!("remote.{to}.push");
-                        git(&local, &["config", &key, spec]).unwrap();
+                        git(&local, &["config", "--add", &key, spec]).unwrap();
                     }
 
                     let push = isolated().push_destination(&local).unwrap();
@@ -4691,26 +4766,26 @@ mod tests {
 
                     let listed = String::from_utf8_lossy(&output.stdout);
                     // The first field pair is `source:destination`.
-                    let sent = listed.lines().find_map(|line| {
-                        let (source, sent) = line.split('\t').nth(1)?.split_once(':')?;
-                        let of_main = ["refs/heads/main", "HEAD"].contains(&source);
-                        of_main.then(|| sent.trim_start_matches("refs/heads/").to_string())
-                    });
+                    let sent: Vec<&str> = listed
+                        .lines()
+                        .filter_map(|line| {
+                            let (source, sent) = line.split('\t').nth(1)?.split_once(':')?;
+                            let of_main = ["refs/heads/main", "HEAD"].contains(&source);
+                            of_main.then(|| sent.trim_start_matches("refs/heads/"))
+                        })
+                        .collect();
                     let label = match &push.target {
-                        PushTarget::Upstream if spec.is_some_and(|s| !s.starts_with("refs/")) => {
-                            "upstream, short refspec"
-                        }
                         PushTarget::Upstream => {
-                            assert_eq!(sent.as_deref(), Some(upstream_branch), "{case}");
+                            assert_eq!(sent, [upstream_branch], "{case}");
                             "upstream"
                         }
                         PushTarget::Other { to: other, .. } => {
                             assert_eq!(other.remote, to, "{case}");
-                            assert_eq!(sent.as_ref(), Some(&other.branch), "{case}");
+                            assert_eq!(sent, [other.branch.as_str()], "{case}");
                             "other"
                         }
                         PushTarget::Unresolved { refusal: None, .. } => {
-                            assert!(*spec == Some("HEAD"), "{case}");
+                            assert_ne!(sent.len(), 1, "{case}");
                             "unknown"
                         }
                         PushTarget::Unresolved {
@@ -4734,13 +4809,29 @@ mod tests {
             }
         }
         let expected = [
-            ("other", 34),
+            ("other", 85),
             ("refused", 12),
-            ("unknown", 4),
-            ("upstream", 7),
-            ("upstream, short refspec", 3),
+            ("unknown", 18),
+            ("upstream", 17),
         ];
         assert_eq!(seen, expected.into());
+    }
+
+    // git refuses a refspec whose short name a branch and a tag share, so what it
+    // sends is not known.
+    #[test]
+    fn a_refspec_that_a_tag_makes_ambiguous_is_not_resolved() {
+        let (_temp, _remote, local) = clone_with_upstream();
+        git(&local, &["config", "remote.origin.push", "main"]).unwrap();
+        let label = || isolated().push_destination(&local).unwrap().label();
+        assert_eq!(label(), None);
+
+        git(&local, &["tag", "main"]).unwrap();
+
+        let args = ["push", "--porcelain", "--dry-run"];
+        let output = git_output(ConfigScope::Isolated, &local, "push", &args).unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        assert_eq!(label(), Some("unresolved"));
     }
 
     // The counts are against the copy of the push remote's branch, whatever that
