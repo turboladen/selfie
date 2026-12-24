@@ -4,9 +4,6 @@
 //! in every environment it declares, so validation reports what install would
 //! refuse.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
 use crate::package::{
     Package, SpecOrigin, environment_field,
     event::{EventSender, OperationFailure},
@@ -15,7 +12,7 @@ use crate::package::{
 };
 use crate::validation::{IssueMessage, ValidationErrorCategory, ValidationIssue};
 
-/// The dependency issues of each spec in `packages`, keyed by its file.
+/// The dependency issues of `package`.
 ///
 /// A dependency cycle, including one through `recommends`, a dependency that
 /// is missing, and a dependency that cannot be installed in an environment the
@@ -23,37 +20,29 @@ use crate::validation::{IssueMessage, ValidationErrorCategory, ValidationIssue};
 /// missing or cannot be installed there is a warning, since install only warns.
 pub(super) async fn dependency_issues<PR>(
     repo: &PR,
-    packages: &[&Package],
+    package: &Package,
     sender: &EventSender,
-) -> BTreeMap<PathBuf, Vec<ValidationIssue>>
+) -> Vec<ValidationIssue>
 where
     PR: PackageRepository,
 {
-    let mut issues: BTreeMap<PathBuf, Vec<ValidationIssue>> = BTreeMap::new();
-    for package in packages {
-        // A standalone dotfile spec has no environments and is never installed.
-        if package.origin() != SpecOrigin::PackageDirectory {
+    let mut issues = Vec::new();
+    // A standalone dotfile spec has no environments and is never installed.
+    if package.origin() != SpecOrigin::PackageDirectory {
+        return issues;
+    }
+    // Install looks a package up by its file name, never by its `name` field, so
+    // the root is resolved by that name too.
+    let Some(lookup_name) = package.path().file_stem().and_then(|stem| stem.to_str()) else {
+        return issues;
+    };
+    for environment in package.environments().keys() {
+        // A refused spec's edges cannot be trusted, and the refusal is already
+        // reported as an error of its own.
+        if package.is_refused(environment) {
             continue;
         }
-        // Install looks a package up by its file name, never by its `name`
-        // field, so the root is resolved by that name too.
-        let Some(lookup_name) = package.path().file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
-        };
-        for environment in package.environments().keys() {
-            // A refused spec's edges cannot be trusted, and the refusal is
-            // already reported as an error of its own.
-            if package.is_refused(environment) {
-                continue;
-            }
-            let found = issues_in(repo, lookup_name, environment, sender).await;
-            if !found.is_empty() {
-                issues
-                    .entry(package.path().clone())
-                    .or_default()
-                    .extend(found);
-            }
-        }
+        issues.extend(issues_in(repo, lookup_name, environment, sender).await);
     }
     issues
 }
@@ -439,10 +428,10 @@ mod tests {
         assert!(warning.2.contains("nowhere"), "{issues:#?}");
     }
 
-    // A spec the run does not validate, because it declares only another
-    // environment, is reported by neither validation nor this check.
+    // A dependency problem in another machine's environment is reported from
+    // this one.
     #[tokio::test]
-    async fn a_spec_the_run_leaves_out_reports_nothing() {
+    async fn a_spec_for_another_environment_is_resolved_too() {
         let tool = spec(
             "tool",
             "  work:\n    install: \"true\"\n    dependencies: [dolt]\n",
@@ -450,14 +439,10 @@ mod tests {
         let dolt = spec("dolt", "  home:\n    install: \"true\"\n");
 
         let on_home = dependency_issues_of(&[("tool", &tool), ("dolt", &dolt)], "home").await;
-        let on_work = dependency_issues_of(&[("tool", &tool), ("dolt", &dolt)], "work").await;
 
-        assert!(on_home.is_empty(), "{on_home:#?}");
-        assert_eq!(
-            on_work.len(),
-            1,
-            "the control: on work it is found: {on_work:#?}"
-        );
+        assert_eq!(on_home.len(), 1, "{on_home:#?}");
+        assert_eq!(on_home[0].0, "tool", "{on_home:#?}");
+        assert!(on_home[0].2.contains("`work`"), "{on_home:#?}");
     }
 
     // The control: a graph install resolves, with a shared dependency and a

@@ -286,7 +286,7 @@ pub(crate) enum SpecSubcommands {
         #[arg(conflicts_with = "all", required_unless_present = "all", add = ArgValueCompleter::new(complete_package_names))]
         package_name: Option<String>,
 
-        /// Validate all packages for the current environment
+        /// Validate every spec, whatever environments it declares
         #[arg(long)]
         all: bool,
     },

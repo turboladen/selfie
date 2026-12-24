@@ -645,8 +645,8 @@ recommend whose own command the Ctrl+C interrupted is reported as failed.
 ### Checking the dependency graph
 
 `selfie spec validate` resolves a package spec as `selfie package install` would, in every
-environment the spec declares, not only the current one; `--all` resolves every package spec it
-validates. It reports these as errors, because install refuses each one:
+environment the spec declares, not only the current one; `--all` resolves every package spec. It
+reports these as errors, because install refuses each one:
 
 - a circular dependency, including one that runs through `recommends`, such as `fish` recommending
   `fish-fisher` while `fish-fisher` depends on `fish`;
@@ -2243,12 +2243,14 @@ environments on purpose: it deploys from the shared `dotfiles` list on every mac
 environment would have nothing to say about it. If you want a dotfile deployed without an install
 command, that is where it belongs.
 
-`selfie spec validate --all` checks those specs as well, with every rule except the two about
-environments, and `selfie spec validate <name>` finds one when the package directory has no spec by
-that name. It reads the two directories as `selfie apply` does. A dotfiles spec whose name a package
-spec also claims is not used, so it is reported with a warning and not validated. A name that
-several files in one directory claim fails the run and neither file is validated. A dotfiles
-directory that cannot be listed fails the run, since it may hold specs that were never checked.
+`selfie spec validate --all` checks every package spec, whatever environments it declares, and a
+package spec with no entry for the current environment is a warning. It checks the dotfiles
+directory's specs as well, with every rule except the two about environments, and
+`selfie spec validate <name>` finds one when the package directory has no spec by that name. It
+reads the two directories as `selfie apply` does. A dotfiles spec whose name a package spec also
+claims is not used, so it is reported with a warning and not validated. A name that several files in
+one directory claim fails the run and neither file is validated. A dotfiles directory that cannot be
+listed fails the run, since it may hold specs that were never checked.
 
 ## Common Patterns
 

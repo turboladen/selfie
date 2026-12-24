@@ -33,7 +33,7 @@ use instead of replacing them.
   can ask it on your terminal.
 - `selfie spec create`, `edit`, `remove`, `list`, `search`, `info` and `validate` manage the package
   files. Validation reports unknown keys, circular or missing dependencies, and two specs that
-  deploy the same file.
+  deploy the same file. `validate --all` checks every spec, whatever environments it declares.
 
 #### Dotfiles
 

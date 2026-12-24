@@ -81,10 +81,6 @@ where
     }
 
     let environment = config.environment();
-    let valid_packages: Vec<&Package> = packages
-        .iter()
-        .filter(|package| is_validated_here(package, environment))
-        .collect();
 
     // Step 2: Validate each package
     progress.next(sender, "Validating packages").await;
@@ -93,20 +89,12 @@ where
     let mut warning_count: usize = 0;
 
     // Collisions across specs are a property of the collection, not of any one
-    // file, so they are asked of every collected spec and reported on each member
-    // this run validates.
+    // file, so they are asked of every collected spec and reported on each member.
     let mut across = crate::package::validate::cross_spec_issues(&packages, environment);
-    // Asked of every spec this run validates, in every environment it declares,
-    // so a dependency that cannot install on another machine is found on this
-    // one. A spec the run leaves out is not resolved, since nothing would report
-    // what it found.
-    for (path, found) in
-        super::validate_deps::dependency_issues(repo, &valid_packages, sender).await
-    {
-        across.entry(path).or_default().extend(found);
-    }
 
-    for package in &valid_packages {
+    let selected = specs_to_validate(&packages);
+    for package in &selected {
+        let package = *package;
         // A spec is read through the repository that loaded it, which is the one
         // that reads the files it refers to.
         let source = if package.origin() == SpecOrigin::DotfilesDirectory {
@@ -114,8 +102,15 @@ where
         } else {
             repo
         };
-        let mut issues = super::validate::all_issues(package, source, config);
-        issues.extend(across.remove(package.path()).unwrap_or_default());
+        let issues = super::validate::spec_issues(
+            package,
+            source,
+            repo,
+            across.remove(package.path()).unwrap_or_default(),
+            config,
+            sender,
+        )
+        .await;
         let validation_issues = super::validate::issue_payload(&issues);
 
         let outcome = issues.outcome();
@@ -138,7 +133,7 @@ where
     // A run with errors is still a validation that answered: its counts are the
     // answer, and its outcome, Failed, is what makes the run fail.
     OperationResult::Success(OperationSuccess::specs_validated(
-        valid_packages.len(),
+        selected.len(),
         error_count,
         unvalidated,
         warning_count,
@@ -148,16 +143,9 @@ where
     ))
 }
 
-/// Whether `--all` validates `package` in `environment`.
-///
-/// A package spec declaring another environment only is left out, as it is from
-/// the run. One apply refuses here is validated whatever it declares, since the
-/// mapping that would leave it out is what cannot be trusted. A standalone
-/// dotfile spec declares no environment and deploys everywhere.
-fn is_validated_here(package: &Package, environment: &str) -> bool {
-    package.origin() == SpecOrigin::DotfilesDirectory
-        || package.is_refused(environment)
-        || package.environments().contains_key(environment)
+/// The specs `--all` validates, of those collected: every one.
+fn specs_to_validate(packages: &[Package]) -> Vec<&Package> {
+    packages.iter().collect()
 }
 
 #[cfg(test)]
@@ -440,62 +428,84 @@ mod tests {
         assert_eq!(validation_events.len(), 2);
     }
 
-    #[tokio::test]
-    async fn test_validate_all_filters_by_environment() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config = SelfieConfigBuilder::default()
-            .environment("macos")
-            .package_directory(temp_dir.path())
-            .build();
-
-        let packages = vec![
-            PackageBuilder::default()
-                .name("ripgrep")
-                .environment("macos", |b| b.install("brew install ripgrep"))
-                .path(temp_dir.path().join("ripgrep.yml"))
-                .build(),
-            PackageBuilder::default()
-                .name("apt-tool")
-                .environment("ubuntu", |b| b.install("apt install apt-tool"))
-                .path(temp_dir.path().join("apt-tool.yml"))
-                .build(),
-        ];
-
-        let mut mock_repo = MockPackageRepository::new();
-        let packages_clone = packages.clone();
-        mock_repo.expect_list_packages().returning(move || {
-            Ok(crate::package::port::ListPackagesOutput(
-                packages_clone.iter().cloned().map(Ok).collect(),
-            ))
-        });
-
-        let (sender, mut rx) = test_sender();
-        let mut progress = ProgressTracker::new(2);
-
-        mock_repo.expect_directory_identity().return_const(None);
-        let result = handle_validate_all(
-            &mock_repo,
-            &MockPackageRepository::listing_nothing(),
-            &config,
-            &sender,
-            &mut progress,
-        )
-        .await;
-        assert!(matches!(result, OperationResult::Success(_)));
-
-        drop(sender);
-        let mut validation_events = Vec::new();
-        while let Some(event) = rx.recv().await {
+    // Each `validation_result` the events carry, by spec name.
+    fn results(mut rx: mpsc::Receiver<PackageEvent>) -> std::collections::BTreeMap<String, String> {
+        let mut found = std::collections::BTreeMap::new();
+        while let Ok(event) = rx.try_recv() {
             if let PackageEvent::ValidationResultCompleted {
                 validation_result, ..
             } = event
             {
-                validation_events.push(validation_result);
+                found.insert(
+                    validation_result.package_name.clone(),
+                    format!("{validation_result:?}"),
+                );
             }
         }
+        found
+    }
 
-        // Only macos package should be validated
-        assert_eq!(validation_events.len(), 1);
-        assert_eq!(validation_events[0].package_name, "ripgrep");
+    // Every spec is validated, whatever environments it declares, and reports
+    // what `spec validate <name>` reports for it.
+    #[tokio::test]
+    async fn every_spec_is_validated_as_validating_it_by_name_does() {
+        use crate::{fs::real::RealFileSystem, package::repository::yaml::YamlPackageRepository};
+
+        let (_temp, packages, dotfiles) = directories();
+        let specs = [
+            ("here", "test:\n    install: \"true\""),
+            ("elsewhere", "other:\n    install: \"true\""),
+            (
+                "broken-elsewhere",
+                "other:\n    install: \"echo 'open\"\n    dependencies: [absent]",
+            ),
+        ];
+        for (name, environment) in specs {
+            std::fs::write(
+                packages.join(format!("{name}.yml")),
+                format!("name: {name}\nenvironments:\n  {environment}\n"),
+            )
+            .unwrap();
+        }
+        let config = SelfieConfigBuilder::default()
+            .environment("test")
+            .package_directory(&packages)
+            .dotfiles_directory(dotfiles.clone())
+            .build();
+        let repo = YamlPackageRepository::new(
+            RealFileSystem,
+            packages.clone(),
+            SpecOrigin::PackageDirectory,
+        );
+        let dotfiles_repo =
+            YamlPackageRepository::new(RealFileSystem, dotfiles, SpecOrigin::DotfilesDirectory);
+
+        let (sender, rx) = test_sender();
+        handle_validate_all(
+            &repo,
+            &dotfiles_repo,
+            &config,
+            &sender,
+            &mut ProgressTracker::new(2),
+        )
+        .await;
+        let all = results(rx);
+
+        let names: Vec<&str> = all.keys().map(String::as_str).collect();
+        assert_eq!(names, ["broken-elsewhere", "elsewhere", "here"]);
+        assert!(all["broken-elsewhere"].contains("absent"), "{all:?}");
+        for (name, _) in specs {
+            let (sender, rx) = test_sender();
+            crate::package::service::validate::handle_validate(
+                name,
+                &repo,
+                &dotfiles_repo,
+                &config,
+                &sender,
+                &mut ProgressTracker::new(3),
+            )
+            .await;
+            assert_eq!(results(rx)[name], all[name], "{name}");
+        }
     }
 }
