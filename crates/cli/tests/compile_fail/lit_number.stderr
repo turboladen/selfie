@@ -12,5 +12,7 @@ error[E0308]: mismatched types
 note: associated function defined here
   --> tests/compile_fail/../../src/terminal_text.rs
    |
+   | impl Literal {
+...
    |     pub(crate) const fn __from_literal(text: &'static str) -> Self {
    |                         ^^^^^^^^^^^^^^ ------------------
