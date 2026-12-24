@@ -511,7 +511,8 @@ release contains.
   - Drift checks cannot verify a file whose content comes from a command.
   - selfie reports a deployed file that no entry deploys to, and never deletes it.
 - **Git sync**
-  - The branch needs an upstream, and diverged branches have to be merged with git.
+  - `sync pull` needs the branch to have an upstream, and diverged branches have to be merged with
+    git.
   - Commits made by `sync push` do not run git hooks.
   - Git operations have no timeout, so an unresponsive remote can hang a push or pull.
   - New files are missed when git's `status.showUntrackedFiles` is set to `no`.

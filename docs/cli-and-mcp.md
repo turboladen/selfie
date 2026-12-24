@@ -63,7 +63,8 @@ These flags have no parameter:
   commands to fill in, while `selfie_spec_create` requires an `install` command and an
   `environment`, and refuses a blank command.
 
-This parameter has no flag:
+Besides the spec fields that `selfie_spec_create` and the update tools take, one parameter has no
+flag:
 
 - `messages` on `selfie_sync_push`, which gives single packages their commit messages. The CLI takes
   those at its prompt. A name in `messages` with nothing to commit is refused while there is
@@ -85,9 +86,9 @@ an error flag. An operation that ran carries an `outcome`:
   before anything runs, with an error result that has no `outcome`.
 - **A tool call that ends before its operation starts** has no `outcome` either. A push stopped by a
   message it cannot use, a spec that fails validation or an early git error is an error result with
-  `status` `error`, where the CLI exits `1`, or `2` for a blank `--message`. A push with nothing to
-  push succeeds with `status` `nothing_to_push`. A name that is already taken is an
-  invalid-parameters error.
+  `status` `error`, where the CLI exits `1`, or `2` for a blank `--message` or one without
+  `--batch`. A push with nothing to push succeeds with `status` `nothing_to_push`. A name that is
+  already taken is an invalid-parameters error.
 - **`selfie_spec_update_batch`** carries an `outcome` in each entry's `result`, not one for the
   call.
 - **Cancellation.** Ctrl+C ends a CLI run with exit code `130`. A client that cancels a tool call
@@ -107,3 +108,5 @@ parts, as [Command Output](package-files.md#command-output) describes.
   server does not start without one that sets them.
 - The CLI logs only when it is verbose, by flag or configuration. The MCP server logs warnings and
   errors to stderr, and its level cannot be changed.
+- When `HOME` is unset, the MCP server sets it to your home directory for the commands it runs, as a
+  client started from a desktop may not pass it on. The CLI does not set it.
