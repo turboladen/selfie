@@ -40,8 +40,8 @@ pub enum DeployDecision {
 
 /// Given the drift, if any, and whether the target file exists, decide what to do.
 ///
-/// `None` means the target holds what was last deployed and the source has not
-/// changed, so there is nothing to do.
+/// `None` means a recorded target holds what its source does, so there is
+/// nothing to deploy.
 ///
 /// For `NotTracked` entries (no prior deploy state), `source_checksum` and
 /// `target_checksum` are compared directly: if they match, the file is already

@@ -155,9 +155,9 @@ impl Prompt {
     /// What accepting does, including what becomes of the current content.
     fn accept_label(self) -> Literal {
         match self {
-            // "anything it would destroy" rather than "the current content":
-            // `BothChanged` is a conflict even when both sides hold the same
-            // content, and then there is nothing to copy.
+            // "anything it would destroy" rather than "the current content": the
+            // target can come to hold the repository's content while the prompt is
+            // open, and then there is nothing to copy.
             Self::RepositoryFile | Self::OwnerOnlyFile { .. } => {
                 lit!("Accept (overwrite target; anything it would destroy is copied aside first)")
             }

@@ -184,7 +184,10 @@ impl DeployState {
     }
 
     /// How `target` and its source have moved since the recorded deploy, or `None`
-    /// when the target holds what was deployed and the source has not changed.
+    /// when a recorded target holds what its source does.
+    ///
+    /// The two may have moved to the same content, so `None` does not mean the
+    /// recorded checksum is theirs.
     pub fn detect_drift(
         &self,
         target: &str,
@@ -194,15 +197,17 @@ impl DeployState {
         let Some(entry) = self.deployed.get(target) else {
             return Some(DriftType::NotTracked);
         };
-        match (
-            entry.checksum != current_source_checksum,
-            entry.checksum != current_target_checksum,
-        ) {
-            (false, false) => None,
-            (true, false) => Some(DriftType::RepoChanged),
-            (false, true) => Some(DriftType::TargetChanged),
-            (true, true) => Some(DriftType::BothChanged),
+        if current_source_checksum == current_target_checksum {
+            return None;
         }
+        // The two differ, so at most one of them is still what was recorded.
+        Some(if entry.checksum == current_target_checksum {
+            DriftType::RepoChanged
+        } else if entry.checksum == current_source_checksum {
+            DriftType::TargetChanged
+        } else {
+            DriftType::BothChanged
+        })
     }
 }
 
@@ -525,6 +530,13 @@ mod tests {
             state.detect_drift("/t/b.txt", "hash2", "hash3"),
             Some(DriftType::BothChanged)
         );
+    }
+
+    #[test]
+    fn test_detect_drift_both_changed_to_the_same_content() {
+        let mut state = DeployState::empty();
+        state.record_deployment("/t/b.txt", "a/b.txt", "hash1", None, None);
+        assert_eq!(state.detect_drift("/t/b.txt", "hash2", "hash2"), None);
     }
 
     #[test]
