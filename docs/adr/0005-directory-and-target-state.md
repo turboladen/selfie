@@ -166,8 +166,8 @@ the conditional.
 
 A dry run reports the same outcome class a real run would reach: refused for an irregular
 destination, and otherwise that it would replace the link. It counts a replacement it would make the
-way a dry run counts a repository-file deploy it would make, as a skip, so no preview prints a
-deployed count. A refused destination is counted as a refusal, as a real run counts it.
+way a dry run counts a repository-file deploy it would make, as one it would deploy, so no preview
+prints a deployed count. A refused destination is counted as a refusal, as a real run counts it.
 
 Rejected: unify both writers on refusal, which leaves a credential permanently undeployed. Rejected:
 unify both on replacement, which destroys legitimate links during ordinary updates. Rejected:

@@ -1041,11 +1041,17 @@ selfie apply --yes
 ```
 
 Each file `selfie apply` writes gets a `deployed` row naming its source and target, followed by the
-summary count. A file that is already up to date gets a `skipped` row saying so, and under
-`--dry-run` each file that would be written gets a `skipped` row saying it is a dry run. When the
-write replaced content, the row is followed by a line naming the copy kept (see
-[What an overwrite keeps](#what-an-overwrite-keeps)). A conflict you accept at the prompt prints its
-`conflict` row and then the `deployed` row.
+summary count. When the write replaced content, the row is followed by a line naming the copy kept
+(see [What an overwrite keeps](#what-an-overwrite-keeps)). A conflict you accept at the prompt
+prints its `conflict` row and then the `deployed` row.
+
+A file that is already up to date is only counted. `selfie -v apply` lists each one in an
+`up to date` row on stderr. The exception is a secret-bearing file whose permissions selfie
+narrowed: its content was up to date, and its row shows at every verbosity.
+
+Under `--dry-run` each file that would be written gets a `would deploy` row. A dry run does not run
+the commands behind a secret-bearing entry, so it shows that entry as `unverified`, or as
+`would deploy` when a symlink is at the target, which a real run always replaces.
 
 ### Conflict Detection
 
@@ -1055,7 +1061,7 @@ side and the repository file on the `+` side:
 
 ```
 ℹ Packages: ~/.selfie/packages
-conflict    starship/starship.toml → ~/.config/starship.toml
+conflict      starship/starship.toml → ~/.config/starship.toml
   --- ~/.config/starship.toml
   +++ starship/starship.toml
   ──────────────────────────────────────────────────────────────────────
@@ -1080,7 +1086,7 @@ When only its owner can access the target or the repository file (mode `0600`, f
 file may hold a credential, so the conflict shows how many lines each side has instead of the diff:
 
 ```
-conflict    npm/npmrc → ~/.npmrc
+conflict      npm/npmrc → ~/.npmrc
   target exists and differs from the repository file
 
   repository file : 1 line
@@ -1217,8 +1223,8 @@ lands. Before selfie overwrites a target whose content differs from what it is a
 copies that content to `<state_directory>/backups/`, and the apply names the copy:
 
 ```
-deployed    starship/starship.toml → ~/.config/starship.toml
-            previous content copied to ~/.local/state/selfie/backups/starship.toml-3f9a1c…/20260920T143005.117Z-8b2e41
+deployed      starship/starship.toml → ~/.config/starship.toml
+              previous content copied to ~/.local/state/selfie/backups/starship.toml-3f9a1c…/20260920T143005.117Z-8b2e41
 ```
 
 The directory is named after the target's file name and a checksum of its full path, so two targets
@@ -1870,8 +1876,8 @@ alternative, a preview that reaches your secret store and raises a biometric pro
 A symlinked target is the exception, because its outcome does not depend on the content: the preview
 says it would replace the link, and a destination that cannot receive the credential is refused in a
 preview exactly as in a real run. A preview counts a replacement it would make the way it counts any
-deploy it would make, as a skip, so `--dry-run` never reports a deployment for a run that wrote
-nothing.
+deploy it would make, as `would deploy`, so `--dry-run` never reports a deployment for a run that
+wrote nothing. An entry whose outcome needs the content is counted as not verifiable.
 
 A dry run does still apply every check that can be made without running anything — a target selfie
 will not deploy to, whether it is not absolute or names another user's home with `~user/`; a

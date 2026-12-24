@@ -23,8 +23,8 @@ use crate::{
     package::{
         Package,
         event::{
-            Condition, ConflictReport, DriftType, EventSender, Location, OperationFailure,
-            OperationResult, OperationSuccess, Refusal, Settle, StepCount,
+            Condition, ConflictReport, DriftType, DryRunCounts, EventSender, Location,
+            OperationFailure, OperationResult, OperationSuccess, Refusal, Settle, StepCount,
         },
         refusal::refuse_up_front,
     },
@@ -139,8 +139,13 @@ impl Composed for ApplyStop {
 /// How one entry ended, for the loop to tally once.
 pub(super) enum EntryOutcome {
     Deployed,
-    /// In sync, or only previewed by a dry run.
-    Skipped,
+    /// The target already holds what would be written.
+    UpToDate,
+    /// A dry run found that a real one would write it.
+    WouldDeploy,
+    /// A dry run did not run its commands, so whether a real one would write it
+    /// is unknown.
+    Unverified,
     Conflicted,
     /// Refused, and already reported.
     Refused,
@@ -157,9 +162,10 @@ pub(super) enum EntryOutcome {
 #[derive(Default)]
 struct ApplyTally {
     deployed: usize,
-    /// Entries there was correctly nothing to do for, or that a dry run only
-    /// previewed.
-    skipped: usize,
+    /// Entries whose target already holds what would be written.
+    up_to_date: usize,
+    /// What a dry run found it would do. Zero in a run that writes.
+    previewed: DryRunCounts,
     conflicts: usize,
     /// Entries, packages and directories this run was asked to deploy and
     /// declined to.
@@ -205,8 +211,8 @@ impl ApplyTally {
         }
     }
 
-    fn into_success(self, environment: &str) -> OperationSuccess {
-        // `refused` and `failed` belong in the total: leaving either out would
+    fn into_success(self, environment: &str, dry_run: bool) -> OperationSuccess {
+        // Every count belongs in the total: leaving `refused` or `failed` out would
         // shrink the step count by exactly that many, so a run that refused two of
         // three entries would report (1/1) and the two refusals would vanish from
         // the summary as well as from the counters.
@@ -214,10 +220,17 @@ impl ApplyTally {
         // That makes this "outcomes recorded" rather than "entries seen": a package
         // refused whole for a top-level unknown key contributes one outcome and no
         // entries.
-        let total = self.deployed + self.skipped + self.conflicts + self.refused + self.failed;
+        let total = self.deployed
+            + self.up_to_date
+            + self.previewed.would_deploy
+            + self.previewed.unverified
+            + self.conflicts
+            + self.refused
+            + self.failed;
         OperationSuccess::DotfilesApplied {
             deployed_count: self.deployed,
-            skipped_count: self.skipped,
+            up_to_date_count: self.up_to_date,
+            dry_run: dry_run.then_some(self.previewed),
             conflict_count: self.conflicts,
             refused_count: self.refused,
             failed_count: self.failed,
@@ -571,7 +584,9 @@ where
                         };
                         break 'entry match secret_apply.apply(&secret, &mut write_back).await {
                             SecretOutcome::Deployed => EntryOutcome::Deployed,
-                            SecretOutcome::Skipped => EntryOutcome::Skipped,
+                            SecretOutcome::UpToDate => EntryOutcome::UpToDate,
+                            SecretOutcome::WouldDeploy => EntryOutcome::WouldDeploy,
+                            SecretOutcome::Unverified => EntryOutcome::Unverified,
                             SecretOutcome::Conflicted => EntryOutcome::Conflicted,
                             SecretOutcome::Refused => EntryOutcome::Refused,
                             SecretOutcome::Failed => EntryOutcome::Failed,
@@ -703,7 +718,7 @@ where
                         sender
                             .send_dotfile_skipped(&event_source, target_path.display(), reason)
                             .await;
-                        break 'entry EntryOutcome::Skipped;
+                        break 'entry EntryOutcome::UpToDate;
                     }
                     DeployDecision::Conflict => {
                         // Built only where it is read. It renders two whole files, and
@@ -802,7 +817,9 @@ where
 
             match outcome {
                 EntryOutcome::Deployed => tally.deployed += 1,
-                EntryOutcome::Skipped => tally.skipped += 1,
+                EntryOutcome::UpToDate => tally.up_to_date += 1,
+                EntryOutcome::WouldDeploy => tally.previewed.would_deploy += 1,
+                EntryOutcome::Unverified => tally.previewed.unverified += 1,
                 EntryOutcome::Conflicted => tally.conflicts += 1,
                 EntryOutcome::Refused => {
                     if let Some(stop) =
@@ -886,7 +903,7 @@ where
     }
 
     Some(OperationResult::Success(
-        tally.into_success(config.environment()),
+        tally.into_success(config.environment(), options.dry_run),
     ))
 }
 

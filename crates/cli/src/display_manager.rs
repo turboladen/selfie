@@ -1331,15 +1331,19 @@ impl DisplayManager {
         }
     }
 
-    /// Print `row` in the entry table's columns (stdout), with its outcome's
+    /// Print `row` on `channel` in the entry table's columns, with its outcome's
     /// label colored.
-    pub(crate) fn print_entry_row(&self, row: &EntryRow) {
+    pub(crate) fn print_entry_row(&self, channel: Channel, row: &EntryRow) {
         let columns = self
             .entry_columns
             .lock()
             .map(|columns| *columns)
             .unwrap_or_default();
-        self.println(entry_line(row, columns));
+        let line = entry_line(row, columns);
+        match channel {
+            Channel::Stdout => self.println(line),
+            Channel::Stderr => self.print_note(line),
+        }
     }
 
     /// Hold every clone's printing of source lines until the guard drops, so
@@ -4093,12 +4097,17 @@ mod tests {
                 d.print_diff(Diff::new("--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n"));
             }),
             ("entry row", Channel::Stdout, |d| {
-                d.print_entry_row(&EntryRow {
-                    outcome: crate::entry_rows::EntryOutcome::Deployed,
-                    source: crate::source_paths::SourceText::Plain(DisplayPath::new("s").into()),
-                    target: DisplayPath::new("t"),
-                    detail: None,
-                });
+                d.print_entry_row(
+                    Channel::Stdout,
+                    &EntryRow {
+                        outcome: crate::entry_rows::EntryOutcome::Deployed,
+                        source: crate::source_paths::SourceText::Plain(
+                            DisplayPath::new("s").into(),
+                        ),
+                        target: DisplayPath::new("t"),
+                        detail: None,
+                    },
+                );
             }),
             ("result card", Channel::Stdout, |d| {
                 d.result_card(lit!("T")).field(lit!("k"), lit!("v")).print();

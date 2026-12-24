@@ -115,6 +115,9 @@ A script that captures stdout gets the answer and nothing else, at any verbosity
   and debug logs, except a package reused within an install run, as
   [0011](0011-an-install-run-settles-each-package-once-and-installs-recommends-in-order.md) decides.
   `cli: verbose: true` in the config file is the same switch as `--verbose`.
+- **A dotfile `apply` finds up to date is commentary on the run.** The summary counts it, and
+  `--verbose` names it on stderr, so the rows on stdout are the files the run wrote, would write, or
+  could not settle.
 - **The summary line names the environment** for every command whose answer depends on it.
 
 ### 6. Paths

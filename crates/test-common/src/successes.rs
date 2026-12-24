@@ -150,7 +150,8 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
         },
         OperationSuccess::DotfilesApplied {
             deployed_count: 1,
-            skipped_count: 1,
+            up_to_date_count: 1,
+            dry_run: None,
             conflict_count: 0,
             refused_count: 1,
             failed_count: 1,

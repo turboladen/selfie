@@ -1238,6 +1238,16 @@ pub enum Outcome {
     Failed,
 }
 
+/// Counts what a dry run of an apply found it would do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DryRunCounts {
+    /// Entries a real run would write.
+    pub would_deploy: usize,
+    /// Secret-bearing entries whose commands did not run, so whether a real run
+    /// would write them is unknown.
+    pub unverified: usize,
+}
+
 /// Typed success information for operations
 #[derive(Debug, Clone)]
 pub enum OperationSuccess {
@@ -1389,12 +1399,13 @@ pub enum OperationSuccess {
     /// Dotfile apply operation completed
     DotfilesApplied {
         deployed_count: usize,
-        /// Entries there was correctly nothing to do for: already in sync, or a
-        /// dry run declining to act.
+        /// Entries whose target already holds what would be written.
         ///
         /// Distinct from `refused_count`: an entry counted here needed no work,
         /// which is not the same as one selfie declined to touch.
-        skipped_count: usize,
+        up_to_date_count: usize,
+        /// What a dry run found it would do, or `None` for a run that writes.
+        dry_run: Option<DryRunCounts>,
         conflict_count: usize,
         /// What selfie was asked to deploy and declined to, for a condition it
         /// found. A failed operation is counted in `failed_count` instead.
@@ -2462,7 +2473,8 @@ impl Composed for OperationSuccess {
             }
             OperationSuccess::DotfilesApplied {
                 deployed_count,
-                skipped_count,
+                up_to_date_count,
+                dry_run,
                 conflict_count,
                 refused_count,
                 failed_count,
@@ -2476,12 +2488,30 @@ impl Composed for OperationSuccess {
                 } else {
                     format!(", {failed_count} failed")
                 };
+                let (lead, written, unverified) = match dry_run {
+                    None => (
+                        "Dotfiles applied",
+                        format!("{deployed_count} deployed"),
+                        String::new(),
+                    ),
+                    Some(DryRunCounts {
+                        would_deploy,
+                        unverified,
+                    }) => (
+                        "Dotfiles dry run",
+                        format!("{would_deploy} would deploy"),
+                        match unverified {
+                            0 => String::new(),
+                            unverified => format!(", {unverified} not verifiable"),
+                        },
+                    ),
+                };
                 Parts::new()
-                    .text("Dotfiles applied")
+                    .text(lead)
                     .append(in_environment(environment))
                     .text(format!(
-                        ": {deployed_count} deployed, {skipped_count} skipped, \
-                         {conflict_count} conflict(s), {refused_count} refused{failed}{}",
+                        ": {written}, {up_to_date_count} up to date, {conflict_count} \
+                         conflict(s), {refused_count} refused{failed}{unverified}{}",
                         orphaned_clause(*orphan_count)
                     ))
             }
@@ -7055,7 +7085,8 @@ mod tests {
             (
                 OperationSuccess::DotfilesApplied {
                     deployed_count: 1,
-                    skipped_count: 2,
+                    up_to_date_count: 2,
+                    dry_run: None,
                     conflict_count: 3,
                     refused_count: 4,
                     failed_count: 0,
@@ -7186,7 +7217,8 @@ mod tests {
     fn applied(conflict: usize, orphan: usize, refused: usize) -> OperationSuccess {
         OperationSuccess::DotfilesApplied {
             deployed_count: 1,
-            skipped_count: 0,
+            up_to_date_count: 0,
+            dry_run: None,
             conflict_count: conflict,
             refused_count: refused,
             failed_count: 0,
@@ -7647,7 +7679,8 @@ mod tests {
     fn applied_with(refused_count: usize, failed_count: usize) -> OperationSuccess {
         OperationSuccess::DotfilesApplied {
             deployed_count: 1,
-            skipped_count: 0,
+            up_to_date_count: 0,
+            dry_run: None,
             conflict_count: 0,
             refused_count,
             failed_count,

@@ -57,9 +57,10 @@ pub struct ClapCli {
 
     /// Enable verbose output for debugging and detailed information
     ///
-    /// Shows each command's operation header, every step, the output of the
-    /// commands selfie runs, and debug logs, all on stderr. Setting `verbose:
-    /// true` under `cli:` in the config file does the same.
+    /// Shows each command's operation header, every step, each file
+    /// `apply` found up to date, the output of the commands selfie runs, and
+    /// debug logs, all on stderr. Setting `verbose: true` under `cli:` in the
+    /// config file does the same.
     #[clap(long, short = 'v', global = true, default_value_t = false)]
     pub(crate) verbose: bool,
 

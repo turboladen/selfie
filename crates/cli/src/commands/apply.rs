@@ -316,12 +316,15 @@ impl InteractiveConflictResolver {
         if let Some(base) = source.base() {
             force_heading(&self.display, Channel::Stdout, base.kind, &base.directory);
         }
-        self.display.print_entry_row(&EntryRow {
-            outcome: EntryOutcome::Conflict,
-            source: relative_text(source),
-            target: shorten_path(target),
-            detail: None,
-        });
+        self.display.print_entry_row(
+            Channel::Stdout,
+            &EntryRow {
+                outcome: EntryOutcome::Conflict,
+                source: relative_text(source),
+                target: shorten_path(target),
+                detail: None,
+            },
+        );
         // The prompt asks on stderr. With stdout redirected, the row and the
         // diff land in the file, so the prompt's own stream names the target.
         if self.display.can_prompt() && !self.display.is_tty() {
@@ -549,7 +552,7 @@ mod tests {
             vec![
                 String::new(),
                 "Packages: /r/packages".to_string(),
-                "conflict    bat/config → ~/.config/bat/config".to_string()
+                "conflict      bat/config → ~/.config/bat/config".to_string()
             ]
         );
     }
@@ -683,7 +686,7 @@ mod tests {
             lines,
             vec![
                 String::new(),
-                format!("conflict    {:<30} → /h/.creds", "creds.tpl")
+                format!("conflict      {:<30} → /h/.creds", "creds.tpl")
             ]
         );
     }
@@ -907,7 +910,8 @@ mod tests {
     fn applied(refused_count: usize) -> OperationResult {
         OperationResult::Success(OperationSuccess::DotfilesApplied {
             deployed_count: 0,
-            skipped_count: 0,
+            up_to_date_count: 0,
+            dry_run: None,
             conflict_count: 0,
             refused_count,
             failed_count: 0,

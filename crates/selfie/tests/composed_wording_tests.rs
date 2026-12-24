@@ -39,6 +39,39 @@ fn an_audit_result_is_worded_whole() {
     );
 }
 
+// A dry run's summary says what it would do, also when that is nothing, and
+// names entries it could not verify only when there are some.
+#[test]
+fn a_dry_runs_summary_is_worded_whole() {
+    use selfie::package::event::{DryRunCounts, OperationSuccess, StepCount};
+
+    let shown = [(2, 1), (0, 0)].map(|(would_deploy, unverified)| {
+        OperationSuccess::DotfilesApplied {
+            deployed_count: 0,
+            up_to_date_count: 3,
+            dry_run: Some(DryRunCounts {
+                would_deploy,
+                unverified,
+            }),
+            conflict_count: 0,
+            refused_count: 0,
+            failed_count: 0,
+            orphan_count: 0,
+            environment: "env".to_string(),
+            steps_completed: StepCount::new(1, 1),
+        }
+        .to_string()
+    });
+
+    assert_worded(
+        &shown,
+        &[
+            "Dotfiles dry run in environment 'env': 2 would deploy, 3 up to date, 0 conflict(s), 0 refused, 1 not verifiable",
+            "Dotfiles dry run in environment 'env': 0 would deploy, 3 up to date, 0 conflict(s), 0 refused",
+        ],
+    );
+}
+
 // Asserts that `shown` are `expected`, one for one, in order.
 fn assert_worded(shown: &[String], expected: &[&str]) {
     assert_eq!(shown.len(), expected.len(), "{shown:#?}");
@@ -63,7 +96,7 @@ const SUCCESSES: &[&str] = &[
     "Package 'tool' removed from /p/tool.yml (had 1 dependent package(s))",
     "Spec listing completed with 2 valid spec(s) and 1 refused spec(s) in environment 'env'",
     "Spec validation completed in environment 'env': 3 package(s) validated, 1 with errors, 1 with warnings, 0 unparsable, 0 ambiguous or unlistable, 1 other warning(s)",
-    "Dotfiles applied in environment 'env': 1 deployed, 1 skipped, 0 conflict(s), 1 refused, 1 failed, 1 orphaned",
+    "Dotfiles applied in environment 'env': 1 deployed, 1 up to date, 0 conflict(s), 1 refused, 1 failed, 1 orphaned",
     "Dotfile drift check in environment 'env': 1 drifted out of 2, 0 refused, 1 not verifiable, 1 orphaned, 1 not checked for orphans",
     "Now tracking '/p/tool.yml' in spec 'tool'",
     "Pushed 2 commits to remote",

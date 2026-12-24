@@ -12,8 +12,8 @@ use selfie::commands::{LONGEST_WORD, LineCut};
 use selfie::package::{
     event::{
         ComposedWarning, ConflictReport, ConsoleOutput, DotfileSource, EventStream, OperationInfo,
-        OperationResult, OperationType, Outcome, PackageEvent, RefusedPackage, Settled, StepId,
-        StepKind,
+        OperationResult, OperationType, Outcome, PackageEvent, RefusedPackage, Settled, SkipReason,
+        StepId, StepKind,
     },
     port::{PackageError, PackageParseKind},
 };
@@ -632,7 +632,13 @@ impl EventProcessor {
                 backup,
                 ..
             } => {
-                self.print_entry_row(EntryOutcome::Deployed, &source, &target, None);
+                self.print_entry_row(
+                    Channel::Stdout,
+                    EntryOutcome::Deployed,
+                    &source,
+                    &target,
+                    None,
+                );
                 // Only when something was kept. Saying so on every deploy would
                 // train the reader to skip the line that matters.
                 if let Some(backup) = backup {
@@ -650,11 +656,28 @@ impl EventProcessor {
                 reason,
                 ..
             } => {
+                // An entry the run had nothing to do for is commentary on it, so it
+                // shows only under `--verbose` and on stderr: stdout reads the same
+                // at every verbosity. This is asked before anything prints, since
+                // the row's heading must not show without it.
+                let channel = match reason {
+                    SkipReason::UpToDate | SkipReason::InSync => {
+                        if !self.display.is_verbose() {
+                            return;
+                        }
+                        Channel::Stderr
+                    }
+                    SkipReason::PermissionsTightened
+                    | SkipReason::DryRun
+                    | SkipReason::SecretDryRun { .. }
+                    | SkipReason::Unverifiable => Channel::Stdout,
+                };
                 self.print_entry_row(
+                    channel,
                     EntryOutcome::from(&reason),
                     &source,
                     &target,
-                    Some(received::skip_reason(&reason)),
+                    received::skip_detail(&reason),
                 );
             }
 
@@ -667,7 +690,13 @@ impl EventProcessor {
                 // A blank line first, so the diff under the row does not read as
                 // part of the row above.
                 self.display.println(lit!(""));
-                self.print_entry_row(EntryOutcome::Conflict, &source, &target, None);
+                self.print_entry_row(
+                    Channel::Stdout,
+                    EntryOutcome::Conflict,
+                    &source,
+                    &target,
+                    None,
+                );
                 self.private_diffs.print_under_row(&detail, &self.display);
             }
 
@@ -679,6 +708,7 @@ impl EventProcessor {
                 ..
             } => {
                 self.print_entry_row(
+                    Channel::Stdout,
                     EntryOutcome::Drifted,
                     &source,
                     &target,
@@ -775,22 +805,26 @@ impl EventProcessor {
         }
     }
 
-    /// Print the row of an entry `outcome` describes, its source's heading
-    /// first when the base directory changed.
+    /// Print the row of an entry `outcome` describes on `channel`, its source's
+    /// heading first when the base directory changed there.
     fn print_entry_row(
         &self,
+        channel: Channel,
         outcome: EntryOutcome,
         source: &DotfileSource,
         target: &str,
         detail: Option<Shown>,
     ) {
-        let source = source_paths::label(&self.display, Channel::Stdout, source);
-        self.display.print_entry_row(&EntryRow {
-            outcome,
-            source,
-            target: crate::display_manager::shorten_path(target),
-            detail,
-        });
+        let source = source_paths::label(&self.display, channel, source);
+        self.display.print_entry_row(
+            channel,
+            &EntryRow {
+                outcome,
+                source,
+                target: crate::display_manager::shorten_path(target),
+                detail,
+            },
+        );
     }
 }
 
@@ -3373,7 +3407,8 @@ mod tests {
                 operation_info: make_operation_info("bat"),
                 result: OperationResult::Success(OperationSuccess::DotfilesApplied {
                     deployed_count: 0,
-                    skipped_count: 0,
+                    up_to_date_count: 0,
+                    dry_run: None,
                     conflict_count: 0,
                     refused_count: 1,
                     failed_count: 0,
@@ -3835,7 +3870,8 @@ mod tests {
             operation_info: make_operation_info("apply"),
             result: OperationResult::Success(OperationSuccess::DotfilesApplied {
                 deployed_count: 0,
-                skipped_count: 0,
+                up_to_date_count: 0,
+                dry_run: None,
                 conflict_count: 0,
                 refused_count: 1,
                 failed_count: 0,
@@ -3871,7 +3907,8 @@ mod tests {
             operation_info: make_operation_info("apply"),
             result: OperationResult::Success(OperationSuccess::DotfilesApplied {
                 deployed_count: 1,
-                skipped_count: 0,
+                up_to_date_count: 0,
+                dry_run: None,
                 conflict_count: 0,
                 refused_count: 0,
                 failed_count: 0,
@@ -3955,12 +3992,12 @@ mod tests {
         )
     }
 
-    fn skipped(source: selfie::package::event::DotfileSource, target: &str) -> PackageEvent {
+    fn previewed(source: selfie::package::event::DotfileSource, target: &str) -> PackageEvent {
         PackageEvent::DotfileSkipped {
             operation_info: make_operation_info("p"),
             source,
             target: target.to_string(),
-            reason: selfie::package::event::SkipReason::UpToDate,
+            reason: selfie::package::event::SkipReason::DryRun,
         }
     }
 
@@ -3995,17 +4032,45 @@ mod tests {
 
         processor.handle_event(announced(&entries));
         for (source, target) in &entries {
-            processor.handle_event(skipped(source.clone(), target));
+            processor.handle_event(previewed(source.clone(), target));
         }
 
         assert_eq!(
             lines(&display),
             vec![
                 "Packages: /r/p",
-                "skipped     a          → /h/.a                  already up to date",
-                "skipped     bat/config → /h/.config/bat/config  already up to date",
+                "would deploy  a          → /h/.a",
+                "would deploy  bat/config → /h/.config/bat/config",
                 "Dotfiles: /r/d",
-                "skipped     zshrc      → /h/.zshrc              already up to date",
+                "would deploy  zshrc      → /h/.zshrc",
+            ]
+        );
+    }
+
+    // A file the run had nothing to do for prints nothing, not even its base
+    // directory's heading, and the first row that does print still gets one. A
+    // file whose permissions the run changed is no such file.
+    #[test]
+    fn an_up_to_date_file_prints_neither_a_row_nor_a_heading() {
+        let up_to_date = |reason| PackageEvent::DotfileSkipped {
+            operation_info: make_operation_info("p"),
+            source: package_file("a"),
+            target: "/h/.a".to_string(),
+            reason,
+        };
+        let display = DisplayManager::new(false);
+        let mut processor = EventProcessor::new(display.clone());
+
+        processor.handle_event(up_to_date(SkipReason::UpToDate));
+        processor.handle_event(up_to_date(SkipReason::InSync));
+        assert_eq!(lines(&display), Vec::<String>::new());
+
+        processor.handle_event(up_to_date(SkipReason::PermissionsTightened));
+        assert_eq!(
+            lines(&display),
+            vec![
+                "Packages: /r/p",
+                "up to date    a → /h/.a  already in sync (permissions set to owner-only)",
             ]
         );
     }
@@ -4016,7 +4081,7 @@ mod tests {
     fn a_conflict_block_is_set_off_from_the_row_above() {
         let display = DisplayManager::new(false);
         let mut processor = EventProcessor::new(display.clone());
-        processor.handle_event(skipped(package_file("a"), "/h/.a"));
+        processor.handle_event(previewed(package_file("a"), "/h/.a"));
 
         processor.handle_event(PackageEvent::DotfileConflict {
             operation_info: make_operation_info("p"),
@@ -4027,9 +4092,9 @@ mod tests {
         });
 
         let lines = lines(&display);
-        assert_eq!(lines[1], "skipped     a → /h/.a  already up to date");
+        assert_eq!(lines[1], "would deploy  a → /h/.a");
         assert_eq!(lines[2], "", "{lines:?}");
-        assert_eq!(lines[3], "conflict    b → /h/.b", "{lines:?}");
+        assert_eq!(lines[3], "conflict      b → /h/.b", "{lines:?}");
     }
 
     // What a conflict of a file whose diff is `diff` shows, for a target others can
@@ -4101,14 +4166,11 @@ mod tests {
         let display = DisplayManager::new(false);
         let mut processor = EventProcessor::new(display.clone());
 
-        processor.handle_event(skipped(package_file("bat/config"), "/h/.b"));
+        processor.handle_event(previewed(package_file("bat/config"), "/h/.b"));
 
         assert_eq!(
             lines(&display),
-            vec![
-                "Packages: /r/p",
-                "skipped     bat/config → /h/.b  already up to date"
-            ]
+            vec!["Packages: /r/p", "would deploy  bat/config → /h/.b"]
         );
     }
 
@@ -4143,14 +4205,14 @@ mod tests {
             (package_file("b"), "/h/.b"),
         ]))
         .unwrap();
-        send.unbounded_send(skipped(package_file("a"), "/h/.a"))
+        send.unbounded_send(previewed(package_file("a"), "/h/.a"))
             .unwrap();
         assert!(
             printed("a → /h/.a"),
             "the first row was held: {:?}",
             lines(&display)
         );
-        send.unbounded_send(skipped(package_file("b"), "/h/.b"))
+        send.unbounded_send(previewed(package_file("b"), "/h/.b"))
             .unwrap();
         assert!(
             printed("b → /h/.b"),

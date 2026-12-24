@@ -122,7 +122,7 @@ pub(super) async fn deploy_and_record<F: FileSystem>(
                 crate::package::event::SkipReason::DryRun,
             )
             .await;
-        return EntryOutcome::Skipped;
+        return EntryOutcome::WouldDeploy;
     };
     // The state is written back here, ahead of the backup and the target write,
     // so a state that cannot be written stops the run before this entry writes.
@@ -246,7 +246,7 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
                 crate::package::event::SkipReason::InSync,
             )
             .await;
-        EntryOutcome::Skipped
+        EntryOutcome::UpToDate
     }
 
     async fn conflict(&mut self, current: &[u8]) -> EntryOutcome {

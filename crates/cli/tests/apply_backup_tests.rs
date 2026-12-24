@@ -119,27 +119,27 @@ fn deploying_to_a_new_target_announces_no_copy() {
     );
 }
 
-// A skipped entry is reported by where it would have gone. The target is the
+// Under `--verbose` an up-to-date entry is reported by where it is deployed. The target is the
 // file a user is asking about when they read apply's output; the source alone
 // sends them into the packages repository to work it out.
 #[test]
-fn a_skipped_dotfile_names_its_target() {
+fn an_up_to_date_dotfile_names_its_target() {
     let (temp, _target) = one_dotfile("same", Some("same"));
 
     let output = sandboxed_command(&temp)
-        .args(["apply", "--yes"])
+        .args(["-v", "apply", "--yes"])
         .assert()
         .code(CLEAN);
-    let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    let stderr = String::from_utf8(output.get_output().stderr.clone()).unwrap();
 
-    let skipped: Vec<&str> = stdout
+    let up_to_date: Vec<&str> = stderr
         .lines()
-        .filter(|line| line.starts_with("skipped "))
+        .filter(|line| line.starts_with("up to date "))
         .collect();
-    assert_eq!(skipped.len(), 1, "one entry, one skip line:\n{stdout}");
+    assert_eq!(up_to_date.len(), 1, "one entry, one row:\n{stderr}");
     assert!(
-        skipped[0].contains("→ ~/target/config.toml "),
-        "the skip line must name the target:\n{stdout}"
+        up_to_date[0].ends_with("→ ~/target/config.toml"),
+        "the row must name the target:\n{stderr}"
     );
 }
 
