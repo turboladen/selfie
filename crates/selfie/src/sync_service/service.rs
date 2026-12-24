@@ -16,7 +16,7 @@ use crate::{
     dotfile_service::port::DotfileService,
     git::sync_provider::{
         ChangeType, FastForwardResult, Fetched, GitSyncError, GitSyncProvider, MissingUpstream,
-        PathChange, PushTarget, Unrecordable, Upstream, Waiting,
+        PathChange, PushTarget, Upstream, Waiting,
     },
     package::event::{
         DriftCheck, EventSender, EventStream, OperationContext, OperationFailure, OperationResult,
@@ -28,9 +28,9 @@ use crate::{
 };
 
 use super::port::{
-    BLANK_COMMIT_MESSAGE, BeforeAsking, ConfirmedCommit, GitFailure, GitStep, NotARepository,
-    PendingCommit, PrepareResult, PrivateBecause, PrivateFile, PushMode, PushOptions, PushWarning,
-    SyncError, SyncService, UnreadSpecs, is_blank_message,
+    BLANK_COMMIT_MESSAGE, BeforeAsking, ConfirmedCommit, GitFailure, GitStep, LeftOut,
+    LeftOutReason, NotARepository, PendingCommit, PrepareResult, PrivateBecause, PrivateFile,
+    PushMode, PushOptions, PushWarning, SyncError, SyncService, UnreadSpecs, is_blank_message,
 };
 
 /// Concrete implementation of [`SyncService`].
@@ -356,22 +356,71 @@ where
         let ahead = push.unpushed(&upstream).map_err(SyncError::GitError)?;
         // Ahead of the validation, the grouping and `--include-ungrouped`: nothing
         // about such a path makes a commit able to hold it.
-        let (nested, all_changed): (Vec<_>, Vec<_>) = status
-            .changes
-            .into_iter()
-            .partition(|change| change.unrecordable == Some(Unrecordable::NestedRepository));
+        let (mut changes, mut nested, mut staged) = (Vec::new(), Vec::new(), Vec::new());
+        for change in status.changes {
+            match change.unrecordable {
+                None => changes.push(change),
+                Some(crate::git::Unrecordable::NestedRepository) => nested.push(change),
+                Some(crate::git::Unrecordable::OnlyStaged) => staged.push(change),
+            }
+        }
+        let mut left_out = Vec::new();
+        left_out.extend(leave_out(LeftOutReason::NestedRepository, nested));
+
+        // Validated before any commit is proposed. The spec directories are read once,
+        // for the validation, the grouping and the private files.
+        let (commits, private) = if changes.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            let specs = SpecDirectories::resolve(
+                &crate::fs::RealFileSystem,
+                &repo_info.root,
+                self.config.package_directory(),
+                &self.config.dotfiles_directory(),
+            )
+            .read();
+            let owners = specs.owners(changes.iter().map(|change| change.path.as_path()));
+            let (committed, held): (Vec<_>, Vec<_>) = with_owners(changes, &owners)
+                .into_iter()
+                .partition(|(owner, _)| options.include_ungrouped || *owner != Owner::Ungrouped);
+            let (unowned, replacing): (Vec<_>, Vec<_>) = held
+                .into_iter()
+                .map(|(_, change)| change)
+                .partition(|change| owners.of(&change.path) == Owner::Ungrouped);
+            left_out.extend(leave_out(LeftOutReason::NoPackage, unowned));
+            left_out.extend(leave_out(LeftOutReason::ReplacesUnowned, replacing));
+
+            let files: Vec<PathChange> =
+                committed.iter().map(|(_, change)| change.clone()).collect();
+            validate_changes_against(
+                &crate::fs::RealFileSystem,
+                &specs,
+                &files,
+                self.config.environment(),
+            )?;
+            let commits = propose_commits(committed, &options.mode);
+            let private = private_warnings(&crate::fs::RealFileSystem, &specs, &commits);
+            (commits, private)
+        };
+        // git cannot hold a staged file above or below one it commits, so staging the
+        // commit drops it from the index and leaves nothing to say about it.
+        staged.retain(|change| {
+            let committed = commits.iter().flat_map(|commit| &commit.files);
+            !committed
+                .filter(|other| other.kind != ChangeType::Deleted)
+                .any(|other| one_replaces(&other.path, &change.path))
+        });
+        left_out.extend(leave_out(LeftOutReason::MatchesLastCommit, staged));
 
         let mut warnings = Vec::new();
-        if !nested.is_empty() {
-            warnings.push(PushWarning::NestedRepositories {
-                paths: nested.into_iter().map(|change| change.path).collect(),
-            });
-        }
         // Pushing the commits already made would drop the message silently. With
         // none waiting nothing is pushed, so a scheduled push stays clean.
-        if all_changed.is_empty() && ahead != Some(0) && given_message.is_some() {
+        if commits.is_empty() && ahead != Some(0) && given_message.is_some() {
             if !options.push_waiting {
-                return Err(SyncError::UnusedMessage { ahead });
+                return Err(SyncError::UnusedMessage {
+                    ahead,
+                    warnings: left_out,
+                });
             }
             warnings.push(PushWarning::UnusedMessage);
         }
@@ -402,34 +451,11 @@ where
             }),
             _ => None,
         };
-        if ahead != Some(0) || !all_changed.is_empty() {
+        if ahead != Some(0) || !commits.is_empty() {
             warnings.extend(creates);
         }
-
-        if all_changed.is_empty() {
-            return Ok(PrepareResult {
-                pending_commits: vec![],
-                ahead,
-                warnings,
-            });
-        }
-
-        // Validate changed YAML files before proposing commits. The spec
-        // directories are read once, for the validation and the grouping below.
-        let environment = self.config.environment();
-        let specs = SpecDirectories::resolve(
-            &crate::fs::RealFileSystem,
-            &repo_info.root,
-            self.config.package_directory(),
-            &self.config.dotfiles_directory(),
-        )
-        .read();
-        validate_changes_against(
-            &crate::fs::RealFileSystem,
-            &specs,
-            &all_changed,
-            environment,
-        )?;
+        warnings.extend(left_out);
+        warnings.extend(private);
 
         // Asked only when there is something to commit, and last, since it goes to
         // the remote: what git would refuse then leaves no commit behind, and the
@@ -453,40 +479,6 @@ where
             _ => None,
         };
 
-        if let PushMode::Batch { message } = &options.mode {
-            let files: Vec<PathBuf> = all_changed.iter().map(|c| c.path.clone()).collect();
-            let message = message
-                .clone()
-                .unwrap_or_else(|| generate_batch_message(&all_changed));
-            let commits = vec![PendingCommit {
-                name: "all".to_string(),
-                message,
-                files,
-            }];
-            warnings.extend(private_warnings(
-                &crate::fs::RealFileSystem,
-                &specs,
-                &commits,
-            ));
-            if let Some(branch) = ask_about {
-                before_asking(branch);
-                self.check_push(&repo_info.root).await?;
-            }
-            return Ok(PrepareResult {
-                pending_commits: commits,
-                ahead,
-                warnings,
-            });
-        }
-
-        let owners = specs.owners(all_changed.iter().map(|change| change.path.as_path()));
-        let (commits, ungrouped) = group_changes_by_package(all_changed, options, &owners);
-        warnings.extend(ungrouped);
-        warnings.extend(private_warnings(
-            &crate::fs::RealFileSystem,
-            &specs,
-            &commits,
-        ));
         if let Some(branch) = ask_about
             && !commits.is_empty()
         {
@@ -589,20 +581,19 @@ where
                     )
                     .await;
 
-                // The commit is handed the same paths it staged, so it records
-                // those and nothing else the index holds.
-                let files = std::sync::Arc::<[PathBuf]>::from(files);
+                // The commit is handed the same files it staged, so it records
+                // those and nothing else the index holds, or it is not made.
+                let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
                 if let Err(e) = blocking_git("stage", {
                     let git = git.clone();
                     let root = repo_info.root.clone();
-                    let files = files.clone();
-                    move || git.stage_files(&root, &files)
+                    move || git.stage_files(&root, &paths)
                 })
                 .await
                 {
                     sender
                         .send_completed(OperationResult::Failure(OperationFailure::Git(
-                            GitFailure::at(GitStep::Stage, e),
+                            GitFailure::at(GitStep::Stage, e).after_commits(i),
                         )))
                         .await;
                     return;
@@ -613,6 +604,7 @@ where
                 match blocking_git("commit", {
                     let git = git.clone();
                     let root = repo_info.root.clone();
+                    let files = files.clone();
                     move || git.commit(&root, &files, &msg)
                 })
                 .await
@@ -626,30 +618,14 @@ where
                                 operation_info: sender.operation_info(),
                                 package_name,
                                 message: format!("{commit_id} {message}"),
+                                files,
                             })
                             .await;
-                    }
-                    // Staged from disk, the group's files match the last commit:
-                    // an edit the user staged and then reverted, say. Nothing
-                    // is committed for it, and the rest of the push goes on.
-                    Err(GitSyncError::NothingToCommit) => {
-                        let warning = match extract_package_name_from_message(&message) {
-                            Some(package_name) => Parts::new()
-                                .text("Nothing to commit for '")
-                                .name(package_name)
-                                .text("': its files match the last commit, so it was skipped"),
-                            // A batch or custom message names no package.
-                            None => Parts::new().text(
-                                "Nothing to commit: the files match the last commit, \
-                                 so no commit was made",
-                            ),
-                        };
-                        sender.send_composed_warning(Message::from(warning)).await;
                     }
                     Err(e) => {
                         sender
                             .send_completed(OperationResult::Failure(OperationFailure::Git(
-                                GitFailure::at(GitStep::Commit, e),
+                                GitFailure::at(GitStep::Commit, e).after_commits(i),
                             )))
                             .await;
                         return;
@@ -1161,58 +1137,100 @@ fn apply_refusal_issue(
     })
 }
 
-/// Group changed files by package name and generate per-package commits.
-///
-/// Files that can't be associated with a package are either included as a
-/// "housekeeping" commit (when `include_ungrouped` is set) or reported as
-/// warnings.
-///
-/// Returns `(commits, warnings)`.
-fn group_changes_by_package(
-    changes: Vec<PathChange>,
-    options: &PushOptions,
-    owners: &Owners,
-) -> (Vec<PendingCommit>, Vec<PushWarning>) {
+/// The warning that `changes` are left out for `reason`, if there are any.
+fn leave_out(
+    reason: LeftOutReason,
+    changes: impl IntoIterator<Item = PathChange>,
+) -> Option<PushWarning> {
+    let paths: Vec<PathBuf> = changes.into_iter().map(|change| change.path).collect();
+    (!paths.is_empty()).then_some(PushWarning::LeftOut(LeftOut { reason, paths }))
+}
+
+/// Whether one of two paths is above the other, so that git cannot hold both.
+fn one_replaces(one: &Path, other: &Path) -> bool {
+    one != other && (one.starts_with(other) || other.starts_with(one))
+}
+
+/// Each of `changes` with the owner whose commit it goes in.
+// git cannot hold a file beside a directory of the same name. An added path that is
+// above or below a deleted one replaces it, so the commit of the deletion takes it,
+// whatever owns it by its place.
+fn with_owners(changes: Vec<PathChange>, owners: &Owners) -> Vec<(Owner, PathChange)> {
+    let deleted: Vec<PathBuf> = changes
+        .iter()
+        .filter(|change| change.kind == ChangeType::Deleted)
+        .map(|change| change.path.clone())
+        .collect();
+    let owner = |change: &PathChange| {
+        let replaced = deleted
+            .iter()
+            .find(|path| change.kind == ChangeType::Added && one_replaces(path, &change.path));
+        match replaced.map(|path| owners.of(path)) {
+            None => owners.of(&change.path),
+            Some(Owner::Spec { package, .. } | Owner::Source { package }) => {
+                Owner::Source { package }
+            }
+            Some(Owner::Ungrouped) => Owner::Ungrouped,
+        }
+    };
+    changes
+        .into_iter()
+        .map(|change| (owner(&change), change))
+        .collect()
+}
+
+/// The commits a push in `mode` makes of `changes`. Those no package owns go in a
+/// commit of their own.
+fn propose_commits(changes: Vec<(Owner, PathChange)>, mode: &PushMode) -> Vec<PendingCommit> {
     let mut groups: BTreeMap<String, PackageChanges> = BTreeMap::new();
     let mut ungrouped: Vec<PathChange> = Vec::new();
 
-    for change in changes {
-        match owners.of(&change.path) {
+    for (owner, change) in changes {
+        match owner {
             Owner::Spec { package, .. } => groups.entry(package).or_default().spec.push(change),
             Owner::Source { package } => groups.entry(package).or_default().sources.push(change),
             Owner::Ungrouped => ungrouped.push(change),
         }
     }
 
-    let mut commits: Vec<PendingCommit> = groups
-        .into_iter()
-        .map(|(name, changes)| PendingCommit {
-            message: generate_commit_message(&name, &changes),
-            name,
-            files: changes
-                .spec
+    match mode {
+        PushMode::Batch { message } => {
+            let files: Vec<PathChange> = groups
+                .into_values()
+                .flat_map(PackageChanges::into_files)
+                .chain(ungrouped)
+                .collect();
+            let message = message
+                .clone()
+                .unwrap_or_else(|| generate_batch_message(&files));
+            (!files.is_empty())
+                .then_some(PendingCommit {
+                    name: "all".to_string(),
+                    message,
+                    files,
+                })
                 .into_iter()
-                .chain(changes.sources)
-                .map(|change| change.path)
-                .collect(),
-        })
-        .collect();
-
-    let mut warnings = Vec::new();
-    if !ungrouped.is_empty() && options.include_ungrouped {
-        let files = ungrouped.into_iter().map(|c| c.path).collect();
-        commits.push(PendingCommit {
-            name: "housekeeping".to_string(),
-            message: "chore: update miscellaneous files".to_string(),
-            files,
-        });
-    } else if !ungrouped.is_empty() {
-        let count = ungrouped.len();
-        warnings.push(PushWarning::Ungrouped { count });
-        tracing::warn!(count, "Ungrouped files excluded from push");
+                .collect()
+        }
+        PushMode::PerPackage => {
+            let mut commits: Vec<PendingCommit> = groups
+                .into_iter()
+                .map(|(name, changes)| PendingCommit {
+                    message: generate_commit_message(&name, &changes),
+                    name,
+                    files: changes.into_files(),
+                })
+                .collect();
+            if !ungrouped.is_empty() {
+                commits.push(PendingCommit {
+                    name: "housekeeping".to_string(),
+                    message: "chore: update miscellaneous files".to_string(),
+                    files: ungrouped,
+                });
+            }
+            commits
+        }
     }
-
-    (commits, warnings)
 }
 
 /// The warnings about the files of `commits` that a private entry copies.
@@ -1221,8 +1239,12 @@ fn private_warnings<F: crate::fs::FileSystem>(
     specs: &SpecListing,
     commits: &[PendingCommit],
 ) -> Vec<PushWarning> {
-    let PrivateFiles { files, unread } =
-        specs.private_among(fs, commits.iter().flat_map(|commit| &commit.files));
+    let PrivateFiles { files, unread } = specs.private_among(
+        fs,
+        commits
+            .iter()
+            .flat_map(|commit| commit.files.iter().map(|file| &file.path)),
+    );
     // One warning for the files of private entries, and one for each reason to refuse.
     let mut grouped: Vec<(PrivateBecause, Vec<PathBuf>)> = Vec::new();
     for PrivateFile { path, because } in files {
@@ -1318,6 +1340,13 @@ struct PackageChanges {
     spec: Vec<PathChange>,
     /// To its dotfile sources.
     sources: Vec<PathChange>,
+}
+
+impl PackageChanges {
+    /// Every change, the spec's first.
+    fn into_files(self) -> Vec<PathChange> {
+        self.spec.into_iter().chain(self.sources).collect()
+    }
 }
 
 /// Generate a conventional commit message for a package's changes.
@@ -2057,7 +2086,11 @@ mod tests {
 
     // A letter for the owner's kind and the package it names, `-` for none.
     fn owned(owners: &Owners, path: &str) -> String {
-        match owners.of(Path::new(path)) {
+        owner_text(&owners.of(Path::new(path)))
+    }
+
+    fn owner_text(owner: &Owner) -> String {
+        match owner {
             Owner::Spec { package, .. } => format!("spec {package}"),
             Owner::Source { package } => format!("source {package}"),
             Owner::Ungrouped => "-".to_string(),
@@ -2487,7 +2520,7 @@ mod tests {
         }
     }
 
-    // ─── group_changes_by_package tests ──────────────────────────────────────
+    // ─── propose_commits tests ──────────────────────────────────────
 
     #[test]
     fn group_creates_per_package_commits() {
@@ -2496,51 +2529,75 @@ mod tests {
             crate::git::PathChange::new("starship.yml", ChangeType::Added, false),
             crate::git::PathChange::new("fnm.yml", ChangeType::Modified, false),
         ];
-        let options = PushOptions::default();
 
-        let (commits, warnings) =
-            group_changes_by_package(changes, &options, &owners_in(temp.path()));
+        let commits = propose_commits(
+            with_owners(changes, &owners_in(temp.path())),
+            &PushMode::PerPackage,
+        );
 
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[0].name, "fnm");
         assert_eq!(commits[1].name, "starship");
-        assert!(warnings.is_empty());
     }
 
     #[test]
-    fn group_ungrouped_files_warn_by_default() {
+    fn files_no_package_owns_are_one_commit_after_the_packages() {
         let temp = tempfile::TempDir::new().unwrap();
         let changes = vec![
             crate::git::PathChange::new("starship.yml", ChangeType::Added, false),
             crate::git::PathChange::new("README.md", ChangeType::Modified, false),
         ];
-        let options = PushOptions::default();
 
-        let (commits, warnings) =
-            group_changes_by_package(changes, &options, &owners_in(temp.path()));
-
-        assert_eq!(commits.len(), 1);
-        assert_eq!(warnings, [PushWarning::Ungrouped { count: 1 }]);
-    }
-
-    #[test]
-    fn group_ungrouped_files_included_when_requested() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let changes = vec![
-            crate::git::PathChange::new("starship.yml", ChangeType::Added, false),
-            crate::git::PathChange::new("README.md", ChangeType::Modified, false),
-        ];
-        let options = PushOptions {
-            include_ungrouped: true,
-            ..Default::default()
-        };
-
-        let (commits, warnings) =
-            group_changes_by_package(changes, &options, &owners_in(temp.path()));
+        let commits = propose_commits(
+            with_owners(changes, &owners_in(temp.path())),
+            &PushMode::PerPackage,
+        );
 
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[1].name, "housekeeping");
-        assert!(warnings.is_empty());
+    }
+
+    // The owner of each change to a path that a file and a directory take turns at is
+    // the owner of what was deleted, in either direction.
+    #[test]
+    fn a_path_in_a_deleted_ones_place_goes_with_the_deletion() {
+        use ChangeType::{Added, Deleted, Modified};
+
+        let (_temp, root) = repo_with_specs(&["bat.yml", "nvim.yml"]);
+        for (changes, expected) in [
+            (
+                &[("bat.yml", Deleted), ("bat.yml/inner", Added)][..],
+                &["spec bat", "source bat"][..],
+            ),
+            (
+                &[("bat/conf", Deleted), ("bat", Added)],
+                &["source bat", "source bat"],
+            ),
+            (&[("nvim", Deleted), ("nvim/init", Added)], &["-", "-"]),
+            // Beside a deletion, or changed itself, a path keeps its own owner.
+            (
+                &[("bat/conf", Deleted), ("nvim/init", Added)],
+                &["source bat", "source nvim"],
+            ),
+            (
+                &[("bat/conf", Deleted), ("bat/config", Added)],
+                &["source bat", "source bat"],
+            ),
+            (
+                &[("bat/conf", Deleted), ("bat", Modified)],
+                &["source bat", "-"],
+            ),
+        ] {
+            let paths = changes
+                .iter()
+                .map(|(path, kind)| PathChange::new(path, *kind, false))
+                .collect();
+            let found: Vec<String> = with_owners(paths, &owners_in(&root))
+                .iter()
+                .map(|(owner, _)| owner_text(owner))
+                .collect();
+            assert_eq!(found, expected, "{changes:?}");
+        }
     }
 
     #[test]
@@ -2550,9 +2607,11 @@ mod tests {
             crate::git::PathChange::new("starship.yml", ChangeType::Modified, false),
             crate::git::PathChange::new("starship/starship.toml", ChangeType::Modified, false),
         ];
-        let options = PushOptions::default();
 
-        let (commits, _) = group_changes_by_package(changes, &options, &owners_in(&root));
+        let commits = propose_commits(
+            with_owners(changes, &owners_in(&root)),
+            &PushMode::PerPackage,
+        );
 
         assert_eq!(commits.len(), 1);
         assert_eq!(commits[0].name, "starship");
@@ -2572,13 +2631,14 @@ mod tests {
             ChangeType::Modified,
             false,
         )];
-        let options = PushOptions::default();
 
-        let (commits, warnings) = group_changes_by_package(changes, &options, &owners_in(&root));
+        let commits = propose_commits(
+            with_owners(changes, &owners_in(&root)),
+            &PushMode::PerPackage,
+        );
 
         assert_eq!(commits.len(), 1);
         assert_eq!(commits[0].name, "starship");
-        assert!(warnings.is_empty());
     }
 
     // ─── has_dotfile_changes tests ───────────────────────────────────────────
@@ -3125,7 +3185,7 @@ mod tests {
         fn commit(
             &self,
             _: &Path,
-            _: &[PathBuf],
+            _: &[PathChange],
             _: &str,
         ) -> Result<crate::git::CommitId, GitSyncError> {
             unreachable!("status() does not commit")
@@ -4412,7 +4472,7 @@ mod credential_egress_tests {
             Ok(())
         }
 
-        fn commit(&self, _: &Path, _: &[PathBuf], _: &str) -> Result<CommitId, GitSyncError> {
+        fn commit(&self, _: &Path, _: &[PathChange], _: &str) -> Result<CommitId, GitSyncError> {
             Ok(CommitId("abc1234def".to_string()))
         }
 
@@ -4676,8 +4736,8 @@ mod credential_egress_tests {
         #[derive(Clone, Default)]
         struct RecordingGit {
             calls: Arc<Mutex<Vec<String>>>,
-            // A commit of exactly this file finds nothing to commit.
-            unchanged: Option<&'static str>,
+            // A commit of exactly this file is refused.
+            refused: Option<&'static str>,
             // The branch has no upstream.
             detached: bool,
         }
@@ -4728,14 +4788,17 @@ mod credential_egress_tests {
             fn commit(
                 &self,
                 _: &Path,
-                files: &[PathBuf],
+                files: &[PathChange],
                 _: &str,
             ) -> Result<CommitId, GitSyncError> {
-                self.record("commit", files);
-                if let Some(unchanged) = self.unchanged
-                    && files == [PathBuf::from(unchanged)]
+                let files: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
+                self.record("commit", &files);
+                if let Some(refused) = self.refused
+                    && files == [PathBuf::from(refused)]
                 {
-                    return Err(GitSyncError::NothingToCommit);
+                    return Err(GitSyncError::NotAsListed {
+                        path: refused.into(),
+                    });
                 }
                 Ok(CommitId("abc1234def".to_string()))
             }
@@ -4780,20 +4843,17 @@ mod credential_egress_tests {
 
         fn group(file: &str, package: &str) -> ConfirmedCommit {
             ConfirmedCommit {
-                files: vec![PathBuf::from(file)],
+                files: vec![crate::git::PathChange::new(
+                    file,
+                    ChangeType::Modified,
+                    false,
+                )],
                 message: format!("chore({package}): update package spec"),
             }
         }
 
         async fn push(git: &RecordingGit, commits: Vec<ConfirmedCommit>) -> Vec<PackageEvent> {
             service(git).execute_push(commits).await.collect().await
-        }
-
-        fn warnings(events: &[PackageEvent]) -> Vec<String> {
-            events
-                .iter()
-                .filter_map(crate::package::event::warning_text)
-                .collect()
         }
 
         fn succeeded(events: &[PackageEvent]) -> bool {
@@ -4808,67 +4868,42 @@ mod credential_egress_tests {
             })
         }
 
-        // The empty group sits between two others, so a skip that stops the
-        // loop, or one that drops a neighbor, is told apart from one that
-        // carries on.
+        // Nothing after the refused commit is made or pushed, and the refusal counts
+        // what was made before it.
         #[tokio::test]
-        async fn a_group_with_nothing_to_commit_is_skipped_by_name() {
-            let git = RecordingGit {
-                unchanged: Some("bar.yml"),
-                ..RecordingGit::default()
-            };
+        async fn a_refused_commit_says_how_many_were_made_before_it() {
+            let files = ["foo.yml", "bar.yml", "baz.yml"];
+            for (refused, kept) in [
+                ("foo.yml", ""),
+                (
+                    "bar.yml",
+                    ". The commit made before it is in your repository and was not pushed",
+                ),
+                (
+                    "baz.yml",
+                    ". The 2 commits made before it are in your repository and were not pushed",
+                ),
+            ] {
+                let git = RecordingGit {
+                    refused: Some(refused),
+                    ..RecordingGit::default()
+                };
 
-            let events = push(
-                &git,
-                vec![
-                    group("foo.yml", "foo"),
-                    group("bar.yml", "bar"),
-                    group("baz.yml", "baz"),
-                ],
-            )
-            .await;
+                let groups = files.map(|file| group(file, file)).to_vec();
+                let events = push(&git, groups).await;
 
-            assert_eq!(
-                warnings(&events),
-                ["Nothing to commit for 'bar': its files match the last commit, so it was skipped"]
-            );
-            let committed = events
-                .iter()
-                .filter(|e| matches!(e, PackageEvent::SyncCommitCreated { .. }))
-                .count();
-            assert_eq!(committed, 2);
-            assert!(
-                succeeded(&events),
-                "expected the push to succeed: {events:?}"
-            );
-        }
-
-        // A batch or custom message names no package, so the warning names
-        // none either.
-        #[tokio::test]
-        async fn a_batch_with_nothing_to_commit_is_skipped_without_a_name() {
-            let git = RecordingGit {
-                unchanged: Some("all.yml"),
-                ..RecordingGit::default()
-            };
-
-            let events = push(
-                &git,
-                vec![ConfirmedCommit {
-                    files: vec![PathBuf::from("all.yml")],
-                    message: "update all specs".to_string(),
-                }],
-            )
-            .await;
-
-            assert_eq!(
-                warnings(&events),
-                ["Nothing to commit: the files match the last commit, so no commit was made"]
-            );
-            assert!(
-                succeeded(&events),
-                "expected the push to succeed: {events:?}"
-            );
+                let failure = events.iter().find_map(|event| match event {
+                    PackageEvent::Completed {
+                        result: OperationResult::Failure(failure),
+                        ..
+                    } => Some(failure.to_string()),
+                    _ => None,
+                });
+                let refusal = GitSyncError::NotAsListed {
+                    path: refused.into(),
+                };
+                assert_eq!(failure, Some(format!("Failed to commit: {refusal}{kept}")));
+            }
         }
 
         // The MCP server and the CLI call this apart from `prepare_push`, so it
@@ -4883,7 +4918,11 @@ mod credential_egress_tests {
             let events = push(
                 &git,
                 vec![ConfirmedCommit {
-                    files: vec![PathBuf::from("a.yml")],
+                    files: vec![crate::git::PathChange::new(
+                        "a.yml",
+                        ChangeType::Modified,
+                        false,
+                    )],
                     message: "chore(a): update package spec".to_string(),
                 }],
             )
@@ -4914,7 +4953,10 @@ mod credential_egress_tests {
                 vec![
                     group("starship.yml", "starship"),
                     ConfirmedCommit {
-                        files: vec![PathBuf::from("foo/rc"), PathBuf::from("foo.yml")],
+                        files: vec![
+                            crate::git::PathChange::new("foo/rc", ChangeType::Modified, false),
+                            crate::git::PathChange::new("foo.yml", ChangeType::Modified, false),
+                        ],
                         message: "chore(foo): update dotfile".to_string(),
                     },
                 ],
@@ -4976,7 +5018,12 @@ mod credential_egress_tests {
             fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
                 unreachable!("{NEVER}")
             }
-            fn commit(&self, _: &Path, _: &[PathBuf], _: &str) -> Result<CommitId, GitSyncError> {
+            fn commit(
+                &self,
+                _: &Path,
+                _: &[PathChange],
+                _: &str,
+            ) -> Result<CommitId, GitSyncError> {
                 unreachable!("{NEVER}")
             }
             fn check_push(&self, _: &Path) -> Result<(), GitSyncError> {
@@ -5059,7 +5106,11 @@ mod credential_egress_tests {
                 assert_eq!(error.to_string(), BLANK_COMMIT_MESSAGE);
 
                 let commit = |message: &str| ConfirmedCommit {
-                    files: vec![PathBuf::from("starship.yml")],
+                    files: vec![crate::git::PathChange::new(
+                        "starship.yml",
+                        ChangeType::Modified,
+                        false,
+                    )],
                     message: message.to_string(),
                 };
                 let events: Vec<PackageEvent> = unprivileged()
@@ -5105,7 +5156,11 @@ mod credential_egress_tests {
         async fn execute_push_is_refused_before_git_runs() {
             let events: Vec<PackageEvent> = refusing()
                 .execute_push(vec![ConfirmedCommit {
-                    files: vec![PathBuf::from("starship.yml")],
+                    files: vec![crate::git::PathChange::new(
+                        "starship.yml",
+                        ChangeType::Modified,
+                        false,
+                    )],
                     message: "chore(starship): update package spec".to_string(),
                 }])
                 .await
@@ -5192,6 +5247,7 @@ mod credential_egress_tests {
 
 #[cfg(test)]
 mod name_collision_tests {
+    use crate::git::PathChange;
     use crate::git::{
         CommitId, FastForwardResult, GitSyncError, GitSyncProvider, RepoInfo, RepoStatus,
     };
@@ -5235,7 +5291,7 @@ mod name_collision_tests {
             unreachable!("preparing a push stages nothing")
         }
 
-        fn commit(&self, _: &Path, _: &[PathBuf], _: &str) -> Result<CommitId, GitSyncError> {
+        fn commit(&self, _: &Path, _: &[PathChange], _: &str) -> Result<CommitId, GitSyncError> {
             unreachable!("preparing a push commits nothing")
         }
 
@@ -6625,7 +6681,7 @@ mod git_failure_words {
             Ok(())
         }
 
-        fn commit(&self, _: &Path, _: &[PathBuf], _: &str) -> Result<CommitId, GitSyncError> {
+        fn commit(&self, _: &Path, _: &[PathChange], _: &str) -> Result<CommitId, GitSyncError> {
             Ok(CommitId("abc1234def".to_string()))
         }
 

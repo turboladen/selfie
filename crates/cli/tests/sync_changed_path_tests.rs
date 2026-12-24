@@ -362,7 +362,7 @@ fn a_package_removed_whole_is_one_removal_commit() {
         "{}",
         shown(&out)
     );
-    assert!(!shown(&out).contains("not associated"), "{}", shown(&out));
+    assert!(!shown(&out).contains("no package owns"), "{}", shown(&out));
     assert_eq!(remote_files(&temp_dir), "fd.yml");
     assert_eq!(git_output(&packages, &["status", "--porcelain"]), "");
 }
@@ -694,8 +694,8 @@ fn a_nested_clone_is_left_out_of_a_push_and_named() {
             let out = run_sandboxed(&temp_dir, &args);
 
             assert_eq!(out.code, Some(CLEAN), "{case}: {}", shown(&out));
-            let named = "Not committed, because it is a git repository of its own: 'bat/plugin'.";
-            assert!(out.stderr.contains(named), "{case}: {}", shown(&out));
+            let why = "it is a git repository of its own";
+            assert_eq!(left_out(&out.stderr, why), ["bat/plugin"], "{case}");
             assert_eq!(
                 git_output(
                     &temp_dir.path().join("remote.git"),
@@ -756,4 +756,590 @@ fn each_file_is_committed_with_the_package_its_place_names() {
         "?? .github/workflows/ci.yml\n?? README.md\n?? nvim/init.lua\n\
          ?? packages/editors/nvim/init.lua\n?? packages/misc/notes.yaml"
     );
+}
+
+// What the preview in `stdout` lists: a letter for the change and the path, as
+// `git show --name-status` gives them.
+fn listed(stdout: &str) -> Vec<String> {
+    let marks = [("added:", "A"), ("modified:", "M"), ("deleted:", "D")];
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let (mark, path) = line.trim().split_once(' ')?;
+            let (_, letter) = marks.iter().find(|(name, _)| *name == mark)?;
+            Some(format!("{letter}\t{}", path.trim()))
+        })
+        .collect()
+}
+
+// The paths `stderr` lists below the warning that gives `why`, or none without one.
+fn left_out(stderr: &str, why: &str) -> Vec<String> {
+    let mut lines = stderr.lines();
+    let Some(warning) = lines.find(|line| line.contains(why)) else {
+        return Vec::new();
+    };
+    let paths: Vec<_> = lines
+        .map_while(|line| line.strip_prefix("     "))
+        .map(str::to_string)
+        .collect();
+    let noun = if paths.len() == 1 {
+        "changed path is"
+    } else {
+        "changed paths are"
+    };
+    let count = format!("{} {noun} not committed", paths.len());
+    assert!(warning.contains(&count), "{stderr}");
+    paths
+}
+
+// The preview lists what the commits record, path for path: not an edit staged and
+// then reverted on disk, nor a new file staged and then deleted, and a file a
+// directory replaced as deleted. A file no package owns is committed only when that is
+// asked for, in one commit or in several, and is named otherwise.
+#[test]
+fn a_push_commits_the_paths_it_lists_and_names_the_ones_it_leaves_out() {
+    for batch in [false, true] {
+        for include in [false, true] {
+            let case = format!("batch: {batch}, include: {include}");
+            let temp_dir = pushed_repo();
+            let packages = temp_dir.path().join("packages");
+            fs::create_dir(packages.join("bat")).unwrap();
+            for source in ["bat/config", "bat/theme"] {
+                fs::write(packages.join(source), "x\n").unwrap();
+            }
+            git(&packages, &["add", "bat"]);
+            git(&packages, &["commit", "-q", "-m", "sources"]);
+            git(&packages, &["push", "-q"]);
+            let spec = fs::read(packages.join("bat.yml")).unwrap();
+            fs::write(packages.join("bat.yml"), "x\n").unwrap();
+            fs::write(packages.join("bat/ghost"), "x\n").unwrap();
+            git(&packages, &["add", "bat.yml", "bat/ghost"]);
+            fs::write(packages.join("bat.yml"), spec).unwrap();
+            fs::remove_file(packages.join("bat/ghost")).unwrap();
+            fs::write(packages.join("bat/config"), "y\n").unwrap();
+            fs::remove_file(packages.join("bat/theme")).unwrap();
+            fs::create_dir(packages.join("bat/theme")).unwrap();
+            fs::write(packages.join("bat/theme/dark"), "x\n").unwrap();
+            fs::remove_file(packages.join("fd.yml")).unwrap();
+            fs::write(packages.join("README.md"), "x\n").unwrap();
+            fs::write(packages.join("notes"), "x\n").unwrap();
+            git(&packages, &["add", "notes"]);
+            let mut args = vec!["sync", "push", "--yes"];
+            args.extend(batch.then_some("--batch"));
+            args.extend(include.then_some("--include-ungrouped"));
+
+            let out = run_sandboxed(&temp_dir, &args);
+
+            assert_eq!(out.code, Some(CLEAN), "{case}: {}", shown(&out));
+            let commits = match (batch, include) {
+                (true, _) => 1,
+                (false, false) => 2,
+                (false, true) => 3,
+            };
+            let range = format!("HEAD~{commits}..HEAD");
+            let log = ["log", "--format=", "--name-status", "--no-renames", &range];
+            let recorded = git_output(&packages, &log);
+            let mut recorded: Vec<_> = recorded.lines().filter(|line| !line.is_empty()).collect();
+            let mut preview = listed(&out.stdout);
+            recorded.sort_unstable();
+            preview.sort_unstable();
+            assert_eq!(preview, recorded, "{case}: {}", shown(&out));
+
+            let mut expected = vec![
+                "A\tbat/theme/dark",
+                "D\tbat/theme",
+                "D\tfd.yml",
+                "M\tbat/config",
+            ];
+            let mut no_package = vec!["README.md", "notes"];
+            if include {
+                expected.extend(["A\tREADME.md", "A\tnotes"]);
+                expected.sort_unstable();
+                no_package.clear();
+            }
+            assert_eq!(preview, expected, "{case}");
+            let left_out = |why| left_out(&out.stderr, why);
+            assert_eq!(left_out("no package owns"), no_package, "{case}");
+            assert_eq!(left_out("last commit"), ["bat/ghost", "bat.yml"], "{case}");
+        }
+    }
+}
+
+// A spec replaced by a directory is one commit that says so, with what is in the
+// directory, which no package would own by its place.
+#[test]
+fn a_spec_replaced_by_a_directory_is_pushed_in_one_commit() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    fs::remove_file(packages.join("bat.yml")).unwrap();
+    fs::create_dir(packages.join("bat.yml")).unwrap();
+    fs::write(packages.join("bat.yml/inner"), "x\n").unwrap();
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    let expected = ["D\tbat.yml", "A\tbat.yml/inner"];
+    assert_eq!(listed(&out.stdout), expected, "{}", shown(&out));
+    let log = ["log", "-1", "--format=", "--name-status"];
+    assert_eq!(git_output(&packages, &log), expected.join("\n"));
+    assert_eq!(git_output(&packages, &["status", "--porcelain"]), "");
+}
+
+// A home directory's worth of files left out is counted, and the first are named.
+#[test]
+fn a_push_names_only_the_first_of_many_paths_left_out() {
+    let temp_dir = pushed_repo();
+    for n in 100..125 {
+        fs::write(temp_dir.path().join(format!("packages/{n}")), "x\n").unwrap();
+    }
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    let mut lines = out.stderr.lines();
+    let warning = lines.next().unwrap_or_default();
+    assert!(
+        warning.contains("25 changed paths are not committed, because no package owns them"),
+        "{}",
+        shown(&out)
+    );
+    let mut expected: Vec<_> = (100..120).map(|n| format!("     {n}")).collect();
+    expected.push("     and 5 more".to_string());
+    assert_eq!(lines.collect::<Vec<_>>(), expected);
+}
+
+// git records a new file in a directory whose case changed under the spelling it has for
+// the directory, and the list has the one on disk. That commit is refused rather than
+// made as something else, and the output says what became of the one before it.
+#[test]
+fn a_new_file_in_a_directory_renamed_by_case_is_refused_when_git_spells_it_otherwise() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    fs::create_dir(packages.join("fd")).unwrap();
+    fs::write(packages.join("fd/config"), "x\n").unwrap();
+    git(&packages, &["add", "fd"]);
+    git(&packages, &["commit", "-q", "-m", "source"]);
+    git(&packages, &["push", "-q"]);
+    fs::rename(packages.join("fd"), packages.join("tmp")).unwrap();
+    fs::rename(packages.join("tmp"), packages.join("Fd")).unwrap();
+    fs::write(packages.join("Fd/new"), "x\n").unwrap();
+    let edited = format!("{}description: x\n", valid_spec("bat"));
+    fs::write(packages.join("bat.yml"), edited).unwrap();
+    let before = git_output(&packages, &["rev-parse", "origin/main"]);
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    // A case-sensitive volume has two directories, and git records what is listed.
+    if !packages.join("fd").exists() {
+        assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+        assert_eq!(git_output(&packages, &["status", "--porcelain"]), "");
+        return;
+    }
+    assert_eq!(out.code, Some(FAILED), "{}", shown(&out));
+    assert!(
+        out.stderr.contains(&not_as_listed("Fd/new", 1)),
+        "{}",
+        shown(&out)
+    );
+    let subjects = ["log", "--format=%s", "origin/main..HEAD"];
+    assert_eq!(
+        git_output(&packages, &subjects),
+        "chore(bat): update package spec"
+    );
+    let remote = git_output(&temp_dir.path().join("remote.git"), &["rev-parse", "main"]);
+    assert_eq!(remote, before);
+
+    // The file is staged under git's spelling now, and that is what is listed.
+    let again = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(again.code, Some(CLEAN), "{}", shown(&again));
+    assert_eq!(listed(&again.stdout), ["A\tfd/new"], "{}", shown(&again));
+    let remote = git_output(
+        &temp_dir.path().join("remote.git"),
+        &["ls-tree", "--name-only", "main", "fd/"],
+    );
+    assert_eq!(remote, "fd/config\nfd/new");
+}
+
+// What a push says when the commit it was to make would not do to `path` what it
+// listed, after it made `kept` commits.
+fn not_as_listed(path: &str, kept: usize) -> String {
+    let kept = match kept {
+        0 => "",
+        1 => ". The commit made before it is in your repository and was not pushed",
+        _ => unreachable!("no test makes more"),
+    };
+    format!(
+        "Failed to commit: the commit would not do to '{path}' what was listed, so it was not \
+         made. The file changed since, or git records it in another way than selfie expects. \
+         Push again to see it as it is now, and if that fails too, commit it with git{kept}"
+    )
+}
+
+// A file that replaces a directory with the files of two packages removes both, and one
+// package's commit lists only its own. It is refused, and no removal goes out that its
+// commit did not show.
+#[test]
+fn a_file_in_the_place_of_two_packages_files_is_refused() {
+    let temp_dir = setup_default_test_config();
+    let packages = temp_dir.path().join("packages");
+    let config = temp_dir.path().join(".config/selfie/config.yaml");
+    let mut settings = fs::read_to_string(&config).unwrap();
+    settings.push_str(&format!(
+        "\ndotfiles_directory: {}\n",
+        packages.join("dots").display()
+    ));
+    fs::write(&config, settings).unwrap();
+    fs::create_dir(packages.join("dots")).unwrap();
+    for name in ["one", "two"] {
+        let spec = format!("name: {name}\n");
+        fs::write(packages.join(format!("dots/{name}.yml")), spec).unwrap();
+    }
+    package_repo_with_remote(&temp_dir);
+    let before = git_output(&packages, &["rev-parse", "HEAD"]);
+    fs::remove_dir_all(packages.join("dots")).unwrap();
+    fs::write(packages.join("dots"), "x\n").unwrap();
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(FAILED), "{}", shown(&out));
+    let refusal = not_as_listed("dots/two.yml", 0);
+    assert!(out.stderr.contains(&refusal), "{}", shown(&out));
+    assert_eq!(git_output(&packages, &["rev-parse", "HEAD"]), before);
+
+    // One commit for all packages holds the file and both removals.
+    let batch = run_sandboxed(&temp_dir, &["sync", "push", "--yes", "--batch"]);
+
+    assert_eq!(batch.code, Some(CLEAN), "{}", shown(&batch));
+    let log = ["log", "-1", "--format=", "--name-status", "--no-renames"];
+    assert_eq!(
+        git_output(&packages, &log),
+        "A\tdots\nD\tdots/one.yml\nD\tdots/two.yml"
+    );
+}
+
+// Committing the removal of a file leaves what is staged in its directory's place in the
+// index, so that is still named.
+#[test]
+fn a_staged_file_where_a_directory_was_removed_is_named_beside_the_removal() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    fs::create_dir_all(packages.join("bat/themes")).unwrap();
+    fs::write(packages.join("bat/themes/a"), "x\n").unwrap();
+    git(&packages, &["add", "bat"]);
+    git(&packages, &["commit", "-q", "-m", "source"]);
+    git(&packages, &["push", "-q"]);
+    fs::remove_dir_all(packages.join("bat/themes")).unwrap();
+    fs::write(packages.join("bat/themes"), "x\n").unwrap();
+    git(&packages, &["add", "bat"]);
+    fs::remove_file(packages.join("bat/themes")).unwrap();
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    assert_eq!(listed(&out.stdout), ["D\tbat/themes/a"], "{}", shown(&out));
+    let why = "because on disk it matches the last commit";
+    assert_eq!(
+        left_out(&out.stderr, why),
+        ["bat/themes"],
+        "{}",
+        shown(&out)
+    );
+    let staged = ["diff", "--cached", "--name-status"];
+    assert_eq!(git_output(&packages, &staged), "A\tbat/themes");
+}
+
+// A source removed from the index alone and then ignored is one git refuses to stage
+// once it is edited. The push stops there, and says that the commit before it was made.
+#[test]
+fn an_edited_source_that_is_ignored_stops_the_push_after_the_commits_before_it() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    fs::write(packages.join("fd.yml"), valid_spec("fd")).unwrap();
+    fs::create_dir(packages.join("fd")).unwrap();
+    fs::write(packages.join("fd/config"), "x\n").unwrap();
+    git(&packages, &["add", "fd", "fd.yml"]);
+    git(&packages, &["commit", "-q", "-m", "fd"]);
+    git(&packages, &["rm", "-q", "--cached", "fd/config"]);
+    fs::write(packages.join(".gitignore"), "fd/config\n").unwrap();
+    git(&packages, &["add", ".gitignore"]);
+    git(
+        &packages,
+        &["commit", "-q", "-m", "ignore", "--", ".gitignore"],
+    );
+    git(&packages, &["push", "-q"]);
+    let edited = format!("{}description: x\n", valid_spec("bat"));
+    fs::write(packages.join("bat.yml"), edited).unwrap();
+
+    // Not edited, it is as the last commit has it, and stops nothing.
+    let same = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+    assert_eq!(same.code, Some(CLEAN), "{}", shown(&same));
+    let why = "because on disk it matches the last commit";
+    assert_eq!(
+        left_out(&same.stderr, why),
+        ["fd/config"],
+        "{}",
+        shown(&same)
+    );
+
+    fs::write(packages.join("bat.yml"), valid_spec("bat")).unwrap();
+    fs::write(packages.join("fd/config"), "y\n").unwrap();
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(FAILED), "{}", shown(&out));
+    for part in [
+        "Failed to stage files: git add: The following paths are ignored",
+        ". The commit made before it is in your repository and was not pushed",
+    ] {
+        assert!(out.stderr.contains(part), "{part}: {}", shown(&out));
+    }
+    let subjects = ["log", "--format=%s", "origin/main..HEAD"];
+    assert_eq!(
+        git_output(&packages, &subjects),
+        "chore(bat): update package spec"
+    );
+}
+
+// `git mv` to another case, undone with a plain `mv`, is still a rename to git.
+#[test]
+fn a_case_only_rename_undone_on_disk_is_pushed_as_the_rename_git_has() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    git(&packages, &["mv", "bat.yml", "Bat.yml"]);
+    fs::rename(packages.join("Bat.yml"), packages.join("tmp")).unwrap();
+    fs::rename(packages.join("tmp"), packages.join("bat.yml")).unwrap();
+    if !packages.join("Bat.yml").exists() {
+        return;
+    }
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    let log = ["log", "-1", "--format=", "--name-status", "--no-renames"];
+    assert_eq!(git_output(&packages, &log), "A\tBat.yml\nD\tbat.yml");
+    let mut preview = listed(&out.stdout);
+    preview.sort_unstable();
+    assert_eq!(preview, ["A\tBat.yml", "D\tbat.yml"], "{}", shown(&out));
+}
+
+// Files left out keep the tree from being clean, so a push with nothing else to do
+// does not call it that. A message given for them is refused while a commit waits,
+// and the refusal names them.
+#[test]
+fn a_push_that_leaves_everything_out_does_not_call_the_tree_clean() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    let before = git_output(&packages, &["rev-parse", "HEAD"]);
+    fs::write(packages.join("README.md"), "x\n").unwrap();
+    let nightly = ["sync", "push", "--yes", "--batch", "--message", "nightly"];
+    let names_it = |stderr: &str| left_out(stderr, "no package owns") == ["README.md"];
+
+    for args in [&nightly[..3], &nightly[..4], &nightly] {
+        let out = run_sandboxed(&temp_dir, args);
+
+        assert_eq!(out.code, Some(CLEAN), "{args:?}: {}", shown(&out));
+        assert!(names_it(&out.stderr), "{args:?}: {}", shown(&out));
+        assert!(
+            out.stdout
+                .contains("Nothing to push — no package has changes"),
+            "{args:?}: {}",
+            shown(&out)
+        );
+        assert!(!shown(&out).contains("clean"), "{args:?}: {}", shown(&out));
+    }
+    assert_eq!(git_output(&packages, &["rev-parse", "HEAD"]), before);
+
+    git(
+        &packages,
+        &["commit", "-q", "--allow-empty", "-m", "waiting"],
+    );
+    let refused = run_sandboxed(&temp_dir, &nightly);
+    assert_eq!(refused.code, Some(FAILED), "{}", shown(&refused));
+    assert!(names_it(&refused.stderr), "{}", shown(&refused));
+    assert!(
+        refused
+            .stderr
+            .contains("1 commit is already made and waiting"),
+        "{}",
+        shown(&refused)
+    );
+}
+
+// A file staged and then restored on disk gives the commit nothing to record, so it
+// is not listed as part of it. It stays staged, and a push with nothing else to do
+// does not call the tree clean.
+#[test]
+fn a_staged_edit_reverted_on_disk_is_not_listed_as_committed() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    let original = fs::read(packages.join("bat.yml")).unwrap();
+    let edited = format!("{}description: x\n", valid_spec("bat"));
+    fs::write(packages.join("bat.yml"), edited).unwrap();
+    git(&packages, &["add", "bat.yml"]);
+    fs::write(packages.join("bat.yml"), original).unwrap();
+    let fd = format!("{}description: x\n", valid_spec("fd"));
+    fs::write(packages.join("fd.yml"), fd).unwrap();
+    let names_it = |stderr: &str| left_out(stderr, "matches the last commit") == ["bat.yml"];
+
+    let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes", "--batch"]);
+    assert_eq!(push.code, Some(CLEAN), "{}", shown(&push));
+    assert_eq!(listed(&push.stdout), ["M\tfd.yml"], "{}", shown(&push));
+    assert!(names_it(&push.stderr), "{}", shown(&push));
+    let log = ["log", "-1", "--format=", "--name-status"];
+    assert_eq!(git_output(&packages, &log), "M\tfd.yml");
+
+    let again = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+    assert_eq!(again.code, Some(CLEAN), "{}", shown(&again));
+    assert!(names_it(&again.stderr), "{}", shown(&again));
+    assert!(!shown(&again).contains("clean"), "{}", shown(&again));
+    assert_eq!(
+        git_output(&packages, &["diff", "--cached", "--name-only"]),
+        "bat.yml"
+    );
+}
+
+// A file `bat` no package owns is replaced by the package's directory. The two go
+// together, so without the flag both wait, each named with its own reason.
+#[test]
+fn a_package_file_in_an_ungrouped_ones_place_waits_with_it() {
+    for include in [false, true] {
+        let temp_dir = pushed_repo();
+        let packages = temp_dir.path().join("packages");
+        fs::write(packages.join("bat"), "x\n").unwrap();
+        git(&packages, &["add", "bat"]);
+        git(&packages, &["commit", "-q", "-m", "bat"]);
+        git(&packages, &["push", "-q"]);
+        fs::remove_file(packages.join("bat")).unwrap();
+        fs::create_dir(packages.join("bat")).unwrap();
+        fs::write(packages.join("bat/config"), "x\n").unwrap();
+
+        let mut args = vec!["sync", "push", "--yes"];
+        args.extend(include.then_some("--include-ungrouped"));
+
+        let out = run_sandboxed(&temp_dir, &args);
+
+        assert_eq!(out.code, Some(CLEAN), "{include}: {}", shown(&out));
+        let unowned = left_out(&out.stderr, "because no package owns");
+        let replacing = left_out(&out.stderr, "takes the place of a deleted one");
+        if include {
+            assert_eq!(listed(&out.stdout), ["D\tbat", "A\tbat/config"]);
+            assert!(
+                unowned.is_empty() && replacing.is_empty(),
+                "{}",
+                shown(&out)
+            );
+            assert_eq!(git_output(&packages, &["status", "--porcelain"]), "");
+        } else {
+            assert_eq!(unowned, ["bat"], "{}", shown(&out));
+            assert_eq!(replacing, ["bat/config"], "{}", shown(&out));
+            assert!(listed(&out.stdout).is_empty(), "{}", shown(&out));
+        }
+    }
+}
+
+// A new file or link that was staged and then removed is in no commit, so it decides
+// nothing for the package's file that took its place. Staging that file drops it from
+// the index, and nothing is left to warn about.
+#[test]
+fn a_staged_path_that_was_never_committed_does_not_hold_back_what_replaced_it() {
+    for link in [false, true] {
+        let temp_dir = pushed_repo();
+        let packages = temp_dir.path().join("packages");
+        let path = packages.join("nvim");
+        if link {
+            std::os::unix::fs::symlink("elsewhere", &path).unwrap();
+        } else {
+            fs::write(&path, "x\n").unwrap();
+        }
+        git(&packages, &["add", "nvim"]);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("init.lua"), "-- init\n").unwrap();
+        fs::write(packages.join("nvim.yml"), valid_spec("nvim")).unwrap();
+
+        let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+        assert_eq!(out.code, Some(CLEAN), "link: {link}: {}", shown(&out));
+        let expected = ["A\tnvim.yml", "A\tnvim/init.lua"];
+        assert_eq!(listed(&out.stdout), expected, "{}", shown(&out));
+        assert!(!out.stderr.contains("not committed"), "{}", shown(&out));
+        let log = ["log", "-1", "--format=", "--name-status"];
+        assert_eq!(git_output(&packages, &log), expected.join("\n"));
+        assert_eq!(git_output(&packages, &["status", "--porcelain"]), "");
+    }
+}
+
+// The same for a spec that was staged and then removed: it lends its package to
+// nothing in the directory now there, which waits for the flag.
+#[test]
+fn a_spec_that_was_never_committed_owns_nothing_in_its_place() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    let before = git_output(&packages, &["rev-parse", "HEAD"]);
+    fs::write(packages.join("foo.yml"), valid_spec("foo")).unwrap();
+    git(&packages, &["add", "foo.yml"]);
+    fs::remove_file(packages.join("foo.yml")).unwrap();
+    fs::create_dir(packages.join("foo.yml")).unwrap();
+    fs::write(packages.join("foo.yml/x"), "x\n").unwrap();
+
+    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    assert_eq!(left_out(&out.stderr, "no package owns"), ["foo.yml/x"]);
+    assert_eq!(
+        left_out(&out.stderr, "matches the last commit"),
+        ["foo.yml"]
+    );
+    assert_eq!(git_output(&packages, &["rev-parse", "HEAD"]), before);
+
+    let all = run_sandboxed(&temp_dir, &["sync", "push", "--yes", "--include-ungrouped"]);
+
+    assert_eq!(all.code, Some(CLEAN), "{}", shown(&all));
+    assert_eq!(listed(&all.stdout), ["A\tfoo.yml/x"], "{}", shown(&all));
+    assert!(!all.stderr.contains("not committed"), "{}", shown(&all));
+    assert_eq!(git_output(&packages, &["status", "--porcelain"]), "");
+}
+
+// A commit records which commit a submodule is at and nothing about its files, so an
+// edited or a new file inside one is no change to status or push. A new commit is.
+#[test]
+fn files_changed_inside_a_submodule_are_no_change() {
+    // `bat/plugin` belongs to a package, and `plugin` to none.
+    for place in ["bat/plugin", "plugin"] {
+        let temp_dir = pushed_repo();
+        let packages = temp_dir.path().join("packages");
+        let submodule = packages.join(place);
+        fs::create_dir_all(&submodule).unwrap();
+        git(&submodule, &["init", "-q"]);
+        fs::write(submodule.join("tracked"), "x\n").unwrap();
+        git(&submodule, &["add", "tracked"]);
+        git(&submodule, &["commit", "-q", "-m", "x"]);
+        let modules = format!("[submodule \"plugin\"]\n\tpath = {place}\n\turl = ./{place}\n");
+        fs::write(packages.join(".gitmodules"), modules).unwrap();
+        git(&packages, &["add", ".gitmodules", place]);
+        git(&packages, &["commit", "-q", "-m", "submodule"]);
+        git(&packages, &["push", "-q"]);
+        fs::write(submodule.join("tracked"), "y\n").unwrap();
+        fs::write(submodule.join("untracked"), "x\n").unwrap();
+        let seen = git_output(&packages, &["status", "--porcelain"]);
+        assert_eq!(seen, format!("M {place}"), "git sees the edits");
+
+        let status = run_sandboxed(&temp_dir, &["sync", "status"]);
+        let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+        for (out, says) in [
+            (&status, "No uncommitted changes"),
+            (&push, "working tree is clean"),
+        ] {
+            assert_eq!(out.code, Some(CLEAN), "{place}: {}", shown(out));
+            assert!(out.stdout.contains(says), "{place}: {}", shown(out));
+            assert!(!shown(out).contains(place), "{place}: {}", shown(out));
+        }
+
+        git(&submodule, &["commit", "-q", "-a", "-m", "y"]);
+        let args = ["sync", "push", "--yes", "--include-ungrouped"];
+        let moved = run_sandboxed(&temp_dir, &args);
+        assert_eq!(moved.code, Some(CLEAN), "{place}: {}", shown(&moved));
+        assert_eq!(listed(&moved.stdout), [format!("M\t{place}")]);
+    }
 }

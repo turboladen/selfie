@@ -653,6 +653,20 @@ fn a_secret_in_a_home_repository_deploys_only_once_git_ignores_it() {
     assert!(!failed, "{pushed}");
     let ignore = git(&remote, &["show", "main:.gitignore"]);
     assert!(ignore.contains("/etc/token"), "the push must have run");
+    // The result names each committed path and what the commit does to it.
+    let rows: Vec<_> = pushed["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["type"] == "sync_commit_created")
+        .flat_map(|row| row["files"].as_array().unwrap())
+        .collect();
+    let committed = git(&remote, &["ls-tree", "-r", "--name-only", "main"]);
+    assert!(!rows.is_empty(), "{pushed}");
+    for row in rows {
+        let path = row["path"].as_str().unwrap();
+        assert!(committed.lines().any(|line| line == path), "{pushed}");
+    }
     let published = git(&remote, &["ls-tree", "-r", "--name-only", "main"]);
     assert!(!published.contains("etc/token"), "{published}");
 }

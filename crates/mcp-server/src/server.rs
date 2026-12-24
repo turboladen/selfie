@@ -275,7 +275,7 @@ pub struct PackageTrackDotfileParam {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SyncPushParam {
-    /// Create a single commit for all changes instead of per-package
+    /// Create a single commit for all packages instead of one for each
     #[serde(default)]
     pub batch: bool,
     /// Commit message for the single commit. Refused without batch=true, when
@@ -290,7 +290,9 @@ pub struct SyncPushParam {
     // Ordered, so a refusal lists the names the same way every time.
     #[serde(default)]
     pub messages: BTreeMap<String, String>,
-    /// Include non-package files in a housekeeping commit
+    /// Also commit changed files that no package owns, in a housekeeping commit or
+    /// in the one commit of batch=true. Without it they are left out, and
+    /// `left_out` in the result gives them.
     #[serde(default)]
     pub include_ungrouped: bool,
     /// Push commits already waiting even if `message` goes unused: with nothing
@@ -835,7 +837,7 @@ Rows are in package-name order, as `selfie package list` prints them."
 
     #[tool(
         name = "selfie_sync_push",
-        description = "Commit changed package specs and dotfile sources, then push to the remote. There is no dry run; selfie_sync_status reports what has changed without writing anything, and its `private_files` names the files to ask the user about before pushing. Creates one commit per changed package by default; use batch=true for a single commit, or 'messages' for custom per-package messages. A message the push could not use is refused before anything is committed, with status 'error', no `kind`, and a `message` naming the argument: 'message' without batch=true, 'messages' with it, a blank message, a name in 'messages' with nothing to commit, or 'message' with nothing to commit while commits already made wait to be pushed. When commits are waiting, that refusal says how many, and a call without the message pushes them. push_waiting=true pushes them even though 'message' goes unused, and `warnings` says it was not used; use it for a push that runs unattended, such as a scheduled one. It changes no other push and does not apply to 'messages'. With nothing to commit and nothing waiting, neither is refused: the call succeeds with status 'nothing_to_push'. Each commit records only the files in its group: anything else the user had staged stays staged and uncommitted. Commits are signed when the repository's git configuration says to; git hooks do not run. Files are staged as `git add` stages them, so the repository's filters apply. Refuses before staging anything, with `kind` \"no_remote\" or \"detached_head\", when a push has nowhere to go. A push goes where the user's git settings send it, which can be another remote than selfie_sync_pull uses, and what is waiting is counted there. When there are changes to commit and the branch has no upstream, or selfie_sync_status gives `push` as \"not_there\" or \"unresolved\", it first asks git with `git push --dry-run`, so such a push contacts the remote twice, and commits nothing with `kind` \"push_refused\" (git refuses; `message` carries its reason, which often names the command that sets an upstream, the user's to run), \"branch_not_sent\" (git would push other branches and not this one), \"push_rejected\" or \"remote_unreachable\" (the remote could not be asked). An upstream that is configured and gone from the remote is created by the push. A clean tree is pushed too when selfie_sync_status names the upstream `upstream_gone`, `uncounted` or `no_upstream`, or gives a `push` other than \"counted\", since what the remote lacks is not known. Stops at the first package it cannot stage or commit and pushes nothing: during a merge, rebase or similar git operation or with unresolved conflicts it stages nothing of that package, while a commit failing after staging, such as on a signing error, leaves that package's files staged. Packages committed before it stay committed locally, as every commit does when the push itself fails, and are pushed by the next call; leave their names out of its 'messages', since they have nothing left to commit. A package whose files match the last commit gets no commit and a warning, and the push goes on. A git repository inside this one is never committed, whatever the flags, and is named in `warnings`, unless it is already a submodule. `warnings`, present when there are any, holds sentences to relay to the user: one names every committed file that a spec's entry copies with an owner-only `mode` (\"0600\", for example), which may hold a credential, and which has been pushed when the call succeeds; another does so for an entry whose `mode` is not a valid one, and another names the specs that do not load, whose files may be private too. A call that refuses a message commits nothing, and its warning names the files a push would commit. When a changed spec fails validation, the error result also carries `failures`: one per file, with `path` and `issues`, each issue with `level`, `category`, `field`, `message`, `suggestion`, `line` and `column`. Its `category` is a validation category or \"name_collision\", \"file_error\", \"parse_error\" or \"apply_refusal\". A failed git step's result carries `step`, such as \"push\", and `kind`, git's error as a label: \"branch_not_sent\" means `git push` succeeded without sending the current branch, whose commits stay on this machine; \"push_rejected\" means the remote has commits this machine lacks; selfie_sync_pull only fast-forwards, so it refuses while this machine has commits of its own, and the user has to merge or rebase with git before pushing again. A git error before any commit is made carries `kind` too, such as \"not_a_repo\", but no `step`; a validation or privilege refusal carries no `kind`."
+        description = "Commit changed package specs and dotfile sources, then push to the remote. There is no dry run; selfie_sync_status reports what has changed without writing anything, and its `private_files` names the files to ask the user about before pushing. Creates one commit per changed package by default; use batch=true for a single commit, or 'messages' for custom per-package messages. A message the push could not use is refused before anything is committed, with status 'error', no `kind`, and a `message` naming the argument: 'message' without batch=true, 'messages' with it, a blank message, a name in 'messages' with nothing to commit, or 'message' with nothing to commit while commits already made wait to be pushed. When commits are waiting, that refusal says how many, and a call without the message pushes them. push_waiting=true pushes them even though 'message' goes unused, and `warnings` says it was not used; use it for a push that runs unattended, such as a scheduled one. It changes no other push and does not apply to 'messages'. With nothing to commit and nothing waiting, neither is refused: the call succeeds with status 'nothing_to_push'. Each commit's `sync_commit_created` row lists its `files`, each with its `path` and a `change` of \"added\", \"modified\" or \"deleted\"; show the user what was sent. Changed files that no package owns are committed only with include_ungrouped=true, with or without batch; otherwise they are left out, and so is a package's file that takes the place of a deleted one no package owns. `left_out`, present when any changed path is not committed, has one row per `reason` (\"no_package\", \"replaces_unowned\", \"nested_repository\" or \"matches_last_commit\") with the `count` of its paths and `paths`, the first 20 of them. Each commit records only the files in its group: anything else the user had staged stays staged and uncommitted. Commits are signed when the repository's git configuration says to; git hooks do not run. Files are staged as `git add` stages them, so the repository's filters apply. Refuses before staging anything, with `kind` \"no_remote\" or \"detached_head\", when a push has nowhere to go. A push goes where the user's git settings send it, which can be another remote than selfie_sync_pull uses, and what is waiting is counted there. When there are changes to commit and the branch has no upstream, or selfie_sync_status gives `push` as \"not_there\" or \"unresolved\", it first asks git with `git push --dry-run`, so such a push contacts the remote twice, and commits nothing with `kind` \"push_refused\" (git refuses; `message` carries its reason, which often names the command that sets an upstream, the user's to run), \"branch_not_sent\" (git would push other branches and not this one), \"push_rejected\" or \"remote_unreachable\" (the remote could not be asked). An upstream that is configured and gone from the remote is created by the push. A clean tree is pushed too when selfie_sync_status names the upstream `upstream_gone`, `uncounted` or `no_upstream`, or gives a `push` other than \"counted\", since what the remote lacks is not known. Stops at the first package it cannot stage or commit and pushes nothing, with `kind` \"not_as_listed\" when the commit would not do what was listed, because a file changed or git records it in another way. During a merge, rebase or similar git operation or with unresolved conflicts it stages nothing of that package, while a commit failing after staging, such as on a signing error, leaves that package's files staged. Packages committed before it stay committed locally, as every commit does when the push itself fails, and are pushed by the next call that gets past the failure; leave their names out of its 'messages', since they have nothing left to commit. Never committed, whatever the flags, and given in `left_out`: a git repository inside this one, unless it is already a submodule, and a file that is on disk what the last commit has, though something else is staged. `warnings`, present when there are any, holds sentences to relay to the user: one names every committed file that a spec's entry copies with an owner-only `mode` (\"0600\", for example), which may hold a credential, and which has been pushed when the call succeeds; another does so for an entry whose `mode` is not a valid one, and another names the specs that do not load, whose files may be private too. A call that refuses a message commits nothing, and that warning names the files a push would commit. When a changed spec fails validation, the error result also carries `failures`: one per file, with `path` and `issues`, each issue with `level`, `category`, `field`, `message`, `suggestion`, `line` and `column`. Its `category` is a validation category or \"name_collision\", \"file_error\", \"parse_error\" or \"apply_refusal\". A failed git step's result carries `step`, such as \"push\", and `kind`, git's error as a label: \"branch_not_sent\" means `git push` succeeded without sending the current branch, whose commits stay on this machine; \"push_rejected\" means the remote has commits this machine lacks; selfie_sync_pull only fast-forwards, so it refuses while this machine has commits of its own, and the user has to merge or rebase with git before pushing again. A git error before any commit is made carries `kind` too, such as \"not_a_repo\", but no `step`; a validation or privilege refusal carries no `kind`."
     )]
     async fn selfie_sync_push(
         &self,
@@ -850,12 +852,12 @@ Rows are in package-name order, as `selfie package list` prints them."
         let prepare_result = match self.sync_service.prepare_push(&options, &|_| {}).await {
             Ok(result) => result,
             // Worded here so that the refusal names the arguments.
-            Err(SyncError::UnusedMessage { ahead }) => {
+            Err(SyncError::UnusedMessage { ahead, warnings }) => {
                 let refusal = format!(
                     "`message` has no commit to go on: there is nothing to commit{}",
                     waiting_commits(ahead, "`message`, or with `push_waiting` true,")
                 );
-                return Ok(refused_messages(&refusal, &[]));
+                return Ok(refused_messages(&refusal, &warnings));
             }
             Err(e) => {
                 return Ok(CallToolResult::error(vec![ContentBlock::text(
@@ -865,11 +867,19 @@ Rows are in package-name order, as `selfie package list` prints them."
         };
 
         if prepare_result.pending_commits.is_empty() && prepare_result.ahead == Some(0) {
-            let data = serde_json::json!({
+            let mut data = serde_json::json!({
                 "status": "nothing_to_push",
-                "message": "Working tree is clean — nothing to push",
+                "message": if prepare_result.leaves_files_out() {
+                    "No package has changes — nothing to push"
+                } else {
+                    "Working tree is clean — nothing to push"
+                },
                 "warnings": warning_texts(&prepare_result.warnings, PushFate::GoingAhead),
             });
+            let left_out = left_out_rows(&prepare_result.warnings);
+            if !left_out.is_empty() {
+                data["left_out"] = left_out.into();
+            }
             return Ok(CallToolResult::success(vec![ContentBlock::text(
                 serde_json::to_string_pretty(&data).unwrap_or_default(),
             )]));
@@ -898,6 +908,7 @@ Rows are in package-name order, as `selfie package list` prints them."
 
         // Phase 2: Execute commits and push (also pushes existing ahead commits)
         let warnings = warning_texts(&prepare_result.warnings, PushFate::GoingAhead);
+        let left_out = left_out_rows(&prepare_result.warnings);
         let stream = self.sync_service.execute_push(confirmed_commits).await;
         let mut result = event_collector::collect_events(stream).await;
 
@@ -906,6 +917,9 @@ Rows are in package-name order, as `selfie package list` prints them."
             && let serde_json::Value::Object(ref mut map) = result.data
         {
             map.insert("warnings".to_string(), serde_json::json!(warnings));
+            if !left_out.is_empty() {
+                map.insert("left_out".to_string(), left_out.into());
+            }
         }
 
         Ok(tool_result(result))
@@ -1181,6 +1195,10 @@ fn refused_messages(refusal: &str, warnings: &[PushWarning]) -> CallToolResult {
     if !warnings.is_empty() {
         data["warnings"] = warning_texts(warnings, PushFate::Refused).into();
     }
+    let left_out = left_out_rows(warnings);
+    if !left_out.is_empty() {
+        data["left_out"] = left_out.into();
+    }
     CallToolResult::error(vec![ContentBlock::text(
         serde_json::to_string_pretty(&data).unwrap_or_default(),
     )])
@@ -1190,6 +1208,26 @@ fn warning_texts(warnings: &[PushWarning], fate: PushFate) -> Vec<String> {
     warnings
         .iter()
         .map(|warning| warning.sentence(fate).to_string())
+        .collect()
+}
+
+/// One row for each reason `warnings` gives for leaving paths out, with the first of
+/// the paths and how many there are.
+fn left_out_rows(warnings: &[PushWarning]) -> Vec<serde_json::Value> {
+    warnings
+        .iter()
+        .filter_map(|warning| match warning {
+            PushWarning::LeftOut(left_out) => Some(serde_json::json!({
+                "reason": <&str>::from(left_out.reason),
+                "count": left_out.paths.len(),
+                "paths": left_out
+                    .shown()
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>(),
+            })),
+            _ => None,
+        })
         .collect()
 }
 

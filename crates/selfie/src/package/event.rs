@@ -4260,6 +4260,8 @@ pub enum PackageEvent {
         operation_info: OperationInfo,
         package_name: String,
         message: String,
+        /// Every path the commit records, and what it does to each.
+        files: Vec<crate::git::PathChange>,
     },
 }
 

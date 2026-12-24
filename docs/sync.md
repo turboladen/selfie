@@ -143,9 +143,9 @@ Groups changed files by package and generates conventional commit messages:
 ```bash
 selfie sync push          # Per-package commits, prompts for each message
 selfie sync push -y       # Accept generated messages without prompting
-selfie sync push --batch  # Single commit for all changes
+selfie sync push --batch  # Single commit for all packages
 selfie sync push --batch --message "update all specs"
-selfie sync push --include-ungrouped  # Include non-package files
+selfie sync push --include-ungrouped  # Also commit files no package owns
 selfie sync push --batch --message "nightly" --yes --push-waiting  # For a scheduled job
 ```
 
@@ -181,7 +181,37 @@ directory when it is inside the repository.
   `nvim.yml`, even when there is a `lua.yml`
 - Anything else belongs to no package, such as a README, a CI workflow, or a source a spec declares
   outside its own directory (`editors/nvim/init.lua`)
-- Files that belong to no package are "ungrouped" and skipped unless `--include-ungrouped` is used
+
+Files that belong to no package are "ungrouped". They are committed only with `--include-ungrouped`,
+with or without `--batch`. Otherwise a warning says how many are not committed and names the
+first 20. When a package's file takes the place of a deleted ungrouped one, such as
+`starship/starship.toml` where the file `starship` was, the two are committed together, so both wait
+for `--include-ungrouped`. A second warning names the package's file.
+
+**Every file is shown.** Before any prompt, and with `--yes` too, push lists each commit with every
+file in it, marked added, modified or deleted:
+
+```text
+ℹ 1 commit to push:
+
+  1. chore(starship): update spec and dotfiles (2 files)
+     modified: starship.yml
+     added:    starship/starship.toml
+```
+
+A file that a directory replaced is listed as deleted, beside each file added in the directory.
+
+The list is read from what is on disk, and each commit is compared with it before it is made. A
+commit that would do something else is not made, and push stops, names the file and pushes nothing.
+That happens when a file changes in kind while push waits for your answers, such as one that is
+removed or restored. A file that is edited again is committed as it is on disk then. It also happens
+for two changes that git records in another way:
+
+- A new file in a directory you renamed by case alone outside git, on a volume that ignores case.
+  git keeps the old spelling of the directory. Push again, and the file is listed under that
+  spelling and committed.
+- A file that takes the place of a directory with files of more than one package. Push with
+  `--batch`, which commits them together.
 
 **Conventional commit messages** are generated automatically:
 
@@ -245,17 +275,20 @@ no count.
 Push stops at the first group it cannot stage or commit, and pushes nothing. Before anything of that
 group is staged, it stops while git has a merge, rebase, cherry-pick, revert, bisect or `git am` in
 progress, or when a file in the group has unresolved conflicts. It also stops when `git add` refuses
-a path, such as one beyond a symlink, and leaves the index as it was. A commit that fails after
-staging, for example on a signing error, leaves that group's files staged. The groups before it stay
-committed locally, and the next `sync push` pushes them. A package whose files match the last commit
-once staged, as an edit you staged and then reverted leaves them, gets no commit and a warning
-naming it, and the push goes on with the rest.
+a path, such as one beyond a symlink, which leaves the index as it was, or one you removed with
+`git rm --cached`, then ignored and edited, which leaves the group's other files staged. A commit
+that fails after staging, for example on a signing error, leaves that group's files staged. The
+groups before it stay committed locally, the message says how many there are, and the next
+`sync push` that gets past the failure pushes them. A path that is on disk what the last commit has,
+such as an edit you staged and then reverted, or a new file you staged and then deleted, is left out
+with a warning, and what is staged stays staged.
 
 **Git repositories inside yours.** A clone below a package, such as a plugin manager in
 `tmux/plugins/tpm`, is never committed, whatever the flags: git would record an empty pointer to it,
 and other machines would get an empty directory. Push names it and commits the rest. Add it to
 `.gitignore`, or add it as a submodule and commit that with git. A submodule already in your last
-commit is pushed as usual.
+commit is pushed as usual when it is at another commit. Changes to the files inside it are its own,
+and neither `sync status` nor push counts them.
 
 **Files of private entries.** An entry's `mode` protects the file on your machines and not in the
 repository, so the file of a [private entry](package-files.md#private-entries) goes to the remote
@@ -284,10 +317,10 @@ above an empty prompt instead, and Enter keeps it as generated.
 
 | Flag                     | Effect                                                       |
 | ------------------------ | ------------------------------------------------------------ |
-| `--batch`                | Single commit for all changes                                |
+| `--batch`                | Single commit for all packages                               |
 | `--message "..."` / `-m` | Override message (only with `--batch`)                       |
 | `--yes` / `-y`           | Accept all generated messages                                |
-| `--include-ungrouped`    | Include non-package files                                    |
+| `--include-ungrouped`    | Also commit changed files that no package owns               |
 | `--push-waiting`         | Push commits already waiting even if `--message` goes unused |
 
 ### `selfie sync pull`
@@ -391,6 +424,10 @@ refused: the call succeeds with status `nothing_to_push`.
 
 `push_waiting` is `--push-waiting`: with `message` and nothing to commit, the waiting commits are
 pushed and `warnings` in the result says the message was not used. It does not apply to `messages`.
+
+The tool prepares and commits in one call, so it lists what it sent instead of asking first: each
+`sync_commit_created` row has `files`, each with its `path` and a `change` of `added`, `modified` or
+`deleted`. What is left out is in [`left_out`](cli-and-mcp.md#files-a-push-leaves-out).
 
 [Where the CLI and the MCP server differ](cli-and-mcp.md) lists the other differences.
 

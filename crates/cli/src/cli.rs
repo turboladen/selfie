@@ -578,7 +578,7 @@ pub(crate) enum SyncSubcommands {
     /// Example: `selfie sync push --batch --message "update all specs"`
     /// Example: `selfie sync push --batch --message "nightly" --yes --push-waiting`
     Push {
-        /// Create a single commit for all changes instead of per-package
+        /// Create a single commit for all packages instead of one for each
         #[arg(long)]
         batch: bool,
 
@@ -590,7 +590,10 @@ pub(crate) enum SyncSubcommands {
         #[arg(long, short)]
         yes: bool,
 
-        /// Include non-package files in a housekeeping commit
+        /// Also commit changed files that no package owns
+        ///
+        /// They go in a housekeeping commit, or with `--batch` in its one commit.
+        /// Without this flag they are left out, and a warning says so.
         #[arg(long)]
         include_ungrouped: bool,
 

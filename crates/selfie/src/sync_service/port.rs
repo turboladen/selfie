@@ -3,8 +3,8 @@
 use std::future::Future;
 use std::path::PathBuf;
 
-use crate::git::RemoteBranch;
 use crate::git::sync_provider::{gone, not_there};
+use crate::git::{PathChange, RemoteBranch};
 use crate::package::event::EventStream;
 use crate::parts::{Composed as _, Message, Parts};
 
@@ -43,6 +43,9 @@ pub enum SyncError {
         /// Local commits already ahead of the remote, at least one, which a
         /// push given no message pushes. `None` when they cannot be counted.
         ahead: Option<usize>,
+        /// What the refused push had to say, such as which changed files no
+        /// package owns.
+        warnings: Vec<PushWarning>,
     },
 }
 
@@ -90,7 +93,7 @@ impl crate::parts::Composed for SyncError {
                 Parts::new().text(format!("{}. {}", refusal.message(), refusal.suggestion()))
             }
             Self::BlankMessage => Parts::new().text(BLANK_COMMIT_MESSAGE),
-            Self::UnusedMessage { ahead } => {
+            Self::UnusedMessage { ahead, .. } => {
                 let refused = "No commit can take the message given: there is nothing to commit";
                 Parts::new().text(match ahead {
                     Some(1) => format!(
@@ -120,6 +123,7 @@ impl crate::parts::Composed for SyncError {
 pub struct GitFailure {
     step: GitStep,
     error: crate::git::GitSyncError,
+    commits_kept: usize,
 }
 
 /// A git step a sync command runs.
@@ -158,7 +162,21 @@ impl GitFailure {
     /// `error`, which `step` failed or refused with.
     #[must_use]
     pub fn at(step: GitStep, error: crate::git::GitSyncError) -> Self {
-        Self { step, error }
+        Self {
+            step,
+            error,
+            commits_kept: 0,
+        }
+    }
+
+    /// The same failure, of a push that made `count` commits before it and did not
+    /// push them.
+    #[must_use]
+    pub fn after_commits(self, count: usize) -> Self {
+        Self {
+            commits_kept: count,
+            ..self
+        }
     }
 
     /// The step that failed, or that found what a refusal refuses.
@@ -178,7 +196,21 @@ crate::parts::display_from_parts!(GitFailure);
 
 impl crate::parts::Composed for GitFailure {
     fn parts(&self) -> crate::parts::Parts<'_> {
-        use crate::parts::Parts;
+        let parts = self.of_the_step();
+        match self.commits_kept {
+            0 => parts,
+            1 => parts.text(". The commit made before it is in your repository and was not pushed"),
+            count => parts.text(format!(
+                ". The {count} commits made before it are in your repository and were not pushed"
+            )),
+        }
+    }
+}
+
+impl GitFailure {
+    /// What failed, without what the push did before it.
+    fn of_the_step(&self) -> crate::parts::Parts<'_> {
+        use crate::parts::{Composed as _, Parts};
 
         // A refusal is not a step that failed: the step ran and found something
         // to refuse, so the refusal reads as its own sentence, with no frame.
@@ -297,7 +329,9 @@ pub const BLANK_COMMIT_MESSAGE: &str = "The commit message given is blank: it is
 pub struct PushOptions {
     /// How the changes are divided into commits.
     pub mode: PushMode,
-    /// Include non-package files in a "housekeeping" commit.
+    /// Also commit the changed files no package owns: in a "housekeeping" commit
+    /// of their own, or in the one commit of [`PushMode::Batch`]. Without it they
+    /// are left out, and a [`PushWarning::LeftOut`] says so.
     pub include_ungrouped: bool,
     /// Push the commits already waiting when [`PushMode::Batch`] gives a message
     /// and there is nothing to commit, warning that the message was not used,
@@ -312,7 +346,7 @@ pub enum PushMode {
     /// One commit per package, each with a generated message.
     #[default]
     PerPackage,
-    /// A single commit for all changes.
+    /// A single commit for every change the push commits.
     Batch {
         /// The commit's message, or `None` for a generated one. A blank one is
         /// refused, and so is one given with nothing to commit while earlier
@@ -338,8 +372,9 @@ pub struct PendingCommit {
     pub name: String,
     /// Generated conventional commit message.
     pub message: String,
-    /// Files to stage for this commit (relative to repo root).
-    pub files: Vec<PathBuf>,
+    /// The files this commit records, relative to the repository root, and what it
+    /// does to each.
+    pub files: Vec<PathChange>,
 }
 
 /// Result of [`SyncService::prepare_push`].
@@ -360,20 +395,97 @@ pub struct PrepareResult {
     pub warnings: Vec<PushWarning>,
 }
 
+impl PrepareResult {
+    /// Whether the push leaves changed paths uncommitted, so that the repository is
+    /// not clean even when there is nothing to push.
+    #[must_use]
+    pub fn leaves_files_out(&self) -> bool {
+        self.warnings
+            .iter()
+            .any(|warning| matches!(warning, PushWarning::LeftOut(_)))
+    }
+}
+
+/// Changed paths a push does not commit, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut {
+    pub reason: LeftOutReason,
+    /// The paths, at least one, relative to the repository root.
+    pub paths: Vec<PathBuf>,
+}
+
+impl LeftOut {
+    /// The first of the paths, few enough to show. [`paths`](Self::paths) can hold
+    /// every file of a home directory.
+    #[must_use]
+    pub fn shown(&self) -> &[PathBuf] {
+        const MOST: usize = 20;
+        &self.paths[..self.paths.len().min(MOST)]
+    }
+
+    /// How many paths [`shown`](Self::shown) lacks.
+    #[must_use]
+    pub fn not_shown(&self) -> usize {
+        self.paths.len() - self.shown().len()
+    }
+
+    /// The reason as a sentence that counts the paths and names none.
+    fn sentence(&self) -> Parts<'static> {
+        let count = self.paths.len();
+        let (them, each) = if count == 1 {
+            ("it", "it")
+        } else {
+            ("them", "each")
+        };
+        let not_committed = format!(
+            "{count} {} not committed, because ",
+            crate::pluralize(count, "changed path is", "changed paths are")
+        );
+        Parts::new().text(match self.reason {
+            LeftOutReason::NoPackage => format!(
+                "{not_committed}no package owns {them}. Use --include-ungrouped to commit {them}"
+            ),
+            LeftOutReason::ReplacesUnowned => format!(
+                "{not_committed}{each} takes the place of a deleted one that no package owns. Use \
+                 --include-ungrouped to commit {}",
+                crate::pluralize(count, "both", "them together")
+            ),
+            LeftOutReason::NestedRepository => format!(
+                "{not_committed}{each} is a git repository of its own. Add {them} to .gitignore, \
+                 or add {each} as a submodule and commit that with git"
+            ),
+            LeftOutReason::MatchesLastCommit => format!(
+                "{not_committed}on disk {} the last commit. Only what is staged differs: commit that with \
+                 git, or drop it by running 'git restore --staged' on {them}",
+                crate::pluralize(count, "it matches", "they match")
+            ),
+        })
+    }
+}
+
+/// Why a push does not commit a changed path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
+pub enum LeftOutReason {
+    /// No package owns it, and [`PushOptions::include_ungrouped`] is off.
+    NoPackage,
+    /// A package owns it, but it takes the place of a deleted path that no package
+    /// owns, and [`PushOptions::include_ungrouped`] is off. The deletion is left out
+    /// as [`NoPackage`](Self::NoPackage), and the two are committed together.
+    ReplacesUnowned,
+    /// It is a git repository of its own, which a commit would record as an empty
+    /// pointer. No option includes it.
+    NestedRepository,
+    /// On disk it is what the last commit has, and only what is staged differs. No
+    /// option includes it.
+    MatchesLastCommit,
+}
+
 /// Something a prepared push has to say to the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PushWarning {
-    /// Changed files left out because no package owns them.
-    Ungrouped {
-        /// How many files were left out.
-        count: usize,
-    },
-    /// Changed paths left out because each is a git repository of its own, which a
-    /// commit would record as an empty pointer. No option includes them.
-    NestedRepositories {
-        /// The repositories, at least one, relative to the repository root.
-        paths: Vec<PathBuf>,
-    },
+    /// Changed paths the push does not commit.
+    LeftOut(LeftOut),
     /// Files in the proposed commits that private entries copy.
     Private {
         /// The files, at least one, relative to the repository root.
@@ -481,25 +593,7 @@ impl PushWarning {
     #[must_use]
     pub fn sentence(&self, fate: PushFate) -> Message {
         match self {
-            Self::Ungrouped { count } => Parts::new().text(format!(
-                "{count} {} not associated with any package — use --include-ungrouped to commit \
-                 them",
-                crate::pluralize(*count, "file", "files")
-            )),
-            Self::NestedRepositories { paths } => {
-                let (each_is, them, each) = if paths.len() == 1 {
-                    ("it is a git repository of its own", "it", "it")
-                } else {
-                    ("each is a git repository of its own", "them", "each")
-                };
-                Parts::new()
-                    .text(format!("Not committed, because {each_is}: "))
-                    .append(quoted(paths))
-                    .text(format!(
-                        ". Add {them} to .gitignore, or add {each} as a submodule and commit that \
-                     with git."
-                    ))
-            }
+            Self::LeftOut(left_out) => left_out.sentence(),
             Self::CreatesUpstream {
                 branch,
                 remote,
@@ -549,8 +643,8 @@ impl PushWarning {
 /// review and optionally edit the message.
 #[derive(Debug, Clone)]
 pub struct ConfirmedCommit {
-    /// Files to stage for this commit (relative to repo root).
-    pub files: Vec<PathBuf>,
+    /// The files to stage for this commit, as [`PendingCommit::files`] gave them.
+    pub files: Vec<PathChange>,
     /// Final commit message (may have been edited by the user).
     pub message: String,
 }
@@ -638,23 +732,82 @@ mod tests {
     use super::*;
     use crate::parts::Part;
 
+    fn left_out(reason: LeftOutReason, count: usize) -> LeftOut {
+        LeftOut {
+            reason,
+            paths: (0..count).map(|n| PathBuf::from(n.to_string())).collect(),
+        }
+    }
+
+    // The sentence stays short however many paths there are.
     #[test]
-    fn a_nested_repository_is_named_with_what_to_do_about_it() {
-        let says = |paths: &[&str]| {
-            let paths = paths.iter().map(PathBuf::from).collect();
-            let warning = PushWarning::NestedRepositories { paths };
-            warning.sentence(PushFate::GoingAhead).to_string()
-        };
-        assert_eq!(
-            says(&["a"]),
-            "Not committed, because it is a git repository of its own: 'a'. Add it to .gitignore, \
-             or add it as a submodule and commit that with git."
-        );
-        assert_eq!(
-            says(&["a", "b"]),
-            "Not committed, because each is a git repository of its own: 'a', 'b'. Add them to \
-             .gitignore, or add each as a submodule and commit that with git."
-        );
+    fn paths_left_out_are_counted_with_what_to_do_about_them() {
+        for (reason, count, says) in [
+            (
+                LeftOutReason::NoPackage,
+                1,
+                "1 changed path is not committed, because no package owns it. Use \
+                 --include-ungrouped to commit it",
+            ),
+            (
+                LeftOutReason::NoPackage,
+                3000,
+                "3000 changed paths are not committed, because no package owns them. Use \
+                 --include-ungrouped to commit them",
+            ),
+            (
+                LeftOutReason::ReplacesUnowned,
+                1,
+                "1 changed path is not committed, because it takes the place of a deleted one that \
+                 no package owns. Use --include-ungrouped to commit both",
+            ),
+            (
+                LeftOutReason::ReplacesUnowned,
+                2,
+                "2 changed paths are not committed, because each takes the place of a deleted one \
+                 that no package owns. Use --include-ungrouped to commit them together",
+            ),
+            (
+                LeftOutReason::NestedRepository,
+                1,
+                "1 changed path is not committed, because it is a git repository of its own. Add \
+                 it to .gitignore, or add it as a submodule and commit that with git",
+            ),
+            (
+                LeftOutReason::NestedRepository,
+                2,
+                "2 changed paths are not committed, because each is a git repository of its own. \
+                 Add them to .gitignore, or add each as a submodule and commit that with git",
+            ),
+            (
+                LeftOutReason::MatchesLastCommit,
+                1,
+                "1 changed path is not committed, because on disk it matches the last commit. \
+                 Only what is staged differs: commit that with git, or drop it by running 'git restore \
+                 --staged' on it",
+            ),
+            (
+                LeftOutReason::MatchesLastCommit,
+                2,
+                "2 changed paths are not committed, because on disk they match the last commit. \
+                 Only what is staged differs: commit that with git, or drop it by running 'git restore \
+                 --staged' on them",
+            ),
+        ] {
+            let warning = PushWarning::LeftOut(left_out(reason, count));
+            for fate in [PushFate::GoingAhead, PushFate::Refused] {
+                assert_eq!(warning.sentence(fate).to_string(), says);
+            }
+        }
+    }
+
+    #[test]
+    fn at_most_twenty_paths_left_out_are_shown() {
+        for (count, shown, not_shown) in [(1, 1, 0), (20, 20, 0), (21, 20, 1), (3000, 20, 2980)] {
+            let left_out = left_out(LeftOutReason::NoPackage, count);
+            assert_eq!(left_out.shown(), &left_out.paths[..shown], "{count}");
+            assert_eq!(left_out.not_shown(), not_shown, "{count}");
+        }
     }
 
     // A caller escapes a name or a path for display, so each has to reach it as

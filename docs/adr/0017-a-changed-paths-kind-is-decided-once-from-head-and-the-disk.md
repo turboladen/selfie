@@ -9,7 +9,9 @@ Accepted 2026-12-07.
 Amended 2026-12-22: a path's kind is read from git's own staging into a private index. That replaces
 a rule that predicted the staging from an `lstat` and a directory listing, and predicted wrongly for
 a directory whose case changed, a `git mv` undone with `mv`, and a file or directory replaced by a
-symlink or a directory. The amended rules are decided here and not implemented yet.
+symlink or a directory. The amended rules are decided here and not implemented yet, except that
+`sync push` groups its commits by rule 5 and refuses a commit that would do something else than it
+listed.
 
 Refines [0016](0016-sync-stages-with-git-and-commits-only-the-paths-it-names-natively.md), which
 says how a commit is built from the paths this record hands it.
@@ -123,7 +125,9 @@ and would commit something no longer on disk.
 
 git cannot record a file beside a directory of the same name. So when an added path is a parent of a
 deleted one, or is below it, both go in the deletion's group, whichever package the added path would
-otherwise belong to.
+otherwise belong to. A deletion here is one of a path HEAD has: a new file that was staged and then
+removed is not one, and changes no other path's group. When the group is left out because no package
+owns the deleted path, a package's file in it is left out too, and push says that is why.
 
 When a package's directory is replaced by a symlink, the link is therefore in that package's commit,
 even without `--include-ungrouped`. The commit then matches the disk. Committing only the removals
@@ -185,7 +189,8 @@ staged and then reverted on disk is staged, and a push has nothing to commit for
   paths, and so does selfie.
 - `GitStatusProvider::status_for_directory`, which badges files in listings. It reads gix's status
   and keeps its own four states.
-- What is inside a submodule. A submodule HEAD records is classified by its own entry.
+- What is inside a submodule. A submodule HEAD records is classified by its own entry, so an edited
+  file inside one is no change.
 
 ## Consequences
 

@@ -66,8 +66,9 @@ pub enum GitSyncError {
     /// root.
     Conflicted { path: PathBuf },
 
-    /// The commit would record the same tree as its parent, so none was made.
-    NothingToCommit,
+    /// The commit would do something else to `path`, relative to the repository
+    /// root, than the change it was given says, so it was not made.
+    NotAsListed { path: PathBuf },
 
     /// A git operation failed. `operation` names it in selfie's own words, and
     /// `message` is git's text, redacted and bounded by its [`BoundedText`] type.
@@ -113,7 +114,7 @@ impl GitSyncError {
             | Self::PushRejected
             | Self::OperationInProgress { .. }
             | Self::Conflicted { .. }
-            | Self::NothingToCommit
+            | Self::NotAsListed { .. }
             | Self::OperationFailed { .. } => false,
         }
     }
@@ -178,9 +179,14 @@ impl Composed for GitSyncError {
                 .text(operation.described())
                 .text(" is in progress. Finish or abort it with git first"),
             Self::Conflicted { path } => Parts::new().path(path).text(" has unresolved conflicts"),
-            Self::NothingToCommit => {
-                Parts::new().text("nothing to commit: the staged files match the last commit")
-            }
+            Self::NotAsListed { path } => Parts::new()
+                .text("the commit would not do to '")
+                .path(path)
+                .text(
+                    "' what was listed, so it was not made. The file changed since, or git \
+                     records it in another way than selfie expects. Push again to see it as it \
+                     is now, and if that fails too, commit it with git",
+                ),
             Self::OperationFailed { operation, message } => {
                 Parts::new().text(*operation).text(": ").git(message)
             }
@@ -777,7 +783,7 @@ pub struct PathChange {
     /// The path relative to the repository root, spelled as git names it.
     pub path: PathBuf,
     /// The path's state on disk measured against HEAD: `Deleted` when it is
-    /// absent from disk, `Added` when HEAD lacks it, and `Modified` otherwise.
+    /// absent from disk or a directory took its place, `Added` when HEAD lacks it, and `Modified` otherwise.
     pub kind: ChangeType,
     /// Whether the index differs from HEAD at this path.
     pub staged: bool,
@@ -791,6 +797,9 @@ pub enum Unrecordable {
     /// It is a git repository of its own that HEAD has no submodule for. A commit
     /// would record an empty pointer to it.
     NestedRepository,
+    /// On disk it is as HEAD has it, or is on neither side, and only the index
+    /// differs. A commit of what is on disk has nothing to record for it.
+    OnlyStaged,
 }
 
 impl PathChange {
@@ -848,7 +857,8 @@ pub struct ChangedFile {
 
 /// What a change does to a path: between two commits, or between HEAD and
 /// the working tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
 pub enum ChangeType {
     Added,
     Modified,
@@ -905,10 +915,11 @@ pub trait GitSyncProvider: Send + Sync {
     /// beyond a symlink, in which case the index is left as it was.
     fn stage_files(&self, repo_root: &Path, files: &[PathBuf]) -> Result<(), GitSyncError>;
 
-    /// Commit `files`, relative to the repository root, as the index holds them.
+    /// Commit `files`, which [`stage_files`](Self::stage_files) staged.
     ///
     /// The new commit's tree is its parent's with only `files` changed: each one
-    /// recorded as staged, or removed when the index has no entry for it. Every
+    /// recorded as staged, or removed when the index has no entry for it. What the
+    /// commit does to its parent is what `files` says, path for path. Every
     /// other staged change stays staged and uncommitted. The commit is signed
     /// when the repository's git configuration says to, and no hook runs.
     /// Returns the new commit's ID.
@@ -917,8 +928,10 @@ pub trait GitSyncProvider: Send + Sync {
     ///
     /// [`GitSyncError::OperationInProgress`] while git has a merge, rebase or
     /// similar operation unfinished, [`GitSyncError::Conflicted`] for a path with
-    /// unresolved conflicts, and [`GitSyncError::NothingToCommit`] when the tree
-    /// would not change. A path with no index entry that is a directory in the
+    /// unresolved conflicts, and [`GitSyncError::NotAsListed`] when the commit would
+    /// record another change than `files` lists, or none, as when a file was removed
+    /// or restored since. A path
+    /// with no index entry that is a directory in the
     /// parent's tree gives [`GitSyncError::OperationFailed`]: it is refused
     /// rather than removed with everything below it. None of these writes
     /// anything, and neither does a signing failure: the branch moves only after
@@ -926,7 +939,7 @@ pub trait GitSyncProvider: Send + Sync {
     fn commit(
         &self,
         repo_root: &Path,
-        files: &[PathBuf],
+        files: &[PathChange],
         message: &str,
     ) -> Result<CommitId, GitSyncError>;
 
@@ -1009,7 +1022,7 @@ mod tests {
                 "would_not_push",
                 "operation_in_progress",
                 "conflicted",
-                "nothing_to_commit",
+                "not_as_listed",
                 "operation_failed",
             ]
         );
@@ -1352,8 +1365,12 @@ mod tests {
                 "c/f\u{200B}o has unresolved conflicts",
             ),
             (
-                GitSyncError::NothingToCommit,
-                "nothing to commit: the staged files match the last commit",
+                GitSyncError::NotAsListed {
+                    path: PathBuf::from("c/f\u{200B}o"),
+                },
+                "the commit would not do to 'c/f\u{200B}o' what was listed, so it was not made. \
+                 The file changed since, or git records it in another way than selfie expects. \
+                 Push again to see it as it is now, and if that fails too, commit it with git",
             ),
             (
                 GitSyncError::OperationFailed {

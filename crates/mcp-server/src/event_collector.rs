@@ -1083,11 +1083,19 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
         PackageEvent::SyncCommitCreated {
             package_name,
             message,
+            files,
             ..
         } => Some(serde_json::json!({
             "type": "sync_commit_created",
             "package": package_name,
             "message": message,
+            "files": files
+                .iter()
+                .map(|file| serde_json::json!({
+                    "path": file.path.display().to_string(),
+                    "change": label(file.kind),
+                }))
+                .collect::<Vec<_>>(),
         })),
 
         // The reason, the kind and the location as separate fields. A caller
@@ -2832,6 +2840,44 @@ mod tests {
 
         assert!(result.success);
         assert_eq!(result.data["result"]["status"], "success");
+    }
+
+    // A commit's row lists every file in it, each with what the commit does to it.
+    #[tokio::test]
+    async fn sync_commit_created_lists_its_files_with_their_changes() {
+        use selfie::git::{ChangeType, PathChange};
+        let events = vec![
+            PackageEvent::SyncCommitCreated {
+                operation_info: test_op_info(),
+                package_name: "bat".to_string(),
+                message: "abc1234 chore(bat): update spec and dotfiles".to_string(),
+                files: vec![
+                    PathChange::new("bat.yml", ChangeType::Modified, false),
+                    PathChange::new("bat/new", ChangeType::Added, false),
+                    PathChange::new("bat/old", ChangeType::Deleted, true),
+                ],
+            },
+            PackageEvent::Completed {
+                operation_info: test_op_info(),
+                result: OperationResult::Success(OperationSuccess::Generic("done")),
+            },
+        ];
+
+        let result = collect_events(Box::pin(stream::iter(events))).await;
+
+        assert_eq!(
+            result.data["data"][0],
+            serde_json::json!({
+                "type": "sync_commit_created",
+                "package": "bat",
+                "message": "abc1234 chore(bat): update spec and dotfiles",
+                "files": [
+                    { "path": "bat.yml", "change": "modified" },
+                    { "path": "bat/new", "change": "added" },
+                    { "path": "bat/old", "change": "deleted" },
+                ],
+            })
+        );
     }
 
     // The repository row counts changed paths by kind, and the staged ones
