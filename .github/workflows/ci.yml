@@ -8,8 +8,11 @@ on:
     paths-ignore: [".beads/**"]
   workflow_dispatch:
 
+# A new commit on a pull request cancels the run it replaces. Every other run is
+# a group of its own, so that a second merge does not cancel the first one's
+# macOS job, which runs nowhere else.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -18,11 +21,6 @@ env:
 # Every job but check-typos runs a `just` recipe, so the Justfile is the one
 # place a gate's command is written and `just check` runs what CI runs. The
 # typos job keeps the crate-ci action because it pins the tool version.
-#
-# The two jobs that run tests run on Linux and macOS, the platforms selfie
-# supports. Each platform's check is named in the matrix, so that the Linux
-# checks keep the plain job name, and `fail-fast` is off so that a failure on
-# one platform does not cancel the other's result.
 jobs:
   check-typos:
     runs-on: ubuntu-latest
@@ -76,16 +74,7 @@ jobs:
         run: just docs-check
 
   test-no-mocks:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: test-no-mocks
-            runner: ubuntu-latest
-          - name: test-no-mocks-macos
-            runner: macos-latest
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -100,16 +89,7 @@ jobs:
         run: just test-no-mocks
 
   build-and-test:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: build-and-test
-            runner: ubuntu-latest
-          - name: build-and-test-macos
-            runner: macos-latest
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -130,3 +110,30 @@ jobs:
       - name: Test each feature combination
         if: ${{ !cancelled() }}
         run: just hack
+
+  # macOS is checked after a merge, not on the pull request. GitHub cancels a job
+  # that no runner picks up in time, and its arm64 macOS runners are often
+  # scarce, so on a pull request this job fails for reasons that have nothing to
+  # do with the change. Re-run a canceled one by hand. To check a branch before
+  # it merges, start this workflow on it by hand.
+  macos:
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      # The default path, `target`, also holds the directory that
+      # `test-no-mocks` builds into.
+      - uses: Swatinem/rust-cache@v2
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: 1.60.0
+      - name: Build
+        run: just build
+      - name: Run tests
+        run: just test
+      # Runs even when the workspace suite failed, so neither result can hide
+      # the other.
+      - name: Run the library's unit tests without the with_mocks feature
+        if: ${{ !cancelled() }}
+        run: just test-no-mocks
