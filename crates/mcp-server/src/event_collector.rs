@@ -1118,11 +1118,14 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
         //
         // `line` and `column` are null for the four kinds that have no location.
         // Absent because there is none, not because nobody wired it.
-        PackageEvent::SpecSkipped { error, .. } => {
+        //
+        // `level` tells a file selfie would have used from a dotfiles spec a
+        // package spec shadows, with the labels a validation issue's `level` has.
+        PackageEvent::SpecSkipped { level, error, .. } => {
             let mut row = parse_failure_json(error);
-            row.as_object_mut()
-                .expect("constructed as an object")
-                .insert("type".into(), "spec_skipped".into());
+            let map = row.as_object_mut().expect("constructed as an object");
+            map.insert("type".into(), "spec_skipped".into());
+            map.insert("level".into(), label(*level));
             Some(row)
         }
 
@@ -4341,6 +4344,7 @@ mod tests {
 
         let events = vec![PackageEvent::SpecSkipped {
             operation_info: test_op_info(),
+            level: selfie::validation::ValidationLevel::Error,
             error,
         }];
         let stream: EventStream = Box::pin(stream::iter(events.clone()));
@@ -4348,6 +4352,7 @@ mod tests {
 
         let row = &result.data["data"][0];
         assert_eq!(row["type"], "spec_skipped");
+        assert_eq!(row["level"], "error");
         assert_eq!(row["path"], "/packages/creds.yml");
         assert_eq!(row["kind"], "yaml");
         assert_eq!(row["line"], 7);
@@ -4584,6 +4589,7 @@ mod tests {
 
         let stream: EventStream = Box::pin(stream::iter(vec![PackageEvent::SpecSkipped {
             operation_info: test_op_info(),
+            level: selfie::validation::ValidationLevel::Error,
             error,
         }]));
         let result = collect_events(stream).await;
@@ -4607,6 +4613,7 @@ mod tests {
 
         let stream: EventStream = Box::pin(stream::iter(vec![PackageEvent::SpecSkipped {
             operation_info: test_op_info(),
+            level: selfie::validation::ValidationLevel::Error,
             error,
         }]));
         let result = collect_events(stream).await;

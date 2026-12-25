@@ -113,6 +113,13 @@ differently from the command it matches.
 | `selfie_spec_update_batch` | Update multiple specs in a single call       |
 | `selfie_spec_remove`       | Remove a spec file                           |
 
+`selfie_spec_validate_all` returns a `spec_skipped` row for each spec file it could not load. Its
+`level` is `error` for a file that fails the run, and `warning` for a dotfiles spec whose name a
+package spec claims, which does not. Other tools return the row too, except `selfie_spec_list` and
+`selfie_package_list`, which list the file in their summary's `invalid_packages`. In those other
+tools `level` describes the file, not the call: `selfie_spec_remove` succeeds past an `error` row,
+which means that file may still depend on the removed package.
+
 `selfie_spec_create`, `selfie_spec_update` and `selfie_spec_update_batch` validate the spec as
 `selfie_spec_validate` does before writing it. Warnings and notices come back as a
 `validation_result` entry in `data`. An error stops a create, and stops an update when it is on a

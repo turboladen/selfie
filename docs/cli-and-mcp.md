@@ -92,6 +92,14 @@ an error flag. An operation that ran carries an `outcome`:
   `status` `error`, where the CLI exits `1`, or `2` for a blank `--message` or one without
   `--batch`. A push with nothing to push succeeds with `status` `nothing_to_push`. A name that is
   already taken is an invalid-parameters error.
+- **A spec file that cannot be loaded** is a `spec_skipped` row in the result of a tool that
+  validates, deploys, compares or removes specs. `selfie_spec_list` and `selfie_package_list` list
+  it in their summary's `invalid_packages` instead. In `spec validate --all`, the CLI lists a file
+  that fails the run in its table, as `unparsable`, and prints a warning for a dotfiles spec that
+  cannot be loaded and whose name a package spec claims, which does not fail it.
+  `selfie_spec_validate_all` returns the same row for both, with `level` `error` for the first and
+  `warning` for the second. `level` describes the file, not the call: `selfie_spec_remove` succeeds
+  past an `error` row, as `spec remove` succeeds past its warning.
 - **`selfie_spec_update_batch`** carries an `outcome` in each entry's `result`, not one for the
   call.
 - **Cancellation.** Ctrl+C ends a CLI run with exit code `130`. A client that cancels a tool call

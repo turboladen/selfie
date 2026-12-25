@@ -239,8 +239,8 @@ where
                     RelayedDriftEvent::Composed(warning) => {
                         sender.send_composed_warning(warning).await;
                     }
-                    RelayedDriftEvent::SkippedSpec(error) => {
-                        sender.send_spec_skipped(error).await;
+                    RelayedDriftEvent::SkippedSpec { level, error } => {
+                        sender.send_spec_skipped(level, error).await;
                     }
                     RelayedDriftEvent::PackagesRefused {
                         kind,
@@ -1823,7 +1823,10 @@ fn remote_label(name: Option<&str>) -> String {
 enum RelayedDriftEvent {
     Warning(String),
     Composed(crate::package::event::ComposedWarning),
-    SkippedSpec(crate::package::port::PackageParseError),
+    SkippedSpec {
+        level: crate::validation::ValidationLevel,
+        error: crate::package::port::PackageParseError,
+    },
     PackagesRefused {
         kind: crate::package::event::RefusalKind,
         reason: crate::parts::Message,
@@ -1912,8 +1915,10 @@ async fn collect_drift_summary(stream: EventStream) -> DriftSummary {
                 summary.warned += 1;
                 summary.relayed.push(RelayedDriftEvent::Composed(warning));
             }
-            PackageEvent::SpecSkipped { error, .. } => {
-                summary.relayed.push(RelayedDriftEvent::SkippedSpec(error));
+            PackageEvent::SpecSkipped { level, error, .. } => {
+                summary
+                    .relayed
+                    .push(RelayedDriftEvent::SkippedSpec { level, error });
             }
             // Each refused package counts as one warning: `warned` counts what the
             // check could not complete, and every refused package is one such gap.
@@ -2859,6 +2864,7 @@ mod tests {
             },
             PackageEvent::SpecSkipped {
                 operation_info: test_operation_info(),
+                level: crate::validation::ValidationLevel::Error,
                 error: skipped,
             },
             PackageEvent::Warning {
@@ -2895,7 +2901,7 @@ mod tests {
         assert!(
             matches!(
                 &summary.relayed[1],
-                RelayedDriftEvent::SkippedSpec(error)
+                RelayedDriftEvent::SkippedSpec { error, .. }
                     if error.package_path() == std::path::Path::new("/packages/bat.yml")
             ),
             "{summary:?}"
@@ -3422,6 +3428,7 @@ mod tests {
                 },
                 PackageEvent::SpecSkipped {
                     operation_info: operation_info.clone(),
+                    level: crate::validation::ValidationLevel::Error,
                     error: skipped,
                 },
                 PackageEvent::Warning {
@@ -3664,8 +3671,9 @@ mod tests {
 
         async fn check_drift(&self) -> EventStream {
             let operation_info = test_operation_info();
-            let skipped = |name: &str| PackageEvent::SpecSkipped {
+            let skipped = |level, name: &str| PackageEvent::SpecSkipped {
                 operation_info: operation_info.clone(),
+                level,
                 error: crate::package::port::PackageParseError::new(
                     PathBuf::from(format!("/packages/{name}.yml")),
                     crate::package::port::PackageParseKind::Unreadable(
@@ -3679,8 +3687,8 @@ mod tests {
                 ),
             };
             let events = vec![
-                skipped("bat"),
-                skipped("cat"),
+                skipped(crate::validation::ValidationLevel::Error, "bat"),
+                skipped(crate::validation::ValidationLevel::Warning, "cat"),
                 PackageEvent::Completed {
                     operation_info,
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
@@ -3721,6 +3729,7 @@ mod tests {
 
     #[tokio::test]
     async fn status_relays_every_skipped_spec_ahead_of_the_summary() {
+        use crate::validation::ValidationLevel;
         use futures::StreamExt;
 
         let service = SyncServiceImpl::new(
@@ -3739,13 +3748,21 @@ mod tests {
 
         let events: Vec<PackageEvent> = service.status().await.collect().await;
 
-        let relayed = events
+        let relayed: Vec<ValidationLevel> = events
             .iter()
             .take_while(|e| !matches!(e, PackageEvent::SyncDriftSummary { .. }))
-            .filter(|e| matches!(e, PackageEvent::SpecSkipped { .. }))
-            .count();
+            .filter_map(|e| match e {
+                PackageEvent::SpecSkipped { level, .. } => Some(*level),
+                _ => None,
+            })
+            .collect();
 
-        assert_eq!(relayed, 2, "{events:?}");
+        // Each at the level drift gave it.
+        assert_eq!(
+            relayed,
+            [ValidationLevel::Error, ValidationLevel::Warning],
+            "{events:?}"
+        );
         // Drift counts each spec it could not load as a refusal, and the summary
         // carries that count.
         let refused = events.iter().find_map(|e| match e {
@@ -4021,8 +4038,9 @@ mod tests {
 
         async fn check_drift(&self) -> EventStream {
             let operation_info = test_operation_info();
-            let skipped = |name: &str| PackageEvent::SpecSkipped {
+            let skipped = |level, name: &str| PackageEvent::SpecSkipped {
                 operation_info: operation_info.clone(),
+                level,
                 error: crate::package::port::PackageParseError::new(
                     PathBuf::from(format!("/packages/{name}.yml")),
                     crate::package::port::PackageParseKind::Unreadable(
@@ -4040,8 +4058,8 @@ mod tests {
                     operation_info: operation_info.clone(),
                     message: "a relayed warning".to_string(),
                 },
-                skipped("bat"),
-                skipped("cat"),
+                skipped(crate::validation::ValidationLevel::Error, "bat"),
+                skipped(crate::validation::ValidationLevel::Warning, "cat"),
                 PackageEvent::CollisionsUnchecked {
                     operation_info: operation_info.clone(),
                     sources: vec![crate::package::event::UncheckedSource::SpecFile {

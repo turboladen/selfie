@@ -1621,6 +1621,13 @@ the terminal is yours, and you are being sent to open it. **The same failure rep
 server carries the reason, the line and the column and none of the file's text**, because a tool
 answer travels further than your terminal does.
 
+`selfie_spec_validate_all`, `selfie_apply_dotfiles`, `selfie_dotfiles_list`,
+`selfie_dotfiles_drift`, `selfie_package_sources_all` and `selfie_spec_remove` report each spec file
+they could not load as a `spec_skipped` row, whose `level` is `error` for a file selfie would use
+and `warning` for a dotfiles spec whose name a package spec claims. `selfie_spec_list` and
+`selfie_package_list` return no such row: they list the file in their summary's `invalid_packages`,
+which has no `level`.
+
 Commands that enumerate specs keep one line per file — a window for each would bury the list they
 exist to print. `selfie spec validate --all` names the broken file in its results, with the line and
 column; `selfie spec validate <name>` shows you the lines around it.
@@ -2425,9 +2432,10 @@ package spec with no entry for the current environment draws a notice. It checks
 directory's specs as well, with every rule except the two about environments, and
 `selfie spec validate <name>` finds one when the package directory has no spec by that name. It
 reads the two directories as `selfie apply` does. A dotfiles spec whose name a package spec also
-claims is not used, so it is reported with a warning and not validated. A name that several files in
-one directory claim fails the run and neither file is validated. A dotfiles directory that cannot be
-listed fails the run, since it may hold specs that were never checked.
+claims is not used, so it is reported with a warning and not validated, and it does not fail the run
+even when it cannot be parsed. A name that several files in one directory claim fails the run and
+neither file is validated. A dotfiles directory that cannot be listed fails the run, since it may
+hold specs that were never checked.
 
 ## Common Patterns
 
