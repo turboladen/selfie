@@ -923,7 +923,13 @@ fn list_exits_three_when_a_check_timed_out() {
 
     let (code, stdout) = stdout_of(&temp, &["package", "list"]);
     assert_eq!(code, Some(FOUND), "{stdout}");
-    assert!(stdout.contains("could not answer for: slow ("), "{stdout}");
+    // A loaded machine can run `true` past the one-second limit too, which puts `fast`
+    // ahead of `slow` in the summary.
+    let summary = stdout
+        .lines()
+        .find(|line| line.contains("could not answer for: "))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert!(summary.contains("slow (timed out)"), "{stdout}");
 }
 
 // A spec that does not parse is a row the listing could not answer for.
