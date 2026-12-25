@@ -158,11 +158,11 @@ fn spec_info_refuses_a_package_spec_that_declares_no_environment() {
     assert!(!text.contains("in another environment"), "{text}");
 }
 
-// Environments print in the order the spec file gives them, as the MCP server
-// reports them, with the current one marked where it stands. The names are in
-// neither sorted nor reverse order, so a sort anywhere would move them.
+// Environments print with the current one first and the rest by name, as the MCP
+// server reports them. The file gives them in neither that order nor a plain
+// sorted one.
 #[test]
-fn spec_info_and_spec_list_show_environments_in_file_order() {
+fn spec_info_and_spec_list_show_the_current_environment_first() {
     let temp_dir = setup_default_test_config();
     fs::write(
         temp_dir.path().join("packages").join("multi.yml"),
@@ -181,7 +181,7 @@ fn spec_info_and_spec_list_show_environments_in_file_order() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert_eq!(output.status.code(), Some(CLEAN), "{args:?}: {stdout}");
         assert!(
-            stdout.contains(&format!("zeta, alpha, *{SELFIE_ENV}, mid")),
+            stdout.contains(&format!("*{SELFIE_ENV}, alpha, mid, zeta")),
             "{args:?}: {stdout}"
         );
     }

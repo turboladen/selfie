@@ -1537,6 +1537,12 @@ impl DotfileEntry {
 /// brings in through a merge key (`<<:`) come after the ones it spells out.
 pub type Environments = indexmap::IndexMap<String, EnvironmentConfig>;
 
+/// The sort key that orders environment names for a listing: `current` first,
+/// then the rest by name.
+pub(crate) fn listing_key<'a>(name: &'a str, current: &str) -> (bool, &'a str) {
+    (name != current, name)
+}
+
 /// Default value for environments field when missing from YAML.
 fn default_environments() -> Spanned<Environments> {
     unspanned(Environments::new())
@@ -2230,6 +2236,35 @@ impl Package {
             .collect();
         envs.sort_by_key(|(name, _)| *name);
         envs
+    }
+
+    /// Every environment this package defines with its name, `current` first and
+    /// the rest in name order: the order in which a command lists a spec's
+    /// environments to a user.
+    pub(crate) fn environments_listed(&self, current: &str) -> Vec<(&str, &EnvironmentConfig)> {
+        let mut environments = self.environments_sorted();
+        environments.sort_by_key(|(name, _)| listing_key(name, current));
+        environments
+    }
+
+    /// The names of [`Self::environments_listed`].
+    pub(crate) fn environment_names_listed(&self, current: &str) -> Vec<String> {
+        self.environments_listed(current)
+            .into_iter()
+            .map(|(name, _)| name.to_string())
+            .collect()
+    }
+
+    /// The entries of [`Self::dotfiles_with_scope`] in the order a listing shows
+    /// them: the shared list first, then `current`'s entries, then each other
+    /// environment's in name order.
+    #[must_use]
+    pub fn dotfiles_for_listing(&self, current: &str) -> Vec<(Option<&str>, &DotfileEntry)> {
+        let mut entries = self.dotfiles_with_scope();
+        // A stable sort, so one environment's entries keep the order the file
+        // gives them.
+        entries.sort_by_key(|(scope, _)| scope.map(|name| listing_key(name, current)));
+        entries
     }
 
     /// Add a shared dotfile mapping to this package.
@@ -3361,6 +3396,64 @@ environments:
                 .any(|e| e.target() == "~/.config/zscaler/config"
                     && e.source() == Some("zscaler/work.conf")),
             "environment-only dotfile is added"
+        );
+    }
+
+    // The names are declared out of order, so neither the file's order nor a
+    // plain sort passes all three cases.
+    #[test]
+    fn environment_names_are_listed_current_first_then_by_name() {
+        let package = PackageBuilder::default()
+            .name("x")
+            .environment("work", |b| b.install("echo i"))
+            .environment("arch", |b| b.install("echo i"))
+            .environment("mac", |b| b.install("echo i"))
+            .build();
+
+        assert_eq!(
+            package.environment_names_listed("mac"),
+            ["mac", "arch", "work"]
+        );
+        assert_eq!(
+            package.environment_names_listed("other"),
+            ["arch", "mac", "work"]
+        );
+
+        let only = PackageBuilder::default()
+            .name("x")
+            .environment("mac", |b| b.install("echo i"))
+            .build();
+        assert_eq!(only.environment_names_listed("mac"), ["mac"]);
+    }
+
+    #[test]
+    fn dotfiles_are_listed_shared_then_current_then_by_name() {
+        let entry = |source: &str| DotfileEntry::new(source, format!("~/{source}"));
+        let package = PackageBuilder::default()
+            .name("x")
+            .dotfiles(vec![entry("shared")])
+            .environment("work", |b| b.install("echo i").dotfiles(vec![entry("w")]))
+            .environment("arch", |b| b.install("echo i").dotfiles(vec![entry("a")]))
+            .environment("mac", |b| {
+                b.install("echo i").dotfiles(vec![entry("m2"), entry("m1")])
+            })
+            .build();
+
+        let listed: Vec<_> = package
+            .dotfiles_for_listing("mac")
+            .into_iter()
+            .map(|(scope, entry)| (scope, entry.source().unwrap()))
+            .collect();
+
+        assert_eq!(
+            listed,
+            [
+                (None, "shared"),
+                (Some("mac"), "m2"),
+                (Some("mac"), "m1"),
+                (Some("arch"), "a"),
+                (Some("work"), "w"),
+            ]
         );
     }
 

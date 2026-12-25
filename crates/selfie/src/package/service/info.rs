@@ -91,9 +91,9 @@ where
         (Vec::new(), Vec::new(), 0, None)
     } else {
         (
-            package.environments().keys().cloned().collect(),
+            package.environment_names_listed(config.environment()),
             package
-                .dotfiles_with_scope()
+                .dotfiles_for_listing(config.environment())
                 .into_iter()
                 .map(|(scope, entry)| ScopedDotfile {
                     environment: scope.map(str::to_string),

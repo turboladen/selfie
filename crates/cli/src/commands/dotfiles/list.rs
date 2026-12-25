@@ -97,7 +97,7 @@ fn render_listing(data: &DotfileListData, config: &CliConfig, display: &DisplayM
 
     let mut total = 0;
     for pkg in &data.packages {
-        for (scope, entry) in pkg.dotfiles_with_scope() {
+        for (scope, entry) in pkg.dotfiles_for_listing(&data.current_environment) {
             table.add_row([
                 Cell::from(Name::new(pkg.name())),
                 scope.map_or_else(|| lit!("(shared)").into(), |scope| Name::new(scope).into()),

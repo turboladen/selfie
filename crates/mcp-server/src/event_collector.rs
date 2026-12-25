@@ -696,7 +696,7 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
                 .iter()
                 .flat_map(|pkg| {
                     let origin = origin_label(pkg.origin());
-                    pkg.dotfiles_with_scope()
+                    pkg.dotfiles_for_listing(&dotfile_list.current_environment)
                         .into_iter()
                         .map(move |(scope, entry)| {
                             let mut row = dotfile_entry_json(pkg.name(), scope, entry);
@@ -4327,6 +4327,7 @@ mod tests {
         let stream: EventStream = Box::pin(stream::iter(vec![PackageEvent::DotfileListLoaded {
             operation_info: test_op_info(),
             dotfile_list: selfie::package::event::DotfileListData {
+                current_environment: "test".to_string(),
                 packages: vec![from_packages, from_dotfiles],
                 refused: vec![selfie::package::event::RefusedSpec {
                     package_name: "shadowed".to_string(),

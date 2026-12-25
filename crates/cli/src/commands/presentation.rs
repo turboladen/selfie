@@ -69,8 +69,7 @@ pub(crate) fn row_marker(result: &RowResult) -> Shown {
     Shown::from(marker).painted(color).painted(|s| s.bold())
 }
 
-/// Environment names in the order given, which is the order the spec file gives
-/// them, with the current environment marked `*`.
+/// Environment names in the order given, with the current environment marked `*`.
 pub(crate) fn format_environment_names(
     environments: &[String],
     current_environment: &str,
@@ -108,8 +107,7 @@ pub(crate) fn display_environment_summary(
         table.use_stderr();
         table.set_header([lit!("Environment")]);
 
-        // The spec file's order, which every other surface lists them in. The
-        // current environment is never among them: its absence is the error.
+        // The current environment is never among them: its absence is the error.
         for env in available_environments {
             table.add_row([Name::new(env)]);
         }
@@ -143,9 +141,6 @@ pub(crate) fn display_missing_command(
         Name::new(environment)
     ));
     if !others.is_empty() {
-        // Sorted, so the line reads the same on every run.
-        let mut others = others.to_vec();
-        others.sort();
         display.print_note(shown!(
             "Environments with {} commands: {}",
             command.word(),
@@ -212,26 +207,6 @@ mod tests {
         }
     }
 
-    // The environments that have the command are listed in order, whatever
-    // order the spec's map gave them.
-    #[test]
-    fn a_missing_command_lists_the_others_in_order() {
-        let display = DisplayManager::new(false);
-
-        display_missing_command(
-            &display,
-            PackageCommand::Check,
-            "bat",
-            "test",
-            &["macos-work".to_string(), "linux".to_string()],
-        );
-
-        assert_eq!(
-            display.printed().last().map(|(_, line)| line.as_str()),
-            Some("Environments with check commands: linux, macos-work")
-        );
-    }
-
     // An environment the package does not support is a failure, so every line
     // explaining it, the table and the suggestion included, is on stderr.
     #[test]
@@ -279,10 +254,9 @@ mod tests {
         );
     }
 
-    // The environments a package supports are listed in its file's order, as
-    // everywhere else, not sorted.
+    // The library orders the names, so the table keeps the order it is given.
     #[test]
-    fn the_environment_summary_lists_environments_in_file_order() {
+    fn the_environment_summary_keeps_the_order_it_is_given() {
         let display = DisplayManager::new(false);
 
         display_environment_summary(

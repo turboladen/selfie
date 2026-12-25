@@ -143,8 +143,7 @@ where
         .enumerate()
         .map(|(index, package)| {
             let package_name = package.name().to_string();
-            let package_environments: Vec<String> =
-                package.environments().keys().cloned().collect();
+            let package_environments = package.environment_names_listed(config.environment());
             let current_env = config.environment().to_string();
 
             // Determine status based on environment support and check command

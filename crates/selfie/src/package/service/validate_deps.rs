@@ -41,7 +41,7 @@ where
     let Some(lookup_name) = package.path().file_stem().and_then(|stem| stem.to_str()) else {
         return issues;
     };
-    for environment in package.environments().keys() {
+    for (environment, _) in package.environments_sorted() {
         // A refused spec's edges cannot be trusted, and the refusal is already
         // reported as an error of its own.
         if package.is_refused(environment) {

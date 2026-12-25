@@ -138,7 +138,7 @@ fn installability_of(
         return Installability::Refused(Box::new(OperationFailure::environment_not_found(
             package_name.to_string(),
             environment.to_string(),
-            package.environments().keys().cloned().collect(),
+            package.environment_names_listed(environment),
             package.path().clone(),
             required_by,
         )));
@@ -151,10 +151,10 @@ fn installability_of(
         environment.to_string(),
         package.path().clone(),
         package
-            .environments()
-            .iter()
+            .environments_listed(environment)
+            .into_iter()
             .filter(|(_, env)| env.install().is_some())
-            .map(|(name, _)| name.clone())
+            .map(|(name, _)| name.to_string())
             .collect(),
         required_by,
     ));
