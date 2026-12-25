@@ -41,33 +41,39 @@ automatically.
 
 ### `selfie sync status`
 
-Shows combined repo status and dotfile drift:
+Shows the state of the repository, then how your dotfiles stand on this machine:
 
 ```
 ✓ Repository: ~/selfie-packages (main)
-  No uncommitted changes, up to date with remote
+   No uncommitted changes
+   Up to date with origin/main
 
-✓ No dotfile drift (5 deployed)
+✓ Dotfiles in 'macos': 0 new, 0 drifted, 5 up to date
 ```
 
 When changes exist:
 
 ```
 ℹ Repository: ~/selfie-packages (main)
-  1 added, 2 modified (1 staged)
-  Up to date with remote
+   1 file added, 2 modified (1 staged), not yet committed
+   Up to date with origin/main
 
-⚠ Dotfile drift: 1 drifted out of 5 deployed
-  ~/.config/starship.toml
-  → Run 'selfie apply' to redeploy or 'selfie dotfiles drift' for details
+⚠ Dotfiles in 'macos': 1 new, 1 drifted, 3 up to date
+   new      ~/.config/bat/config
+   drifted  ~/.config/starship.toml  target changed
+   Run 'selfie dotfiles drift' for details.
+   Run 'selfie apply' to deploy the new ones and redeploy the drifted ones; it asks before it overwrites a file you changed.
 ```
+
+A new entry has never been deployed, and nothing is at its target. A drifted one says why, in the
+words `selfie dotfiles drift` uses; [Drift types](cli-and-mcp.md#drift-types) lists them.
 
 When the branch has no upstream, there is nothing to count commits against, so the status says that
 in place of "up to date":
 
 ```
 ℹ Repository: ~/selfie-packages (main)
-  No uncommitted changes
+   No uncommitted changes
 ⚠ Branch 'main' has no upstream, so there is nothing to pull from or compare with. Set one with: git push -u origin main
 ```
 
@@ -85,9 +91,9 @@ to, and commits to pull against the upstream, and the status names both:
 
 ```
 ✓ Repository: ~/selfie-packages (main)
-  No uncommitted changes
-  Push to 'main' on remote 'backup': 2 commits ahead as of the last fetch from 'backup'
-  Pull from 'main' on remote 'origin': up to date
+   No uncommitted changes
+   Push to 'main' on remote 'backup': 2 commits ahead as of the last fetch from 'backup'
+   Pull from 'main' on remote 'origin': up to date
 ```
 
 The same goes for `push.default = current` with an upstream of another name. Until the push remote's
@@ -122,28 +128,28 @@ entries, one more warning says that selfie cannot tell whether the changed files
 are private; the MCP server returns it in `unread_specs`. See
 [Files of private entries](#selfie-sync-push).
 
-The summary reports counts and target paths. Above it, in the order the drift check reported them,
+The dotfiles line sums up the drift check. Above it, in the order the drift check reported them,
 `sync status` prints everything that check warned about, such as a package it would refuse, and
 every spec it could not load. It leaves out drift's line naming the specs no target was compared
 with, since those specs are already named and counted. A spec that could not be loaded is named
 there and counted among the refusals, and any other relayed warning, such as a configured dotfiles
-directory that does not exist, is counted too; the summary line stops claiming no drift when either
-count is non-zero. An orphaned target, one selfie deployed that no entry deploys to any more, is
-neither: it gets a line of its own, `N orphaned target(s)`, and leaves the summary line as it is.
+directory that does not exist, is counted too. When either count is non-zero, the line says that it
+covers what could be checked: `Dotfiles in 'macos', among what could be checked: …`. An orphaned
+target, one selfie deployed that no entry deploys to any more, is neither: it gets a line of its
+own, `N orphaned target(s)`, and leaves the summary line as it is.
 
-It does not print how an individual target drifted; `selfie dotfiles drift` shows the drift type
-beside each entry. An entry the drift check refused without comparing, such as a
+An entry the drift check refused without comparing, such as a
 [symlinked target](package-files.md#symlinked-targets), appears among the relayed warnings and is
 counted as a refusal that left dotfiles unchecked, not as drift.
 
-The deployed count covers only entries the check compared. A secret-bearing entry, whose content
-comes from running a command, cannot be compared without running it, so the line names it
-separately, as in `No dotfile drift (3 deployed, 2 not verifiable)`. That is informational: such an
-entry is unverifiable by design, so it does not keep the line from reading as clean.
+The three counts cover only entries the check compared. A secret-bearing entry, whose content comes
+from running a command, cannot be compared without running it, so the line names it separately, as
+in `0 new, 0 drifted, 3 up to date, 2 not verifiable`. That is informational: such an entry is
+unverifiable by design, so it does not keep the line from reading as clean.
 
-Drift does not change the exit code, which stays `0`. A refusal, or a drift check that could not
-run, exits `1`, since part of the answer is missing. Use `selfie dotfiles drift` in a script that
-branches on drift.
+New and drifted entries do not change the exit code, which stays `0`. A refusal, or a drift check
+that could not run, exits `1`, since part of the answer is missing. Use `selfie dotfiles drift` in a
+script that branches on drift.
 
 ### `selfie sync push`
 

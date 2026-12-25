@@ -4,7 +4,7 @@
 //! wrote, keyed by the target path, in a [`DeployState`] file (typically
 //! `~/.local/state/selfie/deploy-state.yml`, i.e., under XDG_STATE_HOME).
 //! On subsequent runs, the stored checksum is compared against the current
-//! source and target contents to classify changes as one of four [`DriftType`]
+//! source and target contents to classify changes as one of five [`DriftType`]
 //! variants — enabling the service layer to decide whether to deploy, skip, or
 //! flag a conflict.
 //!
@@ -184,30 +184,36 @@ impl DeployState {
     }
 
     /// How `target` and its source have moved since the recorded deploy, or `None`
-    /// when a recorded target holds what its source does.
+    /// when a recorded target holds what its source does. The target's checksum is
+    /// `None` when nothing is there.
     ///
-    /// The two may have moved to the same content, so `None` does not mean the
-    /// recorded checksum is theirs.
+    /// The two may have moved to the same content, so a `None` answer does not mean
+    /// the recorded checksum is theirs.
     pub fn detect_drift(
         &self,
         target: &str,
         current_source_checksum: &str,
-        current_target_checksum: &str,
+        current_target_checksum: Option<&str>,
     ) -> Option<DriftType> {
         let Some(entry) = self.deployed.get(target) else {
-            return Some(DriftType::NotTracked);
+            return Some(match current_target_checksum {
+                Some(_) => DriftType::NotTracked,
+                None => DriftType::New,
+            });
         };
-        if current_source_checksum == current_target_checksum {
+        if current_target_checksum == Some(current_source_checksum) {
             return None;
         }
         // The two differ, so at most one of them is still what was recorded.
-        Some(if entry.checksum == current_target_checksum {
-            DriftType::RepoChanged
-        } else if entry.checksum == current_source_checksum {
-            DriftType::TargetChanged
-        } else {
-            DriftType::BothChanged
-        })
+        Some(
+            if current_target_checksum == Some(entry.checksum.as_str()) {
+                DriftType::RepoChanged
+            } else if entry.checksum == current_source_checksum {
+                DriftType::TargetChanged
+            } else {
+                DriftType::BothChanged
+            },
+        )
     }
 }
 
@@ -499,7 +505,7 @@ mod tests {
     fn test_detect_drift_no_change() {
         let mut state = DeployState::empty();
         state.record_deployment("/t/b.txt", "a/b.txt", "hash1", None, None);
-        assert_eq!(state.detect_drift("/t/b.txt", "hash1", "hash1"), None);
+        assert_eq!(state.detect_drift("/t/b.txt", "hash1", Some("hash1")), None);
     }
 
     #[test]
@@ -507,7 +513,7 @@ mod tests {
         let mut state = DeployState::empty();
         state.record_deployment("/t/b.txt", "a/b.txt", "hash1", None, None);
         assert_eq!(
-            state.detect_drift("/t/b.txt", "hash2", "hash1"),
+            state.detect_drift("/t/b.txt", "hash2", Some("hash1")),
             Some(DriftType::RepoChanged)
         );
     }
@@ -517,7 +523,7 @@ mod tests {
         let mut state = DeployState::empty();
         state.record_deployment("/t/b.txt", "a/b.txt", "hash1", None, None);
         assert_eq!(
-            state.detect_drift("/t/b.txt", "hash1", "hash_different"),
+            state.detect_drift("/t/b.txt", "hash1", Some("hash_different")),
             Some(DriftType::TargetChanged)
         );
     }
@@ -527,7 +533,7 @@ mod tests {
         let mut state = DeployState::empty();
         state.record_deployment("/t/b.txt", "a/b.txt", "hash1", None, None);
         assert_eq!(
-            state.detect_drift("/t/b.txt", "hash2", "hash3"),
+            state.detect_drift("/t/b.txt", "hash2", Some("hash3")),
             Some(DriftType::BothChanged)
         );
     }
@@ -536,15 +542,44 @@ mod tests {
     fn test_detect_drift_both_changed_to_the_same_content() {
         let mut state = DeployState::empty();
         state.record_deployment("/t/b.txt", "a/b.txt", "hash1", None, None);
-        assert_eq!(state.detect_drift("/t/b.txt", "hash2", "hash2"), None);
+        assert_eq!(state.detect_drift("/t/b.txt", "hash2", Some("hash2")), None);
     }
 
     #[test]
     fn test_detect_drift_not_tracked() {
         let state = DeployState::empty();
         assert_eq!(
-            state.detect_drift("/t/unknown.txt", "hash1", "hash2"),
+            state.detect_drift("/t/unknown.txt", "hash1", Some("hash2")),
             Some(DriftType::NotTracked)
+        );
+        // A target that already holds the source's content has no record either.
+        assert_eq!(
+            state.detect_drift("/t/unknown.txt", "hash1", Some("hash1")),
+            Some(DriftType::NotTracked)
+        );
+    }
+
+    #[test]
+    fn an_unrecorded_target_with_nothing_there_is_new() {
+        let state = DeployState::empty();
+        assert_eq!(
+            state.detect_drift("/t/unknown.txt", "hash1", None),
+            Some(DriftType::New)
+        );
+    }
+
+    // The record says selfie deployed there, so an absent target was removed.
+    #[test]
+    fn a_recorded_target_with_nothing_there_drifted() {
+        let mut state = DeployState::empty();
+        state.record_deployment("/t/b.txt", "a/b.txt", "hash1", None, None);
+        assert_eq!(
+            state.detect_drift("/t/b.txt", "hash1", None),
+            Some(DriftType::TargetChanged)
+        );
+        assert_eq!(
+            state.detect_drift("/t/b.txt", "hash2", None),
+            Some(DriftType::BothChanged)
         );
     }
 

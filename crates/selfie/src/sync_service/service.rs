@@ -21,9 +21,9 @@ use crate::{
     package::{
         PrivateBecause,
         event::{
-            DriftCheck, EventSender, EventStream, OperationContext, OperationFailure,
-            OperationResult, OperationSuccess, Outcome, PackageEvent, StepCount, StepEnding,
-            StepKind, metadata::OperationType,
+            DriftCheck, DriftType, DriftedTarget, EventSender, EventStream, OperationContext,
+            OperationFailure, OperationResult, OperationSuccess, Outcome, PackageEvent, StepCount,
+            StepEnding, StepKind, metadata::OperationType,
         },
     },
     parts::{Composed, Message, Parts},
@@ -289,6 +289,7 @@ where
             sender
                 .send(PackageEvent::SyncDriftSummary {
                     operation_info: sender.operation_info(),
+                    new_targets: summary.new_targets,
                     drifted_targets: summary.drifted_targets,
                     total_deployed: summary.total_deployed,
                     refused_count: summary.refused_count,
@@ -1825,7 +1826,9 @@ enum RelayedDriftEvent {
 /// What `sync status` takes from a drift check.
 #[derive(Debug, Default)]
 struct DriftSummary {
-    drifted_targets: Vec<String>,
+    /// The targets of entries never deployed.
+    new_targets: Vec<String>,
+    drifted_targets: Vec<DriftedTarget>,
     total_deployed: usize,
     refused_count: usize,
     /// How many relayed warnings named work the check could not complete.
@@ -1867,9 +1870,21 @@ async fn collect_drift_summary(stream: EventStream) -> DriftSummary {
             PackageEvent::Completed { .. } | PackageEvent::Canceled { .. }
         );
         match event {
-            PackageEvent::DotfileDriftDetected { target, .. } => {
-                summary.drifted_targets.push(target);
-            }
+            PackageEvent::DotfileDriftDetected {
+                target,
+                drift_type: Some(DriftType::New),
+                ..
+            } => summary.new_targets.push(target),
+            PackageEvent::DotfileDriftDetected {
+                target,
+                drift_type,
+                mode,
+                ..
+            } => summary.drifted_targets.push(DriftedTarget {
+                target,
+                drift_type,
+                mode,
+            }),
             PackageEvent::Warning { message, .. } => {
                 summary.warned += 1;
                 summary.relayed.push(RelayedDriftEvent::Warning(message));
@@ -2066,6 +2081,7 @@ mod tests {
         PackageEvent::Completed {
             operation_info: op_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count: 0,
                 drift_count: drift,
                 total_count: 2,
                 refused_count: refused,
@@ -2832,6 +2848,7 @@ mod tests {
             PackageEvent::Completed {
                 operation_info: test_operation_info(),
                 result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                    new_count: 0,
                     drift_count: 0,
                     total_count: 0,
                     refused_count: 0,
@@ -3032,14 +3049,14 @@ mod tests {
 
     // What `sync status` renders comes from this summary, so a refusal that stops
     // here is a refusal the status command cannot report. The count travels
-    // beside the deployed total rather than inside it: the renderer prints that
-    // total as "N deployed", and a refused package was never checked, let alone
-    // deployed.
+    // beside the compared total and not inside it: the renderer counts what is left
+    // of that total as up to date, and a refused package was never checked.
     #[tokio::test]
     async fn collect_drift_summary_carries_the_refusal_count() {
         let events = vec![PackageEvent::Completed {
             operation_info: test_operation_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count: 0,
                 drift_count: 0,
                 total_count: 4,
                 refused_count: 2,
@@ -3072,6 +3089,7 @@ mod tests {
         let events = vec![PackageEvent::Completed {
             operation_info: test_operation_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count: 0,
                 drift_count: 0,
                 total_count: 1,
                 refused_count: 0,
@@ -3102,12 +3120,20 @@ mod tests {
                 operation_info: test_operation_info(),
                 source: crate::package::event::DotfileSource::Recorded("bash/bashrc".to_string()),
                 target: "/home/user/.bashrc".to_string(),
-                drift_type: Some(crate::package::event::DriftType::TargetChanged),
+                drift_type: Some(DriftType::TargetChanged),
+                mode: None,
+            },
+            PackageEvent::DotfileDriftDetected {
+                operation_info: test_operation_info(),
+                source: crate::package::event::DotfileSource::Recorded("bash/newrc".to_string()),
+                target: "/home/user/.newrc".to_string(),
+                drift_type: Some(DriftType::New),
                 mode: None,
             },
             PackageEvent::Completed {
                 operation_info: test_operation_info(),
                 result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                    new_count: 1,
                     drift_count: 1,
                     total_count: 3,
                     refused_count: 0,
@@ -3122,7 +3148,15 @@ mod tests {
 
         let summary = collect_drift_summary(events_to_stream(events)).await;
 
-        assert_eq!(summary.drifted_targets, vec!["/home/user/.bashrc"]);
+        assert_eq!(
+            summary.drifted_targets,
+            [DriftedTarget {
+                target: "/home/user/.bashrc".to_string(),
+                drift_type: Some(DriftType::TargetChanged),
+                mode: None,
+            }]
+        );
+        assert_eq!(summary.new_targets, ["/home/user/.newrc"]);
         assert_eq!(summary.total_deployed, 3);
         assert!(summary.error.is_none());
     }
@@ -3130,7 +3164,7 @@ mod tests {
     // The entries a drift check announces change nothing it counts.
     #[tokio::test]
     async fn collect_drift_summary_ignores_the_entry_announcement() {
-        use crate::package::event::{DotfileSource, DriftType, PlannedEntry, StepCount};
+        use crate::package::event::{DotfileSource, PlannedEntry, StepCount};
 
         let events = || {
             vec![
@@ -3144,6 +3178,7 @@ mod tests {
                 PackageEvent::Completed {
                     operation_info: test_operation_info(),
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                        new_count: 0,
                         drift_count: 1,
                         total_count: 3,
                         refused_count: 0,
@@ -3370,6 +3405,7 @@ mod tests {
                 PackageEvent::Completed {
                     operation_info,
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                        new_count: 0,
                         drift_count: 0,
                         total_count: 0,
                         refused_count: 1,
@@ -3614,6 +3650,7 @@ mod tests {
                 PackageEvent::Completed {
                     operation_info,
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                        new_count: 0,
                         drift_count: 0,
                         total_count: 0,
                         refused_count: 2,
@@ -3715,6 +3752,7 @@ mod tests {
                 PackageEvent::Completed {
                     operation_info,
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                        new_count: 0,
                         drift_count: 0,
                         total_count: 0,
                         refused_count: 0,
@@ -3978,6 +4016,7 @@ mod tests {
                 PackageEvent::Completed {
                     operation_info,
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                        new_count: 0,
                         drift_count: 0,
                         total_count: 0,
                         refused_count: 2,

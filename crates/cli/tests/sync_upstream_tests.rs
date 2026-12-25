@@ -96,8 +96,16 @@ fn assert_says(out: &RunOutput, code: i32, says: &str, case: &str) {
     let shown = common::shown(out);
     assert_eq!(out.code, Some(code), "{case}: {shown}");
     assert!(shown.contains(says), "{case}: {shown}");
+    // The dotfiles line counts what is up to date, which is about no branch.
+    let about_the_branch: Vec<&str> = shown
+        .lines()
+        .filter(|line| !line.contains("Dotfiles in "))
+        .collect();
     for claim in ["Nothing to push", "p to date", "fatal:"] {
-        assert!(!shown.contains(claim), "{case} says {claim:?}: {shown}");
+        assert!(
+            !about_the_branch.iter().any(|line| line.contains(claim)),
+            "{case} says {claim:?}: {shown}"
+        );
     }
 }
 
@@ -342,7 +350,11 @@ fn a_pull_from_an_upstream_that_is_gone_fails() {
             assert_says(&pull, FAILED, GONE_WITH_REF, &case);
             git(&packages, &["rev-parse", "--verify", "origin/main"]);
             let status = run_sandboxed(&temp_dir, &["sync", "status"]);
-            assert!(status.stdout.contains("up to date"), "{}", status.stdout);
+            assert!(
+                status.stdout.contains("Up to date with origin/main"),
+                "{}",
+                status.stdout
+            );
             remove_the_stale_ref(&temp_dir);
         }
         let status = run_sandboxed(&temp_dir, &["sync", "status"]);
@@ -823,7 +835,7 @@ fn status_says_which_remote_each_count_is_about() {
                 success,
                 "{key}: {shown}"
             );
-            assert!(!shown.contains("with remote\n"), "{key}: {shown}");
+            assert!(!shown.contains("Up to date with"), "{key}: {shown}");
         };
         let level = "  Pull from 'main' on remote 'origin': up to date\n";
 
@@ -1394,7 +1406,10 @@ fn an_ordinary_repository_syncs() {
         common::shown(&out)
     };
 
-    assert!(run(&["sync", "status"]).contains("No uncommitted changes, up to date with remote"));
+    assert!(
+        run(&["sync", "status"])
+            .contains("   No uncommitted changes\n   Up to date with origin/main\n")
+    );
     assert!(run(&["sync", "push", "--yes"]).contains("Nothing to push"));
     assert!(run(&["sync", "pull"]).contains("Already up to date"));
     edit_bat(&temp_dir);

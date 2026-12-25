@@ -4,11 +4,15 @@
 //! all deployed dotfiles for drift between repo sources, deployed targets,
 //! and the last-known deploy state checksums.
 
-use selfie::dotfile_service::port::DotfileService;
+use selfie::{
+    dotfile_service::port::DotfileService,
+    package::event::{OperationResult, OperationSuccess, PackageEvent},
+};
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::{
+    apply_advice::{apply_advice, stops_apply},
     commands::common::create_dotfile_service,
     config::CliConfig,
     display_manager::DisplayManager,
@@ -33,7 +37,30 @@ pub(crate) async fn handle_drift(
     // The default rendering prints the summary at the level of the library's
     // verdict: drift or an orphan found is a warning, a refusal an error.
     let processor = EventProcessor::new(display.clone());
-    let result = processor.process_events(event_stream, |_event| false).await;
+    let mut apply_stopped = false;
+    let mut advice = None;
+    let result = processor
+        .process_events(event_stream, |event| {
+            apply_stopped |= stops_apply(event);
+            if let PackageEvent::Completed {
+                result:
+                    OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                        new_count,
+                        drift_count,
+                        ..
+                    }),
+                ..
+            } = event
+                && !apply_stopped
+            {
+                advice = apply_advice(*new_count, *drift_count);
+            }
+            false
+        })
+        .await;
+    if let Some(advice) = advice {
+        display.print_suggestion(advice);
+    }
 
     result.exit
 }

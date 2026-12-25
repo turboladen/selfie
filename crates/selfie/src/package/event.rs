@@ -1109,7 +1109,7 @@ impl EventSender {
     }
 
     /// Send a dotfile-drift-detected event for an entry whose content or mode
-    /// drifted.
+    /// drifted, or that is new.
     pub(crate) async fn send_dotfile_drift_detected(
         &self,
         source: &DotfileSource,
@@ -1476,6 +1476,9 @@ pub enum OperationSuccess {
     },
     /// Dotfile drift check operation completed
     DotfileDriftChecked {
+        /// Entries never deployed, with nothing at their targets. Compared, so in
+        /// `total_count`, and not in `drift_count`.
+        new_count: usize,
         drift_count: usize,
         /// How many entries drift compared against their source. Refused and
         /// unverified entries are counted apart and never here.
@@ -1488,8 +1491,8 @@ pub enum OperationSuccess {
         /// and could not be listed.
         ///
         /// Its own field rather than part of `total_count`: `sync status`
-        /// renders that total as "N deployed", so a refusal counted there would
-        /// report an entry nobody checked as one that is in place. Apply's total
+        /// counts what is left of that total as up to date, so a refusal counted
+        /// there would report an entry nobody checked as one that is in place. Apply's total
         /// does include its refusals, because that one feeds a step count and
         /// records outcomes rather than entries.
         refused_count: usize,
@@ -2561,6 +2564,7 @@ impl Composed for OperationSuccess {
                     ))
             }
             OperationSuccess::DotfileDriftChecked {
+                new_count,
                 drift_count,
                 total_count,
                 refused_count,
@@ -2579,8 +2583,8 @@ impl Composed for OperationSuccess {
                     .text("Dotfile drift check")
                     .append(in_environment(environment))
                     .text(format!(
-                        ": {drift_count} drifted out of {total_count}, {refused_count} \
-                         refused, {unverified_count} not verifiable{}{unjudged}",
+                        ": {new_count} new, {drift_count} drifted out of {total_count}, \
+                         {refused_count} refused, {unverified_count} not verifiable{}{unjudged}",
                         orphaned_clause(*orphan_count)
                     ))
             }
@@ -3235,12 +3239,13 @@ impl OperationSuccess {
             // Records the orphan check could not judge leave part of the question
             // unanswered, which the run warned about: a finding, not a refusal.
             OperationSuccess::DotfileDriftChecked {
+                new_count,
                 drift_count,
                 orphan_count,
                 unjudged_count,
                 ..
             } => {
-                if *drift_count > 0 || *orphan_count > 0 || *unjudged_count > 0 {
+                if *new_count > 0 || *drift_count > 0 || *orphan_count > 0 || *unjudged_count > 0 {
                     Outcome::Found
                 } else {
                     Outcome::Clean
@@ -4170,15 +4175,16 @@ pub enum PackageEvent {
         until: PendingUntil,
     },
 
-    /// Drift detected between deployed file and repo source, in its content, its
-    /// mode or both. One event per entry.
+    /// An entry whose target does not match its repo source, in its content, its
+    /// mode or both, or that has never been deployed. One event per entry.
     DotfileDriftDetected {
         operation_info: OperationInfo,
         /// The repository file the target was compared against.
         source: DotfileSource,
         target: String,
-        /// How the target and its source have moved since selfie last deployed
-        /// it. `None` when only the mode differs.
+        /// How the target and its source stand against the last deploy, with
+        /// [`DriftType::New`] for an entry that has had none. `None` when only the
+        /// mode differs.
         drift_type: Option<DriftType>,
         /// How the target's mode differs from the one its entry names.
         mode: Option<ModeDifference>,
@@ -4225,7 +4231,11 @@ pub enum PackageEvent {
     /// Dotfile drift summary for sync status command
     SyncDriftSummary {
         operation_info: OperationInfo,
-        drifted_targets: Vec<String>,
+        /// The targets of entries never deployed, with nothing there now.
+        new_targets: Vec<String>,
+        /// The targets that drifted. New ones are not among them.
+        drifted_targets: Vec<DriftedTarget>,
+        /// Entries the check compared, the new and the drifted ones included.
         total_deployed: usize,
         /// What the drift run could not check at all: specs it could not load,
         /// names several spec files claim, packages, entries, or a dotfiles
@@ -4821,8 +4831,19 @@ pub struct RefusedPackage {
     pub paths: Vec<std::path::PathBuf>,
 }
 
-/// How a deployed target and its source have moved since selfie last deployed
-/// it.
+/// A target `sync status` lists as drifted, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriftedTarget {
+    pub target: String,
+    /// How its content stands against the last deploy. `None` when only the mode
+    /// differs.
+    pub drift_type: Option<DriftType>,
+    /// How its mode differs from the one its entry names.
+    pub mode: Option<ModeDifference>,
+}
+
+/// How an entry's target and source stand against what selfie last deployed
+/// there.
 ///
 /// [`Display`](fmt::Display) words it for a person: "repo changed". It
 /// converts to a label for an adapter: `"repo_changed"`.
@@ -4836,8 +4857,13 @@ pub enum DriftType {
     /// The source and the target both changed since the last deploy, and
     /// differ.
     BothChanged,
-    /// Selfie has no record of deploying to the target.
+    /// The target exists, and selfie has no record of deploying to it. Also what
+    /// every entry has while the records cannot be read.
     NotTracked,
+    /// The entry has never been deployed: nothing is at its target, and selfie
+    /// has no record of deploying to it. Counted apart from the entries that
+    /// drifted.
+    New,
 }
 
 impl std::fmt::Display for DriftType {
@@ -4847,6 +4873,7 @@ impl std::fmt::Display for DriftType {
             DriftType::TargetChanged => write!(f, "target changed"),
             DriftType::BothChanged => write!(f, "both changed"),
             DriftType::NotTracked => write!(f, "not tracked"),
+            DriftType::New => write!(f, "new"),
         }
     }
 }
@@ -7227,6 +7254,7 @@ mod tests {
             ),
             (
                 OperationSuccess::DotfileDriftChecked {
+                    new_count: 0,
                     drift_count: 1,
                     total_count: 2,
                     refused_count: 3,
@@ -7333,6 +7361,7 @@ mod tests {
 
     fn drift(drift: usize, orphan: usize, refused: usize, unverified: usize) -> OperationSuccess {
         OperationSuccess::DotfileDriftChecked {
+            new_count: 0,
             drift_count: drift,
             total_count: 3,
             refused_count: refused,
@@ -7483,12 +7512,28 @@ mod tests {
             (
                 "drift with unjudged records",
                 OperationSuccess::DotfileDriftChecked {
+                    new_count: 0,
                     drift_count: 0,
                     total_count: 3,
                     refused_count: 0,
                     unverified_count: 0,
                     orphan_count: 0,
                     unjudged_count: 2,
+                    environment: "test".to_string(),
+                    steps_completed: StepCount::new(1, 1),
+                },
+                Outcome::Found,
+            ),
+            (
+                "drift with new entries only",
+                OperationSuccess::DotfileDriftChecked {
+                    new_count: 2,
+                    drift_count: 0,
+                    total_count: 3,
+                    refused_count: 0,
+                    unverified_count: 0,
+                    orphan_count: 0,
+                    unjudged_count: 0,
                     environment: "test".to_string(),
                     steps_completed: StepCount::new(1, 1),
                 },

@@ -1065,6 +1065,7 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
             Some(row)
         }
         PackageEvent::SyncDriftSummary {
+            new_targets,
             drifted_targets,
             total_deployed,
             refused_count,
@@ -1076,7 +1077,12 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
             ..
         } => Some(serde_json::json!({
             "type": "sync_drift_summary",
-            "drifted_targets": drifted_targets,
+            "new_count": new_targets.len(),
+            "new_targets": new_targets,
+            "drifted_targets": drifted_targets
+                .iter()
+                .map(|drifted| drifted.target.as_str())
+                .collect::<Vec<_>>(),
             "total_deployed": total_deployed,
             "refused_count": refused_count,
             "warned": warned,
@@ -1780,6 +1786,7 @@ mod tests {
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count: 0,
                 drift_count: 0,
                 total_count: 0,
                 refused_count: 1,
@@ -1977,6 +1984,7 @@ mod tests {
             DriftType::TargetChanged => "target_changed",
             DriftType::BothChanged => "both_changed",
             DriftType::NotTracked => "not_tracked",
+            DriftType::New => "new",
         };
         for drift in DriftType::iter() {
             let label = pinned(&drift);
@@ -2983,6 +2991,7 @@ mod tests {
         let events = vec![
             PackageEvent::SyncDriftSummary {
                 operation_info: test_op_info(),
+                new_targets: vec![],
                 drifted_targets: vec![],
                 total_deployed: 3,
                 refused_count: 0,
@@ -3012,6 +3021,7 @@ mod tests {
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count: 0,
                 drift_count: 0,
                 total_count: 1,
                 refused_count: 0,
@@ -3035,6 +3045,7 @@ mod tests {
         let events = vec![
             PackageEvent::SyncDriftSummary {
                 operation_info: test_op_info(),
+                new_targets: vec![],
                 drifted_targets: vec![],
                 total_deployed: 1,
                 refused_count: 0,
@@ -3057,6 +3068,39 @@ mod tests {
         assert_eq!(result.data["data"][0]["drift_outcome"], "found");
     }
 
+    // New entries are listed and counted in fields of their own, and
+    // `drifted_targets` holds only what drifted.
+    #[tokio::test]
+    async fn sync_drift_summary_counts_new_entries_apart_from_drifted_ones() {
+        let events = vec![PackageEvent::SyncDriftSummary {
+            operation_info: test_op_info(),
+            new_targets: vec!["/home/u/.a".to_string(), "/home/u/.b".to_string()],
+            drifted_targets: vec![selfie::package::event::DriftedTarget {
+                target: "/home/u/.c".to_string(),
+                drift_type: Some(DriftType::RepoChanged),
+                mode: None,
+            }],
+            total_deployed: 5,
+            refused_count: 0,
+            warned: 0,
+            unverified_count: 0,
+            orphan_count: 0,
+            unjudged_count: 0,
+            drift_outcome: Outcome::Found,
+        }];
+
+        let result = collect_events(Box::pin(stream::iter(events))).await;
+
+        let row = &result.data["data"][0];
+        assert_eq!(row["new_count"], 2);
+        assert_eq!(
+            row["new_targets"],
+            serde_json::json!(["/home/u/.a", "/home/u/.b"])
+        );
+        assert_eq!(row["drifted_targets"], serde_json::json!(["/home/u/.c"]));
+        assert_eq!(row["total_deployed"], 5);
+    }
+
     // A drift check that found drift answered the question, so the call succeeds
     // and `status` names the finding.
     #[tokio::test]
@@ -3066,6 +3110,7 @@ mod tests {
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count: 0,
                 drift_count: 1,
                 total_count: 1,
                 refused_count: 0,
@@ -3185,6 +3230,7 @@ mod tests {
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count: 0,
                 drift_count: 0,
                 total_count: 1,
                 refused_count: 0,

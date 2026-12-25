@@ -97,6 +97,29 @@ an error flag. An operation that ran carries an `outcome`:
 - **Cancellation.** Ctrl+C ends a CLI run with exit code `130`. A client that cancels a tool call
   gets no result for it, as MCP specifies.
 
+## Drift types
+
+`dotfiles drift` prints a row for each entry that is not in sync, and `selfie_dotfiles_drift`
+returns one `dotfile_drift_detected` row for each, with the same answer in `drift_type`:
+
+| CLI row                    | `drift_type`     | Meaning                                                                                |
+| -------------------------- | ---------------- | -------------------------------------------------------------------------------------- |
+| `new`                      | `new`            | Never deployed, and nothing is at the target. `selfie apply` deploys it                |
+| `drifted … repo changed`   | `repo_changed`   | The repository file changed since the last deploy                                      |
+| `drifted … target changed` | `target_changed` | The target was edited or removed since the last deploy                                 |
+| `drifted … both changed`   | `both_changed`   | Both changed since the last deploy, and they differ                                    |
+| `drifted … not tracked`    | `not_tracked`    | The target exists, and selfie has no record of deploying it, whether or not it matches |
+| `drifted … mode is …`      | null             | Only the mode differs. A row for changed content can also name a mode                  |
+
+`selfie apply` also redeploys a drifted entry, and asks before it overwrites a target that changed.
+`selfie_apply_dotfiles` cannot ask, so it leaves such a target and reports a conflict, unless
+`auto_accept` is true and the entry is not private. Neither runs while the deploy state file cannot
+be read, and the CLI then does not suggest it.
+
+The summary counts new entries apart from drifted ones, as in `3 new, 0 drifted out of 153`. Either
+kind makes the CLI exit `3` and gives the tool the `status` `found`. While the deploy state file
+cannot be read, selfie cannot tell which entries were never deployed, so each one is `not tracked`.
+
 ## Sync status fields
 
 When git sends a push to another branch than the upstream, `sync status` prints a line for each and
@@ -115,6 +138,18 @@ When git sends a push to another branch than the upstream, `sync status` prints 
 With a `remote.<name>.push` setting on the push remote, the row also has `push_refspecs_message`,
 wherever a push goes. The setting is [not counted](sync.md#selfie-sync-status), and the CLI says the
 same.
+
+The dotfiles line and its rows are the tool's `sync_drift_summary` row:
+
+| Field             | Meaning                                                                |
+| ----------------- | ---------------------------------------------------------------------- |
+| `new_count`       | How many entries were never deployed and have nothing at their targets |
+| `new_targets`     | Their targets                                                          |
+| `drifted_targets` | The targets that drifted. New ones are not among them                  |
+| `total_deployed`  | How many entries were compared, new and drifted ones included          |
+
+The CLI prints what is left of `total_deployed` as `up to date`, and why each target drifted. The
+tool leaves the reasons to `selfie_dotfiles_drift`.
 
 ## Files a push leaves out
 

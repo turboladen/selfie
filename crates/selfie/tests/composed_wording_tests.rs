@@ -97,7 +97,7 @@ const SUCCESSES: &[&str] = &[
     "Spec listing completed with 2 valid spec(s) and 1 refused spec(s) in environment 'env'",
     "Spec validation completed in environment 'env': 3 package(s) validated, 1 with errors, 1 with warnings, 0 unparsable, 0 ambiguous or unlistable, 1 other warning(s)",
     "Dotfiles applied in environment 'env': 1 deployed, 1 up to date, 0 conflict(s), 1 refused, 1 failed, 1 orphaned",
-    "Dotfile drift check in environment 'env': 1 drifted out of 2, 0 refused, 1 not verifiable, 1 orphaned, 1 not checked for orphans",
+    "Dotfile drift check in environment 'env': 1 new, 1 drifted out of 2, 0 refused, 1 not verifiable, 1 orphaned, 1 not checked for orphans",
     "Now tracking '/p/tool.yml' in spec 'tool'",
     "Pushed 2 commits to remote",
     "Pulled 1 commit from remote (updated: tool, tool; removed: tool)",

@@ -11,9 +11,9 @@ use futures::StreamExt;
 use selfie::commands::{LONGEST_WORD, LineCut};
 use selfie::package::{
     event::{
-        ComposedWarning, ConflictReport, ConsoleOutput, DotfileSource, EventStream, OperationInfo,
-        OperationResult, OperationType, Outcome, PackageEvent, RefusedPackage, Settled, SkipReason,
-        StepId, StepKind,
+        ComposedWarning, ConflictReport, ConsoleOutput, DotfileSource, DriftType, EventStream,
+        OperationInfo, OperationResult, OperationType, Outcome, PackageEvent, RefusedPackage,
+        Settled, SkipReason, StepId, StepKind,
     },
     port::{PackageError, PackageParseKind},
 };
@@ -739,13 +739,15 @@ impl EventProcessor {
                 mode,
                 ..
             } => {
-                self.print_entry_row(
-                    Channel::Stdout,
-                    EntryOutcome::Drifted,
-                    &source,
-                    &target,
-                    Some(received::drift(drift_type.as_ref(), mode)),
-                );
+                // A new entry's label says all there is to say of it.
+                let (outcome, detail) = match drift_type {
+                    Some(DriftType::New) => (EntryOutcome::New, None),
+                    drift_type => (
+                        EntryOutcome::Drifted,
+                        Some(received::drift(drift_type.as_ref(), mode)),
+                    ),
+                };
+                self.print_entry_row(Channel::Stdout, outcome, &source, &target, detail);
             }
 
             // A warning: the file is one the user may still want, and nothing
@@ -1178,6 +1180,7 @@ mod tests {
         PackageEvent::Completed {
             operation_info: make_operation_info("drift"),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count: 0,
                 drift_count: drift,
                 total_count: 1,
                 refused_count: refused,

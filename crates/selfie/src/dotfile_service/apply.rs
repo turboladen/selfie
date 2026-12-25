@@ -651,8 +651,7 @@ where
                 let source_checksum = compute_checksum(source_content.as_bytes());
 
                 let bytes = current.as_ref().map(|current| current.bytes.as_slice());
-                let target_exists = current.is_some();
-                let target_checksum = bytes.map(compute_checksum).unwrap_or_default();
+                let target_checksum = bytes.map(compute_checksum);
 
                 // State is keyed by the expanded target, the one path that has one
                 // file and one checksum however many sources name it.
@@ -673,16 +672,13 @@ where
                 };
 
                 let state = ledger.loaded().map_or(&empty, LoadedState::state);
-                let drift = state.detect_drift(&target_key, &source_checksum, &target_checksum);
+                let drift =
+                    state.detect_drift(&target_key, &source_checksum, target_checksum.as_deref());
                 let recorded = state
                     .get(&target_key)
                     .is_some_and(|entry| entry.checksum() == source_checksum);
-                let decision = deploy_decision(
-                    drift.as_ref(),
-                    target_exists,
-                    &source_checksum,
-                    &target_checksum,
-                );
+                let decision =
+                    deploy_decision(drift.as_ref(), &source_checksum, target_checksum.as_deref());
 
                 // Every arm that writes names what the target held when it decided, and
                 // the one write below carries it out, so the two ways to reach a write
