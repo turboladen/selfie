@@ -97,6 +97,14 @@ a push refreshes the copy of the other one, so the status says how old the count
 settings make it refuse to push the branch, as `push.default = nothing` does, the status gives git's
 reason in place of a count.
 
+The count ignores push refspecs, the `remote.<name>.push` setting. git follows them, so with one set
+`git push` can send another branch, or this branch to another place, than the one the count is
+about. The commits waiting are counted against the upstream, or against the branch of the same name
+on a separate push remote, and the status says that the setting is not counted. `sync push` goes by
+the same count, so it can say "Nothing to push" while `git push` would send something, or push and
+report the same commits again when the setting sends them to a branch of another name. Run
+`git push --dry-run` to see what git would do.
+
 An upstream can be configured and still have no copy here to count against. A clone made with
 `--depth` or `--single-branch` fetches only the branch it was made from, so a branch you push from
 it later is one. The status says so, and names the `git remote set-branches` command that ends it.

@@ -863,6 +863,54 @@ fn status_says_which_remote_each_count_is_about() {
     }
 }
 
+// The count is of the upstream or of the push remote's branch, whatever the refspecs
+// send, and the status says that they are left out of it.
+#[test]
+fn a_push_refspec_is_left_out_of_the_count_and_status_says_so() {
+    let says = |remote: &str| {
+        format!(
+            "⚠ Remote '{remote}' has a push setting (remote.<name>.push), which is not counted \
+             here, so 'git push' can send something else. To see what, run 'git push --dry-run'."
+        )
+    };
+    for remote in ["origin", "backup"] {
+        let temp_dir = if remote == "backup" {
+            repo_pushed_to_backup("remote.pushDefault")
+        } else {
+            pushed_repo()
+        };
+        let packages = temp_dir.path().join("packages");
+        git(&packages, &["push", "-q", remote, "main"]);
+        let key = format!("remote.{remote}.push");
+        git(&packages, &["config", &key, "HEAD:refs/heads/trunk"]);
+
+        let status = run_sandboxed(&temp_dir, &["sync", "status"]);
+        let clean = run_sandboxed(&temp_dir, &["sync", "push"]);
+
+        let shown = common::shown(&status);
+        assert_eq!(status.code, Some(CLEAN), "{shown}");
+        assert!(status.stdout.contains("up to date"), "{shown}");
+        assert_eq!(status.stdout.matches(&says(remote)).count(), 1, "{shown}");
+        assert_nothing_to_push(&clean, remote);
+
+        // git is given the push, so what it sends is what the refspec says.
+        git(&packages, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+        let push = run_sandboxed(&temp_dir, &["sync", "push"]);
+        assert_says(&push, CLEAN, "Pushed ", remote);
+        let bare = if remote == "backup" {
+            "backup.git"
+        } else {
+            "remote.git"
+        };
+        let sent = git_output(&temp_dir.path().join(bare), &["rev-parse", "trunk"]);
+        assert_eq!(sent, git_output(&packages, &["rev-parse", "HEAD"]));
+    }
+
+    let plain = pushed_repo();
+    let status = run_sandboxed(&plain, &["sync", "status"]);
+    assert!(!status.stdout.contains("push setting"), "{}", status.stdout);
+}
+
 // The push goes elsewhere, so it does not bring back the upstream that is gone.
 #[test]
 fn an_upstream_that_is_gone_is_not_said_to_be_created_by_a_push_elsewhere() {

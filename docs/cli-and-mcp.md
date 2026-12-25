@@ -112,6 +112,10 @@ When git sends a push to another branch than the upstream, `sync status` prints 
 | `behind`                             | Commits to pull from the upstream, as in any row                                                                                          |
 | `upstream_remote`, `upstream_branch` | The upstream, when it is on a named remote                                                                                                |
 
+With a `remote.<name>.push` setting on the push remote, the row also has `push_refspecs_message`,
+wherever a push goes. The setting is [not counted](sync.md#selfie-sync-status), and the CLI says the
+same.
+
 ## Files a push leaves out
 
 When changed paths are not committed, `sync push` prints a warning for each reason, with the first

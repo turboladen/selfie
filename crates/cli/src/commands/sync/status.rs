@@ -98,6 +98,9 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
                     display.print_result(Outcome::Found, crate::received::composed(missing));
                 }
             }
+            if let Some(message) = push.refspecs_message() {
+                display.print_result(Outcome::Found, crate::received::composed(&message));
+            }
             for file in private_files {
                 let path = DisplayPath::of(&file.path);
                 display.print_warning(match &file.because {
@@ -402,6 +405,7 @@ mod tests {
             push: selfie::git::PushDestination {
                 remote: Some("origin".to_string()),
                 target: PushTarget::Upstream,
+                ignores_refspecs: false,
                 unborn: false,
             },
             pulls_from: None,
@@ -430,6 +434,7 @@ mod tests {
             push: selfie::git::PushDestination {
                 remote: Some("origin".to_string()),
                 target: PushTarget::Upstream,
+                ignores_refspecs: false,
                 unborn: false,
             },
             pulls_from: None,
