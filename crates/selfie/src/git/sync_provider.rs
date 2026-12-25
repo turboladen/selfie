@@ -821,6 +821,9 @@ pub struct PathChange {
     /// Whether neither HEAD nor the index has the path. A file added with
     /// `git add --intent-to-add` is in the index, though it is not `staged`.
     pub untracked: bool,
+    /// Whether the path is a submodule, on disk and in HEAD both. A commit of it records
+    /// which commit the submodule is at, and of any other path never does.
+    pub submodule: bool,
     /// Why no commit can record the path, when none can.
     pub unrecordable: Option<Unrecordable>,
 }
@@ -828,7 +831,8 @@ pub struct PathChange {
 /// Why no commit records a changed path as it is on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unrecordable {
-    /// It is a git repository of its own that HEAD has no submodule for. A commit
+    /// It is a git repository of its own that HEAD has no submodule for, or a
+    /// submodule that was added and is neither committed nor checked out. A commit
     /// would record an empty pointer to it.
     NestedRepository,
     /// HEAD and the disk have it, the index does not, and git does not ignore it. The
@@ -857,6 +861,7 @@ impl PathChange {
             kind,
             staged,
             untracked: kind == ChangeType::Added && !staged,
+            submodule: false,
             unrecordable: None,
         }
     }
@@ -958,8 +963,11 @@ pub trait GitSyncProvider: Send + Sync {
     /// [`GitSyncError::OperationInProgress`] and [`GitSyncError::Conflicted`]
     /// as [`commit`](Self::commit) gives them, [`GitSyncError::NotAsListed`] when
     /// a path that is on disk and not ignored has no index entry, unless `files`
-    /// lists it as [`untracked`](PathChange::untracked),
-    /// [`GitSyncError::RemovedSinceListed`] in its place when HEAD lacks the path, and
+    /// lists it as [`untracked`](PathChange::untracked), or when a git repository
+    /// is in the place of a path that `files` does not list as a
+    /// [`submodule`](PathChange::submodule),
+    /// [`GitSyncError::RemovedSinceListed`] when the path with no index entry is one
+    /// HEAD lacks, and
     /// [`GitSyncError::OperationFailed`] when git refuses a path, such as one beyond
     /// a symlink. In each case the index is left as it was.
     fn stage_files(&self, repo_root: &Path, files: &[PathChange]) -> Result<(), GitSyncError>;
@@ -979,9 +987,9 @@ pub trait GitSyncProvider: Send + Sync {
     /// similar operation unfinished, [`GitSyncError::Conflicted`] for a path with
     /// unresolved conflicts, and [`GitSyncError::NotAsListed`] when the commit would
     /// record another change than `files` lists, or none, as when a file was removed
-    /// or restored since. A path
-    /// with no index entry that is a directory in the
-    /// parent's tree gives [`GitSyncError::OperationFailed`]: it is refused
+    /// or restored since, or would record a submodule at a path that `files` does not
+    /// list as one. A path with no index entry that is a directory in the parent's
+    /// tree gives [`GitSyncError::OperationFailed`]: it is refused
     /// rather than removed with everything below it. None of these writes
     /// anything, and neither does a signing failure: the branch moves only after
     /// the commit is complete, and only if it still points at the parent.

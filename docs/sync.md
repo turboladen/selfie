@@ -223,8 +223,9 @@ A file that a directory replaced is listed as deleted, beside each file added in
 The list is read from what is on disk, and each commit is compared with it before it is made. A
 commit that would do something else is not made, and push stops, names the file and pushes nothing.
 That happens when a file changes in kind while push waits for your answers, such as one that is
-removed or restored, or when you remove a listed file from git's index. A file that is edited again
-is committed as it is on disk then. It also happens for two changes that git records in another way:
+removed or restored, when a git repository takes a listed file's place, or when you remove a listed
+file from git's index. A file that is edited again is committed as it is on disk then. It also
+happens for two changes that git records in another way:
 
 - A new file in a directory you renamed by case alone outside git, on a volume that ignores case.
   git keeps the old spelling of the directory. Push again, and the file is listed under that
@@ -329,9 +330,10 @@ untracked once it is out of the index, so the next push lists it as added unless
 **Git repositories inside yours.** A clone below a package, such as a plugin manager in
 `tmux/plugins/tpm`, is never committed, whatever the flags: git would record an empty pointer to it,
 and other machines would get an empty directory. Push names it and commits the rest. Add it to
-`.gitignore`, or add it as a submodule and commit that with git. A submodule already in your last
-commit is pushed as usual when it is at another commit. Changes to the files inside it are its own,
-and neither `sync status` nor push counts them.
+`.gitignore`, or add it as a submodule and commit that with git. A submodule you added and have not
+committed is left out and named too, checked out or not, until you run `git commit`. A submodule
+already in your last commit is pushed as usual when it is at another commit. Changes to the files
+inside it are its own, and neither `sync status` nor push counts them.
 
 **Files of private entries.** An entry's `mode` protects the file on your machines and not in the
 repository, so the file of a [private entry](package-files.md#private-entries) goes to the remote

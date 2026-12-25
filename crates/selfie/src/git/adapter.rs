@@ -727,6 +727,10 @@ fn changed_paths(repo: &gix::Repository) -> Result<Vec<PathChange>, GitSyncError
             let kind = change_kind(in_head.is_some(), disk.has(&path));
             let submodule = in_head.is_some_and(|mode| mode.is_commit());
             let repository = disk.is_repository(&path);
+            // A submodule that was added and is not checked out: a commit would record the
+            // pointer the index has, with nothing but an empty directory on disk.
+            let pointer = disk.is_plain_directory(&path)
+                && disk.index_mode(&path) == Some(gix::index::entry::Mode::COMMIT);
             // A new file that was staged and then removed is on neither side. gix
             // reports no difference for a submodule that is not checked out, while a
             // commit records what is staged for it.
@@ -737,7 +741,8 @@ fn changed_paths(repo: &gix::Repository) -> Result<Vec<PathChange>, GitSyncError
                     staged && submodule == repository && !differing.contains(&path)
                 }
             };
-            let unrecordable = if repository && !submodule && kind != ChangeType::Deleted {
+            let nested = (repository || pointer) && !submodule;
+            let unrecordable = if nested && kind != ChangeType::Deleted {
                 Some(Unrecordable::NestedRepository)
             } else if in_head.is_some() && disk.has_unindexed(&path) {
                 Some(Unrecordable::RemovedFromIndex)
@@ -754,6 +759,7 @@ fn changed_paths(repo: &gix::Repository) -> Result<Vec<PathChange>, GitSyncError
                 path,
                 kind,
                 staged,
+                submodule: submodule && kind != ChangeType::Deleted && (repository || pointer),
                 unrecordable,
             })
         })
@@ -1436,6 +1442,11 @@ impl GitSyncProvider for GixGitAdapter {
         };
         for change in files {
             let file = &change.path;
+            // A git repository can take a listed file's place in that time too, and
+            // `git add` would stage a pointer to it.
+            if !change.submodule && disk.is_repository(file) && disk.has(file) {
+                return Err(GitSyncError::NotAsListed { path: file.clone() });
+            }
             // The user can remove a listed file from the index while a push waits for
             // an answer, and `git add` would put it back.
             if !change.untracked && disk.has_unindexed(file) {
@@ -1560,14 +1571,25 @@ impl GitSyncProvider for GixGitAdapter {
         // The user was shown `files`, and the files can change before the commit is
         // made. What it records is read from the two trees, so whatever happened to
         // the disk or the index in between, the commit is the one that was listed.
-        let recorded = differences(
-            &tree_entries(&repo, &head_tree_id)?,
-            &tree_entries(&repo, &tree_id)?,
-        )
-        .into_iter()
-        .map(|(name, kind)| Ok((gix::path::from_bstring(name)?, kind)))
-        .collect::<Result<BTreeMap<PathBuf, _>, gix::Error>>()
-        .map_err(|e| git_sync_err("commit", e))?;
+        let before = tree_entries(&repo, &head_tree_id)?;
+        let after = tree_entries(&repo, &tree_id)?;
+        // `differences` calls a pointer to a repository an addition or an edit like any
+        // other. One that was not listed as a submodule took the place of a file, and HEAD
+        // having a submodule there does not tell the two apart.
+        for change in files.iter().filter(|change| !change.submodule) {
+            let name = gix::path::into_bstr(&change.path).map_err(|e| git_sync_err("commit", e))?;
+            let entry = after.get(name.as_ref());
+            if entry.is_some_and(|(mode, _)| *mode == gix::index::entry::Mode::COMMIT) {
+                return Err(GitSyncError::NotAsListed {
+                    path: change.path.clone(),
+                });
+            }
+        }
+        let recorded = differences(&before, &after)
+            .into_iter()
+            .map(|(name, kind)| Ok((gix::path::from_bstring(name)?, kind)))
+            .collect::<Result<BTreeMap<PathBuf, _>, gix::Error>>()
+            .map_err(|e| git_sync_err("commit", e))?;
         let listed: BTreeMap<_, _> = files
             .iter()
             .map(|change| (change.path.clone(), change.kind))
@@ -2544,12 +2566,15 @@ mod tests {
     }
 
     // A clone in the working tree cannot be recorded, whether it has a commit or not
-    // and whether it is staged or not. A submodule HEAD has can be, and so can a
-    // directory that is no repository, one in a tracked file's place included.
+    // and whether it is staged or not, nor can one that is staged and not checked out. A
+    // submodule HEAD has can be, and so can a directory that is no repository, one in a
+    // tracked file's place included.
     #[test]
     fn a_nested_repository_is_unrecordable_unless_head_has_it_as_a_submodule() {
         let (_temp, path) = init_repo_for_commits();
-        for clone in ["unborn", "tmux/tpm", "staged", "module"] {
+        for clone in [
+            "unborn", "tmux/tpm", "staged", "module", "added", "replaced",
+        ] {
             fs::create_dir_all(path.join(clone)).unwrap();
             git(&path.join(clone), &["init", "-q"]).unwrap();
             if clone != "unborn" {
@@ -2557,10 +2582,20 @@ mod tests {
             }
         }
         fs::write(path.join("swapped"), "x").unwrap();
-        git(&path, &["add", "module", "swapped"]).unwrap();
+        let replaced = path.join("replaced");
+        fs::rename(&replaced, path.join("aside")).unwrap();
+        fs::write(&replaced, "x").unwrap();
+        git(&path, &["add", "module", "swapped", "replaced"]).unwrap();
         git(&path, &["commit", "-q", "-m", "module"]).unwrap();
         commit_empty(&path.join("module"));
-        git(&path, &["add", "staged"]).unwrap();
+        fs::remove_file(&replaced).unwrap();
+        fs::rename(path.join("aside"), &replaced).unwrap();
+        git(&path, &["add", "staged", "added", "replaced"]).unwrap();
+        // What is left of a submodule that is not checked out is an empty directory.
+        for emptied in ["added", "replaced"] {
+            fs::remove_dir_all(path.join(emptied)).unwrap();
+            fs::create_dir(path.join(emptied)).unwrap();
+        }
         fs::remove_file(path.join("swapped")).unwrap();
         fs::create_dir(path.join("swapped")).unwrap();
         fs::write(path.join("swapped/file"), "x").unwrap();
@@ -2576,8 +2611,10 @@ mod tests {
         assert_eq!(
             found,
             [
+                (PathBuf::from("added"), ChangeType::Added, nested),
                 (PathBuf::from("module"), ChangeType::Modified, None),
                 (PathBuf::from("plain/file"), ChangeType::Added, None),
+                (PathBuf::from("replaced"), ChangeType::Modified, nested),
                 (PathBuf::from("staged"), ChangeType::Added, nested),
                 (PathBuf::from("swapped"), ChangeType::Deleted, None),
                 (PathBuf::from("swapped/file"), ChangeType::Added, None),
@@ -2695,7 +2732,10 @@ mod tests {
 
         assert_eq!(
             changes(&path),
-            [PathChange::new("module", ChangeType::Modified, true)]
+            [PathChange {
+                submodule: true,
+                ..PathChange::new("module", ChangeType::Modified, true)
+            }]
         );
     }
 
@@ -3381,6 +3421,59 @@ mod tests {
                     assert_eq!(now, "A  a.yml\nA  token", "{case}");
                 }
             }
+        }
+    }
+
+    // A git repository in the place of a listed file would be recorded as a pointer to it,
+    // which is an addition or an edit as the file was. Staging refuses and leaves the index
+    // alone, and so does a commit of one that reached the index anyway. A submodule that HEAD
+    // has in the file's place makes no difference.
+    #[test]
+    fn a_repository_in_the_place_of_a_listed_file_is_not_committed() {
+        for (file, kind) in [
+            ("packages/plugin", ChangeType::Added),
+            ("packages/bar.yml", ChangeType::Modified),
+            ("packages/module", ChangeType::Modified),
+        ] {
+            let (_temp, path) = nested_repo();
+            let module = path.join("packages/module");
+            fs::create_dir(&module).unwrap();
+            git(&module, &["init", "-q"]).unwrap();
+            commit_empty(&module);
+            git(&path, &["add", "packages/module"]).unwrap();
+            git(&path, &["commit", "-q", "-m", "module"]).unwrap();
+            if path.join(file) == module {
+                fs::remove_dir_all(&module).unwrap();
+            }
+            fs::write(path.join(file), "listed\n").unwrap();
+            let listed = changes(&path);
+            assert_eq!(listed, [PathChange::new(file, kind, false)]);
+            let clone = path.join(file);
+            fs::remove_file(&clone).unwrap();
+            fs::create_dir(&clone).unwrap();
+            git(&clone, &["init", "-q"]).unwrap();
+            // One commit more than the submodule, so that the pointer is another.
+            commit_empty(&clone);
+            commit_empty(&clone);
+            let before = head(&path);
+            let refuses = |result: Result<(), GitSyncError>| {
+                assert!(
+                    matches!(&result, Err(GitSyncError::NotAsListed { path }) if path == Path::new(file)),
+                    "{file}: {result:?}"
+                );
+                assert_eq!(head(&path), before);
+            };
+
+            refuses(isolated().stage_files(&path, &listed));
+            assert_eq!(
+                git(&path, &["diff", "--cached", "--name-only"]).unwrap(),
+                ""
+            );
+
+            git(&path, &["add", file]).unwrap();
+            let staged = git(&path, &["ls-files", "-s", file]).unwrap();
+            assert!(staged.starts_with("160000 "), "control: {staged}");
+            refuses(isolated().commit(&path, &listed, "x").map(|_| ()));
         }
     }
 

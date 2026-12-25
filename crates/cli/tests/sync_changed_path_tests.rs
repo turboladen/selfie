@@ -1540,6 +1540,31 @@ fn a_spec_that_was_never_committed_owns_nothing_in_its_place() {
     assert_eq!(git_output(&packages, &["status", "--porcelain"]), "");
 }
 
+// A submodule that was added and is not checked out is an empty directory with a pointer in
+// the index. It is left out and named, and does not keep the rest from going.
+#[test]
+fn an_added_submodule_that_is_not_checked_out_is_left_out() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    fs::create_dir_all(packages.join("bat/sub")).unwrap();
+    let pointer = format!("160000,{},bat/sub", "1".repeat(40));
+    git(
+        &packages,
+        &["update-index", "--add", "--cacheinfo", &pointer],
+    );
+    fs::write(packages.join("bat/rc"), "x\n").unwrap();
+
+    let args = ["sync", "push", "--yes", "--include-ungrouped"];
+    let out = run_sandboxed(&temp_dir, &args);
+
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    assert_eq!(listed(&out.stdout), ["A\tbat/rc"], "{}", shown(&out));
+    let why = "is a git repository of its own";
+    assert_eq!(left_out(&out.stderr, why), ["bat/sub"], "{}", shown(&out));
+    let staged = ["diff", "--cached", "--name-status"];
+    assert_eq!(git_output(&packages, &staged), "A\tbat/sub");
+}
+
 // A commit records which commit a submodule is at and nothing about its files, so an
 // edited or a new file inside one is no change to status or push. A new commit is.
 #[test]
