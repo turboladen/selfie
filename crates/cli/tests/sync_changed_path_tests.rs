@@ -440,7 +440,8 @@ fn a_push_names_the_files_of_private_entries() {
 
 // A checkout leaves the repository's copy at the umask's mode, so the target on this
 // machine says that the file is locked down. The target of an entry this environment does
-// not deploy says nothing about it.
+// not deploy says nothing about it. Of two entries of its own for one target, which apply
+// refuses, each counts.
 #[test]
 fn an_owner_only_target_makes_the_file_it_is_deployed_from_private() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -460,8 +461,23 @@ fn an_owner_only_target_makes_the_file_it_is_deployed_from_private() {
     };
     let elsewhere = format!("{}  elsewhere:\n    install: \"true\"\n", valid_spec("bat"));
     let elsewhere = format!("{elsewhere}{}", entry("    ", "~/.netrc", ""));
+    // The shared entry, and one of `environment` for the same target.
+    let overridden_in = |environment: &str| {
+        format!(
+            "name: bat\nenvironments:\n  {environment}:\n    install: \"true\"\n    dotfiles:\n      \
+             - source: bat/other\n        target: ~/.netrc\n{}",
+            entry("", "~/.netrc", "")
+        )
+    };
+    let twice = overridden_in(SELFIE_ENV).replace(
+        "\ndotfiles:",
+        "\n      - source: bat/netrc\n        target: ~/.netrc\ndotfiles:",
+    );
     for (spec, on_target, named) in [
         (shared("~/.netrc", ""), 0o600, true),
+        (twice, 0o600, true),
+        (overridden_in(SELFIE_ENV), 0o600, false),
+        (overridden_in("elsewhere"), 0o600, true),
         (of(SELFIE_ENV), 0o600, true),
         (elsewhere, 0o600, false),
         (shared("~/.netrc", ""), 0o644, false),
@@ -487,6 +503,45 @@ fn an_owner_only_target_makes_the_file_it_is_deployed_from_private() {
                 shown(&out)
             );
         }
+    }
+}
+
+// Apply does not use a standalone dotfile spec whose name a package spec has, so what is at
+// its target says nothing about its file.
+#[test]
+fn the_target_of_a_spec_a_package_sets_aside_makes_no_file_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for (set_aside, named) in [(false, true), (true, false)] {
+        let temp_dir = setup_default_test_config();
+        let packages = temp_dir.path().join("packages");
+        let dots = packages.join("dots");
+        let config = temp_dir.path().join(".config/selfie/config.yaml");
+        let mut settings = fs::read_to_string(&config).unwrap();
+        settings.push_str(&format!("\ndotfiles_directory: {}\n", dots.display()));
+        fs::write(&config, settings).unwrap();
+        fs::create_dir_all(dots.join("bat")).unwrap();
+        let spec = "name: bat\ndotfiles:\n  - source: bat/netrc\n    target: ~/.netrc\n";
+        fs::write(dots.join("bat.yml"), spec).unwrap();
+        fs::write(dots.join("bat/netrc"), "old\n").unwrap();
+        let package = if set_aside { "bat" } else { "fd" };
+        fs::write(packages.join(format!("{package}.yml")), valid_spec(package)).unwrap();
+        package_repo_with_remote(&temp_dir);
+        fs::write(dots.join("bat/netrc"), "new\n").unwrap();
+        let target = temp_dir.path().join(".netrc");
+        fs::write(&target, "mine\n").unwrap();
+        for (file, mode) in [(&target, 0o600), (&dots.join("bat/netrc"), 0o644)] {
+            fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+        }
+
+        let out = run_sandboxed(&temp_dir, &["sync", "status"]);
+
+        assert_eq!(
+            out.stderr.contains("only you can access the"),
+            named,
+            "{set_aside}: {}",
+            shown(&out)
+        );
     }
 }
 

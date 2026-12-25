@@ -2142,6 +2142,25 @@ impl Package {
         effective
     }
 
+    /// The entries that concern `environment`: each of its own, and each shared one it
+    /// does not override.
+    // Not `effective_dotfiles`, which keeps the first of two entries of the environment that
+    // override one shared entry. Apply refuses both, and the file of the second is no less
+    // private for that.
+    pub(crate) fn entries_concerning<H: HomeDir + ?Sized>(
+        &self,
+        home: &H,
+        environment: &str,
+    ) -> Vec<ScopedEntry<'_>> {
+        let effective = self.effective_dotfiles(home, Some(environment));
+        self.scoped_entries()
+            .filter(|scoped| {
+                scoped.environment == Some(environment)
+                    || effective.iter().any(|entry| entry.is(scoped))
+            })
+            .collect()
+    }
+
     /// Every target that two or more of the entries for `environment` resolve
     /// to, compared after `~` is expanded against `home`. `None` is the shared
     /// list alone.

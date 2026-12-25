@@ -402,11 +402,11 @@ pub(crate) fn execute_disagreement_issue(
 
 /// The issue with an entry that has no `mode` and copies `source`, a repository file at
 /// `found` that is owner-only. Located at the source, since there is no mode to point at.
-/// A notice when `new_files_are_owner_only` says that a new target is closed to others
-/// anyway.
+/// A notice when the entry does not concern the current environment, as `concerns` tells,
+/// or when `new_files_are_owner_only` says that a new target is closed to others anyway.
 pub(crate) fn exposed_target_issue(
     scoped: &ScopedEntry<'_>,
-    current_env: &str,
+    concerns: bool,
     source: &str,
     found: FileMode,
     new_files_are_owner_only: impl FnOnce() -> bool,
@@ -415,15 +415,15 @@ pub(crate) fn exposed_target_issue(
     let message = scoped
         .entry
         .exposed_target(Path::new(source), found, None)?;
-    let make = if new_files_are_owner_only() {
+    let make = if !concerns || new_files_are_owner_only() {
         ValidationIssue::info
     } else {
-        level_in(scoped.environment.unwrap_or(current_env), current_env)
+        ValidationIssue::warning
     };
     let issue = make(
         ValidationErrorCategory::InvalidValue,
         &format!("{}.source", scoped.field()),
-        message.into(),
+        IssueMessage::from(message),
         Some(&protect_target_advice(found)),
     );
     let location = scoped.entry.source_location();

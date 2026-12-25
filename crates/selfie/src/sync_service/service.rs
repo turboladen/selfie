@@ -1511,8 +1511,9 @@ impl SpecListing {
     // commit.
     //
     // git keeps no more of a mode than the execute bit, so a checkout leaves the
-    // repository's copy at the umask's mode. The target `environment` deploys the entry to
-    // still tells that the file is locked down.
+    // repository's copy at the umask's mode. The target of an entry that concerns
+    // `environment` still tells that the file is locked down. That of another, such as a
+    // shared one it overrides, says nothing about the file.
     fn private_among<'a, F: crate::fs::FileSystem>(
         &self,
         fs: &F,
@@ -1549,6 +1550,13 @@ impl SpecListing {
                         unread.push(file.clone());
                     }
                     let directory = file.parent().unwrap_or(repo_root);
+                    let set_aside =
+                        origin == SpecOrigin::DotfilesDirectory && self.table.is_set_aside(name);
+                    let concerning = if set_aside {
+                        Vec::new()
+                    } else {
+                        package.entries_concerning(fs, environment)
+                    };
                     for scoped in package.scoped_entries() {
                         let Some(source) = scoped.entry.copied_file() else {
                             continue;
@@ -1556,9 +1564,9 @@ impl SpecListing {
                         let Ok(path) = fs.canonicalize(&directory.join(source)) else {
                             continue;
                         };
-                        let target = scoped
-                            .environment
-                            .is_none_or(|name| name == environment)
+                        let target = concerning
+                            .iter()
+                            .any(|entry| entry.is(&scoped))
                             .then(|| deploy_target(fs, scoped.entry.target()).ok())
                             .flatten();
                         let on_disk = ModesOnDisk {
