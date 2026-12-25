@@ -13,7 +13,7 @@ use common::{
 };
 
 // Validates a package whose one entry is `entry`, with `app/run` in the repository at
-// `in_repository`.
+// `in_repository`, under a umask that lets others read a new file.
 fn validated(entry: &str, in_repository: u32) -> common::RunOutput {
     let temp = setup_default_test_config();
     let packages = temp.path().join("packages");
@@ -23,7 +23,7 @@ fn validated(entry: &str, in_repository: u32) -> common::RunOutput {
     fs::set_permissions(packages.join("app/run"), mode).unwrap();
     let spec = format!("{}dotfiles:\n{entry}", valid_spec("app"));
     fs::write(packages.join("app.yml"), spec).unwrap();
-    run_sandboxed(&temp, &["spec", "validate", "app"])
+    run_sandboxed_under_umask(&temp, "022", &["spec", "validate", "app"])
 }
 
 // The warning names the file and both values. A mode that agrees, no mode, and a source
@@ -186,7 +186,7 @@ fn an_owner_only_file_of_another_environment_is_a_notice() {
         );
         fs::write(packages.join("app.yml"), spec).unwrap();
 
-        let run = run_sandboxed(&temp, &["spec", "validate", "app"]);
+        let run = run_sandboxed_under_umask(&temp, "022", &["spec", "validate", "app"]);
 
         let output = shown(&run);
         assert_eq!(run.code, Some(code), "{environment}: {output}");

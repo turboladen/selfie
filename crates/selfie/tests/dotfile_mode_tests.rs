@@ -1127,27 +1127,32 @@ async fn a_mode_that_disagrees_with_the_files_execute_bit_wins_with_a_warning() 
 }
 
 // The write is the usual one, and a warning says what it leaves open. The mode to give is
-// the repository file's own.
+// the repository file's own. `new_file` is the mode the umask gives a new file, which
+// decides for a target that is not there yet.
 #[tokio::test]
 async fn an_owner_only_file_deployed_without_a_mode_warns_while_others_can_access_the_target() {
-    for (mode, in_repository, on_target, says) in [
+    for (mode, in_repository, new_file, on_target, says) in [
         (
             None,
             0o600,
+            0o644,
             None,
             Some("your umask decides whether others can access a new target"),
         ),
-        (None, 0o600, Some(0o644), Some("stays at mode 0644")),
+        (None, 0o600, 0o600, None, None),
+        (None, 0o600, 0o644, Some(0o644), Some("stays at mode 0644")),
+        (None, 0o600, 0o600, Some(0o644), Some("stays at mode 0644")),
         (
             None,
             0o700,
+            0o644,
             Some(0o644),
             Some("give the entry mode: \"0700\""),
         ),
-        (None, 0o600, Some(0o600), None),
-        (None, 0o644, None, None),
-        (Some("0600"), 0o600, None, None),
-        (Some("0644"), 0o600, None, None),
+        (None, 0o600, 0o644, Some(0o600), None),
+        (None, 0o644, 0o644, None, None),
+        (Some("0600"), 0o600, 0o644, None, None),
+        (Some("0644"), 0o600, 0o644, None, None),
     ] {
         for dry_run in [true, false] {
             let fixture = Fixture::copying(mode);
@@ -1161,9 +1166,12 @@ async fn an_owner_only_file_deployed_without_a_mode_warns_while_others_can_acces
                 ..Default::default()
             };
 
-            let events = fixture.events(RealFileSystem, options).await;
+            let fs = PlantsBeforeWrite::answering_new_file_mode(&fixture.target, new_file);
 
-            let case = format!("{mode:?}, {in_repository:o}, {on_target:?}, {dry_run}");
+            let events = fixture.events(fs, options).await;
+
+            let case =
+                format!("{mode:?}, {in_repository:o}, {new_file:o}, {on_target:?}, {dry_run}");
             let about: Vec<String> = warnings(&events)
                 .into_iter()
                 .filter(|warning| warning.contains("Only you can access the repository file"))
