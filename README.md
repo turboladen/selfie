@@ -432,6 +432,7 @@ none. Each `validation_result` row carries its own spec's `outcome`, in the same
 - [**Git Sync Guide**](docs/sync.md) - Syncing specs across machines
 - [**Where the CLI and the MCP server differ**](docs/cli-and-mcp.md) - Prompts, flags and results
 - [**Example Packages**](docs/examples/) - Ready-to-use package definitions
+- [**Testing in containers**](docs/containers.md) - Run the test suite on Debian and Alpine
 
 ### Use Cases
 
@@ -447,6 +448,7 @@ docs/
 ├── package-files.md             # Package definition reference
 ├── sync.md                      # Syncing specs and dotfiles with git
 ├── cli-and-mcp.md               # Where the CLI and the MCP server differ
+├── containers.md                # Running the tests on Debian and Alpine
 ├── use-cases/                   # Real-world scenarios
 │   └── polyglot-developer.md    # Individual developer workflow
 └── examples/                    # Example package definitions
