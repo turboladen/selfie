@@ -97,6 +97,24 @@ an error flag. An operation that ran carries an `outcome`:
 - **Cancellation.** Ctrl+C ends a CLI run with exit code `130`. A client that cancels a tool call
   gets no result for it, as MCP specifies.
 
+## Drift types
+
+`dotfiles drift` prints a row for each entry that is not in sync, and `selfie_dotfiles_drift`
+returns one `dotfile_drift_detected` row for each, with the same answer in `drift_type`:
+
+| CLI row                    | `drift_type`     | Meaning                                                                                |
+| -------------------------- | ---------------- | -------------------------------------------------------------------------------------- |
+| `new`                      | `new`            | Never deployed, and nothing is at the target. `selfie apply` deploys it                |
+| `drifted … repo changed`   | `repo_changed`   | The repository file changed since the last deploy                                      |
+| `drifted … target changed` | `target_changed` | The target was edited or removed since the last deploy                                 |
+| `drifted … both changed`   | `both_changed`   | Both changed since the last deploy, and they differ                                    |
+| `drifted … not tracked`    | `not_tracked`    | The target exists, and selfie has no record of deploying it, whether or not it matches |
+| `drifted … mode is …`      | null             | Only the mode differs. A row for changed content can also name a mode                  |
+
+The summary counts new entries apart from drifted ones, as in `3 new, 0 drifted out of 153`. Either
+kind makes the CLI exit `3` and gives the tool the `status` `found`. While the deploy state file
+cannot be read, selfie cannot tell which entries were never deployed, so each one is `not tracked`.
+
 ## Sync status fields
 
 When git sends a push to another branch than the upstream, `sync status` prints a line for each and

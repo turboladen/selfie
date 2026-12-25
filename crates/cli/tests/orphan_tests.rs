@@ -147,7 +147,7 @@ fn an_orphan_whose_record_names_no_base_shows_its_spelling() {
             .contains("deployed from myapp/rc (as recorded, directory unknown) by package 'myapp'"),
         "{stdout}"
     );
-    // The drift row for the entry's new target is headed by its directory; the
+    // The row for the entry's new target is headed by its directory; the
     // orphan gets no heading of its own.
     let lines: Vec<&str> = stdout.lines().collect();
     let headings: Vec<usize> = lines
@@ -160,7 +160,7 @@ fn an_orphan_whose_record_names_no_base_shows_its_spelling() {
     assert!(
         lines
             .get(headings[0] + 1)
-            .is_some_and(|next| next.starts_with("drifted ")),
+            .is_some_and(|next| next.starts_with("new ")),
         "{stdout}"
     );
 }

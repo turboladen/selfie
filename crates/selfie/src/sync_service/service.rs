@@ -2066,6 +2066,7 @@ mod tests {
         PackageEvent::Completed {
             operation_info: op_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count: 0,
                 drift_count: drift,
                 total_count: 2,
                 refused_count: refused,
@@ -2832,6 +2833,7 @@ mod tests {
             PackageEvent::Completed {
                 operation_info: test_operation_info(),
                 result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                    new_count: 0,
                     drift_count: 0,
                     total_count: 0,
                     refused_count: 0,
@@ -3040,6 +3042,7 @@ mod tests {
         let events = vec![PackageEvent::Completed {
             operation_info: test_operation_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count: 0,
                 drift_count: 0,
                 total_count: 4,
                 refused_count: 2,
@@ -3072,6 +3075,7 @@ mod tests {
         let events = vec![PackageEvent::Completed {
             operation_info: test_operation_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count: 0,
                 drift_count: 0,
                 total_count: 1,
                 refused_count: 0,
@@ -3108,6 +3112,7 @@ mod tests {
             PackageEvent::Completed {
                 operation_info: test_operation_info(),
                 result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                    new_count: 0,
                     drift_count: 1,
                     total_count: 3,
                     refused_count: 0,
@@ -3144,6 +3149,7 @@ mod tests {
                 PackageEvent::Completed {
                     operation_info: test_operation_info(),
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                        new_count: 0,
                         drift_count: 1,
                         total_count: 3,
                         refused_count: 0,
@@ -3370,6 +3376,7 @@ mod tests {
                 PackageEvent::Completed {
                     operation_info,
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                        new_count: 0,
                         drift_count: 0,
                         total_count: 0,
                         refused_count: 1,
@@ -3614,6 +3621,7 @@ mod tests {
                 PackageEvent::Completed {
                     operation_info,
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                        new_count: 0,
                         drift_count: 0,
                         total_count: 0,
                         refused_count: 2,
@@ -3715,6 +3723,7 @@ mod tests {
                 PackageEvent::Completed {
                     operation_info,
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                        new_count: 0,
                         drift_count: 0,
                         total_count: 0,
                         refused_count: 0,
@@ -3978,6 +3987,7 @@ mod tests {
                 PackageEvent::Completed {
                     operation_info,
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                        new_count: 0,
                         drift_count: 0,
                         total_count: 0,
                         refused_count: 2,

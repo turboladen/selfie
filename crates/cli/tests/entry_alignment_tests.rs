@@ -61,11 +61,12 @@ fn rows(stdout: &str) -> Vec<&str> {
 // The rows that open with an outcome label, so an indented line that happens to
 // hold an arrow is not counted as an entry.
 fn outcome_rows(stdout: &str) -> Vec<&str> {
-    const OUTCOMES: [&str; 6] = [
+    const OUTCOMES: [&str; 7] = [
         "deployed",
         "would deploy",
         "up to date",
         "conflict",
+        "new",
         "drifted",
         "unverified",
     ];

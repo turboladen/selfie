@@ -99,6 +99,43 @@ fn drift_exits_three_when_a_target_drifted() {
     assert!(output.contains("1 drifted"), "{output}");
 }
 
+// An entry never deployed is a finding, counted apart from drift, with the command
+// that deploys it.
+#[test]
+fn drift_exits_three_when_an_entry_is_only_new() {
+    let temp = sandbox();
+    write_dotfile_package(&temp, "app", "~/.apprc");
+
+    let (code, output) = run(&temp, &["dotfiles", "drift"]);
+
+    assert_eq!(code, Some(FOUND), "{output}");
+    assert!(output.contains("1 new, 0 drifted out of 1"), "{output}");
+    assert!(
+        output.lines().any(|line| line.starts_with("new ")
+            && line.contains("app/rc → ")
+            && line.ends_with("/.apprc")),
+        "{output}"
+    );
+    assert!(output.contains("Run 'selfie apply'"), "{output}");
+    assert!(!output.contains("not tracked"), "{output}");
+}
+
+// A target selfie has no record of may hold content the user wrote, so it is not
+// new, and applying is not offered as the way out.
+#[test]
+fn drift_does_not_call_an_existing_target_new() {
+    let temp = sandbox();
+    write_dotfile_package(&temp, "app", "~/.apprc");
+    std::fs::write(temp.path().join(".apprc"), "MINE\n").unwrap();
+
+    let (code, output) = run(&temp, &["dotfiles", "drift"]);
+
+    assert_eq!(code, Some(FOUND), "{output}");
+    assert!(output.contains("0 new, 1 drifted out of 1"), "{output}");
+    assert!(output.contains("not tracked"), "{output}");
+    assert!(!output.contains("Run 'selfie apply'"), "{output}");
+}
+
 #[test]
 fn drift_exits_one_when_it_refused_an_entry() {
     let temp = sandbox();

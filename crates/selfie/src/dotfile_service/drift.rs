@@ -14,7 +14,7 @@ use crate::{
     dotfile_service::{deploy::compute_checksum, state::DeployState},
     fs::filesystem::FileSystem,
     package::{
-        event::{EventSender, OperationResult, OperationSuccess, StepCount},
+        event::{DriftType, EventSender, OperationResult, OperationSuccess, StepCount},
         refusal::refuse_up_front,
     },
 };
@@ -53,7 +53,7 @@ where
     // Drift only reads, so an unusable state file is reported and the check runs
     // against an empty one: every entry then shows as untracked, which is the
     // honest answer while the file cannot be read.
-    let deploy_state = match load_deploy_state(
+    let (deploy_state, records_read) = match load_deploy_state(
         filesystem,
         config.state_directory().map(std::path::PathBuf::as_path),
     ) {
@@ -61,13 +61,13 @@ where
             if let Some(warning) = loaded.directory_warning() {
                 sender.send_composed_warning(warning.clone()).await;
             }
-            loaded.into_state()
+            (loaded.into_state(), true)
         }
         StateLoad::Unusable(failure) => {
             sender
                 .send_composed_warning(DeployStateWarning::ReadingPast(failure))
                 .await;
-            DeployState::empty()
+            (DeployState::empty(), false)
         }
     };
 
@@ -230,17 +230,23 @@ where
             let mode = current
                 .as_ref()
                 .and_then(|current| difference(scoped.entry, current.mode));
-            let target_checksum = current
-                .map(|current| compute_checksum(&current.bytes))
-                .unwrap_or_default();
+            let target_checksum = current.map(|current| compute_checksum(&current.bytes));
 
             tally.compared += 1;
-            let drift = deploy_state.detect_drift(
-                &repo.target.state_key(),
-                &source_checksum,
-                &target_checksum,
-            );
+            let drift = deploy_state
+                .detect_drift(
+                    &repo.target.state_key(),
+                    &source_checksum,
+                    target_checksum.as_deref(),
+                )
+                // Without the records nothing says whether an absent target was ever
+                // deployed, and apply refuses to run until they are readable.
+                .map(|drift| match drift {
+                    DriftType::New if !records_read => DriftType::NotTracked,
+                    drift => drift,
+                });
             if drift.is_some() || mode.is_some() {
+                let is_new = drift == Some(DriftType::New);
                 sender
                     .send_dotfile_drift_detected(
                         &repo.event_source,
@@ -249,7 +255,11 @@ where
                         mode,
                     )
                     .await;
-                tally.drifted += 1;
+                if is_new {
+                    tally.new += 1;
+                } else {
+                    tally.drifted += 1;
+                }
             }
         }
     }
@@ -278,6 +288,8 @@ where
 /// What a drift check found for each entry, counted as it goes.
 #[derive(Default)]
 struct DriftTally {
+    /// Entries never deployed, with nothing at their targets.
+    new: usize,
     drifted: usize,
     /// Entries compared against their source, and nothing else. `sync status`
     /// renders this as the entries in place, so an entry refused or reported
@@ -294,6 +306,7 @@ struct DriftTally {
 impl DriftTally {
     fn into_success(self, environment: &str) -> OperationSuccess {
         OperationSuccess::DotfileDriftChecked {
+            new_count: self.new,
             drift_count: self.drifted,
             total_count: self.compared,
             refused_count: self.refused,

@@ -1780,6 +1780,7 @@ mod tests {
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count: 0,
                 drift_count: 0,
                 total_count: 0,
                 refused_count: 1,
@@ -1977,6 +1978,7 @@ mod tests {
             DriftType::TargetChanged => "target_changed",
             DriftType::BothChanged => "both_changed",
             DriftType::NotTracked => "not_tracked",
+            DriftType::New => "new",
         };
         for drift in DriftType::iter() {
             let label = pinned(&drift);
@@ -3012,6 +3014,7 @@ mod tests {
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count: 0,
                 drift_count: 0,
                 total_count: 1,
                 refused_count: 0,
@@ -3066,6 +3069,7 @@ mod tests {
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count: 0,
                 drift_count: 1,
                 total_count: 1,
                 refused_count: 0,
@@ -3185,6 +3189,7 @@ mod tests {
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count: 0,
                 drift_count: 0,
                 total_count: 1,
                 refused_count: 0,

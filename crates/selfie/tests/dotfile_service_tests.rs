@@ -18725,7 +18725,8 @@ environments:
         assert_eq!(std::fs::read_to_string(&absolute).unwrap(), "work");
     }
 
-    // Drift checks the override alone, as apply deploys it alone.
+    // Drift checks the override alone, as apply deploys it alone. It was never
+    // deployed, so it is compared and has not drifted.
     #[tokio::test]
     async fn drift_checks_one_entry_for_a_cross_spelled_override() {
         let dirs = TestDirs::new();
@@ -18736,7 +18737,7 @@ environments:
 
         assert_eq!(
             drift_summary(&events),
-            (1, 1, 0),
+            (0, 1, 0),
             "(drifted, total, refused)"
         );
     }
@@ -21494,6 +21495,90 @@ mod drift_reports_its_type {
                 "{expected:?}: {events:#?}"
             );
         }
+    }
+
+    // `(new_count, drift_count, total_count)` of a drift check's completion.
+    fn counts(events: &[PackageEvent]) -> (usize, usize, usize) {
+        match get_operation_result(events) {
+            Some(OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                new_count,
+                drift_count,
+                total_count,
+                ..
+            })) => (*new_count, *drift_count, *total_count),
+            other => panic!("expected a drift completion, got: {other:?}"),
+        }
+    }
+
+    // `on_disk` maps each of three entries to what is at its target, with the
+    // source holding "repo" each time.
+    fn undeployed(dirs: &TestDirs, on_disk: [(&str, Option<&str>); 3]) {
+        for (name, content) in on_disk {
+            std::fs::write(dirs.package_dir.join(format!("{name}.conf")), "repo").unwrap();
+            let target = dirs.target_dir.join(name);
+            if let Some(content) = content {
+                std::fs::write(&target, content).unwrap();
+            }
+            create_package_with_dotfiles(
+                &dirs.package_dir,
+                name,
+                &[(&format!("{name}.conf"), target.to_str().unwrap())],
+            );
+        }
+    }
+
+    const MIXED: [(&str, Option<&str>); 3] =
+        [("a", None), ("b", Some("repo")), ("c", Some("mine"))];
+
+    // With no record of any of them, only the one with nothing at its target is
+    // new. The other two are not tracked, whether or not the content matches.
+    #[tokio::test]
+    async fn only_an_unrecorded_absent_target_is_new() {
+        let dirs = TestDirs::new();
+        undeployed(&dirs, MIXED);
+
+        let events = collect_events(dirs.service().check_drift().await).await;
+
+        let mut found = drift_of(&events);
+        found.sort_by_key(ToString::to_string);
+        assert_eq!(
+            found,
+            [DriftType::New, DriftType::NotTracked, DriftType::NotTracked],
+            "{events:#?}"
+        );
+        assert_eq!(counts(&events), (1, 2, 3), "{events:#?}");
+    }
+
+    // A deployed target the user removed is drift: selfie's record says it was there.
+    #[tokio::test]
+    async fn a_deployed_target_that_was_removed_is_not_new() {
+        let dirs = TestDirs::new();
+        undeployed(&dirs, [("a", None), ("b", None), ("c", None)]);
+        collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        std::fs::remove_file(dirs.target_dir.join("a")).unwrap();
+
+        let events = collect_events(dirs.service().check_drift().await).await;
+
+        assert_eq!(drift_of(&events), [DriftType::TargetChanged], "{events:#?}");
+        assert_eq!(counts(&events), (0, 1, 3), "{events:#?}");
+    }
+
+    // Without its records selfie cannot say that an entry was never deployed.
+    #[tokio::test]
+    async fn no_entry_is_new_when_the_records_cannot_be_read() {
+        let dirs = TestDirs::new();
+        undeployed(&dirs, MIXED);
+        std::fs::create_dir_all(&dirs.state_dir).unwrap();
+        std::fs::write(dirs.state_dir.join("deploy-state.yml"), "not: [valid\n").unwrap();
+
+        let events = collect_events(dirs.service().check_drift().await).await;
+
+        assert_eq!(
+            drift_of(&events),
+            vec![DriftType::NotTracked; 3],
+            "{events:#?}"
+        );
+        assert_eq!(counts(&events), (0, 3, 3), "{events:#?}");
     }
 }
 

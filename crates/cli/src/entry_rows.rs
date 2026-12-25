@@ -32,7 +32,10 @@ pub(crate) enum EntryOutcome {
     /// a write that is refused or fails is reported as a refusal or failure,
     /// with no row.
     Conflict,
-    /// The target or its source has changed since selfie last wrote it.
+    /// The entry has never been deployed, and nothing is at its target.
+    New,
+    /// The target or its source has changed since selfie last wrote it, or the
+    /// target exists with no record of selfie writing it.
     Drifted,
     /// The entry's content comes from commands, which a drift check or a dry
     /// run does not run, so it was not compared.
@@ -42,11 +45,12 @@ pub(crate) enum EntryOutcome {
 impl EntryOutcome {
     // Every outcome, for the tests; a new one joins it.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Deployed,
         Self::WouldDeploy,
         Self::UpToDate,
         Self::Conflict,
+        Self::New,
         Self::Drifted,
         Self::Unverified,
     ];
@@ -58,6 +62,7 @@ impl EntryOutcome {
             Self::WouldDeploy => lit!("would deploy"),
             Self::UpToDate => lit!("up to date"),
             Self::Conflict => lit!("conflict"),
+            Self::New => lit!("new"),
             Self::Drifted => lit!("drifted"),
             Self::Unverified => lit!("unverified"),
         }
@@ -67,7 +72,7 @@ impl EntryOutcome {
     fn paint(self) -> Option<Paint> {
         match self {
             Self::Deployed | Self::WouldDeploy => Some(|label| label.green()),
-            Self::Conflict | Self::Drifted => Some(|label| label.yellow()),
+            Self::Conflict | Self::New | Self::Drifted => Some(|label| label.yellow()),
             Self::UpToDate | Self::Unverified => None,
         }
     }
