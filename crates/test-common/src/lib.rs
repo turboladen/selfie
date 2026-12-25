@@ -8,6 +8,7 @@ pub mod constants;
 pub mod deadline;
 pub mod deploy_state;
 pub mod events;
+pub mod failed_format;
 pub mod fixtures;
 pub mod git;
 pub mod listing;
@@ -37,6 +38,7 @@ pub use events::{
     assert_failed_answer, assert_failed_operation, assert_successful_operation, collect_events,
     create_test_operation_info, get_operation_result, relays_output_containing, warning_text,
 };
+pub use failed_format::{FailsToFormat, assert_failed_formats_escaped, stderr_of_this_test};
 pub use fixtures::{
     TestPackageBehavior, create_circular_dependency, create_dependency_chain,
     create_invalid_package_file, create_package_file_with_check,

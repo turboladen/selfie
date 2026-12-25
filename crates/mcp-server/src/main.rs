@@ -19,7 +19,7 @@ use selfie::{
         service::PackageServiceImpl,
     },
 };
-use selfie_escape::LogEvent;
+use selfie_escape::{LogEvent, LogFields};
 use tokio_util::sync::CancellationToken;
 
 /// Sets `HOME` to the user's home directory when it is unset, for the commands
@@ -53,6 +53,7 @@ where
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)
         .with_ansi(false)
+        .fmt_fields(LogFields)
         .with_writer(move || LogEvent::new(sink()))
         .finish()
 }
@@ -221,6 +222,25 @@ mod tests {
         }
         for raw in ['\u{202e}', '\u{200b}', '\u{e0041}', '\u{1b}'] {
             assert!(!log.contains(raw), "{raw:?} in {log}");
+        }
+    }
+
+    // A span's value and an event's value that each fail to format reach stderr
+    // as one escaped record. The test runs itself as a child process, since only
+    // the real stderr shows what is written past the subscriber's writer.
+    #[test]
+    fn a_value_that_fails_to_format_reaches_stderr_escaped() {
+        let stderr = test_common::stderr_of_this_test(
+            "tests::a_value_that_fails_to_format_reaches_stderr_escaped",
+            || {
+                tracing::subscriber::with_default(log_subscriber(std::io::stderr), || {
+                    tracing::error_span!("span", f = %test_common::FailsToFormat)
+                        .in_scope(|| tracing::error!(g = %test_common::FailsToFormat, "in it"));
+                });
+            },
+        );
+        if let Some(stderr) = stderr {
+            test_common::assert_failed_formats_escaped(&stderr);
         }
     }
 
