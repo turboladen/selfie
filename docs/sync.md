@@ -310,14 +310,21 @@ then reverted, or a new file you staged and then deleted, is left out with a war
 staged stays staged.
 
 **Files removed from git's index.** After `git rm --cached`, a file is still on disk and still in
-your last commit. Push never sends what is in it:
+your last commit. Push does not commit what is in it:
 
 - When git ignores the file, push commits its removal and leaves the file on your disk. Other
-  machines lose the file from their clone at their next pull.
+  machines lose the file from their clone at their next pull. The removal of a file that no package
+  owns needs `--include-ungrouped`, like any other change to one. Without the flag, push leaves it
+  out with a warning, and it stays staged.
 - When git does not ignore it, push leaves it out with a warning, whatever the flags, and what is
   staged stays staged. Add it to `.gitignore` to stop tracking it, or run `git add` on it to keep
   it. A file you removed with `git rm` and then wrote again looks the same to git, so it waits for
   `git add` too.
+
+This takes nothing out of the commits you already have. When one that was never pushed holds the
+file, the next push sends that commit, and what was in the file with it. To keep a secret from the
+remote, rewrite that commit with git before you push. A new file that is in no commit is only
+untracked once it is out of the index, so the next push lists it as added unless git ignores it.
 
 **Git repositories inside yours.** A clone below a package, such as a plugin manager in
 `tmux/plugins/tpm`, is never committed, whatever the flags: git would record an empty pointer to it,
@@ -464,9 +471,11 @@ refused: the call succeeds with status `nothing_to_push`.
 `push_waiting` is `--push-waiting`: with `message` and nothing to commit, the waiting commits are
 pushed and `warnings` in the result says the message was not used. It does not apply to `messages`.
 
-The tool prepares and commits in one call, so it lists what it sent instead of asking first: each
-`sync_commit_created` row has `files`, each with its `path` and a `change` of `added`, `modified` or
-`deleted`. What is left out is in [`left_out`](cli-and-mcp.md#files-a-push-leaves-out).
+The tool prepares and commits in one call, so it lists what it committed instead of asking first:
+each `sync_commit_created` row has `files`, each with its `path` and a `change` of `added`,
+`modified` or `deleted`. The rows cover only the commits that this call made. `result` says whether
+the push went through, and commits that an earlier call left waiting are pushed without a row. What
+is left out is in [`left_out`](cli-and-mcp.md#files-a-push-leaves-out).
 
 [Where the CLI and the MCP server differ](cli-and-mcp.md) lists the other differences.
 

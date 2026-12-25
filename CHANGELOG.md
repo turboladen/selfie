@@ -80,8 +80,10 @@ use instead of replacing them.
 - When git's settings push a branch somewhere other than its upstream, `sync push` and `sync status`
   count what is waiting to be sent there. With no local copy to count against, push asks git before
   it commits.
-- `sync push` never sends the content of a file you removed from git's index with `git rm --cached`.
-  It commits the removal when git ignores the file, and otherwise leaves the file out and names it.
+- `sync push` does not commit the content of a file you removed from git's index with
+  `git rm --cached` and that your last commit has. It commits the removal when git ignores the file,
+  and otherwise leaves the file out and names it. An earlier commit that holds the file is pushed as
+  it is.
 - `selfie sync status` shows the state of the repository, and which dotfiles are new or have drifted
   and why.
 - Credentials in URLs and in `user@host:path` remotes are shown as `***` in git errors and in your
