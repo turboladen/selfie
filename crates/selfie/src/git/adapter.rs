@@ -1312,6 +1312,7 @@ impl GitSyncProvider for GixGitAdapter {
             return Ok(PushDestination {
                 remote: None,
                 target: PushTarget::Upstream,
+                ignores_refspecs: false,
                 unborn,
             });
         };
@@ -1356,6 +1357,7 @@ impl GitSyncProvider for GixGitAdapter {
             }
         };
         Ok(PushDestination {
+            ignores_refspecs: has_push_refspecs(&repo, remote.as_deref())?,
             remote,
             target,
             unborn,
@@ -2011,22 +2013,18 @@ fn pushed_ref(
         let key = format!("remote.{remote}.mirror");
         repo.config_snapshot().boolean(key.as_str()) == Some(true)
     });
-    let sends_refspecs = match &remote {
-        Some(remote) => !find_remote(repo, remote)?
-            .refspecs(Direction::Push)
-            .is_empty(),
-        None => false,
-    };
+    // git then sends what the refspecs say, whatever `push.default` is. They bear on
+    // each other, so working them out takes a copy of git's rules: the count is made
+    // without them, and `sync status` says so.
+    let has_refspecs = has_push_refspecs(repo, remote.as_deref())?;
 
     let reference = if is_mirror {
         name.to_owned()
-    } else if sends_refspecs {
-        match repo.branch_remote_ref_name(name, Direction::Push) {
-            Some(Ok(reference)) => reference,
-            // gix does not follow `HEAD` in a refspec, as git does.
-            _ if to_the_fetch_remote => return Ok(PushedRef::Upstream),
-            _ => return Ok(PushedRef::Unknown),
+    } else if has_refspecs {
+        if to_the_fetch_remote {
+            return Ok(PushedRef::Upstream);
         }
+        name.to_owned()
     } else {
         let setting = repo.config_snapshot().string("push.default");
         let setting = match setting {
@@ -2058,6 +2056,14 @@ fn pushed_ref(
         Some(remote) => PushedRef::Other { remote, reference },
         None => PushedRef::Unknown,
     })
+}
+
+fn has_push_refspecs(repo: &gix::Repository, remote: Option<&str>) -> Result<bool, GitSyncError> {
+    let Some(remote) = remote else {
+        return Ok(false);
+    };
+    let remote = find_remote(repo, remote)?;
+    Ok(!remote.refspecs(gix::remote::Direction::Push).is_empty())
 }
 
 fn find_remote<'repo>(
@@ -5080,16 +5086,6 @@ mod tests {
         const BACKUP: &[&str] = &["config", "remote.pushDefault", "backup"];
         const BRANCH: &[&str] = &["config", "branch.main.pushRemote", "backup"];
         const DEFAULTS: [&str; 6] = ["", "simple", "current", "upstream", "matching", "nothing"];
-        const SPECS: [&str; 4] = [
-            "refs/heads/main:refs/heads/trunk",
-            "refs/heads/*:refs/heads/x/*",
-            "main:trunk",
-            "HEAD",
-        ];
-        let mut settings: Vec<(&str, Option<&str>)> =
-            DEFAULTS.iter().map(|default| (*default, None)).collect();
-        settings.extend(SPECS.iter().map(|spec| ("", Some(*spec))));
-
         // Nothing below sends anything, so the cases share a repository, and each
         // starts from its own configuration.
         let (temp, _remote, local) = clone_with_upstream();
@@ -5109,8 +5105,8 @@ mod tests {
         let mut seen = std::collections::BTreeMap::new();
         for push_remote in [None, Some(BACKUP), Some(BRANCH)] {
             for upstream_branch in ["main", "trunk"] {
-                for (default, spec) in &settings {
-                    let case = format!("{push_remote:?} {upstream_branch} {default:?} {spec:?}");
+                for default in DEFAULTS {
+                    let case = format!("{push_remote:?} {upstream_branch} {default:?}");
                     fs::write(&config, &plain).unwrap();
                     let merge = format!("refs/heads/{upstream_branch}");
                     git(&local, &["config", "branch.main.merge", &merge]).unwrap();
@@ -5125,11 +5121,6 @@ mod tests {
                     } else {
                         "origin"
                     };
-                    if let Some(spec) = spec {
-                        let key = format!("remote.{to}.push");
-                        git(&local, &["config", &key, spec]).unwrap();
-                    }
-
                     let push = isolated().push_destination(&local).unwrap();
                     let args = ["push", "--porcelain", "--dry-run"];
                     let output = git_output(ConfigScope::Isolated, &local, "push", &args).unwrap();
@@ -5142,9 +5133,6 @@ mod tests {
                         of_main.then(|| sent.trim_start_matches("refs/heads/").to_string())
                     });
                     let label = match &push.target {
-                        PushTarget::Upstream if spec.is_some_and(|s| !s.starts_with("refs/")) => {
-                            "upstream, short refspec"
-                        }
                         PushTarget::Upstream => {
                             assert_eq!(sent.as_deref(), Some(upstream_branch), "{case}");
                             "upstream"
@@ -5155,8 +5143,7 @@ mod tests {
                             "other"
                         }
                         PushTarget::Unresolved { refusal: None, .. } => {
-                            assert!(*spec == Some("HEAD"), "{case}");
-                            "unknown"
+                            panic!("{case}: git pushes to a named remote")
                         }
                         PushTarget::Unresolved {
                             refusal: Some(reason),
@@ -5178,14 +5165,55 @@ mod tests {
                 }
             }
         }
-        let expected = [
-            ("other", 34),
-            ("refused", 12),
-            ("unknown", 4),
-            ("upstream", 7),
-            ("upstream, short refspec", 3),
-        ];
+        let expected = [("other", 18), ("refused", 12), ("upstream", 6)];
         assert_eq!(seen, expected.into());
+    }
+
+    // Whatever a push refspec sends and `push.default` is, the count is of the upstream,
+    // or of the branch of the same name on a separate push remote.
+    #[test]
+    fn a_push_refspec_does_not_change_what_a_push_is_counted_against() {
+        let specs = [
+            "refs/heads/main:refs/heads/trunk",
+            "refs/heads/other",
+            "HEAD",
+            "HEAD:refs/for/main",
+            ":refs/heads/main",
+        ];
+        for spec in specs {
+            for default in ["simple", "nothing"] {
+                let (temp, _remote, local) = clone_with_upstream();
+                git(temp.path(), &["init", "-q", "--bare", "backup.git"]).unwrap();
+                git(&local, &["remote", "add", "backup", "../backup.git"]).unwrap();
+                git(&local, &["push", "-q", "backup", "main"]).unwrap();
+                git(&local, &["push", "-q", "origin", "main:trunk"]).unwrap();
+                git(&local, &["config", "branch.main.merge", "refs/heads/trunk"]).unwrap();
+                git(&local, &["commit", "-q", "--allow-empty", "-m", "mine"]).unwrap();
+                git(&local, &["config", "push.default", default]).unwrap();
+                let destination = || isolated().push_destination(&local).unwrap();
+                for remote in ["origin", "backup"] {
+                    let key = format!("remote.{remote}.push");
+                    git(&local, &["config", &key, spec]).unwrap();
+                }
+
+                let to_origin = destination();
+                git(&local, &["config", "remote.pushDefault", "backup"]).unwrap();
+                let to_backup = destination();
+
+                let case = format!("{spec} {default}");
+                assert!(
+                    matches!(to_origin.target, PushTarget::Upstream),
+                    "{case}: {to_origin:?}"
+                );
+                let PushTarget::Other { to, waiting, .. } = &to_backup.target else {
+                    panic!("{case}: {to_backup:?}");
+                };
+                assert_eq!((&*to.remote, &*to.branch), ("backup", "main"), "{case}");
+                assert_eq!(*waiting, Waiting::Counted(1), "{case}");
+                assert!(to_origin.ignores_refspecs, "{case}");
+                assert!(to_backup.ignores_refspecs, "{case}");
+            }
+        }
     }
 
     // The counts are against the copy of the push remote's branch, whatever that

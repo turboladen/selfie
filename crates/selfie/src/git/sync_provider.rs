@@ -451,6 +451,9 @@ pub struct PushDestination {
     pub remote: Option<String>,
     /// What on that remote the branch is sent to.
     pub target: PushTarget,
+    /// Whether `remote` has push refspecs (`remote.<name>.push`). git sends what they
+    /// say, and `target` leaves them out of account.
+    pub ignores_refspecs: bool,
     /// Whether the branch has no commit yet, so there is nothing to push.
     pub unborn: bool,
 }
@@ -497,6 +500,7 @@ impl PushDestination {
         Self {
             remote: Some("origin".to_string()),
             target: PushTarget::Upstream,
+            ignores_refspecs: false,
             unborn: false,
         }
     }
@@ -534,6 +538,18 @@ impl PushDestination {
             } => Ok(Some(*waiting)),
             PushTarget::Other { .. } | PushTarget::Unresolved { .. } => Ok(None),
         }
+    }
+
+    /// That push refspecs are left out of what is said of the destination. `None` when
+    /// there are none.
+    #[must_use]
+    pub fn refspecs_message(&self) -> Option<Message> {
+        let remote = self.remote.as_deref().filter(|_| self.ignores_refspecs)?;
+        let parts = Parts::new().text("Remote '").name(remote).text(
+            "' has a push setting (remote.<name>.push), which is not counted here, so \
+                 'git push' can send something else. To see what, run 'git push --dry-run'.",
+        );
+        Some(parts.into())
     }
 
     /// Why there is no count of the commits waiting. `None` when there is one, or
@@ -1168,6 +1184,7 @@ mod tests {
             let mut push = PushDestination {
                 remote: None,
                 target,
+                ignores_refspecs: false,
                 unborn: false,
             };
             assert_eq!(push.label(), label);
@@ -1179,6 +1196,20 @@ mod tests {
             let none = if elsewhere { Some(0) } else { unpushed };
             assert_eq!(push.unpushed(&upstream).ok(), Some(none), "{label:?}");
         }
+    }
+
+    #[test]
+    fn push_refspecs_left_out_of_account_are_named_by_their_remote() {
+        let mut push = PushDestination::upstream();
+        assert!(push.refspecs_message().is_none());
+
+        push.ignores_refspecs = true;
+
+        assert_eq!(
+            push.refspecs_message().unwrap().to_string(),
+            "Remote 'origin' has a push setting (remote.<name>.push), which is not counted here, \
+             so 'git push' can send something else. To see what, run 'git push --dry-run'."
+        );
     }
 
     #[test]

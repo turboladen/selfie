@@ -101,6 +101,16 @@ fn assert_says(out: &RunOutput, code: i32, says: &str, case: &str) {
     }
 }
 
+// The run found nothing to send, so it did not contact a remote either.
+fn assert_nothing_to_push(out: &RunOutput, case: &str) {
+    let shown = common::shown(out);
+    assert_eq!(out.code, Some(CLEAN), "{case}: {shown}");
+    assert!(shown.contains("Nothing to push"), "{case}: {shown}");
+    for claim in ["Pushing", "Asking", "creates it"] {
+        assert!(!shown.contains(claim), "{case} says {claim:?}: {shown}");
+    }
+}
+
 // As `assert_says`, for a failure that relays git's own words.
 fn assert_git_refused(out: &RunOutput, says: &str, case: &str) {
     let shown = common::shown(out);
@@ -643,6 +653,159 @@ fn a_push_to_a_remote_without_the_branch_asks_before_it_commits() {
     }
 }
 
+// A repository pushed to `backup` that shares only the branch `other` with it, under
+// the setting that makes git send the branches the two share and exit 0.
+fn repo_backup_shares_another_branch_with() -> TempDir {
+    let temp_dir = repo_pushed_to_backup("remote.pushDefault");
+    let packages = temp_dir.path().join("packages");
+    git(&packages, &["config", "push.default", "matching"]);
+    git(&packages, &["branch", "other"]);
+    git(&packages, &["push", "-q", "backup", "other"]);
+    temp_dir
+}
+
+// Nothing here says what `backup` has of the branch, whether it was never fetched or
+// its fetch settings leave the branch out, and whether or not there is an upstream.
+#[test]
+fn a_push_remote_with_no_copy_of_the_branch_here_is_asked_before_a_commit() {
+    let left_out = "+refs/heads/x:refs/remotes/backup/x";
+    for upstream in [true, false] {
+        for fetched in [true, false] {
+            let case = format!("upstream: {upstream}, fetched: {fetched}");
+            let temp_dir = repo_backup_shares_another_branch_with();
+            let packages = temp_dir.path().join("packages");
+            if !fetched {
+                git(&packages, &["config", "remote.backup.fetch", left_out]);
+            }
+            if !upstream {
+                git(&packages, &["branch", "-q", "--unset-upstream"]);
+            }
+            edit_bat(&temp_dir);
+            let head = git_output(&packages, &["rev-parse", "HEAD"]);
+
+            let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+            let says = "Nothing was committed, because 'git push' would not send branch 'main'";
+            assert_git_refused(&push, says, &case);
+            let after = git_output(&packages, &["rev-parse", "HEAD"]);
+            assert_eq!(after, head, "{case}");
+        }
+    }
+}
+
+// The copy is from an earlier push, so git is not asked, as for an upstream.
+#[test]
+fn a_commit_git_leaves_out_because_the_push_remote_lost_the_branch_is_reported_each_time() {
+    let temp_dir = repo_backup_shares_another_branch_with();
+    let packages = temp_dir.path().join("packages");
+    git(
+        &packages,
+        &["update-ref", "refs/remotes/backup/main", "HEAD"],
+    );
+    edit_bat(&temp_dir);
+
+    for run in ["first", "second"] {
+        let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+        let says = "'git push' succeeded and did not send branch 'main', so its commits are on \
+                    this machine alone.";
+        assert_git_refused(&push, says, run);
+        assert_eq!(
+            git_output(
+                &packages,
+                &["rev-list", "--count", "refs/remotes/backup/main..HEAD"]
+            ),
+            "1",
+            "{run}"
+        );
+    }
+}
+
+#[test]
+fn a_push_remote_that_lost_the_branch_gets_it_back_with_the_next_commit() {
+    let temp_dir = repo_pushed_to_backup("remote.pushDefault");
+    let packages = temp_dir.path().join("packages");
+    git(&packages, &["push", "-q", "backup", "main"]);
+    let backup = temp_dir.path().join("backup.git");
+    git(&backup, &["update-ref", "-d", "refs/heads/main"]);
+
+    let clean = run_sandboxed(&temp_dir, &["sync", "push"]);
+    assert_nothing_to_push(&clean, "clean");
+
+    edit_bat(&temp_dir);
+    let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+    assert_says(&push, CLEAN, "Pushed 1 commit to remote", "edited");
+    assert_eq!(
+        branches_of(&temp_dir, "backup.git"),
+        main_at_head(&temp_dir)
+    );
+}
+
+// Commits `backup` has from another machine, and one that cannot be reached, make no
+// difference to a push with nothing to send.
+#[test]
+fn a_clean_push_level_with_its_push_remote_does_not_contact_it() {
+    for reachable in [true, false] {
+        let case = format!("reachable: {reachable}");
+        let temp_dir = repo_pushed_to_backup("remote.pushDefault");
+        let packages = temp_dir.path().join("packages");
+        git(&packages, &["push", "-q", "backup", "main"]);
+        if reachable {
+            git(
+                &packages,
+                &["commit", "-q", "--allow-empty", "-m", "theirs"],
+            );
+            git(&packages, &["push", "-q", "../backup.git", "main"]);
+            git(&packages, &["reset", "-q", "--hard", "HEAD~1"]);
+        } else {
+            git(&packages, &["remote", "set-url", "backup", "/nonexistent"]);
+        }
+
+        let push = run_sandboxed(&temp_dir, &["sync", "push"]);
+
+        assert_nothing_to_push(&push, &case);
+    }
+}
+
+// The message of a scheduled push is refused only when a commit waits.
+#[test]
+fn a_scheduled_push_with_nothing_waiting_for_its_push_remote_succeeds() {
+    let nightly = ["sync", "push", "--batch", "--yes", "--message", "nightly"];
+    let temp_dir = repo_pushed_to_backup("remote.pushDefault");
+    git(
+        &temp_dir.path().join("packages"),
+        &["push", "-q", "backup", "main"],
+    );
+
+    let push = run_sandboxed(&temp_dir, &nightly);
+
+    assert_nothing_to_push(&push, "nightly");
+}
+
+#[test]
+fn a_commit_for_an_unreachable_push_remote_is_made_and_sent_later() {
+    let temp_dir = repo_pushed_to_backup("remote.pushDefault");
+    let packages = temp_dir.path().join("packages");
+    git(&packages, &["push", "-q", "backup", "main"]);
+    git(&packages, &["remote", "set-url", "backup", "/nonexistent"]);
+    edit_bat(&temp_dir);
+
+    let offline = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+    assert_eq!(offline.code, Some(FAILED), "{}", common::shown(&offline));
+    assert_eq!(
+        git_output(&packages, &["rev-list", "--count", "backup/main..HEAD"]),
+        "1"
+    );
+
+    git(&packages, &["remote", "set-url", "backup", "../backup.git"]);
+    let online = run_sandboxed(&temp_dir, &["sync", "push"]);
+    assert_says(&online, CLEAN, "Pushed 1 commit to remote", "online");
+    assert_eq!(
+        branches_of(&temp_dir, "backup.git"),
+        main_at_head(&temp_dir)
+    );
+}
+
 #[test]
 fn status_says_which_remote_each_count_is_about() {
     for key in TO_BACKUP {
@@ -670,7 +833,10 @@ fn status_says_which_remote_each_count_is_about() {
 
         git(&packages, &["push", "-q", "backup", "main"]);
         status(
-            ["  Push to 'main' on remote 'backup': up to date\n", level],
+            [
+                "  Push to 'main' on remote 'backup': up to date as of the last fetch from 'backup'\n",
+                level,
+            ],
             true,
         );
 
@@ -679,7 +845,7 @@ fn status_says_which_remote_each_count_is_about() {
         git(&packages, &["push", "-q", "origin", "main"]);
         status(
             [
-                "  Push to 'main' on remote 'backup': 2 commits ahead\n",
+                "  Push to 'main' on remote 'backup': 2 commits ahead as of the last fetch from 'backup'\n",
                 level,
             ],
             true,
@@ -689,12 +855,60 @@ fn status_says_which_remote_each_count_is_about() {
         git(&packages, &["reset", "-q", "--hard", "HEAD~1"]);
         status(
             [
-                "  Push to 'main' on remote 'backup': up to date\n",
+                "  Push to 'main' on remote 'backup': up to date as of the last fetch from 'backup'\n",
                 "  Pull from 'main' on remote 'origin': 1 commit behind\n",
             ],
             true,
         );
     }
+}
+
+// The count is of the upstream or of the push remote's branch, whatever the refspecs
+// send, and the status says that they are left out of it.
+#[test]
+fn a_push_refspec_is_left_out_of_the_count_and_status_says_so() {
+    let says = |remote: &str| {
+        format!(
+            "⚠ Remote '{remote}' has a push setting (remote.<name>.push), which is not counted \
+             here, so 'git push' can send something else. To see what, run 'git push --dry-run'."
+        )
+    };
+    for remote in ["origin", "backup"] {
+        let temp_dir = if remote == "backup" {
+            repo_pushed_to_backup("remote.pushDefault")
+        } else {
+            pushed_repo()
+        };
+        let packages = temp_dir.path().join("packages");
+        git(&packages, &["push", "-q", remote, "main"]);
+        let key = format!("remote.{remote}.push");
+        git(&packages, &["config", &key, "HEAD:refs/heads/trunk"]);
+
+        let status = run_sandboxed(&temp_dir, &["sync", "status"]);
+        let clean = run_sandboxed(&temp_dir, &["sync", "push"]);
+
+        let shown = common::shown(&status);
+        assert_eq!(status.code, Some(CLEAN), "{shown}");
+        assert!(status.stdout.contains("up to date"), "{shown}");
+        assert_eq!(status.stdout.matches(&says(remote)).count(), 1, "{shown}");
+        assert_nothing_to_push(&clean, remote);
+
+        // git is given the push, so what it sends is what the refspec says.
+        git(&packages, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+        let push = run_sandboxed(&temp_dir, &["sync", "push"]);
+        assert_says(&push, CLEAN, "Pushed ", remote);
+        let bare = if remote == "backup" {
+            "backup.git"
+        } else {
+            "remote.git"
+        };
+        let sent = git_output(&temp_dir.path().join(bare), &["rev-parse", "trunk"]);
+        assert_eq!(sent, git_output(&packages, &["rev-parse", "HEAD"]));
+    }
+
+    let plain = pushed_repo();
+    let status = run_sandboxed(&plain, &["sync", "status"]);
+    assert!(!status.stdout.contains("push setting"), "{}", status.stdout);
 }
 
 // The push goes elsewhere, so it does not bring back the upstream that is gone.

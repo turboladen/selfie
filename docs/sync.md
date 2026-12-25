@@ -86,15 +86,24 @@ to, and commits to pull against the upstream, and the status names both:
 ```
 ✓ Repository: ~/selfie-packages (main)
   No uncommitted changes
-  Push to 'main' on remote 'backup': 2 commits ahead
+  Push to 'main' on remote 'backup': 2 commits ahead as of the last fetch from 'backup'
   Pull from 'main' on remote 'origin': up to date
 ```
 
 The same goes for `push.default = current` with an upstream of another name. Until the push remote's
 branch has been pushed or fetched here there is nothing to count against, and the status says so.
-`sync pull` fetches from the upstream's remote alone, so run `git fetch backup` to see what others
-have pushed to the other one. When git's settings make it refuse to push the branch, as
-`push.default = nothing` does, the status gives git's reason in place of a count.
+`sync pull` fetches from the upstream's remote alone, as `git pull` does. Only `git fetch backup` or
+a push refreshes the copy of the other one, so the status says how old the count can be. When git's
+settings make it refuse to push the branch, as `push.default = nothing` does, the status gives git's
+reason in place of a count.
+
+The count ignores push refspecs, the `remote.<name>.push` setting. git follows them, so with one set
+`git push` can send another branch, or this branch to another place, than the one the count is
+about. The commits waiting are counted against the upstream, or against the branch of the same name
+on a separate push remote, and the status says that the setting is not counted. `sync push` goes by
+the same count, so it can say "Nothing to push" while `git push` would send something, or push and
+report the same commits again when the setting sends them to a branch of another name. Run
+`git push --dry-run` to see what git would do.
 
 An upstream can be configured and still have no copy here to count against. A clone made with
 `--depth` or `--single-branch` fetches only the branch it was made from, so a branch you push from
@@ -256,7 +265,15 @@ a branch. Settings such as these let it go:
   `sync pull` still refuses.
 
 Push asks in the same way when it goes to a branch other than the upstream that has no copy here,
-and when git's settings name no place it can push the branch to.
+and when git's settings name no place it can push the branch to. There is no copy until the branch
+is pushed or fetched, or when the remote's fetch settings leave it out.
+
+A branch on a push remote that does have a copy here is treated as an upstream is. selfie commits
+without asking, so you can commit offline and push later. When the copy says that the remote has
+everything, there is nothing to push. If the branch has been deleted there since, the next commit
+brings it back, or `git fetch --prune backup` corrects the copy sooner. The exception is
+`push.default = matching`: git leaves out a branch the remote lacks, so the push fails and says so,
+and the commit stays on this machine.
 
 Asking contacts the remote, so such a push of new changes contacts it twice, and can ask for a key
 or a credential twice. A line on stderr says so before it asks. If the remote cannot be reached,

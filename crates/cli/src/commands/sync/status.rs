@@ -98,6 +98,9 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
                     display.print_result(Outcome::Found, crate::received::composed(missing));
                 }
             }
+            if let Some(message) = push.refspecs_message() {
+                display.print_result(Outcome::Found, crate::received::composed(&message));
+            }
             for file in private_files {
                 let path = DisplayPath::of(&file.path);
                 display.print_warning(match &file.because {
@@ -248,9 +251,19 @@ fn print_two_remotes(
             Name::new(&of.remote)
         )
     };
-    let push_line = waiting.map(|(to, count)| match count {
-        0 => shown!("Push to {}: up to date", named(to)),
-        _ => shown!("Push to {}: {} {} ahead", named(to), count, label(count)),
+    // `sync pull` fetches from the upstream's remote alone, so the line says how old
+    // this count can be.
+    let push_line = waiting.map(|(to, count)| {
+        let standing = match count {
+            0 => lit!("up to date").into(),
+            _ => shown!("{} {} ahead", count, label(count)),
+        };
+        shown!(
+            "Push to {}: {} as of the last fetch from '{}'",
+            named(to),
+            standing,
+            Name::new(&to.remote)
+        )
     });
     // An upstream that is a local branch is on no remote.
     let from = pulls_from.map_or_else(|| lit!("the upstream").into(), named);
@@ -392,6 +405,7 @@ mod tests {
             push: selfie::git::PushDestination {
                 remote: Some("origin".to_string()),
                 target: PushTarget::Upstream,
+                ignores_refspecs: false,
                 unborn: false,
             },
             pulls_from: None,
@@ -420,6 +434,7 @@ mod tests {
             push: selfie::git::PushDestination {
                 remote: Some("origin".to_string()),
                 target: PushTarget::Upstream,
+                ignores_refspecs: false,
                 unborn: false,
             },
             pulls_from: None,

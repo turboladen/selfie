@@ -1036,6 +1036,9 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
                     row["upstream_message"] = missing.to_string().into();
                 }
             }
+            if let Some(message) = push.refspecs_message() {
+                row["push_refspecs_message"] = message.to_string().into();
+            }
             // `ahead` is what waits to be pushed, so with a push that goes
             // elsewhere the upstream's count of it is not an answer.
             if let Some(label) = push.label() {
@@ -2902,6 +2905,7 @@ mod tests {
                 push: selfie::git::PushDestination {
                     remote: Some("origin".to_string()),
                     target: PushTarget::Upstream,
+                    ignores_refspecs: true,
                     unborn: false,
                 },
                 pulls_from: None,
@@ -2963,6 +2967,8 @@ mod tests {
             (&"tracked".into(), &5.into(), &6.into())
         );
         assert!(row.get("untracked_count").is_none(), "{row}");
+        let refspecs = row["push_refspecs_message"].as_str().unwrap();
+        assert!(refspecs.contains("remote.<name>.push"), "{row}");
     }
 
     // An assistant reading `sync_drift_summary` needs the count of relayed
