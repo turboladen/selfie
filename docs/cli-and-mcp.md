@@ -103,14 +103,14 @@ When git sends a push to another branch than the upstream, `sync status` prints 
 `selfie_sync_status` adds these fields to its `sync_repo_status` row. Without them, `ahead` and
 `behind` are both about the upstream.
 
-| Field                                | Meaning                                                                              |
-| ------------------------------------ | ------------------------------------------------------------------------------------ |
-| `push`                               | `counted`, `not_there`, `uncounted` or `unresolved`                                  |
-| `ahead`                              | Commits waiting to be pushed to `push_branch`. Present only when `push` is `counted` |
-| `push_message`                       | Why they are not counted, for any other `push`                                       |
-| `push_remote`, `push_branch`         | Where a push goes. Absent when `push` is `unresolved`                                |
-| `behind`                             | Commits to pull from the upstream, as in any row                                     |
-| `upstream_remote`, `upstream_branch` | The upstream, when it is on a named remote                                           |
+| Field                                | Meaning                                                                                                                                   |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `push`                               | `counted`, `not_there`, `uncounted` or `unresolved`                                                                                       |
+| `ahead`                              | Commits waiting to be pushed to `push_branch`, as of the last fetch from that remote or push to it. Present only when `push` is `counted` |
+| `push_message`                       | Why they are not counted, for any other `push`                                                                                            |
+| `push_remote`, `push_branch`         | Where a push goes. Absent when `push` is `unresolved`                                                                                     |
+| `behind`                             | Commits to pull from the upstream, as in any row                                                                                          |
+| `upstream_remote`, `upstream_branch` | The upstream, when it is on a named remote                                                                                                |
 
 ## Files a push leaves out
 

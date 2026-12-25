@@ -86,15 +86,16 @@ to, and commits to pull against the upstream, and the status names both:
 ```
 ✓ Repository: ~/selfie-packages (main)
   No uncommitted changes
-  Push to 'main' on remote 'backup': 2 commits ahead
+  Push to 'main' on remote 'backup': 2 commits ahead as of the last fetch from 'backup'
   Pull from 'main' on remote 'origin': up to date
 ```
 
 The same goes for `push.default = current` with an upstream of another name. Until the push remote's
 branch has been pushed or fetched here there is nothing to count against, and the status says so.
-`sync pull` fetches from the upstream's remote alone, so run `git fetch backup` to see what others
-have pushed to the other one. When git's settings make it refuse to push the branch, as
-`push.default = nothing` does, the status gives git's reason in place of a count.
+`sync pull` fetches from the upstream's remote alone, as `git pull` does. Only `git fetch backup` or
+a push refreshes the copy of the other one, so the status says how old the count can be. When git's
+settings make it refuse to push the branch, as `push.default = nothing` does, the status gives git's
+reason in place of a count.
 
 An upstream can be configured and still have no copy here to count against. A clone made with
 `--depth` or `--single-branch` fetches only the branch it was made from, so a branch you push from

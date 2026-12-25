@@ -73,6 +73,9 @@ use instead of replacing them.
   when there is nothing new to commit.
 - `selfie sync pull` fetches and fast-forwards, then lists the packages added, updated and removed.
   It refuses to replace an untracked or ignored local file, or to autostash a conflicting edit.
+- When git's settings push a branch somewhere other than its upstream, `sync push` and `sync status`
+  count what is waiting to be sent there. With no local copy to count against, push asks git before
+  it commits.
 - `selfie sync status` shows the state of the repository and any dotfile drift.
 - Credentials in URLs and in `user@host:path` remotes are shown as `***` in git errors and in your
   commands' output. A dotfile diff sent to an assistant hides whatever stands before an `@`.

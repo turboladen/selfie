@@ -833,7 +833,10 @@ fn status_says_which_remote_each_count_is_about() {
 
         git(&packages, &["push", "-q", "backup", "main"]);
         status(
-            ["  Push to 'main' on remote 'backup': up to date\n", level],
+            [
+                "  Push to 'main' on remote 'backup': up to date as of the last fetch from 'backup'\n",
+                level,
+            ],
             true,
         );
 
@@ -842,7 +845,7 @@ fn status_says_which_remote_each_count_is_about() {
         git(&packages, &["push", "-q", "origin", "main"]);
         status(
             [
-                "  Push to 'main' on remote 'backup': 2 commits ahead\n",
+                "  Push to 'main' on remote 'backup': 2 commits ahead as of the last fetch from 'backup'\n",
                 level,
             ],
             true,
@@ -852,7 +855,7 @@ fn status_says_which_remote_each_count_is_about() {
         git(&packages, &["reset", "-q", "--hard", "HEAD~1"]);
         status(
             [
-                "  Push to 'main' on remote 'backup': up to date\n",
+                "  Push to 'main' on remote 'backup': up to date as of the last fetch from 'backup'\n",
                 "  Pull from 'main' on remote 'origin': 1 commit behind\n",
             ],
             true,
