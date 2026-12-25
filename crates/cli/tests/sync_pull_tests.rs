@@ -199,3 +199,31 @@ fn pull_of_a_dotfile_source_updates_its_package() {
     push("move");
     assert_eq!(pulled_packages(&temp_dir), ["updated: bat, cat"]);
 }
+
+// A nested source updates the package its first directory names and asks for an
+// apply. A CI workflow is nobody's, so the summary names no package for it.
+#[test]
+fn a_pull_reports_a_nested_source_under_its_package_and_no_other_yaml() {
+    for (file, updated, notice) in [
+        ("bat/fd/x", "updated: bat", true),
+        (
+            ".github/workflows/ci.yml",
+            "Pulled 1 commit from remote",
+            false,
+        ),
+    ] {
+        let temp_dir = pushed_repo();
+        push_from_another_machine(&temp_dir, file, "x\n");
+
+        let out = run_sandboxed(&temp_dir, &["sync", "pull"]);
+
+        assert_eq!(out.code, Some(CLEAN), "{file}: {}", shown(&out));
+        assert!(shown(&out).contains(updated), "{file}: {}", shown(&out));
+        let applies = shown(&out).contains("run 'selfie apply'");
+        assert_eq!(applies, notice, "{file}: {}", shown(&out));
+        for other in ["added", "ci", "updated: fd"] {
+            let named = out.stdout.contains(other);
+            assert!(!named, "{file}, {other}: {}", shown(&out));
+        }
+    }
+}

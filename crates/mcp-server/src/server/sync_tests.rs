@@ -8,14 +8,14 @@ use rmcp::{
     model::{CallToolRequestParams, CallToolResult},
 };
 use selfie::{
-    git::GitSyncError,
+    git::{ChangeType, GitSyncError, PathChange},
     package::event::{
         EventStream, OperationContext, OperationFailure, OperationInfo, OperationResult,
         OperationSuccess, OperationType, PackageEvent,
     },
     sync_service::{
-        MockSyncService, PendingCommit, PrepareResult, PrivateBecause, PushMode, PushWarning,
-        SyncError,
+        LeftOut, LeftOutReason, MockSyncService, PendingCommit, PrepareResult, PrivateBecause,
+        PushMode, PushWarning, SyncError,
         port::{GitFailure, GitStep},
     },
 };
@@ -114,7 +114,11 @@ fn pending(name: &str) -> PendingCommit {
     PendingCommit {
         name: name.to_string(),
         message: format!("chore({name}): update"),
-        files: vec![PathBuf::from(format!("packages/{name}.yml"))],
+        files: vec![PathChange::new(
+            format!("packages/{name}.yml"),
+            ChangeType::Modified,
+            false,
+        )],
     }
 }
 
@@ -122,9 +126,46 @@ fn is_error(result: &CallToolResult) -> bool {
     result.is_error == Some(true)
 }
 
-// What the result says of `PushWarning::Ungrouped { count: 1 }`.
-const UNGROUPED: &str = "1 file not associated with any package — use --include-ungrouped to \
-     commit them";
+// What the result says of `README.md`, which no package owns.
+const UNGROUPED: &str = "1 changed path is not committed, because no package owns it. Use \
+     --include-ungrouped to commit it";
+
+fn left_out() -> serde_json::Value {
+    serde_json::json!([{ "reason": "no_package", "count": 1, "paths": ["README.md"] }])
+}
+
+fn ungrouped() -> PushWarning {
+    PushWarning::LeftOut(LeftOut {
+        reason: LeftOutReason::NoPackage,
+        paths: vec![PathBuf::from("README.md")],
+    })
+}
+
+// The result holds the first paths left out for each reason, and how many there are.
+#[test]
+fn left_out_paths_are_capped_and_counted() {
+    let names: Vec<String> = (100..125).map(|n| n.to_string()).collect();
+    let many = PushWarning::LeftOut(LeftOut {
+        reason: LeftOutReason::NestedRepository,
+        paths: names.iter().map(PathBuf::from).collect(),
+    });
+
+    let replacing = PushWarning::LeftOut(LeftOut {
+        reason: LeftOutReason::ReplacesUnowned,
+        paths: vec![PathBuf::from("bat/config")],
+    });
+
+    let rows = super::left_out_rows(&[many, PushWarning::UnusedMessage, ungrouped(), replacing]);
+
+    assert_eq!(
+        serde_json::Value::from(rows),
+        serde_json::json!([
+            { "reason": "nested_repository", "count": 25, "paths": names[..20] },
+            { "reason": "no_package", "count": 1, "paths": ["README.md"] },
+            { "reason": "replaces_unowned", "count": 1, "paths": ["bat/config"] },
+        ])
+    );
+}
 
 // The next preparation proposes `pending_commits`, with `ahead` commits waiting.
 fn prepares(
@@ -182,12 +223,7 @@ async fn sync_push_with_nothing_to_push_runs_no_push() {
     });
     for params in [push(&[]), push(&[("bat", "mine")]), with_batch_message] {
         let mut sync = MockSyncService::new();
-        prepares(
-            &mut sync,
-            Vec::new(),
-            0,
-            &[PushWarning::Ungrouped { count: 1 }],
-        );
+        prepares(&mut sync, Vec::new(), 0, &[ungrouped()]);
         sync.expect_execute_push().never();
         let (_temp, server) = server_mocking(sync);
 
@@ -196,7 +232,9 @@ async fn sync_push_with_nothing_to_push_runs_no_push() {
         assert!(!is_error(&result), "{result:?}");
         let json = tool_json(&result);
         assert_eq!(json["status"], "nothing_to_push", "{json}");
+        assert_eq!(json["message"], "No package has changes — nothing to push");
         assert_eq!(json["warnings"], serde_json::json!([UNGROUPED]));
+        assert_eq!(json["left_out"], left_out());
     }
 }
 
@@ -236,7 +274,7 @@ async fn sync_push_applies_the_given_messages_and_reports_a_failed_push() {
         &mut sync,
         vec![pending("bat"), pending("fish")],
         0,
-        &[PushWarning::Ungrouped { count: 1 }],
+        &[ungrouped()],
     );
     sync.expect_execute_push()
         .times(1)
@@ -265,6 +303,7 @@ async fn sync_push_applies_the_given_messages_and_reports_a_failed_push() {
     assert_eq!(json["result"]["status"], "failure", "{json}");
     assert_eq!(json["result"]["kind"], "push_rejected", "{json}");
     assert_eq!(json["warnings"], serde_json::json!([UNGROUPED]));
+    assert_eq!(json["left_out"], left_out());
 }
 
 // A message no commit could take, judged from the arguments alone, is refused
@@ -324,12 +363,7 @@ async fn sync_push_refuses_a_message_that_matches_no_pending_commit() {
         (Vec::new(), 2, "nothing to commit"),
     ] {
         let mut sync = MockSyncService::new();
-        prepares(
-            &mut sync,
-            pending_commits,
-            ahead,
-            &[PushWarning::Ungrouped { count: 1 }],
-        );
+        prepares(&mut sync, pending_commits, ahead, &[ungrouped()]);
         sync.expect_execute_push().never();
         let (_temp, server) = server_mocking(sync);
 
@@ -347,6 +381,7 @@ async fn sync_push_refuses_a_message_that_matches_no_pending_commit() {
         assert!(message.contains(listed), "{message}");
         // Why a file has no commit to match, such as one no package owns.
         assert_eq!(json["warnings"], serde_json::json!([UNGROUPED]));
+        assert_eq!(json["left_out"], left_out());
     }
 }
 
@@ -425,7 +460,10 @@ async fn sync_push_refuses_a_batch_message_with_nothing_to_commit() {
             .withf(|options, _| {
  matches!(&options.mode, PushMode::Batch { message: Some(m) } if m == "mine")
  })
-            .returning(move |_, _| Box::pin(async move { Err(SyncError::UnusedMessage { ahead }) }));
+            .returning(move |_, _| Box::pin(async move { Err(SyncError::UnusedMessage {
+                        ahead,
+                        warnings: vec![ungrouped()],
+                    }) }));
         sync.expect_execute_push().never();
         let (_temp, server) = server_mocking(sync);
         let Parameters(params) = push(&[]);
@@ -448,6 +486,8 @@ async fn sync_push_refuses_a_batch_message_with_nothing_to_commit() {
                     "`message` has no commit to go on: there is nothing to commit. {waiting}. \
                      Nothing was committed or pushed."
                 ),
+                "warnings": [UNGROUPED],
+                "left_out": left_out(),
             })
         );
     }
@@ -515,20 +555,10 @@ async fn sync_push_retried_after_a_failed_push_says_how_to_push_the_waiting_comm
         &mut sync,
         vec![pending("bat"), pending("fish")],
         0,
-        &[PushWarning::Ungrouped { count: 1 }],
+        &[ungrouped()],
     );
-    prepares(
-        &mut sync,
-        Vec::new(),
-        2,
-        &[PushWarning::Ungrouped { count: 1 }],
-    );
-    prepares(
-        &mut sync,
-        Vec::new(),
-        2,
-        &[PushWarning::Ungrouped { count: 1 }],
-    );
+    prepares(&mut sync, Vec::new(), 2, &[ungrouped()]);
+    prepares(&mut sync, Vec::new(), 2, &[ungrouped()]);
     sync.expect_execute_push()
         .times(1)
         .withf(|commits| commits.len() == 2)
@@ -568,6 +598,7 @@ async fn sync_push_retried_after_a_failed_push_says_how_to_push_the_waiting_comm
                         is nothing to commit. 2 commits are already made and waiting; a call \
                         without those names pushes them. Nothing was committed or pushed.",
             "warnings": [UNGROUPED],
+            "left_out": left_out(),
         })
     );
 
@@ -583,7 +614,7 @@ async fn sync_push_matches_a_message_to_its_package_ignoring_case() {
         &mut sync,
         vec![pending("bat"), pending("éclair")],
         0,
-        &[PushWarning::Ungrouped { count: 1 }],
+        &[ungrouped()],
     );
     sync.expect_execute_push()
         .times(1)

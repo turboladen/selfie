@@ -15,10 +15,10 @@ pub mod port;
 pub mod service;
 
 pub use self::port::{
-    BLANK_COMMIT_MESSAGE, BeforeAsking, ConfirmedCommit, NotARepository, PackageValidationFailure,
-    PackageValidationIssue, PendingCommit, PrepareResult, PrivateBecause, PrivateFile, PushFate,
-    PushIssueCategory, PushMode, PushOptions, PushWarning, SyncError, SyncService, UnreadSpecs,
-    is_blank_message,
+    BLANK_COMMIT_MESSAGE, BeforeAsking, ConfirmedCommit, LeftOut, LeftOutReason, NotARepository,
+    PackageValidationFailure, PackageValidationIssue, PendingCommit, PrepareResult, PrivateBecause,
+    PrivateFile, PushFate, PushIssueCategory, PushMode, PushOptions, PushWarning, SyncError,
+    SyncService, UnreadSpecs, is_blank_message,
 };
 pub use self::service::SyncServiceImpl;
 

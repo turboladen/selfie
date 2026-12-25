@@ -6,9 +6,11 @@ use crate::terminal_text::{DisplayPath, Name, lit, shown};
 use tokio_util::sync::CancellationToken;
 
 use selfie::{
+    git::ChangeType,
     package::event::{OperationResult, OperationSuccess, PackageEvent},
     sync_service::{
-        ConfirmedCommit, PrepareResult, PushFate, PushMode, PushOptions, SyncError, SyncService,
+        ConfirmedCommit, PrepareResult, PushFate, PushMode, PushOptions, PushWarning, SyncError,
+        SyncService,
     },
 };
 
@@ -53,11 +55,7 @@ pub(crate) async fn handle_push(
     };
 
     // Phase 1: Prepare commits (non-mutating)
-    let PrepareResult {
-        pending_commits,
-        ahead,
-        warnings,
-    } = match service.prepare_push(&options, &before_asking).await {
+    let prepared = match service.prepare_push(&options, &before_asking).await {
         Ok(result) => result,
         Err(SyncError::ValidationFailed { failures }) => {
             let count = failures.len();
@@ -95,6 +93,11 @@ pub(crate) async fn handle_push(
         }
         // Its own arm for the flag's name, which the library cannot know.
         Err(e @ SyncError::UnusedMessage { .. }) => {
+            if let SyncError::UnusedMessage { warnings, .. } = &e {
+                for warning in warnings {
+                    show_warning(warning, PushFate::Refused, display);
+                }
+            }
             display.print_error(received::composed(&e));
             display.print_suggestion(lit!(
                 "Pass --push-waiting to push what is waiting even though --message goes unused."
@@ -107,6 +110,13 @@ pub(crate) async fn handle_push(
         }
     };
 
+    let leaves_files_out = prepared.leaves_files_out();
+    let PrepareResult {
+        pending_commits,
+        ahead,
+        warnings,
+    } = prepared;
+
     // Decided ahead of the warnings, which must not say that a push refused here
     // commits anything.
     let cannot_ask = !pending_commits.is_empty() && !args.yes && !display.can_prompt();
@@ -116,13 +126,17 @@ pub(crate) async fn handle_push(
         PushFate::GoingAhead
     };
     for warning in &warnings {
-        display.print_warning(received::composed(&warning.sentence(fate)));
+        show_warning(warning, fate, display);
     }
 
     if pending_commits.is_empty() {
         match ahead {
             Some(0) => {
-                display.print_info(lit!("Nothing to push — working tree is clean"));
+                display.print_info(if leaves_files_out {
+                    lit!("Nothing to push — no package has changes")
+                } else {
+                    lit!("Nothing to push — working tree is clean")
+                });
                 return Exit::Clean;
             }
             // No new commits but unpushed local commits exist — push them directly
@@ -174,7 +188,22 @@ pub(crate) async fn handle_push(
     execute_push(&service, confirmed_commits, display).await
 }
 
-/// Display the list of pending commits as a preview before confirmation.
+/// Prints `warning`, with the first paths it is about on a line each when it counts
+/// paths left out.
+fn show_warning(warning: &PushWarning, fate: PushFate, display: &DisplayManager) {
+    display.print_warning(received::composed(&warning.sentence(fate)));
+    if let PushWarning::LeftOut(left_out) = warning {
+        for path in left_out.shown() {
+            display.print_note(shown!("     {}", DisplayPath::of(path)));
+        }
+        if left_out.not_shown() > 0 {
+            display.print_note(shown!("     and {} more", left_out.not_shown()));
+        }
+    }
+}
+
+/// Display the pending commits and every file in each, as a preview before
+/// confirmation.
 fn show_pending_commits(commits: &[selfie::sync_service::PendingCommit], display: &DisplayManager) {
     let count = commits.len();
     let label = plural(count, lit!("commit"), lit!("commits"));
@@ -198,6 +227,14 @@ fn show_pending_commits(commits: &[selfie::sync_service::PendingCommit], display
             shown!("  {}. ", num),
             shown!("{} ({} {})", message, file_count, file_label),
         );
+        for file in &commit.files {
+            let change = match file.kind {
+                ChangeType::Added => lit!("added:    "),
+                ChangeType::Modified => lit!("modified: "),
+                ChangeType::Deleted => lit!("deleted:  "),
+            };
+            display.println_after(shown!("     {}", change), DisplayPath::of(&file.path));
+        }
     }
     display.println(lit!(""));
 }
@@ -325,9 +362,9 @@ fn handle_push_event(event: &PackageEvent, display: &DisplayManager) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use selfie::git::PathChange;
     use selfie::package::event::{OperationContext, OperationInfo, OperationType, StepCount};
     use selfie::sync_service::PendingCommit;
-    use std::path::PathBuf;
 
     // A message the prompt could only draw escaped is shown escaped above an
     // empty prompt, and pressing Enter commits its own bytes, as --yes does.
@@ -415,11 +452,15 @@ mod tests {
         }
     }
 
+    fn modified(path: &str) -> PathChange {
+        PathChange::new(path, ChangeType::Modified, false)
+    }
+
     fn make_pending_commit(name: &str, message: &str, files: &[&str]) -> PendingCommit {
         PendingCommit {
             name: name.to_string(),
             message: message.to_string(),
-            files: files.iter().map(PathBuf::from).collect(),
+            files: files.iter().map(|file| modified(file)).collect(),
         }
     }
 
@@ -432,6 +473,7 @@ mod tests {
             operation_info: make_operation_info(),
             package_name: "starship".to_string(),
             message: "abc1234 feat(starship): add package spec".to_string(),
+            files: Vec::new(),
         };
 
         assert!(handle_push_event(&event, &display));
@@ -446,6 +488,7 @@ mod tests {
             operation_info: make_operation_info(),
             package_name: "starship".to_string(),
             message: "abc1234 feat(starship): add\u{200B}\nthe body\n".to_string(),
+            files: Vec::new(),
         };
 
         assert!(handle_push_event(&event, &display));
@@ -498,45 +541,55 @@ mod tests {
 
     // --- show_pending_commits tests ---
 
+    // Every file is listed under its commit, marked with what happens to it, and an
+    // invisible character in its name is written as an escape.
     #[test]
-    fn show_pending_commits_single_file_uses_singular() {
+    fn a_push_preview_lists_every_file_of_every_commit() {
         let display = DisplayManager::new(false);
-        let commits = vec![make_pending_commit(
-            "starship",
-            "feat(starship): add package spec",
-            &["starship.yml"],
-        )];
-
-        // Should not panic; display output includes "1 file"
-        show_pending_commits(&commits, &display);
-    }
-
-    #[test]
-    fn show_pending_commits_multiple_files_uses_plural() {
-        let display = DisplayManager::new(false);
-        let commits = vec![make_pending_commit(
-            "starship",
-            "chore(starship): update spec and dotfiles",
-            &["starship.yml", "starship/starship.toml"],
-        )];
-
-        // Should not panic; display output includes "2 files"
-        show_pending_commits(&commits, &display);
-    }
-
-    #[test]
-    fn show_pending_commits_multiple_commits() {
-        let display = DisplayManager::new(false);
+        let many: Vec<PathChange> = (0..60).map(|n| modified(&format!("fnm/{n}"))).collect();
         let commits = vec![
-            make_pending_commit(
-                "starship",
-                "feat(starship): add package spec",
-                &["starship.yml"],
-            ),
-            make_pending_commit("fnm", "feat(fnm): add package spec", &["fnm.yml"]),
+            PendingCommit {
+                name: "bat".to_string(),
+                message: "chore(bat): update spec and dotfiles".to_string(),
+                files: vec![
+                    PathChange::new("bat.yml", ChangeType::Modified, false),
+                    PathChange::new("bat/new\u{200B}", ChangeType::Added, false),
+                    PathChange::new("bat/old", ChangeType::Deleted, true),
+                ],
+            },
+            PendingCommit {
+                name: "fd".to_string(),
+                message: "chore(fd): update package spec".to_string(),
+                files: vec![modified("fd.yml")],
+            },
+            PendingCommit {
+                name: "fnm".to_string(),
+                message: "chore(fnm): update dotfiles".to_string(),
+                files: many,
+            },
         ];
 
         show_pending_commits(&commits, &display);
+
+        let written = display.written();
+        let first = written
+            .iter()
+            .position(|line| line.starts_with("  1. "))
+            .expect("the first commit was listed");
+        assert_eq!(
+            written[first..first + 7],
+            [
+                "  1. chore(bat): update spec and dotfiles (3 files)",
+                "     modified: bat.yml",
+                r"     added:    bat/new\u{200b}",
+                "     deleted:  bat/old",
+                "  2. chore(fd): update package spec (1 file)",
+                "     modified: fd.yml",
+                "  3. chore(fnm): update dotfiles (60 files)",
+            ]
+        );
+        let listed = written.iter().filter(|line| line.contains("fnm/"));
+        assert_eq!(listed.count(), 60);
     }
 
     // A commit message is previewed as the note under its prompt shows it: on
@@ -575,9 +628,9 @@ mod tests {
 
         assert_eq!(confirmed.len(), 2);
         assert_eq!(confirmed[0].message, "feat(starship): add spec");
-        assert_eq!(confirmed[0].files, vec![PathBuf::from("starship.yml")]);
+        assert_eq!(confirmed[0].files, vec![modified("starship.yml")]);
         assert_eq!(confirmed[1].message, "feat(fnm): add spec");
-        assert_eq!(confirmed[1].files, vec![PathBuf::from("fnm.yml")]);
+        assert_eq!(confirmed[1].files, vec![modified("fnm.yml")]);
     }
 
     // Ctrl+C at a commit message ends the push canceled, with nothing committed.
@@ -586,7 +639,7 @@ mod tests {
         let display = DisplayManager::new(false).answering(vec![crate::display_manager::ctrl_c()]);
         let pending = vec![selfie::sync_service::PendingCommit {
             name: "fd".to_string(),
-            files: vec![PathBuf::from("fd.yml")],
+            files: vec![modified("fd.yml")],
             message: "feat(fd): add spec".to_string(),
         }];
 

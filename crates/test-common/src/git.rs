@@ -109,7 +109,9 @@ pub fn push_from_another_machine(root: impl AsRef<Path>, file: &str, content: &s
     let root = root.as_ref();
     let other = root.join("other");
     git(root, &["clone", "-q", "remote.git", "other"]);
-    std::fs::write(other.join(file), content).unwrap();
+    let path = other.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
     git(&other, &["add", "--force", file]);
     git(&other, &["commit", "-q", "-m", "from another machine"]);
     git(&other, &["push", "-q"]);

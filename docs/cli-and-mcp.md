@@ -112,6 +112,18 @@ When git sends a push to another branch than the upstream, `sync status` prints 
 | `behind`                             | Commits to pull from the upstream, as in any row                                     |
 | `upstream_remote`, `upstream_branch` | The upstream, when it is on a named remote                                           |
 
+## Files a push leaves out
+
+When changed paths are not committed, `sync push` prints a warning for each reason, with the first
+20 paths below it and how many more there are. `selfie_sync_push` gives the same warning in
+`warnings`, without the paths, and adds `left_out` to its result, with one row for each reason:
+
+| Field    | Meaning                                                                                                                                                                                                                                                                                                                                     |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reason` | `no_package`: no package owns them. `replaces_unowned`: a package owns them, but each takes the place of a deleted path that no package owns, and git commits the two together. `nested_repository`: each is a git repository of its own. `matches_last_commit`: on disk they are what the last commit has, and only what is staged differs |
+| `count`  | How many paths there are                                                                                                                                                                                                                                                                                                                    |
+| `paths`  | The first 20 of them                                                                                                                                                                                                                                                                                                                        |
+
 ## Output while a command runs
 
 The CLI shows progress and an install's output as it runs. A tool call returns one result at the
