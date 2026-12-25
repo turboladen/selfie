@@ -260,7 +260,7 @@ These still show text without redaction. Check the list before adding to it:
   canonicalize the path as a whole — for any caller, for any reason. Duplicate detection comparing
   unresolved paths is a known cost and is not a reason to.
 - **`TargetPath` (`fs/target.rs`) is what enforces that, and it enforces exactly one half.**
-  `write_file_private`, `write_file_no_follow`, `symlink_refusal` and `is_owner_only` take a
+  `write_file_private`, `write_file_no_follow`, `symlink_refusal` and `target_mode` take a
   `TargetPath` rather than a `&Path`, so a call site that canonicalizes and then writes fails to
   build. Be precise about what that buys, because the wrong summary invites the wrong fix:
   - The guarantee is **you cannot resolve a `TargetPath` once you hold one** — there is no `Deref`,
@@ -303,15 +303,16 @@ These still show text without redaction. Check the list before adding to it:
       `deploy_target` is what a deploy or track _target_ must use. Its inputs are paths built from a
       configured directory plus already validated components.
 - **Secret targets are written with the private writer (`write_file_private` /
-  `write_file_private_executable`), never the no-follow writer or any other** — temp file in the
-  target's own directory at mode `0600`, then rename. A template entry adds its template's owner
-  execute bit, so `0700` at most: `OwnerExecute` cannot name a group or other bit. Symlink-safe is
-  **not** the same as owner-only: `write_file_no_follow` also refuses to follow a link, and creates
-  at `0666 & ~umask`. Refusing to follow a link is the weaker of the two properties a credential
-  needs. The port offers **exactly these two kinds of writer** and no plain following one —
-  `write_file` was removed once its last three call sites moved, so "selfie never writes through a
-  symlink" holds by construction rather than by review of the call sites (selfie-yw7i). Adding a
-  following writer back reopens every site at once.
+  `write_file_private_with_mode`), never the no-follow writer or any other** — temp file in the
+  target's own directory, readable by its owner alone, then rename. `PrivateMode::Usual` is `0600`
+  plus a template's owner execute bit, and `PrivateMode::Exactly` is the owner's bits of an entry's
+  `mode`, so `0700` at most: neither can name a group or other bit. Symlink-safe is **not** the same
+  as owner-only: `write_file_no_follow` also refuses to follow a link, and creates at
+  `0666 & ~umask`. Refusing to follow a link is the weaker of the two properties a credential needs.
+  The port offers **exactly these two kinds of writer** and no plain following one — `write_file`
+  was removed once its last three call sites moved, so "selfie never writes through a symlink" holds
+  by construction rather than by review of the call sites (selfie-yw7i). Adding a following writer
+  back reopens every site at once.
 - **Owner-only means `& 0o077 == 0`, not `& 0o007`.** Group-readable leaks a credential to exactly
   the people you are hiding it from on a shared machine.
 - **All package-relative source paths go through `crate::paths` containment.** This guard has been
