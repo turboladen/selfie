@@ -1098,8 +1098,8 @@ Without `--yes`, conflicts are reported but the target file is left untouched. W
 are reported the same way, diff included, and you are not asked to resolve them: nothing would be
 written either way.
 
-When the entry's `mode` makes it [private](#private-entries), its files may hold a credential, so
-the conflict shows how many lines each side has instead of the diff:
+When the entry is [private](#private-entries), its files may hold a credential, so the conflict
+shows how many lines each side has instead of the diff:
 
 ```
 conflict      npm/npmrc → ~/.npmrc
@@ -1299,37 +1299,46 @@ selfie reads the bit from the file in your working copy. To settle it, change th
 the repository file.
 
 An entry without a `mode` is written as described [above](#how-targets-are-written): apply does not
-look after its mode, and drift compares its content only. Nor is it [private](#private-entries).
+look after its mode, and drift compares its content only.
 
 ### Private entries
 
-An entry is **private** when its `mode` gives the group and others nothing: `"0600"`, `"0700"`,
-`"0400"` and the like. selfie takes the content of a private entry for a possible credential:
+selfie takes the content of a **private** entry for a possible credential. An entry is private when:
+
+- its `mode` gives the group and others nothing: `"0600"`, `"0700"`, `"0400"` and the like; or
+- it has no `mode`, and its target or its repository file gives them nothing on this machine.
+
+An entry whose `mode` gives the group or others anything, such as `"0644"`, is not private, whatever
+the files on disk are. For a private entry:
 
 - a conflict shows how many lines each side has instead of the diff, in the terminal unless you pass
   `--show-private-diffs`, and always through the MCP server;
 - `--yes`, and the MCP server's `auto_accept`, leave its conflict alone, so that only you, in a
   terminal, can accept one;
-- `selfie sync status` and `selfie sync push` warn when its repository file is about to be pushed.
-  They also take the file of an entry `selfie apply` refuses for private, whether for an invalid
-  `mode`, a misspelled key or any other fault in the entry, and say why.
+- `selfie sync status` and `selfie sync push` warn when its repository file is about to be pushed,
+  and say what makes it private. They also take the file of an entry `selfie apply` refuses for
+  private, whether for an invalid `mode`, a misspelled key or any other fault in the entry.
 
 An entry with `command` or `vars` is always private, and stricter still: see
 [What is shown, and what is not](#what-is-shown-and-what-is-not).
 
-**An entry with no `mode` is never private, even when the file on disk is at mode `0600`.** selfie
-does not look at the files' permissions to decide: Git does not record `0600`, and your umask can
-give it to every file you create, so a mode on disk does not say what you meant. For such an entry:
+**Do not rely on the files on disk alone. Git keeps no more of a file's permissions than the execute
+bit, so the `mode` key is the only thing that travels to your other machines.** There, the clone and
+any new target get the permissions your umask gives, usually readable by everyone. Even on this
+machine, a pull or a checkout that changes the repository file resets its permissions, and only an
+owner-only target still protects the entry. Once neither file is owner-only, the entry is not
+private:
 
 - a conflict prints the diff, credentials included, and the MCP server returns it to the assistant;
 - `--yes` and `auto_accept` overwrite the target;
-- a push sends the file with no warning;
-- a new target gets the permissions your umask gives any new file, usually readable by everyone on
-  the machine.
+- a push sends the file with no warning.
 
 If a file holds something others should not read, give its entry `mode: "0600"`. That includes an
-entry you turn from a template into a plain file by deleting its `vars`: until the next deploy, the
-target still holds the old values, and a conflict shows them unless the entry has a private `mode`.
+entry you turn from a template into a plain file by deleting its `vars`, whose target still holds
+the old values until the next deploy. If your umask is `077`, every file you create is owner-only,
+so every entry without a `mode` is private; give an entry `mode: "0644"` to see its diffs and have
+`--yes` accept them. That also lets others on the machine read the target.
+
 A private entry is still stored in your repository as plain text, and a push still sends it. To keep
 a secret out of the repository, [take it from a command](#provider-sourced-and-templated-dotfiles).
 
@@ -2052,7 +2061,8 @@ several files claim is a refused row.
 
 The `Mode` column holds the entry's [`mode`](#the-mode-of-a-target), and is empty for an entry
 without one. An entry is [private](#private-entries) when that mode is owner-only, or when its
-content comes from `command` or `vars`.
+content comes from `command` or `vars`. One with no mode is private while its file on disk is
+owner-only, which this table does not show.
 
 ### Tracking New Files
 
@@ -2086,7 +2096,7 @@ Otherwise the entry has no `mode`. Two flags decide it for you, on all three com
 # The entry gets this mode, whatever the file's is
 selfie dotfiles track netrc ~/.netrc --mode 0600
 
-# The entry gets no mode, so it is never private
+# The entry gets no mode, so it is private only while the file is owner-only
 selfie dotfiles track starship ~/.config/starship.toml --no-mode
 ```
 
@@ -2095,11 +2105,12 @@ The MCP server's `selfie_dotfiles_track` and `selfie_package_track_dotfile` take
 does not have, the next `selfie apply` sets it. For a file that is already tracked, a flag asking
 for something other than what its entry has fails: edit the entry instead.
 
-When the mode makes the entry [private](#private-entries), the copy is created owner-only as well,
-with your execute bit if the entry has it, and a warning says that the copy's content will be
-committed with the repository. Git does not record who may read a file, so a clone has the copy at
-your usual permissions. If the file holds a secret, delete the copy and its entry before you commit,
-and use an entry with [`command` or `vars`](#provider-sourced-and-templated-dotfiles) instead.
+When the entry is [private](#private-entries), by its mode or because only you can access the file,
+the copy is created owner-only as well, with your execute bit if the entry has it, and a warning
+says that the copy's content will be committed with the repository. Git does not record who may read
+a file, so a clone has the copy at your usual permissions. If the file holds a secret, delete the
+copy and its entry before you commit, and use an entry with
+[`command` or `vars`](#provider-sourced-and-templated-dotfiles) instead.
 
 The file has to be UTF-8 text. [A source has to be UTF-8 text](#a-source-has-to-be-utf-8-text) shows
 the refusal and how to deploy a binary file instead.

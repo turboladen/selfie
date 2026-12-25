@@ -18,11 +18,11 @@ use crate::{
         mode::FileMode,
         target::TargetPath,
     },
-    package::DotfileEntry,
     package::event::{
         ConflictDiff, ConflictReport, DotfileSource, EntryOperation, EventSender, FailedOperation,
         ModeDifference, PendingUntil, PrivateDiff, Refusal, RepoPath, SkipReason,
     },
+    package::{DotfileEntry, ModesOnDisk, PrivateBecause},
     parts::Composed as _,
 };
 
@@ -48,6 +48,8 @@ pub(super) struct DeployUnit<'a> {
     pub(super) source_checksum: &'a str,
     /// The source file's execute bits. A target this unit creates gets them.
     pub(super) source_execute: crate::fs::ExecuteBits,
+    /// The source file's mode, or `None` when it could not be read.
+    pub(super) source_mode: Option<FileMode>,
     /// The entry's `source` as the spec names it, recorded beside the checksum.
     pub(super) source: &'a str,
     /// The spec name of the package the entry belongs to, recorded beside the
@@ -62,6 +64,17 @@ pub(super) struct DeployUnit<'a> {
     // A dry run can have a root here and writes nothing: under a preview ledger
     // `deploy_and_record` never reaches the write.
     pub(super) backups: Option<&'a Path>,
+}
+
+impl DeployUnit<'_> {
+    /// Why the content of the entry's files is kept out of sight, when it is, for a
+    /// target at mode `target`.
+    pub(super) fn private_because(&self, target: Option<FileMode>) -> Option<PrivateBecause> {
+        self.entry.private_because(ModesOnDisk {
+            target,
+            repository: self.source_mode,
+        })
+    }
 }
 
 /// What the target held when the deploy decision was made, and whether that
@@ -439,7 +452,7 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
             .send_dotfile_conflict(
                 self.unit.event_source,
                 self.unit.target_path.display(),
-                conflict_report(current, self.unit),
+                conflict_report(current, self.mode, self.unit),
                 false,
             )
             .await;
@@ -695,14 +708,19 @@ fn read_again<F: FileSystem>(
     )
 }
 
-/// The report of a conflict between `unit`'s source and `current`, the target's
-/// bytes.
-pub(super) fn conflict_report(current: &[u8], unit: &DeployUnit<'_>) -> ConflictReport {
+/// The report of a conflict between `unit`'s source and `current`, the bytes of the
+/// target, whose mode is `mode`.
+pub(super) fn conflict_report(
+    current: &[u8],
+    mode: Option<FileMode>,
+    unit: &DeployUnit<'_>,
+) -> ConflictReport {
     let diff = conflict_diff(current, unit);
-    if !unit.entry.is_private() {
+    let Some(because) = unit.private_because(mode) else {
         return ConflictReport::Diff(ConflictDiff::new(diff));
-    }
+    };
     ConflictReport::Private {
+        because,
         diff: PrivateDiff::new(diff),
         resolved_lines: line_count(unit.source_content.as_bytes()),
         current_lines: line_count(current),
@@ -815,6 +833,7 @@ mod tests {
             source_content: "content",
             source_checksum: "checksum",
             source_execute: crate::fs::ExecuteBits::NONE,
+            source_mode: None,
             source: "app.toml",
             package: None,
             package_name: "app",

@@ -531,8 +531,8 @@ pub(crate) struct TrackModeArgs {
 
     /// Give the entry no mode, whatever the file's is
     ///
-    /// An entry without a mode is never private: a conflict shows its content, and
-    /// --yes overwrites its target.
+    /// An entry without a mode is private only while just you can access the file.
+    /// To have conflicts show the content of such a file, use --mode 0644.
     #[arg(long)]
     no_mode: bool,
 }
@@ -661,16 +661,18 @@ pub(crate) struct ApplyArgs {
     pub(crate) dry_run: bool,
 
     /// Auto-accept overwrite for conflicts (non-interactive mode). Does not
-    /// apply to private entries, which are secret-bearing ones and those whose
-    /// `mode` is owner-only: their conflicts are still asked about, and skipped
-    /// when no terminal is attached.
+    /// apply to private entries, which are secret-bearing ones, those whose
+    /// `mode` is owner-only, and those with no `mode` whose target or repository
+    /// file only you can access: their conflicts are still asked about, and skipped when no
+    /// terminal is attached.
     #[arg(long, short)]
     pub(crate) yes: bool,
 
-    /// Show the conflict diffs of entries whose `mode` makes them private
+    /// Show the conflict diffs of private entries
     ///
-    /// An entry whose `mode` is owner-only, "0600" for example, may hold a
-    /// credential, so its conflict shows how many lines each side has instead. The diff then stays in
+    /// An entry whose `mode` is owner-only, "0600" for example, or that has no
+    /// `mode` while only you can access its target or its repository file, may hold a credential, so its
+    /// conflict shows how many lines each side has instead. The diff then stays in
     /// your terminal's scrollback, and in the log of a run that is captured. Has no
     /// effect on secret-bearing entries, whose values are shown only on request at
     /// the prompt.

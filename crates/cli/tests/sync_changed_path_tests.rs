@@ -361,9 +361,9 @@ fn a_package_removed_whole_is_one_removal_commit() {
 }
 
 // A pushed repository with changes since: two files of the private entries of `bat`,
-// one named by its spec for another environment, a link to one of them, and a file no
-// private entry copies. The private ones are at 0644 on disk and the other at 0600, so
-// a mode read from disk answers the other way.
+// one named by its spec for another environment, a link to one of them, a file private by
+// its own mode, and two that are not private. The files whose entry names a mode are at
+// one that answers the other way.
 fn private_changes() -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -374,7 +374,9 @@ fn private_changes() -> tempfile::TempDir {
         format!(
             "{}  elsewhere:\n    install: \"true\"\n    dotfiles:\n      - source: bat/token\n        target: ~/.token\n        \
              mode: \"0400\"\ndotfiles:\n  - source: bat/netrc\n    target: ~/.netrc\n    \
-             mode: \"0600\"\n  - source: bat/config\n    target: ~/.batrc\n",
+             mode: \"0600\"\n  - source: bat/key\n    target: ~/.key\n  \
+             - source: bat/config\n    target: ~/.batrc\n  \
+             - source: bat/shared\n    target: ~/.shared\n    mode: \"0644\"\n",
             valid_spec("bat")
         ),
     )
@@ -382,11 +384,17 @@ fn private_changes() -> tempfile::TempDir {
     fs::write(packages.join("fd.yml"), valid_spec("fd")).unwrap();
     let sources = packages.join("bat");
     fs::create_dir_all(&sources).unwrap();
-    for name in ["netrc", "token", "config"] {
+    for name in ["netrc", "token", "key", "config", "shared"] {
         fs::write(sources.join(name), "old\n").unwrap();
     }
     package_repo_with_remote(&temp_dir);
-    for (name, mode) in [("netrc", 0o644), ("token", 0o644), ("config", 0o600)] {
+    for (name, mode) in [
+        ("netrc", 0o644),
+        ("token", 0o644),
+        ("key", 0o600),
+        ("config", 0o644),
+        ("shared", 0o600),
+    ] {
         fs::write(sources.join(name), "new\n").unwrap();
         fs::set_permissions(sources.join(name), fs::Permissions::from_mode(mode)).unwrap();
     }
@@ -417,6 +425,101 @@ fn a_push_names_the_files_of_private_entries() {
             let named = out.stderr.matches("of a private entry").count();
             assert_eq!(named, 1, "{}", shown(&out));
             assert!(out.stderr.contains(expected), "{}", shown(&out));
+            let on_disk = "commits the file of an entry with no `mode`, taken for private because \
+                           only you can access the file or its target: 'bat/key'.";
+            assert_eq!(out.stderr.matches(on_disk).count(), 1, "{}", shown(&out));
+            for shared in ["bat/config", "bat/shared"] {
+                assert!(!out.stderr.contains(shared), "{}", shown(&out));
+            }
+        }
+    }
+}
+
+// A checkout leaves the repository's copy at the umask's mode, so the target on this
+// machine says that the file is locked down. The target of an entry this environment does
+// not deploy says nothing about it.
+#[test]
+fn an_owner_only_target_makes_the_file_it_is_deployed_from_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let entry = |indent: &str, target: &str, mode: &str| {
+        format!(
+            "{indent}dotfiles:\n{indent}  - source: bat/netrc\n{indent}    target: {target}\n{mode}"
+        )
+    };
+    let shared =
+        |target: &str, mode: &str| format!("{}{}", valid_spec("bat"), entry("", target, mode));
+    let of = |environment: &str| {
+        format!(
+            "name: bat\nenvironments:\n  {environment}:\n    install: \"true\"\n{}",
+            entry("    ", "~/.netrc", "")
+        )
+    };
+    let elsewhere = format!("{}  elsewhere:\n    install: \"true\"\n", valid_spec("bat"));
+    let elsewhere = format!("{elsewhere}{}", entry("    ", "~/.netrc", ""));
+    for (spec, on_target, named) in [
+        (shared("~/.netrc", ""), 0o600, true),
+        (of(SELFIE_ENV), 0o600, true),
+        (elsewhere, 0o600, false),
+        (shared("~/.netrc", ""), 0o644, false),
+        (shared("~/.netrc", "    mode: \"0644\"\n"), 0o600, false),
+        (shared("~/.absent", ""), 0o600, false),
+    ] {
+        for command in [&["sync", "status"][..], &["sync", "push", "--yes"]] {
+            let temp_dir = changed_below(&spec);
+            let set = |path: &str, mode| {
+                let file = temp_dir.path().join(path);
+                fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+            };
+            fs::write(temp_dir.path().join(".netrc"), "mine\n").unwrap();
+            set(".netrc", on_target);
+            set("packages/bat/netrc", 0o644);
+
+            let out = run_sandboxed(&temp_dir, command);
+
+            assert_eq!(
+                out.stderr.contains("only you can access the"),
+                named,
+                "{command:?}, {on_target:o}\n{spec}\n{}",
+                shown(&out)
+            );
+        }
+    }
+}
+
+// Two entries can copy one file. The spec's own word that it is private is the reason
+// given, then the file's mode, then a refusal, in either order.
+#[test]
+fn a_file_two_entries_copy_is_named_once_for_the_plainer_reason() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let by_mode = ("mode: \"0600\"", "of a private entry");
+    let by_disk = ("", "only you can access the file or its target");
+    let refused = ("mod: \"0600\"", "of an entry selfie refuses");
+    for (plainer, other) in [(by_mode, by_disk), (by_disk, refused), (by_mode, refused)] {
+        for entries in [[plainer.0, other.0], [other.0, plainer.0]] {
+            let spec = |target: &str, key: &str| {
+                format!("  - source: bat/netrc\n    target: ~/{target}\n    {key}\n")
+            };
+            let temp_dir = changed_below(&format!(
+                "{}dotfiles:\n{}{}",
+                valid_spec("bat"),
+                spec("a", entries[0]),
+                spec("b", entries[1])
+            ));
+            let file = temp_dir.path().join("packages/bat/netrc");
+            fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+
+            let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+            assert_eq!(out.code, Some(CLEAN), "{entries:?}: {}", shown(&out));
+            let said = out.stderr.matches("Anyone who can read the remote").count();
+            assert_eq!(said, 1, "{entries:?}: {}", shown(&out));
+            assert!(
+                out.stderr.contains(plainer.1),
+                "{entries:?}: {}",
+                shown(&out)
+            );
         }
     }
 }
@@ -645,6 +748,13 @@ fn status_names_the_changed_files_of_private_entries() {
             "{}",
             shown(&out)
         );
+    }
+    let on_disk = "'bat/key' has changed. Its entry has no `mode`, and only you can access the file or \
+                   its target, so it is taken for private. A push would send its content to the \
+                   remote.";
+    assert_eq!(out.stderr.matches(on_disk).count(), 1, "{}", shown(&out));
+    for shared in ["bat/config", "bat/shared"] {
+        assert!(!out.stderr.contains(shared), "{}", shown(&out));
     }
 }
 

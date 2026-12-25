@@ -14,8 +14,8 @@ use selfie::{
         OperationSuccess, OperationType, PackageEvent,
     },
     sync_service::{
-        LeftOut, LeftOutReason, MockSyncService, PendingCommit, PrepareResult, PrivateBecause,
-        PushMode, PushWarning, SyncError,
+        LeftOut, LeftOutReason, MockSyncService, PendingCommit, PrepareResult, PushMode,
+        PushWarning, SyncError,
         port::{GitFailure, GitStep},
     },
 };
@@ -401,7 +401,7 @@ async fn sync_push_words_the_private_file_warning_by_what_the_push_did() {
             0,
             &[PushWarning::Private {
                 files,
-                because: PrivateBecause::OwnerOnlyMode,
+                because: selfie::package::PrivateBecause::OwnerOnlyMode,
             }],
         );
         sync.expect_execute_push()

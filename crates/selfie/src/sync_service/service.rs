@@ -18,10 +18,13 @@ use crate::{
         ChangeType, FastForwardResult, Fetched, GitSyncError, GitSyncProvider, MissingUpstream,
         PathChange, PushTarget, Upstream, Waiting,
     },
-    package::event::{
-        DriftCheck, EventSender, EventStream, OperationContext, OperationFailure, OperationResult,
-        OperationSuccess, Outcome, PackageEvent, StepCount, StepEnding, StepKind,
-        metadata::OperationType,
+    package::{
+        PrivateBecause,
+        event::{
+            DriftCheck, EventSender, EventStream, OperationContext, OperationFailure,
+            OperationResult, OperationSuccess, Outcome, PackageEvent, StepCount, StepEnding,
+            StepKind, metadata::OperationType,
+        },
     },
     parts::{Composed, Message, Parts},
     privilege::{Privilege, SudoPolicy, WriteScope},
@@ -29,8 +32,8 @@ use crate::{
 
 use super::port::{
     BLANK_COMMIT_MESSAGE, BeforeAsking, ConfirmedCommit, GitFailure, GitStep, LeftOut,
-    LeftOutReason, NotARepository, PendingCommit, PrepareResult, PrivateBecause, PrivateFile,
-    PushMode, PushOptions, PushWarning, SyncError, SyncService, UnreadSpecs, is_blank_message,
+    LeftOutReason, NotARepository, PendingCommit, PrepareResult, PrivateFile, PushMode,
+    PushOptions, PushWarning, SyncError, SyncService, UnreadSpecs, is_blank_message,
 };
 
 /// Concrete implementation of [`SyncService`].
@@ -203,7 +206,7 @@ where
                 &config.dotfiles_directory(),
             )
             .read()
-            .private_among(&fs, sent_paths(&repo_status.changes));
+            .private_among(&fs, config.environment(), sent_paths(&repo_status.changes));
             sender
                 .send(PackageEvent::SyncRepoStatus {
                     operation_info: sender.operation_info(),
@@ -402,7 +405,12 @@ where
                 self.config.environment(),
             )?;
             let commits = propose_commits(committed, &options.mode);
-            let private = private_warnings(&crate::fs::RealFileSystem, &specs, &commits);
+            let private = private_warnings(
+                &crate::fs::RealFileSystem,
+                self.config.environment(),
+                &specs,
+                &commits,
+            );
             (commits, private)
         };
         // git cannot hold a staged file above or below one it commits, so staging the
@@ -1247,11 +1255,13 @@ fn sent_paths(changes: &[PathChange]) -> impl Iterator<Item = &PathBuf> {
 /// The warnings about the files of `commits` that a private entry copies.
 fn private_warnings<F: crate::fs::FileSystem>(
     fs: &F,
+    environment: &str,
     specs: &SpecListing,
     commits: &[PendingCommit],
 ) -> Vec<PushWarning> {
     let PrivateFiles { files, unread } = specs.private_among(
         fs,
+        environment,
         commits.iter().flat_map(|commit| sent_paths(&commit.files)),
     );
     // One warning for the files of private entries, and one for each reason to refuse.
@@ -1497,12 +1507,20 @@ impl SpecListing {
     // A symlink is not one: git commits where it points and not the content there. Nor
     // is a file that cannot be resolved, such as a deleted one, which has no content to
     // commit.
+    //
+    // git keeps no more of a mode than the execute bit, so a checkout leaves the
+    // repository's copy at the umask's mode. The target `environment` deploys the entry to
+    // still tells that the file is locked down.
     fn private_among<'a, F: crate::fs::FileSystem>(
         &self,
         fs: &F,
+        environment: &str,
         files: impl Iterator<Item = &'a PathBuf>,
     ) -> PrivateFiles {
-        use crate::package::SpecOrigin;
+        use crate::{
+            fs::{deploy_target, target::repository_path},
+            package::{ModesOnDisk, SpecOrigin},
+        };
 
         let mut files = files.peekable();
         if files.peek().is_none() {
@@ -1530,22 +1548,38 @@ impl SpecListing {
                     }
                     let directory = file.parent().unwrap_or(repo_root);
                     for scoped in package.scoped_entries() {
-                        let Some(source) = scoped.entry.private_file() else {
+                        let Some(source) = scoped.entry.copied_file() else {
                             continue;
                         };
                         let Ok(path) = fs.canonicalize(&directory.join(source)) else {
                             continue;
                         };
-                        match scoped.entry.content_source() {
-                            // A mode that says it is private is the plainer reason of two.
-                            Ok(_) => {
-                                private.insert(path, PrivateBecause::OwnerOnlyMode);
+                        let target = scoped
+                            .environment
+                            .is_none_or(|name| name == environment)
+                            .then(|| deploy_target(fs, scoped.entry.target()).ok())
+                            .flatten();
+                        let on_disk = ModesOnDisk {
+                            target: target.and_then(|target| fs.target_mode(&target).ok()),
+                            repository: fs.target_mode(&repository_path(&path)).ok(),
+                        };
+                        let Some(because) = scoped.entry.private_because(on_disk) else {
+                            continue;
+                        };
+                        // Of two entries' reasons, the plainer one is named: a mode in the
+                        // spec, then one on disk, then a refusal.
+                        let known = private.get(&path);
+                        let plainer = match because {
+                            PrivateBecause::OwnerOnlyMode => true,
+                            PrivateBecause::OwnerOnlyOnDisk => {
+                                known != Some(&PrivateBecause::OwnerOnlyMode)
                             }
-                            Err(refusal) => {
-                                private.entry(path).or_insert_with(|| {
-                                    PrivateBecause::Refused(Message::of(&refusal))
-                                });
+                            PrivateBecause::RunsCommands | PrivateBecause::Refused(_) => {
+                                known.is_none()
                             }
+                        };
+                        if plainer {
+                            private.insert(path, because);
                         }
                     }
                 }
@@ -1556,7 +1590,7 @@ impl SpecListing {
         let mut unplaced = Vec::new();
         for file in files {
             let path = repo_root.join(file);
-            let link = fs.symlink_refusal(&crate::fs::target::repository_path(&path));
+            let link = fs.symlink_refusal(&repository_path(&path));
             let Ok(resolved) = fs.canonicalize(&path) else {
                 continue;
             };
@@ -4250,7 +4284,7 @@ mod push_validation_tests {
         )
         .read();
 
-        let private = specs.private_among(&crate::fs::MockFileSystem::new(), [].iter());
+        let private = specs.private_among(&crate::fs::MockFileSystem::new(), "test", [].iter());
 
         assert!(private.files.is_empty());
         assert!(private.unread.is_none());

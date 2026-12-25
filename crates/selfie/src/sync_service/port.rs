@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use crate::git::sync_provider::{gone, not_there};
 use crate::git::{PathChange, RemoteBranch};
-use crate::package::event::EventStream;
+use crate::package::{PrivateBecause, event::EventStream};
 use crate::parts::{Composed as _, Message, Parts};
 
 /// Errors from sync preparation operations.
@@ -543,16 +543,6 @@ pub struct PrivateFile {
     pub because: PrivateBecause,
 }
 
-/// What makes an entry that copies a repository file private.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PrivateBecause {
-    /// Its `mode` gives the group and others nothing.
-    OwnerOnlyMode,
-    /// Selfie refuses the entry for this reason, so what it was meant to say is unknown.
-    /// The reason ends without a period.
-    Refused(Message),
-}
-
 /// Specs that did not load, or that hold keys selfie does not know outside their entries,
 /// so which of the changed files below them are private is unknown.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -629,7 +619,12 @@ impl PushWarning {
                 let what = crate::pluralize(files.len(), "the file", "files");
                 let of = Parts::new().text(format!("{commits} {what} "));
                 let of = match because {
-                    PrivateBecause::OwnerOnlyMode => of.text("of a private entry"),
+                    PrivateBecause::OwnerOnlyMode | PrivateBecause::RunsCommands => {
+                        of.text("of a private entry")
+                    }
+                    PrivateBecause::OwnerOnlyOnDisk => {
+                        of.text("of an entry with no `mode`, taken for private because only you can access the file or its target")
+                    }
                     PrivateBecause::Refused(reason) => of
                         .text("of an entry selfie refuses, so taken for private (")
                         .append(reason.parts())
@@ -851,6 +846,7 @@ mod tests {
             because,
         };
         let private = of_files(PrivateBecause::OwnerOnlyMode);
+        let on_disk = of_files(PrivateBecause::OwnerOnlyOnDisk);
         let why = "'mode' is a number without quotes, which YAML does not read as octal digits";
         let refused = of_files(PrivateBecause::Refused(Message::of(
             &crate::fs::InvalidMode::Number,
@@ -889,6 +885,14 @@ mod tests {
                 &private,
                 PushFate::Refused,
                 format!("A push would commit files of a private entry: 'a', 'b'. {read}"),
+            ),
+            (
+                &on_disk,
+                PushFate::GoingAhead,
+                format!(
+                    "This push commits files of an entry with no `mode`, taken \
+                     for private because only you can access the file or its target: 'a', 'b'. {read}"
+                ),
             ),
             (
                 &refused,

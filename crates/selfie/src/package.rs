@@ -35,6 +35,7 @@ use serde_saphyr::{Location, Spanned};
 
 use crate::fs::mode::{FileMode, InvalidMode};
 use crate::fs::target::{HomeDir, TargetPath, expand_target_path};
+use crate::parts::Message;
 
 /// Package data for editing operations
 ///
@@ -854,6 +855,52 @@ fn top_level_keys(raw_yaml: &str) -> TopLevelKeys {
     )
 }
 
+/// Why selfie takes an entry's file for one that may hold a credential.
+///
+/// Converts to a label for an adapter: `"owner_only_file"`.
+#[derive(Debug, Clone, PartialEq, Eq, strum::IntoStaticStr)]
+pub enum PrivateBecause {
+    /// The entry's `mode` gives the group and others nothing.
+    #[strum(serialize = "private_entry")]
+    OwnerOnlyMode,
+    /// The entry has no `mode`, and its target or its repository file gives the group and
+    /// others nothing.
+    #[strum(serialize = "owner_only_file")]
+    OwnerOnlyOnDisk,
+    /// The entry's content comes from commands.
+    #[strum(serialize = "secret_bearing_entry")]
+    RunsCommands,
+    /// Selfie refuses the entry for this reason, so what it was meant to say is unknown.
+    /// The reason ends without a period.
+    #[strum(serialize = "refused_entry")]
+    Refused(Message),
+}
+
+/// The modes of an entry's files on this machine. `None` for one that is not there, or
+/// that was not looked at.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModesOnDisk {
+    /// The target's mode.
+    pub target: Option<FileMode>,
+    /// The mode of the file in the repository.
+    pub repository: Option<FileMode>,
+}
+
+impl PrivateBecause {
+    /// The reason as a clause that follows "since".
+    #[must_use]
+    pub fn clause(&self) -> &'static str {
+        match self {
+            Self::OwnerOnlyMode => "the entry's mode makes it private",
+            Self::OwnerOnlyOnDisk => {
+                "only you can access the target or the repository file, and the entry has no mode"
+            }
+            Self::RunsCommands => "its content comes from commands",
+            Self::Refused(_) => "selfie refuses its entry",
+        }
+    }
+}
+
 /// A dotfile mapping from a content source to a deployment target.
 ///
 /// Exactly one of `source` or `command` is valid, and `vars` accompanies only
@@ -1307,36 +1354,45 @@ impl DotfileEntry {
         self.mode.as_ref().map(|mode| &mode.defined)
     }
 
-    /// Whether the entry's content is kept out of sight: a conflict shows line counts
-    /// and no diff, and is never accepted unasked.
+    /// Why the entry's content is kept out of sight, when it is: a conflict of a private
+    /// entry shows line counts and no diff, and is never accepted unasked.
     ///
-    /// An entry whose content comes from commands is private. One that copies a
-    /// repository file is private when its `mode` gives the group and others
-    /// nothing, whatever the modes of the files on disk. An entry
-    /// [`content_source`](Self::content_source) refuses is private.
-    // The one answer every consumer asks. Git records no more of a mode than the
-    // execute bit and the umask decides the rest, so a mode read from disk says
-    // nothing about what the user meant. An entry selfie refuses, for a misspelled `mod`
+    /// `on_disk` counts only for an entry without a `mode`, which is private when either
+    /// file is owner-only. One that names a mode has said whether it is private.
+    // The one answer every consumer asks. An entry selfie refuses, for a misspelled `mod`
     // as for a `mode` that is not one, may have meant to keep the file private, so it
     // counts as if it had.
     #[must_use]
-    pub fn is_private(&self) -> bool {
-        self.runs_commands()
-            || self.content_source().is_err()
-            || self.mode().is_some_and(FileMode::is_private)
+    pub fn private_because(&self, on_disk: ModesOnDisk) -> Option<PrivateBecause> {
+        if let Err(refusal) = self.content_source() {
+            return Some(PrivateBecause::Refused(Message::of(&refusal)));
+        }
+        if self.runs_commands() {
+            return Some(PrivateBecause::RunsCommands);
+        }
+        if let Some(mode) = self.mode() {
+            return mode.is_private().then_some(PrivateBecause::OwnerOnlyMode);
+        }
+        // Either file counts, since a conflict's diff shows both, and since git writes the
+        // repository's copy anew with the umask's mode.
+        [on_disk.target, on_disk.repository]
+            .into_iter()
+            .flatten()
+            .any(FileMode::is_private)
+            .then_some(PrivateBecause::OwnerOnlyOnDisk)
     }
 
-    /// The repository file a private entry names, as the entry spells it. `None` for an
-    /// entry that is not private, and for one whose content comes from commands, whose
-    /// template holds no value.
-    pub(crate) fn private_file(&self) -> Option<&str> {
-        let may_hold_a_credential = match self.content_source() {
-            Ok(ContentSource::RepoFile(_)) => self.is_private(),
+    /// The repository file the entry copies, as the entry spells it, or may copy when
+    /// selfie refuses the entry. `None` for an entry whose content comes from commands:
+    /// its template holds no value.
+    pub(crate) fn copied_file(&self) -> Option<&str> {
+        let copies = match self.content_source() {
+            Ok(ContentSource::RepoFile(_)) => true,
             Ok(ContentSource::Template { .. } | ContentSource::Provider(_)) => false,
             // Refused, so nothing says that the file is only a template.
             Err(_) => true,
         };
-        self.source().filter(|_| may_hold_a_credential)
+        self.source().filter(|_| copies)
     }
 
     // Whether commands produce the content. It reads the fields, so it answers for
@@ -3051,43 +3107,92 @@ environments:
         }
     }
 
-    // Commands, an owner-only mode or a refusal make an entry private. A template is no
-    // file to name, unless its entry is refused.
+    // Commands, an owner-only mode or a refusal make an entry private whatever is on
+    // disk. The file's own mode counts for an entry that names none.
     #[test]
-    fn an_entry_is_private_by_its_commands_or_its_mode() {
-        for (yaml, private, file) in [
-            ("source: a", false, None),
-            ("source: a\nmode: \"0644\"", false, None),
-            ("source: a\nmode: \"0640\"", false, None),
-            ("source: a\nmode: \"0604\"", false, None),
-            ("source: a\nmode: \"0600\"", true, Some("a")),
-            ("source: a\nmode: \"0700\"", true, Some("a")),
-            ("source: a\nmode: \"0400\"", true, Some("a")),
-            ("source: a\nmode: 0644", true, Some("a")),
-            ("source: a\nmode: \"4755\"", true, Some("a")),
-            ("source: a\nmod: \"0600\"", true, Some("a")),
-            ("source: a\ncommand: op read x", true, Some("a")),
-            ("source: a\nvars:\n  not-a-name: op read x", true, Some("a")),
+    fn an_entry_is_private_by_its_commands_its_mode_or_its_file() {
+        for (yaml, on_disk, because) in [
+            ("source: a", None, None),
+            ("source: a", Some(0o644), None),
+            ("source: a", Some(0o640), None),
+            ("source: a", Some(0o604), None),
+            ("source: a", Some(0o600), Some("owner_only_file")),
+            ("source: a", Some(0o700), Some("owner_only_file")),
+            ("source: a", Some(0o400), Some("owner_only_file")),
+            ("source: a\nmode: \"0644\"", Some(0o600), None),
+            ("source: a\nmode: \"0640\"", Some(0o600), None),
+            ("source: a\nmode: \"0604\"", Some(0o600), None),
+            ("source: a\nmode: \"0600\"", None, Some("private_entry")),
             (
-                "source: a\nvars:\n  k: op read x\nmode: \"0644\"",
-                true,
-                Some("a"),
+                "source: a\nmode: \"0600\"",
+                Some(0o644),
+                Some("private_entry"),
             ),
-            ("command: op read x", true, None),
-            ("command: op read x\nmod: \"0600\"", true, None),
-            ("source: a\nvars:\n  k: op read x", true, None),
             (
-                "source: a\nvars:\n  k: op read x\nmode: \"0600\"",
-                true,
-                None,
+                "source: a\nmode: \"0700\"",
+                Some(0o600),
+                Some("private_entry"),
+            ),
+            (
+                "source: a\nmode: \"0400\"",
+                Some(0o644),
+                Some("private_entry"),
+            ),
+            ("source: a\nmode: 0644", Some(0o600), Some("refused_entry")),
+            ("source: a\nmode: \"4755\"", None, Some("refused_entry")),
+            ("source: a\nmod: \"0600\"", None, Some("refused_entry")),
+            ("source: a\ncommand: op read x", None, Some("refused_entry")),
+            ("command: op read x", None, Some("secret_bearing_entry")),
+            (
+                "source: a\nvars:\n  k: op read x",
+                Some(0o644),
+                Some("secret_bearing_entry"),
             ),
         ] {
             let entry = entry_from_yaml(&format!("target: ~/.a\n{yaml}\n"));
-            assert_eq!(
-                (entry.is_private(), entry.private_file()),
-                (private, file),
-                "{yaml}"
-            );
+            // Either file decides, whatever the other's mode.
+            let found = on_disk.map(FileMode::of_bits);
+            let shared = Some(FileMode::of_bits(0o644));
+            for other in [None, shared] {
+                for on_disk in [
+                    ModesOnDisk {
+                        target: found,
+                        repository: other,
+                    },
+                    ModesOnDisk {
+                        target: other,
+                        repository: found,
+                    },
+                ] {
+                    let found = entry.private_because(on_disk);
+                    assert_eq!(
+                        found.as_ref().map(<&str>::from),
+                        because,
+                        "{yaml}, {on_disk:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // A template is no copy of its file, unless its entry is refused.
+    #[test]
+    fn an_entry_copies_its_source_unless_commands_produce_the_content() {
+        for (yaml, file) in [
+            ("source: a", Some("a")),
+            ("source: a\nmode: \"0600\"", Some("a")),
+            ("source: a\nmod: \"0600\"", Some("a")),
+            ("source: a\nvars:\n  not-a-name: op read x", Some("a")),
+            ("source: a\nvars:\n  k: op read x", None),
+            (
+                "source: a\nvars:\n  k: op read x\nmode: \"0644\"",
+                Some("a"),
+            ),
+            ("command: op read x", None),
+            ("command: op read x\nmod: \"0600\"", None),
+        ] {
+            let entry = entry_from_yaml(&format!("target: ~/.a\n{yaml}\n"));
+            assert_eq!(entry.copied_file(), file, "{yaml}");
         }
     }
 

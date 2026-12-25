@@ -5,8 +5,11 @@ use tokio_util::sync::CancellationToken;
 
 use selfie::{
     git::{PushDestination, PushTarget, RemoteBranch, Upstream, Waiting},
-    package::event::{OperationResult, OperationSuccess, Outcome, PackageEvent},
-    sync_service::{PrivateBecause, SyncService},
+    package::{
+        PrivateBecause,
+        event::{OperationResult, OperationSuccess, Outcome, PackageEvent},
+    },
+    sync_service::SyncService,
 };
 
 use crate::{
@@ -104,9 +107,15 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
             for file in private_files {
                 let path = DisplayPath::of(&file.path);
                 display.print_warning(match &file.because {
-                    PrivateBecause::OwnerOnlyMode => shown!(
+                    PrivateBecause::OwnerOnlyMode | PrivateBecause::RunsCommands => shown!(
                         "'{}' is the file of a private entry and has changed. A push would send \
                          its content to the remote.",
+                        path
+                    ),
+                    PrivateBecause::OwnerOnlyOnDisk => shown!(
+                        "'{}' has changed. Its entry has no `mode`, and only you can access the \
+                         file or its target, so it is taken for private. A push would send its \
+                         content to the remote.",
                         path
                     ),
                     PrivateBecause::Refused(reason) => shown!(

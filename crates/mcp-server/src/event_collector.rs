@@ -1,5 +1,6 @@
 use futures::StreamExt;
 use selfie::git::{PushTarget, Upstream, Waiting};
+use selfie::package::PrivateBecause;
 use selfie::package::SpecOrigin;
 use selfie::package::event::{
     AuditResult, CheckFailure, CommandFailure, ConflictReport, Coverage, DotfileSource,
@@ -7,7 +8,6 @@ use selfie::package::event::{
     OperationInfo, OperationResult, Outcome, PackageEvent, SkipReason,
 };
 use selfie::parts::SuggestedCommand;
-use selfie::sync_service::PrivateBecause;
 use selfie::validation::ValidationErrorCategory;
 use serde_json::Value;
 
@@ -878,12 +878,13 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
             let (diff, hidden) = match detail {
                 ConflictReport::Diff(diff) => (Value::from(diff.to_string()), Value::Null),
                 ConflictReport::Private {
+                    because,
                     diff: _,
                     resolved_lines,
                     current_lines,
                 } => (
                     Value::Null,
-                    hidden_content("private_entry", *resolved_lines, *current_lines),
+                    hidden_content(because.into(), *resolved_lines, *current_lines),
                 ),
                 ConflictReport::Hidden {
                     resolved_lines,
@@ -1000,11 +1001,12 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
                 "private_files": private_files
                     .iter()
                     .map(|file| {
-                        let (reason, refusal) = match &file.because {
-                            PrivateBecause::OwnerOnlyMode => ("private_entry", None),
-                            PrivateBecause::Refused(refusal) => {
-                                ("refused_entry", Some(refusal.to_string()))
-                            }
+                        let reason: &str = (&file.because).into();
+                        let refusal = match &file.because {
+                            PrivateBecause::Refused(refusal) => Some(refusal.to_string()),
+                            PrivateBecause::OwnerOnlyMode
+                            | PrivateBecause::OwnerOnlyOnDisk
+                            | PrivateBecause::RunsCommands => None,
                         };
                         serde_json::json!({
                             "path": file.path.display().to_string(),
@@ -2232,6 +2234,7 @@ mod tests {
                 current_lines: 12,
             }),
             conflict(ConflictReport::Private {
+                because: PrivateBecause::OwnerOnlyMode,
                 diff: PrivateDiff::new("-token\n".to_string()),
                 resolved_lines: 3,
                 current_lines: 4,
@@ -2911,6 +2914,7 @@ mod tests {
                 pulls_from: None,
                 private_files: [
                     ("bat/netrc", PrivateBecause::OwnerOnlyMode),
+                    ("bat/key", PrivateBecause::OwnerOnlyOnDisk),
                     (
                         "bat/token",
                         PrivateBecause::Refused(selfie::parts::Message::of(
@@ -2949,6 +2953,7 @@ mod tests {
             row["private_files"],
             serde_json::json!([
                 { "path": "bat/netrc", "reason": "private_entry", "refusal": null },
+                { "path": "bat/key", "reason": "owner_only_file", "refusal": null },
                 { "path": "bat/token", "reason": "refused_entry", "refusal": why },
             ]),
             "{row}"

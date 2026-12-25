@@ -810,6 +810,7 @@ mod tests {
             ..resolver(&display)
         };
         let report = ConflictReport::Private {
+            because: selfie::package::PrivateBecause::OwnerOnlyMode,
             diff: PrivateDiff::new("@@ -1 +1 @@\n-token\n+x\n".to_string()),
             resolved_lines: 1,
             current_lines: 1,

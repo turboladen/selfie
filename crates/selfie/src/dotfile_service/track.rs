@@ -21,7 +21,7 @@ use crate::{
         },
     },
     package::{
-        DotfileEntry, Package, SpecOrigin,
+        DotfileEntry, ModesOnDisk, Package, SpecOrigin,
         event::{EventSender, OperationFailure, OperationResult, OperationSuccess, StepCount},
         port::{Created, PackageRepoError, PackageRepository},
     },
@@ -1007,7 +1007,12 @@ where
     if let Some(mode) = entry_mode {
         entry = entry.with_mode(mode);
     }
-    let private = entry.is_private();
+    let private = entry
+        .private_because(ModesOnDisk {
+            target: Some(found),
+            repository: None,
+        })
+        .is_some();
     let execute = ExecuteBits::of_mode(entry_mode.unwrap_or(found).bits());
     let written = if private {
         filesystem.write_file_private_with_mode(
