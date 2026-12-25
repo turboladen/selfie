@@ -470,7 +470,7 @@ where
             | (
                 PushTarget::Other {
                     branch,
-                    waiting: Waiting::NotThere,
+                    waiting: Waiting::NotThere | Waiting::Uncounted,
                     ..
                 }
                 | PushTarget::Unresolved { branch, .. },

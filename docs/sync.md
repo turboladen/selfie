@@ -256,7 +256,15 @@ a branch. Settings such as these let it go:
   `sync pull` still refuses.
 
 Push asks in the same way when it goes to a branch other than the upstream that has no copy here,
-and when git's settings name no place it can push the branch to.
+and when git's settings name no place it can push the branch to. There is no copy until the branch
+is pushed or fetched, or when the remote's fetch settings leave it out.
+
+A branch on a push remote that does have a copy here is treated as an upstream is. selfie commits
+without asking, so you can commit offline and push later. When the copy says that the remote has
+everything, there is nothing to push. If the branch has been deleted there since, the next commit
+brings it back, or `git fetch --prune backup` corrects the copy sooner. The exception is
+`push.default = matching`: git leaves out a branch the remote lacks, so the push fails and says so,
+and the commit stays on this machine.
 
 Asking contacts the remote, so such a push of new changes contacts it twice, and can ask for a key
 or a credential twice. A line on stderr says so before it asks. If the remote cannot be reached,
