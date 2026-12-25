@@ -541,3 +541,46 @@ fn validating_one_spec_reports_the_target_another_spec_deploys() {
         "the collision must name both specs, got: {shown}"
     );
 }
+
+// A dependency install would refuse fails the run in this machine's environment.
+// In another's it is a notice, by name and with `--all`.
+#[test]
+fn a_dependency_fault_fails_the_run_only_in_the_current_environment() {
+    for (environment, expected, level) in [
+        (common::SELFIE_ENV, FAILED, "1 error(s)"),
+        ("elsewhere", CLEAN, "1 notice(s)"),
+    ] {
+        let temp_dir = setup_default_test_config();
+        fs::write(
+            temp_dir.path().join("packages/app.yml"),
+            format!(
+                "name: app\nenvironments:\n  {environment}:\n    install: \"true\"\n    \
+                 dependencies: [tool]\n  {}:\n    install: \"true\"\n",
+                if environment == common::SELFIE_ENV {
+                    "elsewhere"
+                } else {
+                    common::SELFIE_ENV
+                }
+            ),
+        )
+        .unwrap();
+
+        let named = common::run_sandboxed(&temp_dir, &["--no-color", "spec", "validate", "app"]);
+        assert_eq!(
+            named.code,
+            Some(expected),
+            "{environment}: {}{}",
+            named.stdout,
+            named.stderr
+        );
+        let shown = format!("{}{}", named.stdout, named.stderr);
+        assert!(
+            shown.contains(&format!("In environment `{environment}`")),
+            "{shown}"
+        );
+
+        let (code, stdout, stderr) = validate_all(&temp_dir);
+        assert_eq!(code, Some(expected), "{environment}: {stdout}{stderr}");
+        assert_eq!(row(&stdout, "app")[3], level, "{stdout}");
+    }
+}

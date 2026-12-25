@@ -37,8 +37,8 @@ use instead of replacing them.
 - `--all` stands for every package a command can act on, in place of one named:
   `spec validate --all` checks every spec file, and `package audit --all` audits every package for
   the current environment. `spec list` and `package list` take `--all-environments` to list the
-  other environments too. A gap in another environment, such as a blank install command, is a notice
-  and blocks nothing.
+  other environments too. A gap in another environment, such as a blank install command or a
+  dependency with no entry for it, is a notice and blocks nothing.
 
 #### Dotfiles
 
