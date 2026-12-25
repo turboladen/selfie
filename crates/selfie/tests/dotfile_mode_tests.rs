@@ -1140,6 +1140,7 @@ async fn an_owner_only_file_deployed_without_a_mode_warns_while_others_can_acces
             Some("your umask decides whether others can access a new target"),
         ),
         (None, 0o600, 0o600, None, None),
+        (None, 0o600, 0o711, None, None),
         (None, 0o600, 0o644, Some(0o644), Some("stays at mode 0644")),
         (None, 0o600, 0o600, Some(0o644), Some("stays at mode 0644")),
         (

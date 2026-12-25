@@ -279,6 +279,9 @@ fn a_umask_that_keeps_others_out_turns_the_warning_into_a_notice() {
     for (umask, code, on_target, warned) in [
         ("022", FOUND, None, true),
         ("027", FOUND, None, true),
+        ("044", FOUND, None, true),
+        ("062", FOUND, None, true),
+        ("066", CLEAN, None, false),
         ("077", CLEAN, None, false),
         ("077", CLEAN, Some(0o644), true),
     ] {
