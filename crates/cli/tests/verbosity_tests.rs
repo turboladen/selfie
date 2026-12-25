@@ -33,7 +33,7 @@ fn write_bat(dir: &std::path::Path) {
              \x20 {SELFIE_ENV}:\n\
              \x20   install: \"true\"\n\
              \x20   check: \"true\"\n\
-             \x20   audit: \"echo brew\"\n"
+             \x20   sources: \"echo brew\"\n"
         ),
     )
     .unwrap();
@@ -156,15 +156,19 @@ fn a_command_that_waits_says_so_once_on_stderr() {
             "Running the check command for bat",
         ),
         (
-            &["package", "audit", "bat"][..],
-            "Running the audit command for bat",
+            &["package", "sources", "bat"][..],
+            "Running the sources command for bat",
         ),
     ] {
         let out = run(&temp_dir, args);
 
         assert_eq!(count(&out.stderr, waiting), 1, "{args:?}: {}", out.stderr);
         assert_eq!(count(&out.stdout, waiting), 0, "{args:?}: {}", out.stdout);
-        for inferred in ["Checking status of", "Checking bat...", "Auditing bat"] {
+        for inferred in [
+            "Checking status of",
+            "Checking bat...",
+            "Checking the sources of bat",
+        ] {
             assert_eq!(
                 count(&out.stdout, inferred) + count(&out.stderr, inferred),
                 0,
@@ -177,31 +181,31 @@ fn a_command_that_waits_says_so_once_on_stderr() {
 }
 
 #[test]
-fn an_audit_of_every_package_names_each_one() {
+fn a_sources_check_of_every_package_names_each_one() {
     let temp_dir = setup_default_test_config();
     write_bat(temp_dir.path());
     write_spec(
         temp_dir.path(),
         "fd",
-        "    install: \"true\"\n    audit: \"echo brew\"\n",
+        "    install: \"true\"\n    sources: \"echo brew\"\n",
     );
 
-    let out = run(&temp_dir, &["package", "audit", "--all"]);
+    let out = run(&temp_dir, &["package", "sources", "--all"]);
 
     assert_eq!(
-        count(&out.stderr, "Running the audit command for bat"),
+        count(&out.stderr, "Running the sources command for bat"),
         1,
         "{}",
         out.stderr
     );
     assert_eq!(
-        count(&out.stderr, "Running the audit command for fd"),
+        count(&out.stderr, "Running the sources command for fd"),
         1,
         "{}",
         out.stderr
     );
     assert_eq!(
-        count(&out.stderr, "Auditing all packages"),
+        count(&out.stderr, "Checking all sources"),
         0,
         "{}",
         out.stderr

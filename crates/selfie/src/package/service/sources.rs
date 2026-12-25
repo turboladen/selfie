@@ -1,4 +1,4 @@
-//! Helps break down the pieces of running the `package audit` command.
+//! Helps break down the pieces of running the `package sources` command.
 
 use super::steps;
 use crate::{
@@ -7,8 +7,8 @@ use crate::{
     package::{
         GetPackage,
         event::{
-            AuditResult, AuditResultData, CheckFailure, EventSender, OperationResult,
-            OperationSuccess, StepEnding,
+            CheckFailure, EventSender, OperationResult, OperationSuccess, SourcesResult,
+            SourcesResultData, StepEnding,
         },
         port::PackageRepository,
         service::ProgressTracker,
@@ -16,7 +16,7 @@ use crate::{
 };
 use tokio_util::sync::CancellationToken;
 
-pub(super) async fn handle_audit<PR, CR>(
+pub(super) async fn handle_sources<PR, CR>(
     package_name: &str,
     repo: &PR,
     config: &SelfieConfig,
@@ -41,8 +41,8 @@ where
         return refusal;
     }
 
-    // Step 2: Get environment-specific audit command
-    let (audit_command, dependencies) = match get_audit_command(
+    // Step 2: Get environment-specific sources command
+    let (sources_command, dependencies) = match get_sources_command(
         package_name,
         &package_blob,
         config.environment(),
@@ -55,11 +55,11 @@ where
         Err(result) => return *result,
     };
 
-    // Step 3: Execute the audit command
-    let audit_result = execute_audit_command(
+    // Step 3: Execute the sources command
+    let sources_result = execute_sources_command(
         package_name,
         config.environment(),
-        audit_command.as_deref(),
+        sources_command.as_deref(),
         &dependencies,
         config.package_directory(),
         command_runner,
@@ -69,19 +69,19 @@ where
     )
     .await;
 
-    // Send the audit result event
-    sender.send_audit_result(audit_result.clone()).await;
+    // Send the sources result event
+    sender.send_sources_result(sources_result.clone()).await;
 
     // Return appropriate operation result
-    OperationResult::Success(OperationSuccess::package_audited(
+    OperationResult::Success(OperationSuccess::package_sources_checked(
         package_name.to_string(),
         config.environment().to_string(),
-        audit_result.result,
+        sources_result.result,
         (progress.current_step(), progress.total_steps()).into(),
     ))
 }
 
-pub(super) async fn handle_audit_all<PR, CR>(
+pub(super) async fn handle_sources_all<PR, CR>(
     repo: &PR,
     config: &SelfieConfig,
     command_runner: &CR,
@@ -101,11 +101,11 @@ where
         Err(err) => return OperationResult::Failure(err.into()),
     };
 
-    // `valid_packages` drops a file that could not be loaded, and audit is the
-    // command a user runs precisely to be told what selfie found. Reporting
-    // nothing would mean an unreadable spec is audited by neither this run nor
+    // `valid_packages` drops a file that could not be loaded, and `sources` is
+    // a command a user runs precisely to be told what selfie found. Reporting
+    // nothing would mean an unreadable spec is checked by neither this run nor
     // the user, so it warns per file the way `validate_all` does, and counts it
-    // as a refusal: the run could not audit everything it was asked to.
+    // as a refusal: the run could not check everything it was asked to.
     let mut refused_count = 0;
     let unparsable: Vec<&std::path::Path> = packages
         .invalid_packages()
@@ -117,10 +117,10 @@ where
     }
 
     // A name several files claim is refused once when any of its files, alone,
-    // would have been audited or refused: the file declares this environment, is
+    // would have been checked or refused: the file declares this environment, is
     // refused whole, or did not parse. A file that did not parse already has its
     // own row and count, so the refusal leaves it out, and a name with such a file
-    // is not counted again. No audit command runs for any file of the name.
+    // is not counted again. No sources command runs for any file of the name.
     let environment = config.environment();
     let names = packages.names();
     let loaded: Vec<&crate::package::Package> = packages.valid_packages().collect();
@@ -177,7 +177,7 @@ where
     // A spec whose `environments:` a shadowing key hides parses, so it reaches
     // `valid_packages` and the filter below drops it for declaring nothing about
     // this machine -- indistinguishable from a package that genuinely declares no
-    // environment here, and absent from the run with no diagnostic. `audit <name>`
+    // environment here, and absent from the run with no diagnostic. `sources <name>`
     // refuses the same file, so this run has to say it left it out.
     //
     // Counted as a refusal, as an unparsable file is above.
@@ -191,7 +191,7 @@ where
     let package_names: Vec<String> = readable
         .into_iter()
         .filter(|package| package.environments().contains_key(config.environment()))
-        // The spec name each audit looks the package up by, not the `name:`
+        // The spec name each check looks the package up by, not the `name:`
         // field: lookup resolves a file's name, and a field that disagrees with
         // it names nothing the lookup finds.
         .map(|package| {
@@ -203,9 +203,9 @@ where
 
     let total_packages = package_names.len();
     let max_concurrent = config.max_concurrency().get();
-    let mut tally = AuditTally::default();
+    let mut tally = SourcesTally::default();
 
-    // Audit packages concurrently in chunks, bounded by max_concurrency.
+    // Check packages concurrently in chunks, bounded by max_concurrency.
     // Uses chunks+join_all (not semaphore+spawn) because the function takes
     // borrowed references that can't move into 'static tokio tasks.
     for chunk in package_names.chunks(max_concurrent) {
@@ -215,7 +215,7 @@ where
 
         let futures: Vec<_> = chunk
             .iter()
-            .map(|name| audit_single_in_bulk(name, repo, config, command_runner, sender, token))
+            .map(|name| check_sources_in_bulk(name, repo, config, command_runner, sender, token))
             .collect();
 
         for result in futures::future::join_all(futures)
@@ -227,8 +227,8 @@ where
         }
     }
 
-    OperationResult::Success(OperationSuccess::PackagesAudited {
-        audited_count: total_packages,
+    OperationResult::Success(OperationSuccess::AllPackageSourcesChecked {
+        checked_count: total_packages,
         conflict_count: tally.conflicts,
         not_installed_count: tally.not_installed,
         error_count: tally.errors,
@@ -238,40 +238,42 @@ where
     })
 }
 
-/// What the audits in a bulk run found, counted as they finish.
+/// What the sources checks in a bulk run found, counted as they finish.
 #[derive(Default)]
-struct AuditTally {
+struct SourcesTally {
     conflicts: usize,
     not_installed: usize,
     errors: usize,
 }
 
-impl AuditTally {
-    fn count(&mut self, result: &AuditResult) {
+impl SourcesTally {
+    fn count(&mut self, result: &SourcesResult) {
         match result {
-            AuditResult::Conflicts { .. } => self.conflicts += 1,
-            AuditResult::NotInstalled => self.not_installed += 1,
-            AuditResult::Error(_) | AuditResult::CouldNotRun(_) | AuditResult::Unconfigured(_) => {
+            SourcesResult::Conflicts { .. } => self.conflicts += 1,
+            SourcesResult::NotInstalled => self.not_installed += 1,
+            SourcesResult::Error(_)
+            | SourcesResult::CouldNotRun(_)
+            | SourcesResult::Unconfigured(_) => {
                 self.errors += 1;
             }
-            AuditResult::Clean { .. } | AuditResult::NoAuditCommand => {}
+            SourcesResult::Clean { .. } | SourcesResult::NoSourcesCommand => {}
         }
     }
 }
 
-/// Audit a single package within a bulk operation, and return what it found.
+/// Check the sources of a single package within a bulk operation, and return what it found.
 ///
 /// Errors are emitted as events rather than propagated, so the bulk
 /// operation can continue with remaining packages. `None` when the run was
-/// canceled before this package was audited.
-async fn audit_single_in_bulk<PR, CR>(
+/// canceled before this package was checked.
+async fn check_sources_in_bulk<PR, CR>(
     package_name: &str,
     repo: &PR,
     config: &SelfieConfig,
     command_runner: &CR,
     sender: &EventSender,
     token: &CancellationToken,
-) -> Option<AuditResult>
+) -> Option<SourcesResult>
 where
     PR: PackageRepository,
     CR: CommandRunner,
@@ -280,26 +282,26 @@ where
         return None;
     }
 
-    // Each concurrent audit gets its own progress tracker (3 steps: fetch + env check + audit)
+    // Each concurrent check gets its own progress tracker (3 steps: fetch + env check + run)
     let mut pkg_progress = ProgressTracker::new(3);
 
     let package_blob =
         match steps::fetch_package(repo, package_name, sender, &mut pkg_progress).await {
             Ok(pkg) => pkg,
             Err(_) => {
-                let audit_result = AuditResultData {
+                let sources_result = SourcesResultData {
                     package_name: package_name.to_string(),
                     environment: config.environment().to_string(),
-                    audit_command: None,
-                    result: AuditResult::Error("Failed to load package".to_string()),
+                    sources_command: None,
+                    result: SourcesResult::Error("Failed to load package".to_string()),
                 };
-                let result = audit_result.result.clone();
-                sender.send_audit_result(audit_result).await;
+                let result = sources_result.result.clone();
+                sender.send_sources_result(sources_result).await;
                 return Some(result);
             }
         };
 
-    let (audit_command, dependencies) = match get_audit_command(
+    let (sources_command, dependencies) = match get_sources_command(
         package_name,
         &package_blob,
         config.environment(),
@@ -310,11 +312,11 @@ where
     {
         Ok(result) => result,
         Err(_) => {
-            let audit_result = AuditResultData {
+            let sources_result = SourcesResultData {
                 package_name: package_name.to_string(),
                 environment: config.environment().to_string(),
-                audit_command: None,
-                result: AuditResult::Unconfigured(
+                sources_command: None,
+                result: SourcesResult::Unconfigured(
                     crate::parts::Parts::new()
                         .text("Environment '")
                         .name(config.environment())
@@ -324,16 +326,16 @@ where
                         .into(),
                 ),
             };
-            let result = audit_result.result.clone();
-            sender.send_audit_result(audit_result).await;
+            let result = sources_result.result.clone();
+            sender.send_sources_result(sources_result).await;
             return Some(result);
         }
     };
 
-    let audit_result = execute_audit_command(
+    let sources_result = execute_sources_command(
         package_name,
         config.environment(),
-        audit_command.as_deref(),
+        sources_command.as_deref(),
         &dependencies,
         config.package_directory(),
         command_runner,
@@ -343,12 +345,12 @@ where
     )
     .await;
 
-    let result = audit_result.result.clone();
-    sender.send_audit_result(audit_result).await;
+    let result = sources_result.result.clone();
+    sender.send_sources_result(sources_result).await;
     Some(result)
 }
 
-async fn get_audit_command(
+async fn get_sources_command(
     package_name: &str,
     package_blob: &GetPackage,
     current_env: &str,
@@ -364,20 +366,20 @@ async fn get_audit_command(
 
     let dependencies = env_config.dependencies().to_vec();
 
-    // Get audit command from environment (it's optional)
-    match env_config.audit() {
-        Some(audit_cmd) => {
+    // Get sources command from environment (it's optional)
+    match env_config.sources() {
+        Some(sources_cmd) => {
             sender
                 .send_debug(format!(
-                    "Found audit command for environment '{current_env}': {audit_cmd}"
+                    "Found sources command for environment '{current_env}': {sources_cmd}"
                 ))
                 .await;
-            Ok((Some(audit_cmd.to_string()), dependencies))
+            Ok((Some(sources_cmd.to_string()), dependencies))
         }
         None => {
             sender
                 .send_debug(format!(
-                    "No audit command defined for environment '{current_env}'"
+                    "No sources command defined for environment '{current_env}'"
                 ))
                 .await;
             Ok((None, dependencies))
@@ -386,40 +388,40 @@ async fn get_audit_command(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn execute_audit_command<CR>(
+async fn execute_sources_command<CR>(
     package_name: &str,
     environment: &str,
-    audit_command: Option<&str>,
+    sources_command: Option<&str>,
     dependencies: &[String],
     package_dir: &std::path::Path,
     command_runner: &CR,
     sender: &EventSender,
     progress: &mut ProgressTracker,
     token: &CancellationToken,
-) -> AuditResultData
+) -> SourcesResultData
 where
     CR: CommandRunner,
 {
     // Waiting only when a command will actually run.
-    let Some(cmd) = audit_command else {
-        progress.next(sender, "No audit command").await;
-        return AuditResultData {
+    let Some(cmd) = sources_command else {
+        progress.next(sender, "No sources command").await;
+        return SourcesResultData {
             package_name: package_name.to_string(),
             environment: environment.to_string(),
-            audit_command: None,
-            result: AuditResult::NoAuditCommand,
+            sources_command: None,
+            result: SourcesResult::NoSourcesCommand,
         };
     };
 
     let step = progress
         .next_waiting(
             sender,
-            format!("Running the audit command for {package_name}"),
+            format!("Running the sources command for {package_name}"),
         )
         .await;
 
     let result = command_runner.execute(cmd, package_dir, token).await;
-    // A non-zero exit is an audit error, so the step failed.
+    // A non-zero exit is a sources error, so the step failed.
     sender
         .send_step_ended(
             step,
@@ -445,11 +447,11 @@ where
                     .collect();
 
                 if sources.is_empty() {
-                    AuditResultData {
+                    SourcesResultData {
                         package_name: package_name.to_string(),
                         environment: environment.to_string(),
-                        audit_command: Some(cmd.to_string()),
-                        result: AuditResult::NotInstalled,
+                        sources_command: Some(cmd.to_string()),
+                        result: SourcesResult::NotInstalled,
                     }
                 } else {
                     // Cross-reference sources with dependencies + package name
@@ -459,23 +461,23 @@ where
                         .cloned()
                         .collect();
 
-                    let has_unexpected = sources
-                        .iter()
-                        .any(|source| !AuditResult::is_expected_source(source.as_ref(), &expected));
+                    let has_unexpected = sources.iter().any(|source| {
+                        !SourcesResult::is_expected_source(source.as_ref(), &expected)
+                    });
 
                     if has_unexpected {
-                        AuditResultData {
+                        SourcesResultData {
                             package_name: package_name.to_string(),
                             environment: environment.to_string(),
-                            audit_command: Some(cmd.to_string()),
-                            result: AuditResult::Conflicts { sources, expected },
+                            sources_command: Some(cmd.to_string()),
+                            result: SourcesResult::Conflicts { sources, expected },
                         }
                     } else {
-                        AuditResultData {
+                        SourcesResultData {
                             package_name: package_name.to_string(),
                             environment: environment.to_string(),
-                            audit_command: Some(cmd.to_string()),
-                            result: AuditResult::Clean { sources },
+                            sources_command: Some(cmd.to_string()),
+                            result: SourcesResult::Clean { sources },
                         }
                     }
                 }
@@ -484,8 +486,8 @@ where
                 //
                 // Bounded because this message reaches the event stream and is
                 // serialized straight into the MCP JSON an assistant reads
-                // (`event_collector::audit_details`), so an unbounded stderr here
-                // is unbounded egress. `AuditResult::Error` is a rendered
+                // (`event_collector::sources_details`), so an unbounded stderr here
+                // is unbounded egress. `SourcesResult::Error` is a rendered
                 // sentence rather than a stderr field, so it stays a `String` and
                 // the bound is applied at this construction site. A
                 // `CheckFailure` bounds its own sentence where it renders.
@@ -494,22 +496,22 @@ where
                 let exit_note = output
                     .code()
                     .map_or_else(String::new, |code| format!(" (exit code {code})"));
-                AuditResultData {
+                SourcesResultData {
                     package_name: package_name.to_string(),
                     environment: environment.to_string(),
-                    audit_command: Some(cmd.to_string()),
-                    result: AuditResult::Error(format!(
-                        "Audit command failed{exit_note}: {stderr}"
+                    sources_command: Some(cmd.to_string()),
+                    result: SourcesResult::Error(format!(
+                        "Sources command failed{exit_note}: {stderr}"
                     )),
                 }
             }
         }
-        // The audit gave no answer, so it says why as a check does.
-        Err(err) => AuditResultData {
+        // The command gave no answer, so the result says why as a check does.
+        Err(err) => SourcesResultData {
             package_name: package_name.to_string(),
             environment: environment.to_string(),
-            audit_command: Some(cmd.to_string()),
-            result: AuditResult::CouldNotRun(CheckFailure::from(&err)),
+            sources_command: Some(cmd.to_string()),
+            result: SourcesResult::CouldNotRun(CheckFailure::from(&err)),
         },
     }
 }
@@ -522,7 +524,7 @@ mod tests {
         config::SelfieConfigBuilder,
         package::{
             GetPackage, PackageBuilder,
-            event::{AuditResult, OperationResult, OperationSuccess},
+            event::{OperationResult, OperationSuccess, SourcesResult},
             port::MockPackageRepository,
         },
     };
@@ -557,7 +559,7 @@ mod tests {
         let (tx, rx) = mpsc::channel(256);
         let sender = EventSender::new_with_context(
             tx,
-            crate::package::event::metadata::OperationType::PackageAudit,
+            crate::package::event::metadata::OperationType::PackageSources,
             "test-pkg".to_string(),
             "test".to_string(),
             crate::package::event::OperationContext::default(),
@@ -566,7 +568,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_handle_audit_no_audit_command() {
+    async fn test_handle_sources_no_sources_command() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = test_config(temp_dir.path());
 
@@ -592,7 +594,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_audit(
+        let result = handle_sources(
             "test-pkg",
             &mock_repo,
             &config,
@@ -604,15 +606,18 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageAudited { audit_result, .. }) => {
-                assert!(matches!(audit_result, AuditResult::NoAuditCommand));
+            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
+                sources_result,
+                ..
+            }) => {
+                assert!(matches!(sources_result, SourcesResult::NoSourcesCommand));
             }
-            other => panic!("Expected PackageAudited success, got: {other:?}"),
+            other => panic!("Expected PackageSourcesChecked success, got: {other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn test_handle_audit_clean_result() {
+    async fn test_handle_sources_clean_result() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = test_config(temp_dir.path());
 
@@ -621,7 +626,7 @@ mod tests {
             .environment("test", |b| {
                 b.install("echo install")
                     .check_some("echo check")
-                    .audit_some("echo test-pkg")
+                    .sources_some("echo test-pkg")
             })
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
@@ -646,7 +651,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_audit(
+        let result = handle_sources(
             "test-pkg",
             &mock_repo,
             &config,
@@ -658,15 +663,18 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageAudited { audit_result, .. }) => {
-                assert!(matches!(audit_result, AuditResult::Clean { .. }));
+            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
+                sources_result,
+                ..
+            }) => {
+                assert!(matches!(sources_result, SourcesResult::Clean { .. }));
             }
-            other => panic!("Expected PackageAudited clean, got: {other:?}"),
+            other => panic!("Expected PackageSourcesChecked clean, got: {other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn test_handle_audit_empty_output_means_not_installed() {
+    async fn test_handle_sources_empty_output_means_not_installed() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = test_config(temp_dir.path());
 
@@ -675,7 +683,7 @@ mod tests {
             .environment("test", |b| {
                 b.install("echo install")
                     .check_some("echo check")
-                    .audit_some("echo ''")
+                    .sources_some("echo ''")
             })
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
@@ -700,7 +708,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_audit(
+        let result = handle_sources(
             "test-pkg",
             &mock_repo,
             &config,
@@ -712,18 +720,21 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageAudited { audit_result, .. }) => {
-                assert!(matches!(audit_result, AuditResult::NotInstalled));
+            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
+                sources_result,
+                ..
+            }) => {
+                assert!(matches!(sources_result, SourcesResult::NotInstalled));
             }
-            other => panic!("Expected PackageAudited NotInstalled, got: {other:?}"),
+            other => panic!("Expected PackageSourcesChecked NotInstalled, got: {other:?}"),
         }
     }
 
-    // An audit that gave no answer counts toward the run's errors.
+    // A sources check that gave no answer counts toward the run's errors.
     #[test]
-    fn an_audit_that_gave_no_answer_counts_as_an_error() {
-        let mut tally = AuditTally::default();
-        tally.count(&AuditResult::CouldNotRun(CheckFailure::TimedOut(
+    fn a_sources_check_that_gave_no_answer_counts_as_an_error() {
+        let mut tally = SourcesTally::default();
+        tally.count(&SourcesResult::CouldNotRun(CheckFailure::TimedOut(
             crate::commands::runner::TimedOut::new(
                 "c",
                 std::time::Duration::from_secs(1),
@@ -733,7 +744,7 @@ mod tests {
         assert_eq!(tally.errors, 1);
     }
 
-    // A package with nothing for the current environment, audited with the
+    // A package with nothing for the current environment, checked with the
     // rest, is an error that names the environment and the package as names,
     // in its words, and is counted where an error is.
     #[tokio::test]
@@ -747,7 +758,7 @@ mod tests {
             .build();
         let package = PackageBuilder::default()
             .name("test-pkg")
-            .environment("other", |b| b.install("true").audit_some("true"))
+            .environment("other", |b| b.install("true").sources_some("true"))
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
         let pkg_path = temp_dir.path().join("test-pkg.yml");
@@ -757,7 +768,7 @@ mod tests {
             .returning(move |_| Ok(GetPackage::from_existing(package.clone(), pkg_path.clone())));
         let (sender, _rx) = test_sender();
 
-        let result = audit_single_in_bulk(
+        let result = check_sources_in_bulk(
             "test-pkg",
             &mock_repo,
             &config,
@@ -767,7 +778,7 @@ mod tests {
         )
         .await;
 
-        let Some(AuditResult::Unconfigured(message)) = result else {
+        let Some(SourcesResult::Unconfigured(message)) = result else {
             panic!("expected an unconfigured environment, got: {result:?}");
         };
         assert_eq!(
@@ -783,13 +794,13 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["w\u{200B}k", "test-pkg"]);
-        let mut tally = AuditTally::default();
-        tally.count(&AuditResult::Unconfigured(message));
+        let mut tally = SourcesTally::default();
+        tally.count(&SourcesResult::Unconfigured(message));
         assert_eq!(tally.errors, 1);
     }
 
     #[tokio::test]
-    async fn test_handle_audit_error_on_nonzero_exit() {
+    async fn test_handle_sources_error_on_nonzero_exit() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = test_config(temp_dir.path());
 
@@ -798,7 +809,7 @@ mod tests {
             .environment("test", |b| {
                 b.install("echo install")
                     .check_some("echo check")
-                    .audit_some("false")
+                    .sources_some("false")
             })
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
@@ -823,7 +834,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_audit(
+        let result = handle_sources(
             "test-pkg",
             &mock_repo,
             &config,
@@ -835,17 +846,20 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageAudited { audit_result, .. }) => {
-                assert!(matches!(audit_result, AuditResult::Error(_)));
+            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
+                sources_result,
+                ..
+            }) => {
+                assert!(matches!(sources_result, SourcesResult::Error(_)));
             }
-            other => panic!("Expected PackageAudited Error, got: {other:?}"),
+            other => panic!("Expected PackageSourcesChecked Error, got: {other:?}"),
         }
     }
 
-    // An audit whose shell ended on a signal names no exit code, and one that
+    // A sources check whose shell ended on a signal names no exit code, and one that
     // exited names its code.
     #[tokio::test]
-    async fn an_audit_ended_by_a_signal_names_no_exit_code() {
+    async fn a_sources_check_ended_by_a_signal_names_no_exit_code() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let (sender, _rx) = test_sender();
         let token = CancellationToken::new();
@@ -867,7 +881,7 @@ mod tests {
                 })
             });
             let mut progress = ProgressTracker::new(3);
-            let data = execute_audit_command(
+            let data = execute_sources_command(
                 "test-pkg",
                 "test",
                 Some("a"),
@@ -880,8 +894,8 @@ mod tests {
             )
             .await;
             match data.result {
-                AuditResult::Error(message) => messages.push(message),
-                other => panic!("Expected AuditResult::Error, got: {other:?}"),
+                SourcesResult::Error(message) => messages.push(message),
+                other => panic!("Expected SourcesResult::Error, got: {other:?}"),
             }
         }
 
@@ -890,14 +904,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failing_audit_commands_stderr_is_bounded() {
-        // `AuditResult::Error` is serialized straight into the MCP JSON, so an
+    async fn a_failing_sources_commands_stderr_is_bounded() {
+        // `SourcesResult::Error` is serialized straight into the MCP JSON, so an
         // unbounded stderr here is unbounded egress to an assistant.
         //
         // Counts surviving bytes rather than checking for the marker: an
         // implementation that appends the marker without cutting passes a suffix
         // check, and that is exactly the defect the marker-only tests missed. The
-        // fixture byte is 'Z' because the message prefix "Audit command failed
+        // fixture byte is 'Z' because the message prefix "Sources command failed
         // (exit code 1): " contains an 'x' -- counting 'x' reads one too many and
         // measures the prefix as well as the stderr.
         use crate::commands::runner::MAX_BOUNDED_BYTES;
@@ -910,7 +924,7 @@ mod tests {
             .environment("test", |b| {
                 b.install("echo install")
                     .check_some("echo check")
-                    .audit_some("false")
+                    .sources_some("false")
             })
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
@@ -944,7 +958,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_audit(
+        let result = handle_sources(
             "test-pkg",
             &mock_repo,
             &config,
@@ -956,29 +970,30 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageAudited { audit_result, .. }) => {
-                match audit_result {
-                    AuditResult::Error(message) => {
-                        assert!(
-                            message.contains("bytes elided"),
-                            "not marked as elided: {message}"
-                        );
-                        assert_eq!(
-                            message.chars().filter(|c| *c == 'Z').count(),
-                            MAX_BOUNDED_BYTES,
-                            "exactly the bound should survive"
-                        );
-                    }
-                    other => panic!("Expected AuditResult::Error, got: {other:?}"),
+            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
+                sources_result,
+                ..
+            }) => match sources_result {
+                SourcesResult::Error(message) => {
+                    assert!(
+                        message.contains("bytes elided"),
+                        "not marked as elided: {message}"
+                    );
+                    assert_eq!(
+                        message.chars().filter(|c| *c == 'Z').count(),
+                        MAX_BOUNDED_BYTES,
+                        "exactly the bound should survive"
+                    );
                 }
-            }
-            other => panic!("Expected PackageAudited, got: {other:?}"),
+                other => panic!("Expected SourcesResult::Error, got: {other:?}"),
+            },
+            other => panic!("Expected PackageSourcesChecked, got: {other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn a_failing_audit_commands_error_message_is_bounded() {
-        // The sibling of the test above, for an audit that gave no answer. Every
+    async fn a_failing_sources_commands_error_message_is_bounded() {
+        // The sibling of the test above, for a sources check that gave no answer. Every
         // `CommandError` embeds the package file's own `command:` string, which is
         // unbounded, so the failure it becomes renders untrusted text too.
         use crate::commands::runner::{CommandError, MAX_BOUNDED_BYTES};
@@ -991,7 +1006,7 @@ mod tests {
             .environment("test", |b| {
                 b.install("echo install")
                     .check_some("echo check")
-                    .audit_some("false")
+                    .sources_some("false")
             })
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
@@ -1023,7 +1038,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_audit(
+        let result = handle_sources(
             "test-pkg",
             &mock_repo,
             &config,
@@ -1035,9 +1050,12 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageAudited { audit_result, .. }) => {
-                match audit_result {
-                    AuditResult::CouldNotRun(failure) => {
+            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
+                sources_result,
+                ..
+            }) => {
+                match sources_result {
+                    SourcesResult::CouldNotRun(failure) => {
                         let message = failure.to_string();
                         assert!(
                             message.contains("bytes elided"),
@@ -1053,24 +1071,26 @@ mod tests {
                             "the head and tail together should come to the bound"
                         );
                     }
-                    other => panic!("Expected AuditResult::CouldNotRun, got: {other:?}"),
+                    other => panic!("Expected SourcesResult::CouldNotRun, got: {other:?}"),
                 }
             }
-            other => panic!("Expected PackageAudited, got: {other:?}"),
+            other => panic!("Expected PackageSourcesChecked, got: {other:?}"),
         }
     }
 
-    // An audit that gave no answer says why as a check failure, with the label
+    // A sources check that gave no answer says why as a check failure, with the label
     // a check gives the same cause, not as a sentence among other errors.
     #[tokio::test]
-    async fn an_audit_that_gave_no_answer_is_a_typed_failure() {
+    async fn a_sources_check_that_gave_no_answer_is_a_typed_failure() {
         use crate::commands::runner::CommandError;
 
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = test_config(temp_dir.path());
         let package = PackageBuilder::default()
             .name("test-pkg")
-            .environment("test", |b| b.install("echo install").audit_some("sleep 9"))
+            .environment("test", |b| {
+                b.install("echo install").sources_some("sleep 9")
+            })
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
         let pkg_path = temp_dir.path().join("test-pkg.yml");
@@ -1124,7 +1144,7 @@ mod tests {
             });
             let (sender, _rx) = test_sender();
 
-            let result = handle_audit(
+            let result = handle_sources(
                 "test-pkg",
                 &mock_repo,
                 &config,
@@ -1135,13 +1155,15 @@ mod tests {
             )
             .await;
 
-            let OperationResult::Success(OperationSuccess::PackageAudited { audit_result, .. }) =
-                result
+            let OperationResult::Success(OperationSuccess::PackageSourcesChecked {
+                sources_result,
+                ..
+            }) = result
             else {
-                panic!("Expected PackageAudited, got: {result:?}");
+                panic!("Expected PackageSourcesChecked, got: {result:?}");
             };
-            let AuditResult::CouldNotRun(failure) = audit_result else {
-                panic!("Expected CouldNotRun, got: {audit_result:?}");
+            let SourcesResult::CouldNotRun(failure) = sources_result else {
+                panic!("Expected CouldNotRun, got: {sources_result:?}");
             };
             assert_eq!(failure.kind(), kind);
             assert!(failure.to_string().contains("sleep 9"), "{failure}");
@@ -1149,7 +1171,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_handle_audit_case_insensitive_matching() {
+    async fn test_handle_sources_case_insensitive_matching() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = test_config(temp_dir.path());
 
@@ -1158,7 +1180,7 @@ mod tests {
             .environment("test", |b| {
                 b.install("echo install")
                     .check_some("echo check")
-                    .audit_some("echo Bun")
+                    .sources_some("echo Bun")
                     .dependencies(vec!["bun"])
             })
             .path(temp_dir.path().join("test-pkg.yml"))
@@ -1184,7 +1206,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_audit(
+        let result = handle_sources(
             "test-pkg",
             &mock_repo,
             &config,
@@ -1196,19 +1218,22 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageAudited { audit_result, .. }) => {
+            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
+                sources_result,
+                ..
+            }) => {
                 // "Bun" should match dependency "bun" case-insensitively → Clean
                 assert!(
-                    matches!(audit_result, AuditResult::Clean { .. }),
-                    "Expected Clean for case-insensitive match, got: {audit_result:?}"
+                    matches!(sources_result, SourcesResult::Clean { .. }),
+                    "Expected Clean for case-insensitive match, got: {sources_result:?}"
                 );
             }
-            other => panic!("Expected PackageAudited clean, got: {other:?}"),
+            other => panic!("Expected PackageSourcesChecked clean, got: {other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn test_handle_audit_all_happy_path() {
+    async fn test_handle_sources_all_happy_path() {
         use crate::package::port::ListPackagesOutput;
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1216,7 +1241,9 @@ mod tests {
 
         let pkg1 = PackageBuilder::default()
             .name("pkg-a")
-            .environment("test", |b| b.install("echo install").audit_some("echo bun"))
+            .environment("test", |b| {
+                b.install("echo install").sources_some("echo bun")
+            })
             .path(temp_dir.path().join("pkg-a.yml"))
             .build();
 
@@ -1252,7 +1279,7 @@ mod tests {
         });
 
         let mut mock_runner = MockCommandRunner::new();
-        // Only pkg-a has an audit command; pkg-b will get NoAuditCommand
+        // Only pkg-a has a sources command; pkg-b will get NoSourcesCommand
         mock_runner
             .expect_execute()
             .returning(|_, _, _| Box::pin(async { Ok(mock_command_output("bun\n", true)) }));
@@ -1261,7 +1288,7 @@ mod tests {
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
 
-        let result = handle_audit_all(
+        let result = handle_sources_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1276,24 +1303,25 @@ mod tests {
             "Expected success, got: {result:?}"
         );
 
-        // Collect audit result events
-        let mut audit_results = Vec::new();
+        // Collect sources result events
+        let mut sources_results = Vec::new();
         while let Ok(event) = rx.try_recv() {
-            if let crate::package::event::PackageEvent::AuditResultCompleted {
-                audit_result, ..
+            if let crate::package::event::PackageEvent::SourcesResultCompleted {
+                sources_result,
+                ..
             } = event
             {
-                audit_results.push(audit_result);
+                sources_results.push(sources_result);
             }
         }
 
-        assert_eq!(audit_results.len(), 2, "Should have 2 audit results");
+        assert_eq!(sources_results.len(), 2, "Should have 2 sources results");
     }
 
-    // The bulk result counts what each audit found, one package per kind, so a
+    // The bulk result counts what each package reported, one package per kind, so a
     // count taken from the wrong kind shows up as a wrong number.
     #[tokio::test]
-    async fn audit_all_counts_what_each_audit_found() {
+    async fn sources_all_counts_what_each_package_reported() {
         use crate::package::port::ListPackagesOutput;
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1307,13 +1335,13 @@ mod tests {
             ("quiet-pkg", None),
         ]
         .into_iter()
-        .map(|(name, audit)| {
+        .map(|(name, command)| {
             PackageBuilder::default()
                 .name(name)
                 .environment("test", |b| {
                     let b = b.install("echo install");
-                    match audit {
-                        Some(cmd) => b.audit_some(cmd),
+                    match command {
+                        Some(cmd) => b.sources_some(cmd),
                         None => b,
                     }
                 })
@@ -1346,7 +1374,7 @@ mod tests {
 
         let (sender, _rx) = test_sender();
         let mut progress = ProgressTracker::new(1);
-        let result = handle_audit_all(
+        let result = handle_sources_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1357,28 +1385,28 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackagesAudited {
-                audited_count,
+            OperationResult::Success(OperationSuccess::AllPackageSourcesChecked {
+                checked_count,
                 conflict_count,
                 not_installed_count,
                 error_count,
                 refused_count,
                 ..
             }) => {
-                assert_eq!(audited_count, 5);
+                assert_eq!(checked_count, 5);
                 assert_eq!(conflict_count, 1);
                 assert_eq!(not_installed_count, 1);
                 assert_eq!(error_count, 1);
                 assert_eq!(refused_count, 0);
             }
-            other => panic!("expected PackagesAudited, got: {other:?}"),
+            other => panic!("expected AllPackageSourcesChecked, got: {other:?}"),
         }
     }
 
     // `valid_packages` drops a file that could not be loaded, so the warning is
     // the only thing that names it.
     #[tokio::test]
-    async fn test_handle_audit_all_warns_about_invalid_package_files() {
+    async fn test_handle_sources_all_warns_about_invalid_package_files() {
         use crate::package::port::{ListPackagesOutput, PackageParseError};
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1386,7 +1414,9 @@ mod tests {
 
         let good = PackageBuilder::default()
             .name("good-pkg")
-            .environment("test", |b| b.install("echo install").audit_some("echo bun"))
+            .environment("test", |b| {
+                b.install("echo install").sources_some("echo bun")
+            })
             .path(temp_dir.path().join("good-pkg.yml"))
             .build();
         let good_for_get = good.clone();
@@ -1422,7 +1452,7 @@ mod tests {
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
 
-        let result = handle_audit_all(
+        let result = handle_sources_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1432,7 +1462,7 @@ mod tests {
         )
         .await;
 
-        // The valid package is still audited. A "fix" that aborted the whole
+        // The valid package is still checked. A "fix" that aborted the whole
         // run on an unreadable file would fail here rather than on the warning.
         assert!(
             matches!(result, OperationResult::Success(_)),
@@ -1440,7 +1470,7 @@ mod tests {
         );
 
         let mut warnings = Vec::new();
-        let mut audit_results = 0;
+        let mut sources_results = 0;
         while let Ok(event) = rx.try_recv() {
             match event {
                 // The typed event, not a `Warning`: the service reports the
@@ -1449,14 +1479,14 @@ mod tests {
                     warnings
                         .push(crate::package::service::skipped_spec_warning(&error).to_string());
                 }
-                crate::package::event::PackageEvent::AuditResultCompleted { .. } => {
-                    audit_results += 1;
+                crate::package::event::PackageEvent::SourcesResultCompleted { .. } => {
+                    sources_results += 1;
                 }
                 _ => {}
             }
         }
 
-        assert_eq!(audit_results, 1, "the readable package is still audited");
+        assert_eq!(sources_results, 1, "the readable package is still checked");
 
         let named = warnings
             .iter()
@@ -1467,10 +1497,10 @@ mod tests {
 
     // The guard above this one is only worth its lines if a run can be watched
     // skipping a file. Without this the guard could be deleted and every bulk
-    // audit test would stay green while the command audited a spec selfie had
+    // sources test would stay green while the command checked a spec selfie had
     // already decided it would not read.
     #[tokio::test]
-    async fn test_handle_audit_all_skips_a_spec_it_will_not_read() {
+    async fn test_handle_sources_all_skips_a_spec_it_will_not_read() {
         use crate::package::port::ListPackagesOutput;
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1478,13 +1508,15 @@ mod tests {
 
         let good = PackageBuilder::default()
             .name("good-pkg")
-            .environment("test", |b| b.install("echo install").audit_some("echo bun"))
+            .environment("test", |b| {
+                b.install("echo install").sources_some("echo bun")
+            })
             .path(temp_dir.path().join("good-pkg.yml"))
             .build();
 
         // Parsed from text rather than built, because the rule reads the file's
         // own top level and a package assembled in memory has none.
-        let shadowed_yaml = "name: shadowed-pkg\n_environments:\n  test:\n    install: \"echo decoy\"\nenvironments:\n  test:\n    install: \"echo install\"\n    audit: \"echo bun\"\n".to_string();
+        let shadowed_yaml = "name: shadowed-pkg\n_environments:\n  test:\n    install: \"echo decoy\"\nenvironments:\n  test:\n    install: \"echo install\"\n    sources: \"echo bun\"\n".to_string();
         let mut shadowed: crate::package::Package =
             crate::yaml::parse(&shadowed_yaml).expect("fixture must parse");
         shadowed.set_source(
@@ -1494,8 +1526,8 @@ mod tests {
         );
 
         // A bad key only in another environment is no reason apply refuses the
-        // package here, so the run audits it.
-        let elsewhere_yaml = "name: elsewhere-pkg\nenvironments:\n  test:\n    install: \"echo install\"\n    audit: \"echo bun\"\n  work:\n    install: \"echo install\"\n    audt: x\n".to_string();
+        // package here, so the run checks it.
+        let elsewhere_yaml = "name: elsewhere-pkg\nenvironments:\n  test:\n    install: \"echo install\"\n    sources: \"echo bun\"\n  work:\n    install: \"echo install\"\n    audt: x\n".to_string();
         let mut elsewhere: crate::package::Package =
             crate::yaml::parse(&elsewhere_yaml).expect("fixture must parse");
         elsewhere.set_source(
@@ -1530,7 +1562,7 @@ mod tests {
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
 
-        let result = handle_audit_all(
+        let result = handle_sources_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1546,7 +1578,7 @@ mod tests {
         );
 
         let mut warnings = Vec::new();
-        let mut audit_results = 0;
+        let mut sources_results = 0;
         while let Ok(event) = rx.try_recv() {
             match event {
                 crate::package::event::PackageEvent::Warning { message, .. } => {
@@ -1559,16 +1591,16 @@ mod tests {
                         warnings.push(format!("{}: {reason}", package.name));
                     }
                 }
-                crate::package::event::PackageEvent::AuditResultCompleted { .. } => {
-                    audit_results += 1;
+                crate::package::event::PackageEvent::SourcesResultCompleted { .. } => {
+                    sources_results += 1;
                 }
                 _ => {}
             }
         }
 
         assert_eq!(
-            audit_results, 2,
-            "only the packages readable here may produce an audit result"
+            sources_results, 2,
+            "only the packages readable here may produce a sources result"
         );
         assert!(
             warnings.iter().all(|w| !w.contains("elsewhere-pkg")),
@@ -1597,7 +1629,7 @@ mod tests {
             // Declared elsewhere, so that only the file that did not parse makes
             // the name matter here.
             .environment("elsewhere", |b| {
-                b.install("echo install").audit_some("echo bun")
+                b.install("echo install").sources_some("echo bun")
             })
             .path(temp_dir.path().join("foo.yml"))
             .build();
@@ -1624,7 +1656,7 @@ mod tests {
         let (sender, mut rx) = test_sender();
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
-        let result = handle_audit_all(
+        let result = handle_sources_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1634,12 +1666,13 @@ mod tests {
         )
         .await;
 
-        let OperationResult::Success(crate::package::event::OperationSuccess::PackagesAudited {
-            refused_count,
-            ..
-        }) = result
+        let OperationResult::Success(
+            crate::package::event::OperationSuccess::AllPackageSourcesChecked {
+                refused_count, ..
+            },
+        ) = result
         else {
-            panic!("expected PackagesAudited, got {result:?}");
+            panic!("expected AllPackageSourcesChecked, got {result:?}");
         };
         assert_eq!(refused_count, 1);
         let mut refused_paths = Vec::new();
@@ -1653,7 +1686,7 @@ mod tests {
 
     // An ambiguous name is refused when a file of it declares this environment. One
     // declared only elsewhere is skipped, as a package with one file is, whatever
-    // dotfiles its files share. No file of either is audited.
+    // dotfiles its files share. No file of either is checked.
     #[tokio::test]
     async fn an_ambiguous_name_is_refused_when_a_file_of_it_declares_this_environment() {
         use crate::package::port::ListPackagesOutput;
@@ -1664,7 +1697,7 @@ mod tests {
             PackageBuilder::default()
                 .name("bat")
                 .environment(environment, |b| {
-                    b.install("echo install").audit_some("echo bun")
+                    b.install("echo install").sources_some("echo bun")
                 })
                 .path(temp_dir.path().join(file))
                 .build()
@@ -1695,7 +1728,7 @@ mod tests {
         let (sender, mut rx) = test_sender();
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
-        let result = handle_audit_all(
+        let result = handle_sources_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1705,15 +1738,17 @@ mod tests {
         )
         .await;
 
-        let OperationResult::Success(crate::package::event::OperationSuccess::PackagesAudited {
-            audited_count,
-            refused_count,
-            ..
-        }) = result
+        let OperationResult::Success(
+            crate::package::event::OperationSuccess::AllPackageSourcesChecked {
+                checked_count,
+                refused_count,
+                ..
+            },
+        ) = result
         else {
-            panic!("expected PackagesAudited, got {result:?}");
+            panic!("expected AllPackageSourcesChecked, got {result:?}");
         };
-        assert_eq!((audited_count, refused_count), (0, 1));
+        assert_eq!((checked_count, refused_count), (0, 1));
         let mut refused = Vec::new();
         while let Ok(event) = rx.try_recv() {
             if let crate::package::event::PackageEvent::PackagesRefused { packages, .. } = event {
@@ -1723,10 +1758,10 @@ mod tests {
         assert_eq!(refused, ["bat"]);
     }
 
-    // A spec whose `name:` field differs from its file name is audited by the
+    // A spec whose `name:` field differs from its file name is checked by the
     // file's name, the one lookup finds it by.
     #[tokio::test]
-    async fn audit_all_audits_a_spec_whose_name_field_differs() {
+    async fn sources_all_checks_a_spec_whose_name_field_differs() {
         use crate::package::port::{ListPackagesOutput, PackageError};
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1734,7 +1769,9 @@ mod tests {
         let path = temp_dir.path().join("nvim.yml");
         let nvim = PackageBuilder::default()
             .name("neovim")
-            .environment("test", |b| b.install("echo install").audit_some("echo bun"))
+            .environment("test", |b| {
+                b.install("echo install").sources_some("echo bun")
+            })
             .path(&path)
             .build();
         let listed = nvim.clone();
@@ -1765,7 +1802,7 @@ mod tests {
         let (sender, _rx) = test_sender();
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
-        let result = handle_audit_all(
+        let result = handle_sources_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1775,21 +1812,23 @@ mod tests {
         )
         .await;
 
-        let OperationResult::Success(crate::package::event::OperationSuccess::PackagesAudited {
-            audited_count,
-            error_count,
-            ..
-        }) = result
+        let OperationResult::Success(
+            crate::package::event::OperationSuccess::AllPackageSourcesChecked {
+                checked_count,
+                error_count,
+                ..
+            },
+        ) = result
         else {
-            panic!("expected PackagesAudited, got {result:?}");
+            panic!("expected AllPackageSourcesChecked, got {result:?}");
         };
-        assert_eq!((audited_count, error_count), (1, 0));
+        assert_eq!((checked_count, error_count), (1, 0));
     }
 
-    // Two files claiming one name are refused once, counted once, and audited
+    // Two files claiming one name are refused once, counted once, and checked
     // not at all.
     #[tokio::test]
-    async fn audit_all_refuses_an_ambiguous_name_once() {
+    async fn sources_all_refuses_an_ambiguous_name_once() {
         use crate::package::port::ListPackagesOutput;
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1798,7 +1837,9 @@ mod tests {
             PackageBuilder::default()
                 .name("bat")
                 .dotfiles(vec![crate::package::DotfileEntry::new("bat/rc", "~/.bat")])
-                .environment("test", |b| b.install("echo install").audit_some("echo bun"))
+                .environment("test", |b| {
+                    b.install("echo install").sources_some("echo bun")
+                })
                 .path(temp_dir.path().join(file))
                 .build()
         };
@@ -1812,7 +1853,7 @@ mod tests {
         let (sender, mut rx) = test_sender();
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
-        let result = handle_audit_all(
+        let result = handle_sources_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1822,15 +1863,17 @@ mod tests {
         )
         .await;
 
-        let OperationResult::Success(crate::package::event::OperationSuccess::PackagesAudited {
-            audited_count,
-            refused_count,
-            ..
-        }) = result
+        let OperationResult::Success(
+            crate::package::event::OperationSuccess::AllPackageSourcesChecked {
+                checked_count,
+                refused_count,
+                ..
+            },
+        ) = result
         else {
-            panic!("expected PackagesAudited, got {result:?}");
+            panic!("expected AllPackageSourcesChecked, got {result:?}");
         };
-        assert_eq!((audited_count, refused_count), (0, 1));
+        assert_eq!((checked_count, refused_count), (0, 1));
         let mut refused = Vec::new();
         while let Ok(event) = rx.try_recv() {
             if let crate::package::event::PackageEvent::PackagesRefused { packages, .. } = event {
@@ -1841,7 +1884,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_handle_audit_all_skips_packages_for_other_environments() {
+    async fn test_handle_sources_all_skips_packages_for_other_environments() {
         use crate::package::port::ListPackagesOutput;
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1851,7 +1894,8 @@ mod tests {
         let pkg = PackageBuilder::default()
             .name("wrong-env-pkg")
             .environment("macos", |b| {
-                b.install("brew install something").audit_some("echo brew")
+                b.install("brew install something")
+                    .sources_some("echo brew")
             })
             .path(temp_dir.path().join("wrong-env-pkg.yml"))
             .build();
@@ -1867,7 +1911,7 @@ mod tests {
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
 
-        let result = handle_audit_all(
+        let result = handle_sources_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1879,26 +1923,27 @@ mod tests {
 
         assert!(matches!(result, OperationResult::Success(_)));
 
-        // No audit results should be emitted — the package was filtered out
-        let mut audit_results = Vec::new();
+        // No sources results should be emitted — the package was filtered out
+        let mut sources_results = Vec::new();
         while let Ok(event) = rx.try_recv() {
-            if let crate::package::event::PackageEvent::AuditResultCompleted {
-                audit_result, ..
+            if let crate::package::event::PackageEvent::SourcesResultCompleted {
+                sources_result,
+                ..
             } = event
             {
-                audit_results.push(audit_result);
+                sources_results.push(sources_result);
             }
         }
 
         assert_eq!(
-            audit_results.len(),
+            sources_results.len(),
             0,
             "Packages for other environments should be skipped"
         );
     }
 
     #[tokio::test]
-    async fn test_handle_audit_conflicts() {
+    async fn test_handle_sources_conflicts() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = test_config(temp_dir.path());
 
@@ -1907,7 +1952,7 @@ mod tests {
             .environment("test", |b| {
                 b.install("echo install")
                     .check_some("echo check")
-                    .audit_some("echo unexpected-source")
+                    .sources_some("echo unexpected-source")
             })
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
@@ -1932,7 +1977,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_audit(
+        let result = handle_sources(
             "test-pkg",
             &mock_repo,
             &config,
@@ -1944,17 +1989,20 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageAudited { audit_result, .. }) => {
-                assert!(matches!(audit_result, AuditResult::Conflicts { .. }));
+            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
+                sources_result,
+                ..
+            }) => {
+                assert!(matches!(sources_result, SourcesResult::Conflicts { .. }));
             }
-            other => panic!("Expected PackageAudited conflicts, got: {other:?}"),
+            other => panic!("Expected PackageSourcesChecked conflicts, got: {other:?}"),
         }
     }
 
     // A source is what a line shows: one that shows nothing is no source, and
     // spaces inside the color of a name are not part of it.
     #[tokio::test]
-    async fn an_audit_reads_its_sources_without_their_escape_sequences() {
+    async fn a_sources_check_reads_its_sources_without_their_escape_sequences() {
         for (stdout, expected) in [
             ("brew\n\u{1b}[0m", &["brew"][..]),
             ("brew\n\u{1b}[0m \u{1b}[0m\n\u{7}\n", &["brew"]),
@@ -1967,10 +2015,10 @@ mod tests {
                 Box::pin(async { Ok(mock_command_output(stdout, true)) })
             });
             let (sender, _rx) = test_sender();
-            let data = execute_audit_command(
+            let data = execute_sources_command(
                 "brew",
                 "test",
-                Some("echo audit"),
+                Some("echo sources"),
                 &[],
                 std::path::Path::new("/"),
                 &runner,
@@ -1980,18 +2028,18 @@ mod tests {
             )
             .await;
             match data.result {
-                AuditResult::Clean { sources } => {
+                SourcesResult::Clean { sources } => {
                     let sources: Vec<&str> = sources.iter().map(AsRef::as_ref).collect();
                     assert_eq!(sources, expected, "{stdout:?}");
                 }
-                AuditResult::NotInstalled => assert!(expected.is_empty(), "{stdout:?}"),
+                SourcesResult::NotInstalled => assert!(expected.is_empty(), "{stdout:?}"),
                 other => panic!("{stdout:?}: {other:?}"),
             }
         }
     }
 
     #[tokio::test]
-    async fn test_audit_all_respects_concurrency_limit() {
+    async fn test_sources_all_respects_concurrency_limit() {
         use crate::package::port::ListPackagesOutput;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2064,7 +2112,7 @@ mod tests {
                 _token: &CancellationToken,
             ) -> Result<crate::commands::runner::StreamedExit, crate::commands::runner::CommandError>
             {
-                unimplemented!("not needed for audit tests")
+                unimplemented!("not needed for sources tests")
             }
 
             async fn execute_for_content(
@@ -2075,7 +2123,7 @@ mod tests {
                 _token: &CancellationToken,
             ) -> Result<crate::commands::runner::ContentOutput, crate::commands::runner::CommandError>
             {
-                unimplemented!("auditing runs no content commands")
+                unimplemented!("package sources runs no content commands")
             }
         }
 
@@ -2095,7 +2143,7 @@ mod tests {
                     .name(&format!("pkg-{i}"))
                     .environment("test", |b| {
                         b.install("echo install")
-                            .audit_some(format!("echo pkg-{i}"))
+                            .sources_some(format!("echo pkg-{i}"))
                     })
                     .path(temp_dir.path().join(format!("pkg-{i}.yml")))
                     .build()
@@ -2131,7 +2179,7 @@ mod tests {
         let token = CancellationToken::new();
 
         let result =
-            handle_audit_all(&mock_repo, &config, &runner, &sender, &mut progress, &token).await;
+            handle_sources_all(&mock_repo, &config, &runner, &sender, &mut progress, &token).await;
 
         assert!(
             matches!(result, OperationResult::Success(_)),

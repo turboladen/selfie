@@ -138,13 +138,13 @@ where
     // Check if environment-scoped fields are present without an environment target
     let has_env_scoped_fields = fields.install.is_some()
         || fields.check.is_some()
-        || fields.audit.is_some()
+        || fields.sources.is_some()
         || fields.dependencies.is_some()
         || fields.recommends.is_some();
 
     if has_env_scoped_fields && fields.environment.is_none() {
         return OperationResult::Failure(
-            "Environment-scoped fields (install, check, audit, dependencies, recommends) require an environment target".into(),
+            "Environment-scoped fields (install, check, sources, dependencies, recommends) require an environment target".into(),
         );
     }
 
@@ -159,9 +159,9 @@ where
                 env_config.check = check;
                 written.environment_field(env_name, "check");
             }
-            if let Some(audit) = fields.audit {
-                env_config.audit = audit;
-                written.environment_field(env_name, "audit");
+            if let Some(sources) = fields.sources {
+                env_config.sources = sources;
+                written.environment_field(env_name, "sources");
             }
             if let Some(dependencies) = fields.dependencies {
                 env_config.dependencies = dependencies;
@@ -199,7 +199,7 @@ where
             EnvironmentConfig::new(
                 add_env.install,
                 add_env.check,
-                add_env.audit,
+                add_env.sources,
                 add_env.dependencies,
                 add_env.recommends,
             ),
@@ -377,7 +377,7 @@ mod tests {
             .environment("test-env", |b| {
                 b.install("brew install test")
                     .check_some("which test")
-                    .audit_some("brew info test")
+                    .sources_some("brew info test")
                     .dependencies(vec!["dep1"])
             })
             .path("/test/packages/test-pkg.yml")
@@ -497,14 +497,14 @@ mod tests {
             let env = pkg.environments().get("test-env").unwrap();
             assert_eq!(env.install(), Some("npm install test"));
             assert_eq!(env.check(), None);
-            assert_eq!(env.audit(), Some("npm audit test"));
+            assert_eq!(env.sources(), Some("npm sources test"));
             Ok(())
         });
 
         let fields = PackageUpdateFields {
             install: Some("npm install test".to_string()),
             check: Some(None), // Remove check command
-            audit: Some(Some("npm audit test".to_string())),
+            sources: Some(Some("npm sources test".to_string())),
             environment: Some("test-env".to_string()),
             ..Default::default()
         };
@@ -551,7 +551,7 @@ mod tests {
                 name: "new-env".to_string(),
                 install: "apt install test".to_string(),
                 check: Some("dpkg -l test".to_string()),
-                audit: None,
+                sources: None,
                 dependencies: vec![],
                 recommends: vec![],
             }),
@@ -749,7 +749,7 @@ mod tests {
                 name: "test-env".to_string(),
                 install: "true".to_string(),
                 check: None,
-                audit: None,
+                sources: None,
                 dependencies: Vec::new(),
                 recommends: Vec::new(),
             }),
@@ -897,7 +897,7 @@ mod tests {
                 name: "linux".to_string(),
                 install: String::new(),
                 check: None,
-                audit: None,
+                sources: None,
                 dependencies: vec![],
                 recommends: vec![],
             }),
@@ -908,7 +908,7 @@ mod tests {
                 name: "new-env".to_string(),
                 install: "# TODO".to_string(),
                 check: None,
-                audit: None,
+                sources: None,
                 dependencies: vec![],
                 recommends: vec![],
             }),
@@ -1377,7 +1377,7 @@ mod tests {
                 name: "added".to_string(),
                 install: "true".to_string(),
                 check: None,
-                audit: None,
+                sources: None,
                 dependencies: vec![String::new()],
                 recommends: Vec::new(),
             }),

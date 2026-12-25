@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
 use selfie::package::event::{
-    AuditResult, DriftCheck, EnvironmentStatus, OperationSuccess, RefusalKind, UnknownStatus,
+    DriftCheck, EnvironmentStatus, OperationSuccess, RefusalKind, SourcesResult, UnknownStatus,
 };
 use selfie::package::port::PackageRepoError;
 
@@ -50,16 +50,16 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
             verdict: CheckVerdict::Installed,
             steps_completed: steps(),
         },
-        OperationSuccess::PackageAudited {
+        OperationSuccess::PackageSourcesChecked {
             package_name: package.to_string(),
             environment: environment.to_string(),
-            audit_result: AuditResult::Clean {
+            sources_result: SourcesResult::Clean {
                 sources: Vec::new(),
             },
             steps_completed: steps(),
         },
-        OperationSuccess::PackagesAudited {
-            audited_count: 3,
+        OperationSuccess::AllPackageSourcesChecked {
+            checked_count: 3,
             conflict_count: 1,
             not_installed_count: 1,
             error_count: 0,
@@ -220,8 +220,8 @@ const VARIANTS: usize = 23;
 fn variant(success: &OperationSuccess) -> usize {
     match success {
         OperationSuccess::PackageChecked { .. } => 0,
-        OperationSuccess::PackageAudited { .. } => 1,
-        OperationSuccess::PackagesAudited { .. } => 2,
+        OperationSuccess::PackageSourcesChecked { .. } => 1,
+        OperationSuccess::AllPackageSourcesChecked { .. } => 2,
         OperationSuccess::PackageInstalled { .. } => 3,
         OperationSuccess::PackageValidated { .. } => 4,
         OperationSuccess::SpecInfoRetrieved { .. } => 5,

@@ -85,30 +85,30 @@ async fn a_check_step_with_no_check_command_does_not_wait() {
 }
 
 #[tokio::test]
-async fn an_audit_waits_on_its_audit_command_and_names_the_package() {
+async fn a_sources_check_waits_on_its_sources_command_and_names_the_package() {
     let dir = TempDir::new().unwrap();
     write_spec(
         &dir,
         "bat",
-        "    install: \"true\"\n    audit: \"echo brew\"\n",
+        "    install: \"true\"\n    sources: \"echo brew\"\n",
     );
     let service = create_service_test_service(&dir);
 
-    let events = collect_events(service.audit("bat").await).await;
+    let events = collect_events(service.sources("bat").await).await;
 
     let waits = waiting(&events);
     assert_eq!(waits.len(), 1, "{events:#?}");
-    assert!(waits[0].contains("audit command for bat"), "{waits:?}");
+    assert!(waits[0].contains("sources command for bat"), "{waits:?}");
 }
 
-// Control: with no audit command nothing runs, so nothing waits.
+// Control: with no sources command nothing runs, so nothing waits.
 #[tokio::test]
-async fn an_audit_with_no_audit_command_does_not_wait() {
+async fn a_sources_check_with_no_sources_command_does_not_wait() {
     let dir = TempDir::new().unwrap();
     write_spec(&dir, "bat", "    install: \"true\"\n");
     let service = create_service_test_service(&dir);
 
-    let events = collect_events(service.audit("bat").await).await;
+    let events = collect_events(service.sources("bat").await).await;
 
     assert!(waiting(&events).is_empty(), "{events:#?}");
 }
@@ -116,21 +116,21 @@ async fn an_audit_with_no_audit_command_does_not_wait() {
 // One waiting line per package, each naming its own, so N lines are not N copies
 // of one.
 #[tokio::test]
-async fn an_audit_of_every_package_names_each_one() {
+async fn a_sources_check_of_every_package_names_each_one() {
     let dir = TempDir::new().unwrap();
     write_spec(
         &dir,
         "bat",
-        "    install: \"true\"\n    audit: \"echo brew\"\n",
+        "    install: \"true\"\n    sources: \"echo brew\"\n",
     );
     write_spec(
         &dir,
         "fd",
-        "    install: \"true\"\n    audit: \"echo brew\"\n",
+        "    install: \"true\"\n    sources: \"echo brew\"\n",
     );
     let service = create_service_test_service(&dir);
 
-    let events = collect_events(service.audit_all().await).await;
+    let events = collect_events(service.sources_all().await).await;
 
     let mut waits = waiting(&events);
     waits.sort();

@@ -995,7 +995,7 @@ const BOUNDED_END_BYTES: usize = MAX_BOUNDED_BYTES / 2;
 /// Outside the `selfie` crate, [`BoundedText::bound`] and [`BoundedText::of`]
 /// are the only ways to build one, so a field of this type, such as
 /// `CommandFailure::ExecutionFailed`'s `stdout` and `stderr`, cannot be given
-/// raw text. A caller whose field is a `String` (`AuditResult::Error`)
+/// raw text. A caller whose field is a `String` (`SourcesResult::Error`)
 /// builds one and renders it into its sentence, and there the bound is a
 /// convention someone has to remember.
 ///
@@ -1527,7 +1527,7 @@ impl PipeEnds {
 /// pipe's decoded text.
 ///
 /// Only the streaming install step builds one, so a value of this type cannot
-/// hold a check's, an audit's or a finder's output.
+/// hold a check's, a sources check's or a finder's output.
 // The counterpart of `StreamedOutput` for a command that has no exit status to
 // report. `OperationFailure::install_timed_out` takes nothing else.
 #[derive(Debug, Clone)]

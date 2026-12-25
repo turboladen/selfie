@@ -13,10 +13,10 @@ use std::fmt::Display;
 use selfie::config::ConfigLoadError;
 use selfie::fs::FileMode;
 use selfie::package::event::{
-    AuditResult, AuditResultData, CheckResult, CheckResultData, DependencyStatus, DriftType,
-    EnvironmentStatus, EnvironmentStatusData, ModeDifference, OperationInfo, PackageInfoData,
-    PendingUntil, RefusedSpec, SkipReason, SpecListItem, Uncreatable, ValidationIssueData,
-    ValidationResultData,
+    CheckResult, CheckResultData, DependencyStatus, DriftType, EnvironmentStatus,
+    EnvironmentStatusData, ModeDifference, OperationInfo, PackageInfoData, PendingUntil,
+    RefusedSpec, SkipReason, SourcesResult, SourcesResultData, SpecListItem, Uncreatable,
+    ValidationIssueData, ValidationResultData,
 };
 use selfie::package::event::{OperationFailure, OperationSuccess, UncheckedSource, UnknownStatus};
 use selfie::package::port::{PackageParseError, PackageParseKind};
@@ -119,16 +119,16 @@ impl From<&CheckResultData> for Check {
     }
 }
 
-/// An audit's result, as a command shows it.
-pub(crate) struct Audit {
+/// A sources check's result, as a command shows it.
+pub(crate) struct InstallSources {
     pub(crate) package: Name,
     pub(crate) environment: Name,
     pub(crate) command: Option<Command>,
-    pub(crate) finding: AuditFinding,
+    pub(crate) finding: SourcesFinding,
 }
 
-/// What an audit found.
-pub(crate) enum AuditFinding {
+/// What a sources check found.
+pub(crate) enum SourcesFinding {
     Clean {
         sources: Vec<Name>,
     },
@@ -139,8 +139,8 @@ pub(crate) enum AuditFinding {
         unexpected: Vec<Name>,
     },
     NotInstalled,
-    NoAuditCommand,
-    /// The audit failed, with what it printed, or could not run, with why.
+    NoSourcesCommand,
+    /// The sources command failed, with what it printed, or could not run, with why.
     Error(Shown),
 }
 
@@ -148,35 +148,35 @@ fn names(texts: &[impl AsRef<str>]) -> Vec<Name> {
     texts.iter().map(|text| Name::new(text.as_ref())).collect()
 }
 
-impl From<&AuditResultData> for Audit {
-    fn from(data: &AuditResultData) -> Self {
+impl From<&SourcesResultData> for InstallSources {
+    fn from(data: &SourcesResultData) -> Self {
         let finding = match &data.result {
-            AuditResult::Clean { sources } => AuditFinding::Clean {
+            SourcesResult::Clean { sources } => SourcesFinding::Clean {
                 sources: names(sources),
             },
-            AuditResult::Conflicts { sources, expected } => AuditFinding::Conflicts {
+            SourcesResult::Conflicts { sources, expected } => SourcesFinding::Conflicts {
                 sources: names(sources),
                 expected: names(expected),
                 unexpected: sources
                     .iter()
                     .map(AsRef::as_ref)
-                    .filter(|source| !AuditResult::is_expected_source(source, expected))
+                    .filter(|source| !SourcesResult::is_expected_source(source, expected))
                     .map(Name::new)
                     .collect(),
             },
-            AuditResult::NotInstalled => AuditFinding::NotInstalled,
-            AuditResult::NoAuditCommand => AuditFinding::NoAuditCommand,
-            AuditResult::Error(error) => AuditFinding::Error(Output::new(error).into()),
-            AuditResult::Unconfigured(message) => AuditFinding::Error(composed(message)),
+            SourcesResult::NotInstalled => SourcesFinding::NotInstalled,
+            SourcesResult::NoSourcesCommand => SourcesFinding::NoSourcesCommand,
+            SourcesResult::Error(error) => SourcesFinding::Error(Output::new(error).into()),
+            SourcesResult::Unconfigured(message) => SourcesFinding::Error(composed(message)),
             // selfie's sentence naming the command, so prose: a carriage return
             // or an escape sequence in the command shows as an escape, where a
             // tool's output would keep only what follows the last return.
-            AuditResult::CouldNotRun(failure) => AuditFinding::Error(composed(failure)),
+            SourcesResult::CouldNotRun(failure) => SourcesFinding::Error(composed(failure)),
         };
         Self {
             package: Name::new(&data.package_name),
             environment: Name::new(&data.environment),
-            command: command(data.audit_command.as_deref()),
+            command: command(data.sources_command.as_deref()),
             finding,
         }
     }

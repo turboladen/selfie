@@ -28,7 +28,7 @@ fn sandbox(environment: &str) -> TempDir {
         format!(
             "name: tool\ndotfiles:\n  - source: tool.conf\n    target: \"~/.toolrc\"\n\
              environments:\n  \"{environment}\":\n    install: \"true\"\n    check: \"true\"\n    \
-             audit: \"echo brew\"\n"
+             sources: \"echo brew\"\n"
         ),
     )
     .unwrap();
@@ -93,15 +93,18 @@ fn package_check_names_the_environment_escaped() {
 }
 
 #[test]
-fn package_audit_names_the_environment_escaped() {
-    assert_summary_names_the_environment_escaped(&["package", "audit", "tool"], "audit completed");
+fn package_sources_names_the_environment_escaped() {
+    assert_summary_names_the_environment_escaped(
+        &["package", "sources", "tool"],
+        "sources check completed",
+    );
 }
 
 #[test]
-fn package_audit_all_names_the_environment_escaped() {
+fn package_sources_all_names_the_environment_escaped() {
     assert_summary_names_the_environment_escaped(
-        &["package", "audit", "--all"],
-        "Audit completed for",
+        &["package", "sources", "--all"],
+        "Sources check completed for",
     );
 }
 

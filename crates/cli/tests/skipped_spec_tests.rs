@@ -48,7 +48,7 @@ fn every_enumerating_command_names_the_skipped_spec_the_same_way() {
     let expected = "creds.yml: YAML parsing error: unclosed bracket '{' at line 2, column 15";
 
     for args in [
-        &["package", "audit", "--all"][..],
+        &["package", "sources", "--all"][..],
         &["apply", "--dry-run"][..],
         &["dotfiles", "drift"][..],
     ] {
@@ -76,7 +76,7 @@ fn a_skipped_spec_is_named_once_on_the_line_that_reports_it() {
     let temp_dir = sandbox_with_one_unparsable_spec();
 
     for args in [
-        &["package", "audit", "--all"][..],
+        &["package", "sources", "--all"][..],
         &["apply", "--dry-run"][..],
         &["dotfiles", "drift"][..],
     ] {
@@ -103,7 +103,7 @@ fn a_skipped_spec_is_named_once_on_the_line_that_reports_it() {
 #[test]
 fn the_readable_spec_is_still_processed() {
     let temp_dir = sandbox_with_one_unparsable_spec();
-    let stderr = stderr_of(&temp_dir, &["package", "audit", "--all"]);
+    let stderr = stderr_of(&temp_dir, &["package", "sources", "--all"]);
 
     let skipped: Vec<&str> = stderr
         .lines()

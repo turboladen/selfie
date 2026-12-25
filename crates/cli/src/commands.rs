@@ -150,13 +150,13 @@ async fn dispatch_package_command(
         PackageSubcommands::Check { package_name } => {
             package::check::handle_check(&service, package_name, config, &display).await
         }
-        PackageSubcommands::Audit { package_name, all } => {
+        PackageSubcommands::Sources { package_name, all } => {
             if *all {
-                package::audit::handle_audit_all(&service, &display).await
+                package::sources::handle_sources_all(&service, &display).await
             } else {
                 // clap enforces: package_name is required unless --all
                 let name = package_name.as_ref().unwrap();
-                package::audit::handle_audit(&service, name, config, &display).await
+                package::sources::handle_sources(&service, name, config, &display).await
             }
         }
         PackageSubcommands::List { all_environments } => {

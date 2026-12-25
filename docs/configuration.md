@@ -381,9 +381,9 @@ value in it shows an invisible character, a line break or a tab as an escape suc
 `\n`. At default verbosity a step that waits on something outside selfie (a configured command, a
 provider command, or the network) still shows: as a spinner on a terminal, which shows the command's
 latest output line and ends as `✓` with its elapsed time when it succeeds or `✗` when it fails, and
-otherwise as one status line. Steps that run at once, such as the audits of `package audit --all`,
-each get their own spinner. When a configured command fails, its last output lines are shown at
-every verbosity.
+otherwise as one status line. Steps that run at once, such as the sources commands of
+`package sources --all`, each get their own spinner. When a configured command fails, its last
+output lines are shown at every verbosity.
 
 #### `cli.use_colors`
 
@@ -416,7 +416,7 @@ Timeout for commands, in seconds. It means two things, depending on the command:
   spends waiting for selfie to take its output, or for you to answer a question it asked, does not
   count. A step that stays silent longer than this still fails, as a quiet compile can. Raise the
   value for such a package.
-- Every other command is stopped after this many seconds **in total**: check and audit commands,
+- Every other command is stopped after this many seconds **in total**: check and sources commands,
   every dotfile provider command and every template binding. The limit applies per command rather
   than per entry, so an entry with several bindings can take longer than this in total to resolve.
 
@@ -456,7 +456,7 @@ stop_on_error: true
 
 #### `max_concurrency`
 
-Maximum number of concurrent operations for bulk commands (list, audit) and dependency/recommend
+Maximum number of concurrent operations for bulk commands (list, sources) and dependency/recommend
 status checks. Defaults to the number of CPUs. Recommends install one at a time, whatever this is
 set to.
 

@@ -856,7 +856,11 @@ impl Package {
             }
             for (field, written, runnable) in [
                 ("check", env_config.check.as_deref(), env_config.check()),
-                ("audit", env_config.audit.as_deref(), env_config.audit()),
+                (
+                    "sources",
+                    env_config.sources.as_deref(),
+                    env_config.sources(),
+                ),
             ] {
                 // A note, not a warning: a blank optional command means no
                 // command, which is a valid spec.
@@ -931,10 +935,10 @@ impl Package {
                 ));
             }
 
-            if let Some(audit_cmd) = &env_config.audit {
+            if let Some(sources_cmd) = &env_config.sources {
                 issues.extend(single_command_issues(
-                    audit_cmd,
-                    &environment_field(env_name, "audit"),
+                    sources_cmd,
+                    &environment_field(env_name, "sources"),
                 ));
             }
         }
@@ -2752,7 +2756,7 @@ dotfiles:
         let env_config = EnvironmentConfig {
             install: String::new(),
             check: None,
-            audit: None,
+            sources: None,
             dependencies: vec![],
             recommends: vec![],
             dotfiles: vec![],
@@ -2772,7 +2776,7 @@ dotfiles:
 
     // Every blank spelling of a command is reported, never as an error: the spec
     // still loads, and spec create's comment-only template has to save. A blank
-    // install is a warning, since install refuses it; a blank check or audit is a
+    // install is a warning, since install refuses it; a blank check or sources command is a
     // note, since it means no command, which is valid.
     #[test]
     fn a_blank_command_is_reported_in_any_spelling() {
@@ -2786,7 +2790,7 @@ dotfiles:
             let package = PackageBuilder::default()
                 .name("test-package")
                 .environment("test-env", |b| {
-                    b.install(blank).check_some(blank).audit_some(blank)
+                    b.install(blank).check_some(blank).sources_some(blank)
                 })
                 .build();
 
@@ -2798,7 +2802,7 @@ dotfiles:
                 [
                     "environments.test-env.install",
                     "environments.test-env.check",
-                    "environments.test-env.audit"
+                    "environments.test-env.sources"
                 ],
                 "{blank:?}: {issues:?}"
             );
@@ -2854,7 +2858,7 @@ dotfiles:
             .environment("test-env", |b| {
                 b.install("true # note")
                     .check_some("true")
-                    .audit_some("echo 'open")
+                    .sources_some("echo 'open")
             })
             .build();
 
@@ -3288,10 +3292,10 @@ dotfiles:
 environments:
   home:
     install: "echo i"
-    audit: "echo a"
+    sources: "echo a"
   work:
     install: "echo i"
-    audt: "echo a"
+    surces: "echo a"
 "#,
         );
 
@@ -3299,13 +3303,13 @@ environments:
         assert_eq!(issues.len(), 1, "got: {issues:?}");
         // Names the environment as well as the key, so a file defining several
         // does not leave the user grepping for which one.
-        assert_eq!(issues[0].field, "environments.work.audt");
+        assert_eq!(issues[0].field, "environments.work.surces");
         // The message has to offer this environment's fields, not the top-level
         // ones: the level is a turbofish at the call site, so the wrong one still
         // compiles, reads as a plausible message and changes no field path.
         assert_eq!(
             issues[0].message(),
-            "unknown field 'audt'; expected one of: install, check, audit, dependencies, \
+            "unknown field 'surces'; expected one of: install, check, sources, dependencies, \
              recommends, dotfiles"
         );
     }
@@ -3326,14 +3330,14 @@ description: !!timestamp zz
 environments:
   work:
     install: "echo i"
-    audt: "echo a"
+    surces: "echo a"
 "#,
         );
 
         let issues = package.validate_unknown_fields();
 
         assert!(
-            issues.iter().any(|i| i.field == "environments.work.audt"
+            issues.iter().any(|i| i.field == "environments.work.surces"
                 && i.level == crate::validation::ValidationLevel::Error),
             "the environment key must still be an error: {issues:?}"
         );
@@ -3652,14 +3656,14 @@ environments:
 
     #[test]
     fn known_environment_fields_matches_the_struct() {
-        // `check`, `audit`, `recommends` and `dotfiles` are all
+        // `check`, `sources`, `recommends` and `dotfiles` are all
         // `skip_serializing_if`, so every one has to be populated or the reverse
         // direction below cannot see it. Built literally rather than through
         // `new`, which forces `dotfiles` empty and so could not emit that key.
         let full = EnvironmentConfig {
             install: "echo install".to_string(),
             check: Some("echo check".to_string()),
-            audit: Some("echo audit".to_string()),
+            sources: Some("echo sources".to_string()),
             dependencies: vec!["dep".to_string()],
             recommends: vec!["rec".to_string()],
             dotfiles: vec![DotfileEntry::new("src", "~/.t")],

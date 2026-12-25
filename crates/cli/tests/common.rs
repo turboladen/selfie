@@ -137,7 +137,7 @@ pub fn add_package(base_dir: &TempDir, package: &Package) {
 /// - `EDITOR` is not passed, so `spec edit` takes its "not set" branch instead
 ///   of launching the developer's editor under captured stdio.
 ///
-/// It does **not** sandbox execution: `install`, `check`, `audit` and any
+/// It does **not** sandbox execution: `install`, `check`, `sources` and any
 /// `command:` dotfile source run for real on this machine, through a login
 /// shell that still sources `/etc/profile`, and a remote a fixture names is
 /// reached over the real network. The environment starts empty: only `PATH`,

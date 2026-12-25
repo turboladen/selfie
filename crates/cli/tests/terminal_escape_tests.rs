@@ -61,7 +61,7 @@ fn torture() -> tempfile::TempDir {
              \x20 - source: \"x\\n✓ fake\"\n    target: \"~/.fake\"\n\
              environments:\n  {SELFIE_ENV}:\n    install: \"touch installed\"\n\
              \x20   check: \"test -e installed && echo 'k{HOSTILE}' # c{HOSTILE}\"\n\
-             \x20   audit: \"echo 'a{HOSTILE}'\"\n"
+             \x20   sources: \"echo 'a{HOSTILE}'\"\n"
         ),
     )
     .unwrap();
@@ -289,7 +289,7 @@ const COMMANDS: &[(&[&str], &str, bool)] = &[
     (&["package", "list"], r"bad\u{1b}[2Jname", false),
     (&["package", "check", "torture"], "torture", false),
     (
-        &["package", "audit", "torture"],
+        &["package", "sources", "torture"],
         r"a\u{202e}\u{200b}",
         false,
     ),

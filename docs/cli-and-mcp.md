@@ -50,7 +50,7 @@ These do the same thing under different names:
 | `package install --no-recommends`                                         | `skip_recommends` on `selfie_package_install`                                   |
 | `apply --yes`                                                             | `auto_accept` on `selfie_apply_dotfiles`                                        |
 | `package list --all-environments`                                         | `all_environments` on `selfie_package_list`                                     |
-| `spec validate --all`, `package audit --all`                              | `selfie_spec_validate_all`, `selfie_package_audit_all`                          |
+| `spec validate --all`, `package sources --all`                            | `selfie_spec_validate_all`, `selfie_package_sources_all`                        |
 | `track`, `dotfiles track`, `package track-dotfile`: `--mode`, `--no-mode` | `mode`, `no_mode` on `selfie_dotfiles_track` and `selfie_package_track_dotfile` |
 | `sync push --batch`, `--message`, `--push-waiting`                        | `batch`, `message`, `push_waiting`                                              |
 
