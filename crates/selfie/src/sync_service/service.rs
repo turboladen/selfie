@@ -203,7 +203,7 @@ where
                 &config.dotfiles_directory(),
             )
             .read()
-            .private_among(&fs, repo_status.changes.iter().map(|change| &change.path));
+            .private_among(&fs, sent_paths(&repo_status.changes));
             sender
                 .send(PackageEvent::SyncRepoStatus {
                     operation_info: sender.operation_info(),
@@ -356,16 +356,19 @@ where
         let ahead = push.unpushed(&upstream).map_err(SyncError::GitError)?;
         // Ahead of the validation, the grouping and `--include-ungrouped`: nothing
         // about such a path makes a commit able to hold it.
-        let (mut changes, mut nested, mut staged) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut changes, mut nested) = (Vec::new(), Vec::new());
+        let (mut untracked, mut staged) = (Vec::new(), Vec::new());
         for change in status.changes {
             match change.unrecordable {
                 None => changes.push(change),
                 Some(crate::git::Unrecordable::NestedRepository) => nested.push(change),
+                Some(crate::git::Unrecordable::RemovedFromIndex) => untracked.push(change),
                 Some(crate::git::Unrecordable::OnlyStaged) => staged.push(change),
             }
         }
         let mut left_out = Vec::new();
         left_out.extend(leave_out(LeftOutReason::NestedRepository, nested));
+        left_out.extend(leave_out(LeftOutReason::RemovedFromIndex, untracked));
 
         // Validated before any commit is proposed. The spec directories are read once,
         // for the validation, the grouping and the private files.
@@ -1233,6 +1236,14 @@ fn propose_commits(changes: Vec<(Owner, PathChange)>, mode: &PushMode) -> Vec<Pe
     }
 }
 
+/// The paths of those of `changes` whose content a commit can send.
+// A file removed from the index is still on disk, and neither its removal nor a push
+// that leaves it out sends what is in it.
+fn sent_paths(changes: &[PathChange]) -> impl Iterator<Item = &PathBuf> {
+    let sent = changes.iter().filter(|change| change.sends_content());
+    sent.map(|change| &change.path)
+}
+
 /// The warnings about the files of `commits` that a private entry copies.
 fn private_warnings<F: crate::fs::FileSystem>(
     fs: &F,
@@ -1241,9 +1252,7 @@ fn private_warnings<F: crate::fs::FileSystem>(
 ) -> Vec<PushWarning> {
     let PrivateFiles { files, unread } = specs.private_among(
         fs,
-        commits
-            .iter()
-            .flat_map(|commit| commit.files.iter().map(|file| &file.path)),
+        commits.iter().flat_map(|commit| sent_paths(&commit.files)),
     );
     // One warning for the files of private entries, and one for each reason to refuse.
     let mut grouped: Vec<(PrivateBecause, Vec<PathBuf>)> = Vec::new();

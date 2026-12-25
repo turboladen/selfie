@@ -705,21 +705,11 @@ fn changed_paths(repo: &gix::Repository) -> Result<Vec<PathChange>, GitSyncError
         *staged.entry(path).or_default() |= in_index_diff;
     }
 
-    // An unborn branch has no tree, so nothing is in HEAD.
-    let unborn = repo
-        .head()
-        .map_err(|e| git_sync_err("status", e))?
-        .is_unborn();
-    let head_tree = if unborn {
-        None
-    } else {
-        Some(repo.head_tree().map_err(|e| git_sync_err("status", e))?)
-    };
-
+    let head_tree = head_tree(repo)?;
     let index = repo
         .index_or_empty()
         .map_err(|e| git_sync_err("status", e))?;
-    let mut disk = Disk::new(workdir, &index, ignores_case(repo));
+    let mut disk = Disk::of(repo, workdir, &index)?;
     let differing = match &head_tree {
         Some(tree) => {
             let staged = staged.iter().filter(|(_, staged)| **staged);
@@ -747,8 +737,10 @@ fn changed_paths(repo: &gix::Repository) -> Result<Vec<PathChange>, GitSyncError
                     staged && submodule == repository && !differing.contains(&path)
                 }
             };
-            let unrecordable = if repository && !submodule {
+            let unrecordable = if repository && !submodule && kind != ChangeType::Deleted {
                 Some(Unrecordable::NestedRepository)
+            } else if in_head.is_some() && disk.has_unindexed(&path) {
+                Some(Unrecordable::RemovedFromIndex)
             } else if only_staged {
                 Some(Unrecordable::OnlyStaged)
             } else {
@@ -822,6 +814,16 @@ fn differing_from<'a>(
     Ok(differing)
 }
 
+// HEAD's tree, or `None` on an unborn branch, which has nothing in HEAD.
+fn head_tree(repo: &gix::Repository) -> Result<Option<gix::Tree<'_>>, GitSyncError> {
+    let head = repo.head().map_err(|e| git_sync_err("read HEAD", e))?;
+    if head.is_unborn() {
+        return Ok(None);
+    }
+    let tree = repo.head_tree();
+    tree.map(Some).map_err(|e| git_sync_err("head tree", e))
+}
+
 // The mode of the file, link or submodule `tree` holds at `path`. A directory there
 // is not the path's own entry.
 fn mode_in_tree(
@@ -881,9 +883,26 @@ struct Disk<'a> {
     listings: HashMap<PathBuf, Option<HashSet<std::ffi::OsString>>>,
     // The index's paths in lower case, when git ignores case in this repository.
     folded: Option<HashSet<Vec<u8>>>,
+    // The repository's ignore rules, or `None` to ignore nothing.
+    excludes: Option<gix::AttributeStack<'a>>,
 }
 
 impl<'a> Disk<'a> {
+    // The disk as `repo` reads it, by its ignore rules and its case setting.
+    fn of(
+        repo: &'a gix::Repository,
+        root: &'a Path,
+        index: &'a gix::index::File,
+    ) -> Result<Self, GitSyncError> {
+        let excludes = repo
+            .excludes(index, None, Default::default())
+            .map_err(|e| git_sync_err("read the ignore rules", e))?;
+        Ok(Self {
+            excludes: Some(excludes),
+            ..Self::new(root, index, ignores_case(repo))
+        })
+    }
+
     fn new(root: &'a Path, index: &'a gix::index::File, ignores_case: bool) -> Self {
         let folded = ignores_case.then(|| {
             let paths = index.entries().iter().map(|entry| entry.path(index));
@@ -894,13 +913,15 @@ impl<'a> Disk<'a> {
             index,
             listings: HashMap::new(),
             folded,
+            excludes: None,
         }
     }
 
     // Whether the disk has `file`, which is exactly when staging it would
     // record content: it stats, and either the index has an entry at exactly
     // that path or each directory on the way lists every component under that
-    // exact name, or the index has files below it under that name. A
+    // exact name, or the index has files below it under that name. git stages no
+    // ignored file the index lacks, so the disk does not have one. A
     // case-insensitive volume stats `bat.yml` when only `Bat.yml` is there. git
     // reads an index entry's file the same way, so a plain `mv` to `Bat.yml`
     // leaves `bat.yml` present, while after `git mv` only the listing could find
@@ -921,6 +942,8 @@ impl<'a> Disk<'a> {
             // git stages the file for the index's spelling of it, as after a `git mv`
             // to another case that a plain `mv` then undid.
             Ok(_) if self.is_indexed_in_another_case(file) => false,
+            // git stages no ignored file that the index lacks.
+            Ok(found) if self.is_ignored(file, found.is_dir()) => false,
             Ok(_) => {
                 let mut parent = PathBuf::new();
                 file.components().all(|component| {
@@ -931,6 +954,12 @@ impl<'a> Disk<'a> {
                 })
             }
         }
+    }
+
+    // Whether staging `file` would put it back in the index. For a file HEAD has, that
+    // undoes a `git rm --cached`.
+    fn has_unindexed(&mut self, file: &Path) -> bool {
+        self.index_mode(file).is_none() && self.has(file)
     }
 
     // Whether `path` is a git repository of its own, a linked worktree or a
@@ -959,6 +988,18 @@ impl<'a> Disk<'a> {
         };
         let folded = self.folded.as_ref();
         folded.is_some_and(|paths| paths.contains(path.to_ascii_lowercase().as_slice()))
+    }
+
+    // Whether git ignores `file`, asked of a path the index has no entry for. Rules that
+    // cannot be read ignore nothing.
+    fn is_ignored(&mut self, file: &Path, is_dir: bool) -> bool {
+        use gix::index::entry::Mode;
+
+        let mode = if is_dir { Mode::DIR } else { Mode::FILE };
+        self.excludes.as_mut().is_some_and(|excludes| {
+            let found = excludes.at_path(file, Some(mode));
+            found.is_ok_and(|found| found.is_excluded())
+        })
     }
 
     // Whether `path` is a directory that is no repository.
@@ -1382,8 +1423,17 @@ impl GitSyncProvider for GixGitAdapter {
         // named to `git add` would stage everything in it, a nested repository
         // included, so the file is removed by name.
         let (mut added, mut removed) = (Vec::new(), Vec::new());
-        let mut disk = Disk::new(workdir, &index, ignores_case(&repo));
+        let mut disk = Disk::of(&repo, workdir, &index)?;
+        let head_tree = head_tree(&repo)?;
         for file in files {
+            // The user can remove a listed file from the index while a push waits for
+            // an answer, and `git add` would put it back.
+            if let Some(tree) = &head_tree
+                && disk.has_unindexed(file)
+                && mode_in_tree(tree, file)?.is_some()
+            {
+                return Err(GitSyncError::NotAsListed { path: file.clone() });
+            }
             let replaced = disk.is_plain_directory(file) && !disk.has(file);
             if !replaced && is_gone(&index, &mut disk, file)? {
                 continue;
@@ -2583,7 +2633,7 @@ mod tests {
                 ("ghost", staged),
                 ("restored", staged),
                 ("swapped/clone", nested),
-                ("uncached", staged),
+                ("uncached", Some(Unrecordable::RemovedFromIndex)),
             ]
         );
         assert_eq!(
@@ -3203,38 +3253,134 @@ mod tests {
         );
     }
 
-    // A file written again after `git rm` is on disk, so it is a modification
-    // to validate, though the index records its removal.
+    // `git rm --cached` keeps the file on disk, which is the same state as a file
+    // written again after `git rm`. Neither is recordable, whatever is in the file.
     #[test]
-    fn a_file_rewritten_after_git_rm_is_a_staged_modification() {
+    fn a_file_the_index_alone_lacks_is_removed_from_the_index() {
         let (_temp, path) = nested_repo();
-        git(&path, &["rm", "-q", "packages/bar.yml"]).unwrap();
-        fs::write(path.join("packages/bar.yml"), "name: bar2\n").unwrap();
+        let spec = path.join("packages/bar.yml");
+        let same = fs::read_to_string(&spec).unwrap();
 
-        assert_eq!(
-            changes(&path),
-            [PathChange::new(
-                "packages/bar.yml",
-                ChangeType::Modified,
-                true
-            )]
-        );
+        for removal in [&["rm", "-q", "--cached"][..], &["rm", "-q"]] {
+            for content in [same.as_str(), "name: bar2\n"] {
+                git(&path, &[removal, &["packages/bar.yml"]].concat()).unwrap();
+                fs::write(&spec, content).unwrap();
+
+                assert_eq!(
+                    changes(&path),
+                    [PathChange {
+                        unrecordable: Some(Unrecordable::RemovedFromIndex),
+                        ..PathChange::new("packages/bar.yml", ChangeType::Modified, true)
+                    }],
+                    "{removal:?} {content:?}"
+                );
+                fs::write(&spec, &same).unwrap();
+                git(&path, &["reset", "-q", "--hard"]).unwrap();
+            }
+        }
     }
 
-    // `git rm --cached` keeps the file on disk, which is the same state as a
-    // file rewritten after `git rm`.
+    // The list was made while the index had the file, and the user removed it from there
+    // before answering. Nothing is staged, the other file included.
     #[test]
-    fn a_file_removed_only_from_the_index_is_a_staged_modification() {
-        let (_temp, path) = nested_repo();
-        git(&path, &["rm", "-q", "--cached", "packages/bar.yml"]).unwrap();
+    fn a_listed_file_removed_from_the_index_since_is_not_staged_again() {
+        for new_content in [false, true] {
+            let (_temp, path) = nested_repo();
+            fs::write(path.join("packages/bar.yml"), "name: bar2\n").unwrap();
+            fs::write(path.join("packages/a.yml"), "name: a\n").unwrap();
+            let listed = changes(&path);
+            assert_eq!(
+                listed,
+                [
+                    PathChange::new("packages/a.yml", ChangeType::Added, false),
+                    PathChange::new("packages/bar.yml", ChangeType::Modified, false),
+                ]
+            );
+            git(&path, &["rm", "-q", "--cached", "packages/bar.yml"]).unwrap();
+            if new_content {
+                fs::write(path.join("packages/bar.yml"), "name: bar3\n").unwrap();
+            }
 
-        assert_eq!(
-            changes(&path),
-            [PathChange {
-                unrecordable: Some(Unrecordable::OnlyStaged),
-                ..PathChange::new("packages/bar.yml", ChangeType::Modified, true)
-            }]
+            let paths: Vec<PathBuf> = listed.iter().map(|c| c.path.clone()).collect();
+            let result = isolated().stage_files(&path, &paths);
+
+            assert!(
+                matches!(&result, Err(GitSyncError::NotAsListed { path }) if *path == paths[1]),
+                "{result:?}"
+            );
+            let staged = ["diff", "--cached", "--name-status"];
+            assert_eq!(git(&path, &staged).unwrap(), "D\tpackages/bar.yml");
+        }
+    }
+
+    // Ignored as well, the listed edit would be recorded as a removal, so the commit is
+    // refused and the file stays out of the index.
+    #[test]
+    fn a_listed_file_untracked_and_ignored_since_is_not_committed() {
+        let (_temp, path) = nested_repo();
+        fs::write(path.join("packages/bar.yml"), "name: bar2\n").unwrap();
+        let listed = changes(&path);
+        git(&path, &["rm", "-q", "--cached", "packages/bar.yml"]).unwrap();
+        fs::create_dir_all(path.join(".git/info")).unwrap();
+        fs::write(path.join(".git/info/exclude"), "bar.yml\n").unwrap();
+        let before = git(&path, &["rev-parse", "HEAD"]).unwrap();
+
+        let bar = PathBuf::from("packages/bar.yml");
+        isolated().stage_files(&path, &[bar]).unwrap();
+        let result = isolated().commit(&path, &listed, "x");
+
+        assert!(
+            matches!(result, Err(GitSyncError::NotAsListed { .. })),
+            "{result:?}"
         );
+        assert_eq!(git(&path, &["rev-parse", "HEAD"]).unwrap(), before);
+        let staged = ["diff", "--cached", "--name-status"];
+        assert_eq!(git(&path, &staged).unwrap(), "D\tpackages/bar.yml");
+    }
+
+    // git stages no ignored file that the index lacks, so what is left is the removal,
+    // wherever the rule is and whatever stands in the file's place. An ignored file that
+    // is still in the index is tracked as any other.
+    #[test]
+    fn an_ignored_file_the_index_lacks_is_deleted() {
+        let clone_in_its_place = |spec: &Path| {
+            fs::remove_file(spec).unwrap();
+            fs::create_dir(spec).unwrap();
+            git(spec, &["init", "-q"]).unwrap();
+            commit_empty(spec);
+        };
+        for (ignored_by, rule) in [
+            (".git/info/exclude", "/packages/bar.yml\n"),
+            (".git/info/exclude", "/packages/\n"),
+            ("packages/.gitignore", "*\n"),
+        ] {
+            for clone in [false, true] {
+                let (_temp, path) = nested_repo();
+                let spec = path.join("packages/bar.yml");
+                fs::create_dir_all(path.join(".git/info")).unwrap();
+                fs::write(path.join(ignored_by), rule).unwrap();
+                fs::write(&spec, "name: bar2\n").unwrap();
+                let tracked = PathChange::new("packages/bar.yml", ChangeType::Modified, false);
+                assert_eq!(changes(&path), [tracked], "{rule:?}");
+                git(&path, &["rm", "-q", "--cached", "-f", "packages/bar.yml"]).unwrap();
+                if clone {
+                    clone_in_its_place(&spec);
+                }
+
+                let removed = [PathChange::new(
+                    "packages/bar.yml",
+                    ChangeType::Deleted,
+                    true,
+                )];
+                assert_eq!(changes(&path), removed, "{rule:?} {clone}");
+                isolated()
+                    .stage_files(&path, &["packages/bar.yml".into()])
+                    .unwrap();
+                isolated().commit(&path, &removed, "x").unwrap();
+                assert_eq!(head_changes(&path), "D\tpackages/bar.yml");
+                assert!(spec.exists());
+            }
+        }
     }
 
     // A file staged and edited again is one entry, staged.
