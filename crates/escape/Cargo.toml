@@ -8,3 +8,4 @@ publish = false
 
 [dependencies]
 icu_properties.workspace = true
+tracing-subscriber.workspace = true

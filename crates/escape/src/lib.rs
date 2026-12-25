@@ -11,6 +11,9 @@ use std::borrow::Cow;
 
 use icu_properties::props::{DefaultIgnorableCodePoint, GeneralCategory};
 use icu_properties::{CodePointMapData, CodePointSetData};
+use tracing_subscriber::field::RecordFields;
+use tracing_subscriber::fmt::FormatFields;
+use tracing_subscriber::fmt::format::{DefaultFields, Writer};
 
 /// Whether `c` is in the guard set, which holds what can act on the terminal or
 /// reorder the text around it: controls other than a newline and a tab, the
@@ -212,6 +215,37 @@ impl<W: std::io::Write> std::io::Write for LogEvent<W> {
 impl<W: std::io::Write> Drop for LogEvent<W> {
     fn drop(&mut self) {
         self.emit();
+    }
+}
+
+/// The field formatter for a subscriber that writes through [`LogEvent`]. It
+/// formats fields as `tracing-subscriber` does by default, and it never fails.
+///
+/// When a value's own formatting fails, the record keeps what was written up to
+/// there, then says that a value could not be formatted. The fields after that
+/// value are left out.
+// When formatting a span's fields fails, the fmt layer prints their raw text to
+// stderr with `eprintln!`, past the subscriber's writer and so past `LogEvent`,
+// and the value that fails again there makes `eprintln!` panic.
+// `log_internal_errors(false)` does not stop that: it covers only events.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LogFields;
+
+impl<'writer> FormatFields<'writer> for LogFields {
+    fn format_fields<R: RecordFields>(
+        &self,
+        mut writer: Writer<'writer>,
+        fields: R,
+    ) -> std::fmt::Result {
+        if DefaultFields::new()
+            .format_fields(writer.by_ref(), fields)
+            .is_err()
+        {
+            // The writer is a string, so this cannot fail, and an error returned
+            // from here is what would reach stderr raw.
+            let _ = writer.write_str(" [a value could not be formatted]");
+        }
+        Ok(())
     }
 }
 

@@ -22,7 +22,7 @@ use crate::terminal_text::{
     Command, Content, ESCAPED, Literal, Name, Output, Paint, Prose, Shown, guard, last_line, lit,
     shown, spaces, width,
 };
-use selfie_escape::LogEvent;
+use selfie_escape::{LogEvent, LogFields};
 
 /// A path as the terminal shows it: the home directory replaced with `~`, and
 /// its text escaped as [`DisplayPath`] escapes it.
@@ -1003,6 +1003,7 @@ where
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::DEBUG)
         .with_ansi(false)
+        .fmt_fields(LogFields)
         .with_writer(writer)
         .finish()
 }
@@ -2517,6 +2518,25 @@ mod tests {
             .filter(|&c| c != '\n' && !Name::is_plain(&c.to_string()))
             .collect();
         assert!(raw.is_empty(), "{raw:?} in {log}");
+    }
+
+    // A span's value and an event's value that each fail to format reach stderr
+    // as one escaped record. The test runs itself as a child process, since only
+    // the real stderr shows what is written past the subscriber's writer.
+    #[test]
+    fn a_value_that_fails_to_format_reaches_stderr_escaped() {
+        let stderr = test_common::stderr_of_this_test(
+            "display_manager::tests::a_value_that_fails_to_format_reaches_stderr_escaped",
+            || {
+                tracing::subscriber::with_default(verbose_subscriber(VerboseLog), || {
+                    tracing::error_span!("span", f = %test_common::FailsToFormat)
+                        .in_scope(|| tracing::error!(g = %test_common::FailsToFormat, "in it"));
+                });
+            },
+        );
+        if let Some(stderr) = stderr {
+            test_common::assert_failed_formats_escaped(&stderr);
+        }
     }
 
     // `LogEvent` escapes every line break but a record's last, which holds
