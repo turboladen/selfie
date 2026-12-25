@@ -23,8 +23,8 @@ use crate::{
     package::{
         Package,
         event::{
-            Condition, ConflictReport, DriftType, DryRunCounts, EventSender, Location,
-            OperationFailure, OperationResult, OperationSuccess, Refusal, Settle, StepCount,
+            Condition, ConflictReport, DryRunCounts, EventSender, Location, OperationFailure,
+            OperationResult, OperationSuccess, Refusal, Settle, StepCount,
         },
         refusal::refuse_up_front,
     },
@@ -647,10 +647,11 @@ where
                     backups: backups_root.as_deref(),
                 };
 
-                let drift = ledger
-                    .loaded()
-                    .map_or(&empty, LoadedState::state)
-                    .detect_drift(&target_key, &source_checksum, &target_checksum);
+                let state = ledger.loaded().map_or(&empty, LoadedState::state);
+                let drift = state.detect_drift(&target_key, &source_checksum, &target_checksum);
+                let recorded = state
+                    .get(&target_key)
+                    .is_some_and(|entry| entry.checksum() == source_checksum);
                 let decision = deploy_decision(
                     drift.as_ref(),
                     target_exists,
@@ -664,12 +665,12 @@ where
                 let decided = match decision {
                     DeployDecision::Deploy => Decided::Now(current.as_ref()),
                     DeployDecision::Skip(reason) => {
-                        // Record an untracked but in-sync entry so future runs see no
-                        // drift. A symlinked target never reaches here: the
+                        // Record in-sync content the state does not hold: an untracked
+                        // target's, or what a target and its source both changed to.
+                        // Under an old checksum, the source's next change would read as
+                        // one on both sides. A symlinked target never reaches here: the
                         // guard above refused it before the read.
-                        if drift == Some(DriftType::NotTracked)
-                            && let Ledger::Record(recorder) = &mut ledger
-                        {
+                        if !recorded && let Ledger::Record(recorder) = &mut ledger {
                             let mut loaded = match recorder.writable(filesystem) {
                                 Ok(loaded) => loaded,
                                 Err(failure) => {

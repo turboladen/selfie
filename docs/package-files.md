@@ -1057,7 +1057,9 @@ the commands behind a secret-bearing entry, so it shows that entry as `unverifie
 
 Selfie tracks checksums of deployed files. If you modify a deployed file locally _and_ the source
 file changes, selfie detects this as a conflict and shows the difference, with the target on the `-`
-side and the repository file on the `+` side:
+side and the repository file on the `+` side. When both changed to the same content, as after you
+copy an edit into the repository by hand, there is nothing to resolve: the file is up to date, and
+apply records what it now holds. A conflict looks like this:
 
 ```
 ℹ Packages: ~/.selfie/packages

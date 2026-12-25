@@ -2656,6 +2656,51 @@ async fn test_apply_dry_run_does_not_write() {
     }
 }
 
+// A target and its source that both changed since the last deploy, to the same
+// content, are in place: no conflict, no drift. An apply records the content
+// they now share, so a later change to the source alone deploys. Were the old
+// record kept, that change would read as one on both sides, and be a conflict.
+#[tokio::test]
+async fn both_sides_changed_to_the_same_content_is_no_conflict() {
+    let dirs = TestDirs::new();
+    let source = dirs.package_dir.join("config.toml");
+    let target = dirs.target_dir.join("config.toml");
+    std::fs::write(&source, "one").unwrap();
+    create_package_with_dotfiles(
+        &dirs.package_dir,
+        "myapp",
+        &[("config.toml", target.to_str().unwrap())],
+    );
+    let counts = async |dry_run| {
+        let options = ApplyOptions {
+            dry_run,
+            ..Default::default()
+        };
+        let events = collect_events(dirs.service().apply_all(options).await).await;
+        match get_operation_result(&events).expect("the run must complete") {
+            OperationResult::Success(OperationSuccess::DotfilesApplied {
+                deployed_count,
+                up_to_date_count,
+                conflict_count,
+                ..
+            }) => (*deployed_count, *up_to_date_count, *conflict_count),
+            other => panic!("expected DotfilesApplied, got: {other:?}"),
+        }
+    };
+    assert_eq!(counts(false).await, (1, 0, 0), "control: it deployed");
+    std::fs::write(&source, "two").unwrap();
+    std::fs::write(&target, "two").unwrap();
+
+    let drift = collect_events(dirs.service().check_drift().await).await;
+    assert_eq!(drift_summary(&drift), (0, 1, 0), "{drift:#?}");
+    assert_eq!(counts(true).await, (0, 1, 0), "a dry run");
+    assert_eq!(counts(false).await, (0, 1, 0), "a real run");
+
+    std::fs::write(&source, "three").unwrap();
+    assert_eq!(counts(false).await, (1, 0, 0), "the source alone changed");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "three");
+}
+
 // A dry run tells apart a file it would write, one already in place and one whose
 // commands did not run, and its step total covers all three. The real run of the
 // same entries carries no preview.
@@ -15259,19 +15304,27 @@ mod backups_before_overwrite {
     // pointless copy here, and every other test in this module would pass.
     #[tokio::test]
     async fn an_overwrite_with_identical_content_is_not_backed_up() {
+        use selfie::dotfile_service::port::{ConflictDetail, ConflictResolution, ConflictResolver};
+
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("config.toml");
-        one_entry(&dirs, "myapp", "version-one", &target, None);
+        one_entry(&dirs, "myapp", "from-repo", &target, Some("mine"));
 
-        let service = dirs.service();
-        let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        // The target comes to hold the repository's content while the conflict is
+        // being asked about, so the accepted write destroys nothing.
+        struct MatchesThenAccepts(PathBuf);
+        impl ConflictResolver for MatchesThenAccepts {
+            fn resolve(&self, _: &str, _: ConflictDetail<'_>) -> ConflictResolution {
+                std::fs::write(&self.0, "from-repo").unwrap();
+                ConflictResolution::Accept
+            }
+        }
+        let options = ApplyOptions {
+            conflict_resolver: Some(std::sync::Arc::new(MatchesThenAccepts(target.clone()))),
+            ..Default::default()
+        };
 
-        // Both sides move to the same new content, so the recorded checksum
-        // matches neither: `BothChanged`, which is a conflict.
-        std::fs::write(dirs.package_dir.join("myapp/config.toml"), "version-two").unwrap();
-        std::fs::write(&target, "version-two").unwrap();
-
-        let events = collect_events(service.apply_all(accepting()).await).await;
+        let events = collect_events(dirs.service().apply_all(options).await).await;
 
         // Control: the write path really ran. Content equality alone cannot show
         // that, because the target would look the same either way.
@@ -20464,8 +20517,8 @@ mod orphans {
     async fn a_failed_tidy_warns_once_and_leaves_the_result_alone() {
         let dirs = TestDirs::new();
         package(&dirs, "app", &["new"]);
-        std::fs::write(dirs.target_dir.join("new"), "app new").unwrap();
-        seed(&dirs, &target(&dirs, "new"), "app/new", Some("app"));
+        // Deployed, so its record is right and the tidy is the run's only write.
+        run_apply_all(&dirs).await;
         seed(&dirs, &target(&dirs, "gone"), "app/gone", Some("app"));
 
         let events = apply_refusing_state_writes(&dirs).await;

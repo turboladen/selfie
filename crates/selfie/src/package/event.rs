@@ -4747,7 +4747,8 @@ pub enum DriftType {
     RepoChanged,
     /// The target changed since the last deploy; the source did not.
     TargetChanged,
-    /// The source and the target both changed since the last deploy.
+    /// The source and the target both changed since the last deploy, and
+    /// differ.
     BothChanged,
     /// Selfie has no record of deploying to the target.
     NotTracked,
@@ -4924,8 +4925,8 @@ impl fmt::Display for ConflictReport {
 #[strum(serialize_all = "snake_case")]
 #[strum_discriminants(derive(strum::EnumIter))]
 pub enum SkipReason {
-    /// The target holds what selfie last deployed, and the source has not
-    /// changed since.
+    /// The target holds what its source does, and selfie has a record of
+    /// deploying it.
     UpToDate,
     /// The target already holds what would be written.
     InSync,
