@@ -9,11 +9,14 @@ use std::{
 
 use etcetera::{AppStrategy, AppStrategyArgs, choose_app_strategy};
 
+#[cfg(test)]
+use super::filesystem::OwnerExecute;
 use super::filesystem::{
     AbsentReason, DirectoryState, EnvironmentDirectory, ExecuteBits, FileIdentity, FileSystem,
-    FileSystemError, IfPresent, IoFailure, IrregularKind, OpenRefusal, OwnerExecute, Placed,
-    Removal, RepositoryRead, RepositoryText, TargetAccess, TargetRead, parent_dir,
+    FileSystemError, IfPresent, IoFailure, IrregularKind, ModeSet, OpenRefusal, Placed,
+    PrivateMode, Removal, RepositoryRead, TargetRead, WriteMode, parent_dir,
 };
+use super::mode::FileMode;
 use super::target::TargetPath;
 
 /// Real file system implementation
@@ -109,22 +112,21 @@ fn irregular_refusal(path: &Path) -> Option<FileSystemError> {
 #[derive(Clone, Copy)]
 enum Replacement {
     /// Replace a symlink that does not resolve to an irregular target; create
-    /// owner-only, at `(0o600 | execute) & !umask`.
+    /// owner-only.
     // The deploy state, the copy kept before an overwrite, and every secret target
     // are written this way. The copy is why this flushes its parent: it lands
     // before the overwrite, so losing its directory entry to a crash that keeps
     // the overwrite destroys the only remaining copy.
-    OwnerOnly(OwnerExecute),
-    /// Refuse a symlink; keep an existing regular file's mode, else create at
-    /// `(0o666 | execute) & !umask`.
-    KeepingMode(ExecuteBits),
+    OwnerOnly(PrivateMode),
+    /// Refuse a symlink.
+    NoFollow(WriteMode),
 }
 
 /// Write `data` to a temporary file beside `path` and rename it into place.
 ///
 /// # Errors
 ///
-/// A refusal for an irregular target, or for a symlink under `KeepingMode`,
+/// A refusal for an irregular target, or for a symlink under `NoFollow`,
 /// present when checked; an irregular target under `ReplaceIfHolding` is kept
 /// instead. An IO error naming `path` for anything else, including a target that
 /// cannot be read back under `ReplaceIfHolding`.
@@ -135,6 +137,35 @@ fn write_by_rename(
     if_present: IfPresent,
 ) -> Result<Placed, FileSystemError> {
     write_by_rename_with(path, data, how, if_present, || {})
+}
+
+/// Create `parent`, the directory of `path`, and every directory above it that is
+/// missing.
+///
+/// # Errors
+///
+/// [`FileSystemError::BelowNonDirectory`] when something else is in the way, and an IO
+/// error naming `parent` for any other failure.
+// A directory that could not be created is the parent's failure, so the message
+// names the parent; naming the target would blame a file that was never touched.
+fn create_parent(path: &Path, parent: &Path) -> Result<(), FileSystemError> {
+    fs::create_dir_all(parent).map_err(|e| {
+        let kind = e.kind();
+        // `ENOTDIR` for a non-directory deeper up, `EEXIST` when the parent itself
+        // is a file or a dangling link: `create_dir_all` reports that it found
+        // something, not that it found a directory.
+        let below_non_directory = kind == io::ErrorKind::NotADirectory
+            || (kind == io::ErrorKind::AlreadyExists && !parent.is_dir());
+        if below_non_directory {
+            FileSystemError::BelowNonDirectory {
+                path: path.to_path_buf(),
+                parent: non_directory_ancestor(path),
+                cause: Arc::new(e),
+            }
+        } else {
+            FileSystemError::IoError(IoFailure::at(parent, e))
+        }
+    })
 }
 
 // `write_by_rename`, calling `before_rename` once the new content is flushed and
@@ -157,26 +188,7 @@ fn write_by_rename_with(
     // A target whose directory does not exist yet is created rather than refused.
     // See `parent_dir` for why the bare-relative-name case needs normalizing.
     let parent = parent_dir(path);
-    // A directory that could not be created is the parent's failure, so the
-    // message names the parent; naming the target would blame a file that was
-    // never touched.
-    fs::create_dir_all(parent).map_err(|e| {
-        let kind = e.kind();
-        // `ENOTDIR` for a non-directory deeper up, `EEXIST` when the parent itself
-        // is a file or a dangling link: `create_dir_all` reports that it found
-        // something, not that it found a directory.
-        let below_non_directory = kind == io::ErrorKind::NotADirectory
-            || (kind == io::ErrorKind::AlreadyExists && !parent.is_dir());
-        if below_non_directory {
-            FileSystemError::BelowNonDirectory {
-                path: path.to_path_buf(),
-                parent: non_directory_ancestor(path),
-                cause: Arc::new(e),
-            }
-        } else {
-            FileSystemError::IoError(IoFailure::at(parent, e))
-        }
-    })?;
+    create_parent(path, parent)?;
 
     // Refusals are decided here, before a temporary file exists, so a refused
     // write leaves nothing beside the target. A link or fifo planted after this
@@ -187,8 +199,9 @@ fn write_by_rename_with(
     // naming the wrong problem and suggesting the wrong fix. The irregular
     // check follows links, so a private write refuses a link to a fifo too:
     // renaming over a fifo, or over a link to one, would silently destroy it.
-    let keep_mode = matches!(how, Replacement::KeepingMode(_));
-    if keep_mode && let Some(refusal) = symlink_refusal(path) {
+    if matches!(how, Replacement::NoFollow(_))
+        && let Some(refusal) = symlink_refusal(path)
+    {
         return Err(refusal);
     }
     // Under `ReplaceIfHolding` the caller read a regular file here, so a fifo,
@@ -211,18 +224,16 @@ fn write_by_rename_with(
     // following stat, a link planted after that check hands its destination's
     // mode -- chosen by whoever planted it -- to the file the rename then puts
     // in the link's place.
-    let existing_mode = if keep_mode {
+    let existing_mode = || {
         fs::symlink_metadata(path)
             .ok()
-            .filter(|metadata| metadata.is_file())
-            .map(|metadata| metadata.permissions().mode() & 0o777)
-    } else {
-        None
+            .filter(fs::Metadata::is_file)
+            .map(|metadata| FileMode::of_bits(metadata.permissions().mode()))
     };
 
     // The temporary file must live in the target's own directory: elsewhere it may
     // be on another filesystem, making the rename non-atomic, or world-readable.
-    let mode = temp_mode(how, existing_mode);
+    let modes = Modes::of(how, existing_mode);
 
     // Randomly named and unlinked on drop, so it cannot collide with a concurrent
     // write and no *error* path leaves it behind. A crash is another matter: being
@@ -235,7 +246,7 @@ fn write_by_rename_with(
     // create names the target and the directory that refused the file.
     let mut tmp = tempfile::Builder::new()
         .prefix(TEMPORARY_PREFIX)
-        .make_in(parent, |name| create_temp(name, mode))
+        .make_in(parent, |name| create_temp(name, modes.create))
         .map_err(|e| {
             FileSystemError::IoError(IoFailure::creating_temporary(
                 path,
@@ -244,9 +255,9 @@ fn write_by_rename_with(
             ))
         })?;
     tmp.as_file_mut().write_all(data).map_err(target_err)?;
-    if let Some(mode) = existing_mode {
+    if let Some(mode) = modes.then {
         tmp.as_file()
-            .set_permissions(fs::Permissions::from_mode(mode))
+            .set_permissions(fs::Permissions::from_mode(mode.bits()))
             .map_err(target_err)?;
     }
     // Flush before the rename: otherwise a crash can leave the target name
@@ -788,9 +799,6 @@ fn regular_file_failure(error: io::Error) -> io::Result<TargetRead> {
 // socket or device planted after the caller's stat is refused before anything is
 // read from it.
 fn read_target(path: &Path, links: Links) -> Result<TargetRead, FileSystemError> {
-    use nix::fcntl::{FcntlArg, OFlag, fcntl};
-    use std::io::Read as _;
-
     let io_error = |e: io::Error| FileSystemError::IoError(e.into());
 
     let mut file = match open_for_reading(path, links).map_err(io_error)? {
@@ -808,44 +816,56 @@ fn read_target(path: &Path, links: Links) -> Result<TargetRead, FileSystemError>
         return Ok(found);
     }
 
-    // A regular file: clear `O_NONBLOCK`, which is there only for the open, so
-    // a filesystem that honors it on reads cannot fail one with `EAGAIN`.
-    let cleared = fcntl(&file, FcntlArg::F_GETFL).and_then(|flags| {
-        let flags = OFlag::from_bits_truncate(flags) - OFlag::O_NONBLOCK;
-        fcntl(&file, FcntlArg::F_SETFL(flags))
-    });
-    if let Err(e) = cleared {
-        return failure(e.into());
-    }
-
-    let mut bytes = Vec::new();
-    match file.read_to_end(&mut bytes) {
+    match read_descriptor(&mut file) {
         // The mode is the fstat of the descriptor the bytes came from, so a chmod
         // or a rename after the read reaches neither.
-        Ok(_) => Ok(TargetRead::Bytes {
+        Ok(bytes) => Ok(TargetRead::Bytes {
             bytes,
-            execute: ExecuteBits::of_mode(metadata.permissions().mode()),
-            access: TargetAccess::of_mode(metadata.permissions().mode()),
+            mode: FileMode::of_bits(metadata.permissions().mode()),
         }),
         Err(e) => failure(e),
     }
 }
 
-// The mode the temporary file is created at. The creating syscall applies it,
-// so the content is never briefly wider than this; the umask may restrict it
-// further but can never loosen it.
-fn temp_mode(how: Replacement, existing_mode: Option<u32>) -> u32 {
-    match (how, existing_mode) {
-        (Replacement::OwnerOnly(execute), _) => 0o600 | execute.bits(),
-        // What an ordinary `open(O_CREAT)` gives: the umask is applied by the
-        // kernel, so this is exactly what `fs::write` would have created.
-        // The execute bits go through the umask too, so a source at 0o755
-        // creates 0o755 under the usual umask of 0o022.
-        (Replacement::KeepingMode(execute), None) => 0o666 | execute.bits(),
-        // Owner-only, and widened by the `fchmod` after the flush. Passing the
-        // existing mode here instead would put it through the umask, stripping
-        // group and other bits the user had set.
-        (Replacement::KeepingMode(_), Some(_)) => 0o600,
+// The modes a write goes through.
+#[derive(Debug, PartialEq, Eq)]
+struct Modes {
+    // What the temporary file is created at. The creating syscall applies it, so the
+    // content is never briefly wider than this; the umask may restrict it further but
+    // can never loosen it.
+    create: u32,
+    // What the file is given before the rename, past the umask.
+    then: Option<FileMode>,
+}
+
+impl Modes {
+    // `existing` is the mode of the regular file at the target, asked only when the
+    // write keeps it.
+    fn of(how: Replacement, existing: impl FnOnce() -> Option<FileMode>) -> Self {
+        let through_umask = |create| Self { create, then: None };
+        // Created owner-only and widened by the `fchmod`. Creating it at `mode` instead
+        // would put that through the umask, stripping bits the user had set.
+        let exactly = |mode| Self {
+            create: 0o600,
+            then: Some(mode),
+        };
+        match how {
+            Replacement::OwnerOnly(PrivateMode::Usual(execute)) => {
+                through_umask(0o600 | execute.bits())
+            }
+            Replacement::OwnerOnly(PrivateMode::Exactly(mode)) => {
+                exactly(FileMode::of_bits(mode.bits() & 0o700))
+            }
+            Replacement::NoFollow(WriteMode::Exactly(mode)) => exactly(mode),
+            // What an ordinary `open(O_CREAT)` gives: the umask is applied by the
+            // kernel, so this is exactly what `fs::write` would have created.
+            // The execute bits go through the umask too, so a source at 0o755
+            // creates 0o755 under the usual umask of 0o022.
+            Replacement::NoFollow(WriteMode::Usual(execute)) => match existing() {
+                None => through_umask(0o666 | execute.bits()),
+                Some(mode) => exactly(mode),
+            },
+        }
     }
 }
 
@@ -971,6 +991,74 @@ fn open_for_reading(path: &Path, links: Links) -> io::Result<Result<fs::File, Ta
     }
 }
 
+/// Open the regular file at `path` itself, or say what is there instead.
+///
+/// # Errors
+///
+/// The failure of the open, naming `path`.
+// Through a descriptor opened with `O_NOFOLLOW`, since a `chmod` of the path would
+// follow a link put there after any check. `fchmodat` with `AT_SYMLINK_NOFOLLOW` needs
+// no read permission, but Linux before 6.6 does not have it, and every caller has just
+// read the file.
+fn open_regular(
+    path: &Path,
+) -> Result<Result<(fs::File, fs::Metadata), TargetRead>, FileSystemError> {
+    let failed = |e: io::Error| FileSystemError::IoError(IoFailure::at(path, e));
+    let file = match open_for_reading(path, Links::NotFollowed).map_err(failed)? {
+        Ok(file) => file,
+        Err(found) => return Ok(Err(found)),
+    };
+    let metadata = file.metadata().map_err(failed)?;
+    Ok(match not_regular(path, &metadata) {
+        Some(found) => Err(found),
+        None => Ok((file, metadata)),
+    })
+}
+
+/// The error of a change of mode that met `found`, which is not a regular file, at
+/// `path`.
+fn not_a_file_to_chmod(path: &Path, found: TargetRead) -> FileSystemError {
+    let failed = |e: io::Error| FileSystemError::IoError(IoFailure::at(path, e));
+    let cause = |kind: io::ErrorKind| Arc::new(io::Error::from(kind));
+    let at = path.to_path_buf();
+    match found {
+        TargetRead::Link { points_to } => FileSystemError::SymlinkedTarget {
+            path: at,
+            points_to,
+        },
+        TargetRead::Irregular { kind } => FileSystemError::IrregularTarget { path: at, kind },
+        TargetRead::Directory => FileSystemError::DirectoryTarget {
+            path: at,
+            cause: cause(io::ErrorKind::IsADirectory),
+        },
+        TargetRead::BelowNonDirectory { parent } => FileSystemError::BelowNonDirectory {
+            path: at,
+            parent,
+            cause: cause(io::ErrorKind::NotADirectory),
+        },
+        TargetRead::Unreadable(e) => failed(io::Error::new(e.kind(), e.to_string())),
+        // An open never answers with bytes.
+        TargetRead::Absent | TargetRead::Bytes { .. } => {
+            failed(io::Error::from(io::ErrorKind::NotFound))
+        }
+    }
+}
+
+/// Everything in `file`, a regular file opened by [`open_for_reading`].
+fn read_descriptor(file: &mut fs::File) -> io::Result<Vec<u8>> {
+    use nix::fcntl::{FcntlArg, OFlag, fcntl};
+    use std::io::Read as _;
+
+    // `O_NONBLOCK` is there only for the open. Clearing it keeps a filesystem that
+    // honors it on reads from failing one with `EAGAIN`.
+    let flags = OFlag::from_bits_truncate(fcntl(&*file, FcntlArg::F_GETFL)?);
+    fcntl(&*file, FcntlArg::F_SETFL(flags - OFlag::O_NONBLOCK))?;
+
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 impl FileSystem for RealFileSystem {
     fn read_file(&self, path: &Path) -> Result<String, FileSystemError> {
         fs::read_to_string(path).map_err(|e| FileSystemError::IoError(e.into()))
@@ -979,19 +1067,8 @@ impl FileSystem for RealFileSystem {
     // From the errno, with a following stat only where the errno cannot tell:
     // `EACCES` comes from the file itself or from a directory above it that may not
     // be searched, and only the second leaves what is there unknown.
-    fn read_repository_file(&self, path: &Path) -> Result<RepositoryText, RepositoryRead> {
-        // The mode is the fstat of the descriptor the text came from, so a chmod or a
-        // rename after the open cannot pair one file's text with another's access.
-        let read = || {
-            use std::io::Read as _;
-
-            let mut file = fs::File::open(path)?;
-            let access = TargetAccess::of_mode(file.metadata()?.permissions().mode());
-            let mut text = String::new();
-            file.read_to_string(&mut text)?;
-            Ok(RepositoryText { text, access })
-        };
-        read().map_err(|e: io::Error| {
+    fn read_repository_file(&self, path: &Path) -> Result<String, RepositoryRead> {
+        fs::read_to_string(path).map_err(|e: io::Error| {
             let kind = e.kind();
             let e = Arc::new(e);
             match kind {
@@ -1013,49 +1090,37 @@ impl FileSystem for RealFileSystem {
         read_target(path.path(), Links::NotFollowed)
     }
 
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &TargetPath,
         data: &[u8],
         if_present: IfPresent,
-        execute: OwnerExecute,
+        mode: PrivateMode,
     ) -> Result<Placed, FileSystemError> {
-        write_by_rename(
-            path.path(),
-            data,
-            Replacement::OwnerOnly(execute),
-            if_present,
-        )
+        write_by_rename(path.path(), data, Replacement::OwnerOnly(mode), if_present)
     }
 
     // Under `ReplaceIfHolding`, the target is looked at once more after the new
     // content is flushed and immediately before the rename, without following a
     // link and opening only a regular file. A fifo, socket or device node there
     // when the write starts is kept, as a change; a symlink is refused as always.
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &TargetPath,
         data: &[u8],
         if_present: IfPresent,
-        execute: ExecuteBits,
+        mode: WriteMode,
     ) -> Result<Placed, FileSystemError> {
-        write_by_rename(
-            path.path(),
-            data,
-            Replacement::KeepingMode(execute),
-            if_present,
-        )
+        write_by_rename(path.path(), data, Replacement::NoFollow(mode), if_present)
     }
 
     // A following stat, because a dotfiles repository may hold a source as a
     // link and its content is read through that link too.
-    fn execute_bits(&self, path: &Path) -> ExecuteBits {
+    fn execute_bits(&self, path: &Path) -> Option<ExecuteBits> {
         fs::metadata(path)
             .ok()
             .filter(fs::Metadata::is_file)
-            .map_or(ExecuteBits::NONE, |metadata| {
-                ExecuteBits::of_mode(metadata.permissions().mode())
-            })
+            .map(|metadata| ExecuteBits::of_mode(metadata.permissions().mode()))
     }
 
     fn symlink_refusal(&self, path: &TargetPath) -> Option<FileSystemError> {
@@ -1114,7 +1179,7 @@ impl FileSystem for RealFileSystem {
 
     // A non-following stat, like `symlink_refusal`'s: a link put at the target after
     // it was read must not lend the file that replaces it its destination's mode.
-    fn is_owner_only(&self, path: &TargetPath) -> Result<bool, FileSystemError> {
+    fn target_mode(&self, path: &TargetPath) -> Result<FileMode, FileSystemError> {
         let metadata =
             fs::symlink_metadata(path.path()).map_err(|e| FileSystemError::IoError(e.into()))?;
         if metadata.file_type().is_symlink() {
@@ -1124,7 +1189,71 @@ impl FileSystem for RealFileSystem {
             });
         }
 
-        Ok(TargetAccess::of_mode(metadata.permissions().mode()) == TargetAccess::OwnerOnly)
+        Ok(FileMode::of_bits(metadata.permissions().mode()))
+    }
+
+    // By creating a file and reading its mode back. `umask(2)` can only be read by
+    // setting it, which every thread of the process shares: a file another task
+    // creates in between would get the wrong mode. Linux alone reports it in `/proc`.
+    fn new_file_mode(&self, path: &TargetPath) -> Result<FileMode, FileSystemError> {
+        let path = path.path();
+        let parent = parent_dir(path);
+        create_parent(path, parent)?;
+        tempfile::Builder::new()
+            .prefix(TEMPORARY_PREFIX)
+            .make_in(parent, |name| create_temp(name, 0o777))
+            .map_err(without_tempfile_text)
+            .and_then(|file| file.as_file().metadata())
+            .map(|metadata| FileMode::of_bits(metadata.permissions().mode()))
+            .map_err(|e| FileSystemError::IoError(IoFailure::creating_temporary(path, parent, e)))
+    }
+
+    // The bytes are read from the descriptor the `fchmod` acts on. A `chmod` of the path
+    // would act on whatever has the name by then, such as a file holding a credential
+    // that another program put there, which a wider mode would publish.
+    //
+    // What remains is a program that writes into this same file after the read. Unix
+    // has no call that sets a mode only while a file holds given bytes.
+    fn set_mode_if_holding(
+        &self,
+        path: &TargetPath,
+        expected: &[u8],
+        mode: FileMode,
+    ) -> Result<ModeSet, FileSystemError> {
+        let path = path.path();
+        let failed = |e: io::Error| FileSystemError::IoError(IoFailure::at(path, e));
+        let (mut file, metadata) = match open_regular(path)? {
+            Ok(opened) => opened,
+            Err(TargetRead::Absent) => return Ok(ModeSet::Kept),
+            Err(found) => return Err(not_a_file_to_chmod(path, found)),
+        };
+        if metadata.len() != expected.len() as u64
+            || read_descriptor(&mut file).map_err(failed)? != expected
+        {
+            return Ok(ModeSet::Kept);
+        }
+        file.set_permissions(fs::Permissions::from_mode(mode.bits()))
+            .map_err(failed)?;
+        Ok(ModeSet::Set)
+    }
+
+    // The mode is read from the descriptor the `fchmod` acts on, so a file put at the
+    // path since any earlier look loses permissions and gains none.
+    fn restrict_mode(
+        &self,
+        path: &TargetPath,
+        mode: FileMode,
+    ) -> Result<FileMode, FileSystemError> {
+        let path = path.path();
+        let (file, metadata) =
+            open_regular(path)?.map_err(|found| not_a_file_to_chmod(path, found))?;
+        let found = FileMode::of_bits(metadata.permissions().mode());
+        let left = found.common(mode);
+        if left != found {
+            file.set_permissions(fs::Permissions::from_mode(left.bits()))
+                .map_err(|e| FileSystemError::IoError(IoFailure::at(path, e)))?;
+        }
+        Ok(found)
     }
 
     fn remove_file(&self, path: &Path) -> Result<(), FileSystemError> {
@@ -1678,7 +1807,7 @@ fn created_at(dir: &Path, mode: u32) -> u32 {
 // every one of them that runs here fails, and none of the six above does. Three
 // are not part of that claim: the `/dev/shm` test is Linux-only,
 // `refuses_a_fifo_rather_than_renaming_over_it` would hang on a following
-// open rather than fail, and `is_owner_only_accepts_an_owner_executable_file`
+// open rather than fail, and `target_mode_answers_every_permission_bit`
 // tests the companion check rather than the writer.
 #[cfg(test)]
 mod private_write_tests {
@@ -1826,11 +1955,11 @@ mod private_write_tests {
 
             assert_eq!(
                 RealFileSystem
-                    .write_file_private_executable(
+                    .write_file_private_with_mode(
                         &tp(&target),
                         b"secret",
                         IfPresent::Replace,
-                        OwnerExecute::Yes,
+                        PrivateMode::Usual(OwnerExecute::Yes),
                     )
                     .unwrap(),
                 Placed::Written
@@ -1864,11 +1993,11 @@ mod private_write_tests {
                 fs::set_permissions(&target, fs::Permissions::from_mode(old_mode)).unwrap();
 
                 let written = match execute {
-                    Some(execute) => RealFileSystem.write_file_private_executable(
+                    Some(execute) => RealFileSystem.write_file_private_with_mode(
                         &tp(&target),
                         b"new",
                         IfPresent::Replace,
-                        execute,
+                        PrivateMode::Usual(execute),
                     ),
                     None => {
                         RealFileSystem.write_file_private(&tp(&target), b"new", IfPresent::Replace)
@@ -1885,26 +2014,151 @@ mod private_write_tests {
             }
         }
 
-        // An owner execute bit is still owner-only; any group or other bit is not.
+        // A given mode is the file's mode whatever the umask, whatever was there
+        // before, and from both writers. 0o666 is one no usual umask leaves alone.
         #[test]
-        fn is_owner_only_accepts_an_owner_executable_file() {
-            for (mode, expected) in [
-                (0o700, true),
-                (0o600, true),
-                (0o710, false),
-                (0o701, false),
-                (0o640, false),
+        fn a_write_at_a_given_mode_leaves_exactly_that_mode() {
+            let given = FileMode::of_bits;
+            for before in [None, Some(0o644), Some(0o600), Some(0o755)] {
+                let dir = tempdir().unwrap();
+                let target = dir.path().join("file");
+                let write = |mode: Result<WriteMode, PrivateMode>| {
+                    if let Some(before) = before {
+                        let _ = fs::remove_file(&target);
+                        fs::write(&target, b"old").unwrap();
+                        fs::set_permissions(&target, fs::Permissions::from_mode(before)).unwrap();
+                    }
+                    let (path, replace) = (tp(&target), IfPresent::Replace);
+                    let placed = match mode {
+                        Ok(mode) => RealFileSystem
+                            .write_file_no_follow_with_mode(&path, b"new", replace, mode),
+                        Err(mode) => RealFileSystem
+                            .write_file_private_with_mode(&path, b"new", replace, mode),
+                    };
+                    assert_eq!(placed.unwrap(), Placed::Written);
+                    assert_eq!(fs::read(&target).unwrap(), b"new");
+                    mode_of(&target)
+                };
+                for mode in [0o666, 0o644, 0o600, 0o400, 0o755] {
+                    let left = write(Ok(WriteMode::Exactly(given(mode))));
+                    assert_eq!(left, mode, "over {before:?}");
+                }
+                for (mode, expected) in [(0o600, 0o600), (0o400, 0o400), (0o755, 0o700)] {
+                    let left = write(Err(PrivateMode::Exactly(given(mode))));
+                    assert_eq!(left, expected, "over {before:?}");
+                }
+            }
+        }
+
+        // Exactly the mode asked for, past the umask, with the same file and bytes.
+        #[test]
+        fn setting_a_mode_changes_the_mode_and_nothing_else() {
+            use std::os::unix::fs::MetadataExt as _;
+
+            let dir = tempdir().unwrap();
+            let target = dir.path().join("file");
+            fs::write(&target, b"kept").unwrap();
+            let inode = fs::metadata(&target).unwrap().ino();
+            for mode in [0o600, 0o666, 0o400, 0o755] {
+                let set = RealFileSystem
+                    .set_mode_if_holding(&tp(&target), b"kept", FileMode::of_bits(mode))
+                    .unwrap();
+                assert_eq!(set, ModeSet::Set);
+                assert_eq!(mode_of(&target), mode);
+                assert_eq!(fs::read(&target).unwrap(), b"kept");
+                assert_eq!(fs::metadata(&target).unwrap().ino(), inode);
+            }
+        }
+
+        // Bytes of another length, and other bytes of the same length, are both a change,
+        // and so is a file that is gone.
+        #[test]
+        fn a_file_holding_anything_else_keeps_its_mode() {
+            let dir = tempdir().unwrap();
+            let target = dir.path().join("file");
+            let set = || {
+                RealFileSystem
+                    .set_mode_if_holding(&tp(&target), b"compared", FileMode::of_bits(0o644))
+                    .unwrap()
+            };
+            for content in ["", "compared and more", "replaced"] {
+                fs::write(&target, content).unwrap();
+                fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+                assert_eq!(set(), ModeSet::Kept, "{content}");
+                assert_eq!(mode_of(&target), 0o600, "{content}");
+            }
+
+            fs::remove_file(&target).unwrap();
+            assert_eq!(set(), ModeSet::Kept);
+        }
+
+        #[test]
+        fn restricting_a_mode_gives_the_file_nothing_it_lacks() {
+            let dir = tempdir().unwrap();
+            let target = dir.path().join("file");
+            for (found, mode, left) in [
+                (0o644, 0o600, 0o600),
+                (0o600, 0o644, 0o600),
+                (0o644, 0o700, 0o600),
+                (0o400, 0o600, 0o400),
             ] {
+                fs::write(&target, b"x").unwrap();
+                fs::set_permissions(&target, fs::Permissions::from_mode(found)).unwrap();
+                let answer = RealFileSystem
+                    .restrict_mode(&tp(&target), FileMode::of_bits(mode))
+                    .unwrap();
+                assert_eq!((answer.bits(), mode_of(&target)), (found, left));
+                fs::remove_file(&target).unwrap();
+            }
+        }
+
+        // The file a link names, and a directory, keep their modes.
+        #[test]
+        fn a_mode_is_changed_only_on_a_regular_file() {
+            let dir = tempdir().unwrap();
+            let (file, link) = (dir.path().join("file"), dir.path().join("link"));
+            let (folder, gone) = (dir.path().join("folder"), dir.path().join("gone"));
+            fs::write(&file, b"x").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            fs::create_dir(&folder).unwrap();
+            let folder_mode = mode_of(&folder);
+
+            let mode = FileMode::of_bits(0o600);
+            let set = |path: &Path| {
+                RealFileSystem
+                    .set_mode_if_holding(&tp(path), b"x", mode)
+                    .map(drop)
+            };
+            let restrict = |path: &Path| RealFileSystem.restrict_mode(&tp(path), mode).map(drop);
+            for change in [&set as &dyn Fn(&Path) -> _, &restrict] {
+                assert!(matches!(
+                    change(&link),
+                    Err(FileSystemError::SymlinkedTarget { points_to: Some(to), .. }) if to == file
+                ));
+                assert!(matches!(
+                    change(&folder),
+                    Err(FileSystemError::DirectoryTarget { .. })
+                ));
+                assert!(matches!(
+                    change(&file.join("below")),
+                    Err(FileSystemError::BelowNonDirectory { .. })
+                ));
+            }
+            assert!(matches!(restrict(&gone), Err(FileSystemError::IoError(_))));
+            assert_eq!((mode_of(&file), mode_of(&folder)), (0o644, folder_mode));
+        }
+
+        #[test]
+        fn target_mode_answers_every_permission_bit() {
+            for mode in [0o700, 0o600, 0o710, 0o701, 0o640] {
                 let dir = tempdir().unwrap();
                 let target = dir.path().join("script");
                 fs::write(&target, b"x").unwrap();
                 fs::set_permissions(&target, fs::Permissions::from_mode(mode)).unwrap();
 
-                assert_eq!(
-                    RealFileSystem.is_owner_only(&tp(&target)).unwrap(),
-                    expected,
-                    "{mode:o}"
-                );
+                let found = RealFileSystem.target_mode(&tp(&target)).unwrap();
+                assert_eq!(found.bits(), mode);
             }
         }
 
@@ -2169,7 +2423,10 @@ mod no_follow_write_tests {
         fs::write(&file, b"x").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o4751)).unwrap();
 
-        assert_eq!(RealFileSystem.execute_bits(&file).bits(), 0o111 & 0o751);
+        assert_eq!(
+            RealFileSystem.execute_bits(&file).unwrap().bits(),
+            0o111 & 0o751
+        );
     }
 
     // A directory, a missing path and a dangling link carry no execute bits, so
@@ -2185,11 +2442,7 @@ mod no_follow_write_tests {
             dir.path().join("missing"),
             dangling,
         ] {
-            assert_eq!(
-                RealFileSystem.execute_bits(&path),
-                ExecuteBits::NONE,
-                "{path:?}"
-            );
+            assert_eq!(RealFileSystem.execute_bits(&path), None, "{path:?}");
         }
     }
 
@@ -2204,7 +2457,10 @@ mod no_follow_write_tests {
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&file, &link).unwrap();
 
-        assert_eq!(RealFileSystem.execute_bits(&link).bits(), 0o111 & 0o751);
+        assert_eq!(
+            RealFileSystem.execute_bits(&link).unwrap().bits(),
+            0o111 & 0o751
+        );
     }
 
     #[test]
@@ -2214,11 +2470,11 @@ mod no_follow_write_tests {
         let target = dir.path().join("script");
         assert_eq!(
             RealFileSystem
-                .write_file_no_follow_executable(
+                .write_file_no_follow_with_mode(
                     &tp(&target),
                     b"new",
                     IfPresent::Replace,
-                    ExecuteBits::of_mode(0o101)
+                    WriteMode::Usual(ExecuteBits::of_mode(0o101))
                 )
                 .unwrap(),
             Placed::Written
@@ -2236,11 +2492,11 @@ mod no_follow_write_tests {
 
         assert_eq!(
             RealFileSystem
-                .write_file_no_follow_executable(
+                .write_file_no_follow_with_mode(
                     &tp(&target),
                     b"new",
                     IfPresent::Replace,
-                    ExecuteBits::of_mode(0o755),
+                    WriteMode::Usual(ExecuteBits::of_mode(0o755)),
                 )
                 .unwrap(),
             Placed::Written
@@ -2931,8 +3187,8 @@ mod no_follow_read_tests {
         assert!(
             matches!(
                 read_target(&to_file, Links::Followed),
-                Ok(TargetRead::Bytes { ref bytes, execute, .. })
-                    if bytes == b"bytes" && execute == ExecuteBits::of_mode(0o751)
+                Ok(TargetRead::Bytes { ref bytes, mode })
+                    if bytes == b"bytes" && mode.bits() == 0o751
             ),
             "{:?}",
             read_target(&to_file, Links::Followed)
@@ -2956,19 +3212,11 @@ mod no_follow_read_tests {
         ));
     }
 
-    // Each group and other bit on its own makes the file shared, and no owner bit
-    // does.
+    // The mode is that of the file read, each bit on its own.
     #[test]
-    fn a_regular_files_access_comes_with_its_bytes() {
-        for (mode, expected) in [
-            (0o600, TargetAccess::OwnerOnly),
-            (0o700, TargetAccess::OwnerOnly),
-            (0o640, TargetAccess::Shared),
-            (0o620, TargetAccess::Shared),
-            (0o610, TargetAccess::Shared),
-            (0o604, TargetAccess::Shared),
-            (0o602, TargetAccess::Shared),
-            (0o601, TargetAccess::Shared),
+    fn a_regular_files_mode_comes_with_its_bytes() {
+        for mode in [
+            0o600, 0o700, 0o640, 0o620, 0o610, 0o604, 0o602, 0o601, 0o751,
         ] {
             let dir = tempdir().unwrap();
             let file = dir.path().join("target");
@@ -2977,35 +3225,8 @@ mod no_follow_read_tests {
 
             let read = read(&file).unwrap();
             assert!(
-                matches!(read, TargetRead::Bytes { access, .. } if access == expected),
+                matches!(read, TargetRead::Bytes { mode: found, .. } if found.bits() == mode),
                 "{mode:o}: {read:?}"
-            );
-        }
-    }
-
-    // The bits come from the file read, for each of owner, group and other on its
-    // own, and a file with none answers none. Each expected value is a literal, so
-    // a mapping that blurs one class into another cannot pass.
-    #[test]
-    fn a_regular_files_execute_bits_come_with_its_bytes() {
-        for (mode, expected) in [
-            (0o700, 0o100),
-            (0o610, 0o010),
-            (0o601, 0o001),
-            (0o751, 0o111),
-            (0o644, 0),
-        ] {
-            let dir = tempdir().unwrap();
-            let file = dir.path().join("target");
-            fs::write(&file, b"x").unwrap();
-            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
-
-            assert!(
-                matches!(
-                    read(&file).unwrap(),
-                    TargetRead::Bytes { execute, .. } if execute.bits() == expected
-                ),
-                "{mode:o}"
             );
         }
     }
@@ -4013,15 +4234,7 @@ mod typed_failure_tests {
             read(&not_utf8),
             Err(RepositoryRead::Unreadable(_))
         ));
-        for (mode, access) in [
-            (0o600, TargetAccess::OwnerOnly),
-            (0o644, TargetAccess::Shared),
-        ] {
-            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
-            let read = read(&file).unwrap();
-            assert_eq!(read.text, "PLAIN");
-            assert_eq!(read.access, access, "{mode:o}");
-        }
+        assert_eq!(read(&file).unwrap(), "PLAIN");
 
         if !root() {
             let denied = dir.path().join("denied");
@@ -4068,8 +4281,14 @@ mod keep_write_tests {
     // Both writers, so a test cannot pass for one and miss the other.
     fn writers() -> [(&'static str, Replacement); 2] {
         [
-            ("private", Replacement::OwnerOnly(OwnerExecute::No)),
-            ("no-follow", Replacement::KeepingMode(ExecuteBits::NONE)),
+            (
+                "private",
+                Replacement::OwnerOnly(PrivateMode::Usual(OwnerExecute::No)),
+            ),
+            (
+                "no-follow",
+                Replacement::NoFollow(WriteMode::Usual(ExecuteBits::NONE)),
+            ),
         ]
     }
 
@@ -4101,7 +4320,7 @@ mod keep_write_tests {
         let result = write_by_rename(
             &target,
             b"secret",
-            Replacement::OwnerOnly(OwnerExecute::No),
+            Replacement::OwnerOnly(PrivateMode::Usual(OwnerExecute::No)),
             IfPresent::Keep,
         );
 
@@ -4267,8 +4486,14 @@ mod replace_if_holding_tests {
 
     fn writers() -> [(&'static str, Replacement); 2] {
         [
-            ("private", Replacement::OwnerOnly(OwnerExecute::No)),
-            ("no-follow", Replacement::KeepingMode(ExecuteBits::NONE)),
+            (
+                "private",
+                Replacement::OwnerOnly(PrivateMode::Usual(OwnerExecute::No)),
+            ),
+            (
+                "no-follow",
+                Replacement::NoFollow(WriteMode::Usual(ExecuteBits::NONE)),
+            ),
         ]
     }
 
@@ -4379,7 +4604,7 @@ mod replace_if_holding_tests {
         let result = write_by_rename(
             &target,
             b"rewritten",
-            Replacement::KeepingMode(ExecuteBits::NONE),
+            Replacement::NoFollow(WriteMode::Usual(ExecuteBits::NONE)),
             holding(b"as loaded"),
         );
 
@@ -4511,7 +4736,7 @@ mod replace_if_holding_tests {
         let result = write_by_rename(
             &target,
             b"rewritten",
-            Replacement::KeepingMode(ExecuteBits::NONE),
+            Replacement::NoFollow(WriteMode::Usual(ExecuteBits::NONE)),
             holding(b"as loaded"),
         );
 
@@ -5081,8 +5306,8 @@ mod swap_if_holding_tests {
     #[test]
     fn both_writers_replace_an_unchanged_file_through_the_swap() {
         for how in [
-            Replacement::OwnerOnly(OwnerExecute::No),
-            Replacement::KeepingMode(ExecuteBits::NONE),
+            Replacement::OwnerOnly(PrivateMode::Usual(OwnerExecute::No)),
+            Replacement::NoFollow(WriteMode::Usual(ExecuteBits::NONE)),
         ] {
             let (dir, target, tmp) = staged();
             drop(tmp);
@@ -5145,25 +5370,61 @@ mod temp_file_tests {
         assert_eq!(fs::read_to_string(&existing).unwrap(), "kept");
     }
 
-    // Each way of writing creates at the mode its contract names, and an
-    // existing file's mode is applied only after the content is flushed, so the
-    // file starts owner-only. Distinct execute bits tell the arms apart.
+    // Each way of writing creates at the mode its contract names, and a mode past the
+    // umask is applied only after the content is flushed, so that file starts
+    // owner-only. Distinct execute bits tell the arms apart.
     #[test]
     fn each_replacement_creates_its_temporary_file_at_its_own_mode() {
-        let execute = ExecuteBits::of_mode(0o111);
-        assert_eq!(
-            temp_mode(Replacement::OwnerOnly(OwnerExecute::Yes), None),
-            0o700
-        );
-        assert_eq!(
-            temp_mode(Replacement::OwnerOnly(OwnerExecute::No), Some(0o644)),
-            0o600
-        );
-        assert_eq!(temp_mode(Replacement::KeepingMode(execute), None), 0o777);
-        assert_eq!(
-            temp_mode(Replacement::KeepingMode(execute), Some(0o755)),
-            0o600
-        );
+        let mode = FileMode::of_bits;
+        let usual = WriteMode::Usual(ExecuteBits::of_mode(0o111));
+        for (how, existing, create, then) in [
+            (
+                Replacement::OwnerOnly(PrivateMode::Usual(OwnerExecute::Yes)),
+                None,
+                0o700,
+                None,
+            ),
+            (
+                Replacement::OwnerOnly(PrivateMode::Usual(OwnerExecute::No)),
+                Some(0o644),
+                0o600,
+                None,
+            ),
+            (
+                Replacement::OwnerOnly(PrivateMode::Exactly(mode(0o400))),
+                Some(0o644),
+                0o600,
+                Some(0o400),
+            ),
+            // A mode for more than the owner loses the rest.
+            (
+                Replacement::OwnerOnly(PrivateMode::Exactly(mode(0o755))),
+                None,
+                0o600,
+                Some(0o700),
+            ),
+            (Replacement::NoFollow(usual), None, 0o777, None),
+            (
+                Replacement::NoFollow(usual),
+                Some(0o755),
+                0o600,
+                Some(0o755),
+            ),
+            (
+                Replacement::NoFollow(WriteMode::Exactly(mode(0o644))),
+                Some(0o600),
+                0o600,
+                Some(0o644),
+            ),
+        ] {
+            assert_eq!(
+                Modes::of(how, || existing.map(mode)),
+                Modes {
+                    create,
+                    then: then.map(mode)
+                },
+            );
+        }
     }
 
     // tempfile wraps the one error it builds itself, running out of names, in

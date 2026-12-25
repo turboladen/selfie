@@ -6,7 +6,7 @@ use std::{
 
 use crate::{
     fs::{
-        DirectoryState, FileSystem,
+        DirectoryState, ExecuteBits, FileSystem,
         filesystem::{
             FileSystemError, IfPresent, IoFailure, Placed, Removal, repository_read_refusal,
         },
@@ -267,25 +267,6 @@ impl<F: FileSystem> YamlPackageRepository<F> {
         }
     }
 
-    // The only read of a package file in the crate, and the only place the
-    // irregular-file guard has to sit. Reading a fifo blocks until a writer
-    // arrives, so one `mkfifo ghost.yml` in the package directory wedges every
-    // command that enumerates specs. `command_timeout` does not bound it; that
-    // governs provider commands, not filesystem calls (selfie-h2kr).
-    //
-    // It stays a separate function because it is the whole read path: anything
-    // that grows a second way to load a spec goes through it, so the guard is not
-    // something a new caller can forget.
-    fn read_spec_file(&self, path: &Path) -> Result<String, PackageParseError> {
-        if let Some(refusal) = self.fs.irregular_target_refusal(&repository_path(path)) {
-            return Err(spec_read_failure(path, refusal));
-        }
-
-        self.fs
-            .read_file(path)
-            .map_err(|e| spec_read_failure(path, e))
-    }
-
     // Load a Package from a file using the FileSystem trait
     fn load_package_from_file(&self, path: &Path) -> Result<Package, PackageParseError> {
         // Before the read, so a file no command could name is refused whatever
@@ -302,7 +283,7 @@ impl<F: FileSystem> YamlPackageRepository<F> {
             ));
         }
 
-        let content = self.read_spec_file(path)?;
+        let content = read_spec_file(&self.fs, path)?;
 
         let mut package: Package = crate::yaml::parse(&content).map_err(|source| {
             PackageParseError::new(path, PackageParseKind::Yaml { cause: source })
@@ -345,6 +326,16 @@ impl<F: FileSystem> YamlPackageRepository<F> {
                 entries: entries.len(),
                 fields: unknown.iter().map(|key| key.field.clone()).collect(),
             });
+        }
+
+        // A `mode` that is not a mode has no value to write back.
+        let modes: Vec<String> = package
+            .scoped_entries()
+            .filter(|scoped| scoped.entry.invalid_mode().is_some())
+            .map(|scoped| format!("{}.mode", scoped.field()))
+            .collect();
+        if !modes.is_empty() {
+            levels.push(UntrustedLevel::DotfileModes(modes));
         }
 
         // The same refusal above the entries. `_dotfiles:` takes every entry under
@@ -421,6 +412,28 @@ impl<F: FileSystem> YamlPackageRepository<F> {
     }
 }
 
+/// The text of the package file at `path`.
+///
+/// # Errors
+///
+/// [`PackageParseError`] when the file cannot be read, or is not a regular file.
+// The only read of a package file in the crate, and the only place the
+// irregular-file guard has to sit. Reading a fifo blocks until a writer arrives, so
+// one `mkfifo ghost.yml` in the package directory wedges every command that
+// enumerates specs. `command_timeout` does not bound it; that governs provider
+// commands, not filesystem calls (selfie-h2kr). Any other way to load a spec, such
+// as sync's, goes through this, so the guard is not something a caller can forget.
+pub(crate) fn read_spec_file<F: FileSystem + ?Sized>(
+    fs: &F,
+    path: &Path,
+) -> Result<String, PackageParseError> {
+    if let Some(refusal) = fs.irregular_target_refusal(&repository_path(path)) {
+        return Err(spec_read_failure(path, refusal));
+    }
+
+    fs.read_file(path).map_err(|e| spec_read_failure(path, e))
+}
+
 // Everything that stops a spec file reaching the parser, whether selfie declined
 // the read or the read itself failed. The third wording frame on the shared
 // classifier, after `IrregularTarget`'s own `Display` and
@@ -484,6 +497,18 @@ impl<F: FileSystem> PackageRepository for YamlPackageRepository<F> {
 
     fn home_directory(&self) -> Result<PathBuf, FileSystemError> {
         crate::fs::target::HomeDir::home(&self.fs)
+    }
+
+    fn referenced_execute_bits(
+        &self,
+        package_path: &Path,
+        relative_path: &str,
+    ) -> Option<ExecuteBits> {
+        let base_dir = package_path.parent().unwrap_or_else(|| Path::new("."));
+        let resolved = base_dir.join(relative_path);
+        crate::paths::is_within(&resolved, base_dir)
+            .then(|| self.fs.execute_bits(&resolved))
+            .flatten()
     }
 
     fn read_referenced_file(
@@ -2649,6 +2674,27 @@ environments:
             matches!(levels(&err), [UntrustedLevel::DotfileFields { .. }]),
             "got: {err:?}"
         );
+    }
+
+    // The value is not in the struct, so a rewrite would lose it, in either scope.
+    #[test]
+    fn save_package_refuses_a_mode_that_is_not_one() {
+        let temp = TempDir::new().unwrap();
+        let package_dir = temp.path().to_path_buf();
+        let package_path = package_dir.join("app.yml");
+        let text = "name: app\nenvironments:\n  test:\n    install: echo i\n    dotfiles:\n      \
+                    - source: b\n        target: ~/.b\n        mode: 0600\ndotfiles:\n  \
+                    - source: a\n    target: ~/.a\n    mode: \"0600\"\n";
+        std::fs::write(&package_path, text).unwrap();
+        let package = loaded_with_text(crate::yaml::parse(text).unwrap(), &package_path, text);
+
+        let repo =
+            YamlPackageRepository::new(RealFileSystem, package_dir, SpecOrigin::PackageDirectory);
+        let err = repo.save_package(&package, &package_path).unwrap_err();
+
+        let expected = "environments.test.dotfiles[0].mode".to_string();
+        assert_eq!(levels(&err), [UntrustedLevel::DotfileModes(vec![expected])]);
+        assert_eq!(std::fs::read_to_string(&package_path).unwrap(), text);
     }
 
     // A real file, and a real directory, at the path a new spec would take: both

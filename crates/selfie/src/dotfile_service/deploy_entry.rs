@@ -14,14 +14,16 @@ use crate::{
         diff::{line_count, unified_diff},
     },
     fs::{
-        filesystem::{FileSystem, FileSystemError, IfPresent, OwnerExecute, Placed, TargetAccess},
+        filesystem::{FileSystem, FileSystemError, IfPresent, ModeSet, Placed, WriteMode},
+        mode::FileMode,
         target::TargetPath,
     },
+    package::DotfileEntry,
     package::event::{
         ConflictDiff, ConflictReport, DotfileSource, EntryOperation, EventSender, FailedOperation,
-        OwnerOnlyDiff, OwnerOnlySide, Refusal, RepoPath,
+        ModeDifference, PendingUntil, PrivateDiff, Refusal, RepoPath, SkipReason,
     },
-    parts::{Composed as _, Message, Parts},
+    parts::Composed as _,
 };
 
 use super::apply::EntryOutcome;
@@ -33,6 +35,7 @@ use super::state_file::{
     DeployStateFailure, DeployStateWarning, LoadedState, Recorded, Recorder, WritableState,
     save_deploy_state,
 };
+use super::target_mode::{self, NotSet};
 
 /// Describes a single config file deployment operation
 pub(super) struct DeployUnit<'a> {
@@ -42,8 +45,6 @@ pub(super) struct DeployUnit<'a> {
     /// `target_path` as the deploy state keys it.
     pub(super) target_key: &'a str,
     pub(super) source_content: &'a str,
-    /// Who could access the source file when its content was read.
-    pub(super) source_access: TargetAccess,
     pub(super) source_checksum: &'a str,
     /// The source file's execute bits. A target this unit creates gets them.
     pub(super) source_execute: crate::fs::ExecuteBits,
@@ -54,8 +55,8 @@ pub(super) struct DeployUnit<'a> {
     pub(super) package: Option<&'a str>,
     /// The name of the package the entry belongs to, for a refusal to name.
     pub(super) package_name: &'a str,
-    /// The entry's target as the package file spells it, for a refusal to name.
-    pub(super) entry_target: &'a str,
+    /// The entry, whose `mode` the target gets.
+    pub(super) entry: &'a DotfileEntry,
     /// Where copies of overwritten targets go, or `None` if there is nowhere to
     /// put one. `Some` does not mean a copy will be made.
     // A dry run can have a root here and writes nothing: under a preview ledger
@@ -115,14 +116,20 @@ pub(super) async fn deploy_and_record<F: FileSystem>(
     backed_up: &mut HashMap<String, Option<PathBuf>>,
 ) -> EntryOutcome {
     let Ledger::Record(recorder) = ledger else {
-        sender
-            .send_dotfile_skipped(
-                unit.event_source,
-                unit.target_path.display(),
-                crate::package::event::SkipReason::DryRun,
-            )
-            .await;
-        return EntryOutcome::WouldDeploy;
+        // A dry run never prompts, so what the decision read is what it previews.
+        let current = match decided {
+            Decided::Now(current) => current,
+            Decided::BeforePrompt => None,
+        };
+        return skip_in_place(
+            filesystem,
+            sender,
+            ledger,
+            unit,
+            current,
+            SkipReason::DryRun,
+        )
+        .await;
     };
     // The state is written back here, ahead of the backup and the target write,
     // so a state that cannot be written stops the run before this entry writes.
@@ -153,9 +160,164 @@ pub(super) async fn deploy_and_record<F: FileSystem>(
                 loaded: &mut loaded,
                 unit,
                 during,
-                access: None,
+                mode: None,
             })
             .await
+        }
+    }
+}
+
+/// End an entry whose content is not written, for `reason`, giving its target, last read
+/// as `current`, the mode the entry names. A target that no longer holds what was read
+/// is settled as one that changed during a write. A dry run says what it would set.
+pub(super) async fn skip_in_place<F: FileSystem>(
+    filesystem: &F,
+    sender: &EventSender,
+    ledger: &mut Ledger,
+    unit: &DeployUnit<'_>,
+    current: Option<&TargetContent>,
+    reason: SkipReason,
+) -> EntryOutcome {
+    let change = current.and_then(|current| {
+        target_mode::difference(unit.entry, current.mode).map(|difference| (current, difference))
+    });
+    if let Ledger::Record(recorder) = ledger
+        && let Some((current, difference)) = change
+    {
+        // A mode is a write too, so the state is written back ahead of it.
+        let mut loaded = match recorder.writable(filesystem) {
+            Ok(loaded) => loaded,
+            Err(failure) => {
+                return EntryOutcome::Unrecorded(DeployStateFailure::StoppedBeforeWriting(failure));
+            }
+        };
+        let (target, content) = (unit.target_path, &current.bytes);
+        match target_mode::set(filesystem, unit.source, target, content, difference) {
+            Ok(ModeSet::Set) => {}
+            Ok(ModeSet::Kept) => {
+                return appeared::settle(&mut RepoAppeared {
+                    filesystem,
+                    sender,
+                    loaded: &mut loaded,
+                    unit,
+                    during: appeared::During::Rewrite,
+                    mode: None,
+                })
+                .await;
+            }
+            Err(not_set) => return mode_not_set(sender, unit, not_set).await,
+        }
+    }
+    let outcome = match reason {
+        SkipReason::DryRun => EntryOutcome::WouldDeploy,
+        _ => EntryOutcome::UpToDate,
+    };
+    let difference = change.map(|(_, difference)| difference);
+    let (source, target) = (unit.event_source, unit.target_path);
+    sender
+        .send_dotfile_skipped(
+            source,
+            target.display(),
+            target_mode::skipped_for(reason, difference),
+        )
+        .await;
+    let dry_run = matches!(ledger, Ledger::Preview(_));
+    target_mode::announce(sender, source, target, difference, dry_run).await;
+    outcome
+}
+
+/// End an entry whose conflict is reported and left in place, taking from its target,
+/// last read as `current`, the permissions the entry's mode does not give. A dry run says
+/// what it would take.
+pub(super) async fn leave_conflict<F: FileSystem>(
+    filesystem: &F,
+    sender: &EventSender,
+    ledger: &mut Ledger,
+    unit: &DeployUnit<'_>,
+    current: Option<&TargetContent>,
+) -> EntryOutcome {
+    let read = current.and_then(|current| target_mode::difference(unit.entry, current.mode));
+    // Read again, since a prompt can have waited for hours: a mode the user tightened
+    // meanwhile must not be loosened, and one that was the entry's when the question was
+    // asked can have been given permissions since. A target that no longer answers is left
+    // to the write to refuse.
+    let difference = unit.entry.mode().and_then(|_| {
+        filesystem
+            .target_mode(unit.target_path)
+            .map_or(read, |now| target_mode::difference(unit.entry, now))
+    });
+    let failed = match ledger {
+        Ledger::Preview(_) => {
+            let steps = target_mode::while_unsettled(difference);
+            let (source, target) = (unit.event_source, unit.target_path);
+            target_mode::announce(sender, source, target, steps.removal, true).await;
+            target_mode::announce_pending(
+                sender,
+                source,
+                target,
+                steps.addition,
+                PendingUntil::ConflictResolved,
+            )
+            .await;
+            None
+        }
+        Ledger::Record(recorder) => {
+            // A mode is a write too, so the state is written back ahead of it.
+            if target_mode::while_unsettled(difference).removal.is_some()
+                && let Err(failure) = recorder.writable(filesystem)
+            {
+                return EntryOutcome::Unrecorded(DeployStateFailure::StoppedBeforeWriting(failure));
+            }
+            restrict_mode(filesystem, sender, unit, difference).await
+        }
+    };
+    failed.unwrap_or(EntryOutcome::Conflicted)
+}
+
+/// Take from `unit`'s target the permissions its entry does not give, when `difference`
+/// names any, and report them and the ones that wait. When that did not work, reports
+/// why and returns what the entry ends in.
+async fn restrict_mode<F: FileSystem>(
+    filesystem: &F,
+    sender: &EventSender,
+    unit: &DeployUnit<'_>,
+    difference: Option<ModeDifference>,
+) -> Option<EntryOutcome> {
+    let (source, target) = (unit.event_source, unit.target_path);
+    let mut steps = target_mode::while_unsettled(difference);
+    if steps.removal.is_some() {
+        steps = match target_mode::restrict(filesystem, unit.source, target, difference?.wanted) {
+            Ok(steps) => steps,
+            Err(not_set) => return Some(mode_not_set(sender, unit, not_set).await),
+        };
+    }
+    target_mode::announce(sender, source, target, steps.removal, false).await;
+    target_mode::announce_pending(
+        sender,
+        source,
+        target,
+        steps.addition,
+        PendingUntil::ConflictResolved,
+    )
+    .await;
+    None
+}
+
+/// Report why `unit`'s target did not get its mode, and return what the entry ends in.
+async fn mode_not_set(
+    sender: &EventSender,
+    unit: &DeployUnit<'_>,
+    not_set: NotSet,
+) -> EntryOutcome {
+    let (package, target) = (unit.package_name, unit.entry.target());
+    match not_set {
+        NotSet::Refused(refusal) => {
+            sender.send_dotfile_refused(package, target, refusal).await;
+            EntryOutcome::Refused
+        }
+        NotSet::Failed(failure) => {
+            sender.send_dotfile_failed(package, target, failure).await;
+            EntryOutcome::Failed
         }
     }
 }
@@ -180,8 +342,8 @@ struct RepoAppeared<'a, 'w, F> {
     unit: &'a DeployUnit<'a>,
     // The window in which the target changed, which a warning names.
     during: appeared::During,
-    // Who could reach the target when `reread` read it, `None` before that.
-    access: Option<TargetAccess>,
+    // The target's mode when `reread` read it, `None` before that.
+    mode: Option<FileMode>,
 }
 
 impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
@@ -206,12 +368,12 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
     async fn reread(&mut self) -> Result<Option<Vec<u8>>, EntryOutcome> {
         match read_again(self.filesystem, self.unit) {
             Ok(current) => Ok(current.map(|current| {
-                self.access = Some(current.access);
+                self.mode = Some(current.mode);
                 current.bytes
             })),
             Err(refusal) => {
                 self.sender
-                    .send_dotfile_refused(self.unit.package_name, self.unit.entry_target, refusal)
+                    .send_dotfile_refused(self.unit.package_name, self.unit.entry.target(), refusal)
                     .await;
                 Err(EntryOutcome::Refused)
             }
@@ -220,7 +382,7 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
 
     async fn failed(&mut self, failure: FailedOperation) -> EntryOutcome {
         self.sender
-            .send_dotfile_failed(self.unit.package_name, self.unit.entry_target, failure)
+            .send_dotfile_failed(self.unit.package_name, self.unit.entry.target(), failure)
             .await;
         EntryOutcome::Failed
     }
@@ -239,13 +401,36 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
         {
             return EntryOutcome::Unrecorded(reason);
         }
+        let (source, target) = (self.unit.event_source, self.unit.target_path);
+        let difference = self.mode_difference();
+        if let Some(difference) = difference {
+            // The state was written back before the write that found what appeared.
+            match target_mode::set(
+                self.filesystem,
+                self.unit.source,
+                target,
+                self.content(),
+                difference,
+            ) {
+                Ok(ModeSet::Set) => {}
+                // Changed once more, so what is there is not what this entry holds. The
+                // next run compares it.
+                Ok(ModeSet::Kept) => {
+                    if let Some(outcome) = self.restrict_mode(Some(difference)).await {
+                        return outcome;
+                    }
+                    let warning = appeared::warning(target, self.during);
+                    self.sender.send_composed_warning(warning).await;
+                    return EntryOutcome::Conflicted;
+                }
+                Err(not_set) => return mode_not_set(self.sender, self.unit, not_set).await,
+            }
+        }
+        let reason = target_mode::skipped_for(SkipReason::InSync, difference);
         self.sender
-            .send_dotfile_skipped(
-                self.unit.event_source,
-                self.unit.target_path.display(),
-                crate::package::event::SkipReason::InSync,
-            )
+            .send_dotfile_skipped(source, target.display(), reason)
             .await;
+        target_mode::announce(self.sender, source, target, difference, false).await;
         EntryOutcome::UpToDate
     }
 
@@ -254,11 +439,26 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
             .send_dotfile_conflict(
                 self.unit.event_source,
                 self.unit.target_path.display(),
-                conflict_report(current, self.access, self.unit),
+                conflict_report(current, self.unit),
                 false,
             )
             .await;
-        EntryOutcome::Conflicted
+        self.restrict_mode(self.mode_difference())
+            .await
+            .unwrap_or(EntryOutcome::Conflicted)
+    }
+}
+
+impl<F: FileSystem> RepoAppeared<'_, '_, F> {
+    // How the mode of what appeared differs from the one the entry names.
+    fn mode_difference(&self) -> Option<ModeDifference> {
+        self.mode
+            .and_then(|found| target_mode::difference(self.unit.entry, found))
+    }
+
+    // The state was written back before the write that found what appeared.
+    async fn restrict_mode(&self, difference: Option<ModeDifference>) -> Option<EntryOutcome> {
+        restrict_mode(self.filesystem, self.sender, self.unit, difference).await
     }
 }
 
@@ -280,7 +480,7 @@ async fn perform_deploy<F: FileSystem>(
         Ok(current) => current,
         Err(refusal) => {
             sender
-                .send_dotfile_refused(unit.package_name, unit.entry_target, refusal)
+                .send_dotfile_refused(unit.package_name, unit.entry.target(), refusal)
                 .await;
             return Wrote::Refused;
         }
@@ -316,7 +516,7 @@ async fn perform_deploy<F: FileSystem>(
             // the target as settled for a later one.
             Err(failure) => {
                 sender
-                    .send_dotfile_failed(unit.package_name, unit.entry_target, failure)
+                    .send_dotfile_failed(unit.package_name, unit.entry.target(), failure)
                     .await;
                 return Wrote::Failed;
             }
@@ -326,35 +526,18 @@ async fn perform_deploy<F: FileSystem>(
     // Refuses a symlinked target rather than writing through it: the content would
     // otherwise land wherever the link points, which may be a path chosen by
     // whoever planted it.
-    // A target created here takes the source's execute bits, so a script in the
-    // repository deploys runnable. An existing target keeps its own mode, except that
-    // one others can reach is made owner-only by an owner-only source, which may hold a
-    // credential. One that is owner-only already keeps its mode, 0400 included.
-    //
-    // The private writer replaces a link rather than refusing it, but neither
-    // `if_present` made above lets it: a link that has appeared is kept.
-    let private = match (&current, unit.source_access) {
-        (_, TargetAccess::Shared) => None,
-        (None, TargetAccess::OwnerOnly) => Some(unit.source_execute),
-        (Some(current), TargetAccess::OwnerOnly) => match current.access {
-            TargetAccess::OwnerOnly => None,
-            TargetAccess::Shared => Some(current.execute),
+    // Without a `mode` in the entry, a target created here takes the source's execute
+    // bits, so a script in the repository deploys runnable, and an existing one keeps
+    // its own mode.
+    let written = filesystem.write_file_no_follow_with_mode(
+        unit.target_path,
+        unit.source_content.as_bytes(),
+        if_present,
+        match unit.entry.mode() {
+            Some(mode) => WriteMode::Exactly(mode),
+            None => WriteMode::Usual(unit.source_execute),
         },
-    };
-    let written = match private {
-        Some(execute) => filesystem.write_file_private_executable(
-            unit.target_path,
-            unit.source_content.as_bytes(),
-            if_present,
-            OwnerExecute::of(execute),
-        ),
-        None => filesystem.write_file_no_follow_executable(
-            unit.target_path,
-            unit.source_content.as_bytes(),
-            if_present,
-            unit.source_execute,
-        ),
-    };
+    );
     if let Ok(Placed::Kept) = written {
         // What this entry recorded does not cover what the target holds now, so it
         // goes, and a later entry for the target makes a copy of its own. The copy
@@ -378,13 +561,13 @@ async fn perform_deploy<F: FileSystem>(
             // what refused the write appeared after `classify_entry`'s checks.
             Some(refusal) => {
                 sender
-                    .send_dotfile_refused(unit.package_name, unit.entry_target, refusal)
+                    .send_dotfile_refused(unit.package_name, unit.entry.target(), refusal)
                     .await;
                 Wrote::Refused
             }
             None => {
                 sender
-                    .send_dotfile_failed(unit.package_name, unit.entry_target, write_failure(&e))
+                    .send_dotfile_failed(unit.package_name, unit.entry.target(), write_failure(&e))
                     .await;
                 Wrote::Failed
             }
@@ -411,21 +594,12 @@ async fn perform_deploy<F: FileSystem>(
             backup.as_deref(),
         )
         .await;
-    if private.is_some() && current.is_some() {
-        sender
-            .send_composed_warning(tightened_warning(unit.target_path))
-            .await;
-    }
+    let difference = current
+        .as_ref()
+        .and_then(|current| target_mode::difference(unit.entry, current.mode));
+    let (source, target) = (unit.event_source, unit.target_path);
+    target_mode::announce(sender, source, target, difference, false).await;
     Wrote::Written
-}
-
-/// The warning that a write took other users' access to a target away.
-fn tightened_warning(target: &TargetPath) -> Message {
-    Parts::new()
-        .text("Only you can access '")
-        .path(target.path())
-        .text("' now, as only you can access its source. Others could before.")
-        .into()
 }
 
 /// How a write treats what is at its target when it lands, given what the last
@@ -522,38 +696,16 @@ fn read_again<F: FileSystem>(
 }
 
 /// The report of a conflict between `unit`'s source and `current`, the target's
-/// bytes. `access` is who could reach the target when `current` was read, `None`
-/// for not known, which hides the content.
-pub(super) fn conflict_report(
-    current: &[u8],
-    access: Option<TargetAccess>,
-    unit: &DeployUnit<'_>,
-) -> ConflictReport {
+/// bytes.
+pub(super) fn conflict_report(current: &[u8], unit: &DeployUnit<'_>) -> ConflictReport {
     let diff = conflict_diff(current, unit);
-    let Some(owner_only) = owner_only_side(access, unit) else {
+    if !unit.entry.is_private() {
         return ConflictReport::Diff(ConflictDiff::new(diff));
-    };
-    ConflictReport::OwnerOnly {
-        owner_only,
-        diff: OwnerOnlyDiff::new(diff),
+    }
+    ConflictReport::Private {
+        diff: PrivateDiff::new(diff),
         resolved_lines: line_count(unit.source_content.as_bytes()),
         current_lines: line_count(current),
-    }
-}
-
-/// Which file of a conflict hides its content, or `None` when both may be shown.
-/// `access` is as [`conflict_report`] takes it.
-// The diff holds lines of both files, so either one being owner-only hides it.
-pub(super) fn owner_only_side(
-    access: Option<TargetAccess>,
-    unit: &DeployUnit<'_>,
-) -> Option<OwnerOnlySide> {
-    match (access, unit.source_access) {
-        (Some(TargetAccess::Shared), TargetAccess::Shared) => None,
-        (Some(TargetAccess::Shared), TargetAccess::OwnerOnly) => {
-            Some(OwnerOnlySide::RepositoryFile)
-        }
-        (Some(TargetAccess::OwnerOnly) | None, _) => Some(OwnerOnlySide::Target),
     }
 }
 
@@ -661,13 +813,12 @@ mod tests {
             target_path: &target,
             target_key: KEY,
             source_content: "content",
-            source_access: TargetAccess::Shared,
             source_checksum: "checksum",
             source_execute: crate::fs::ExecuteBits::NONE,
             source: "app.toml",
             package: None,
             package_name: "app",
-            entry_target: "~/.config/app.toml",
+            entry: &DotfileEntry::new("app.toml", "~/.config/app.toml"),
             backups: Some(Path::new("/state/backups")),
         };
         let former = backup::Former::Untracked;
@@ -681,7 +832,7 @@ mod tests {
     #[tokio::test]
     async fn a_target_already_settled_and_last_read_as_absent_keeps_what_is_there() {
         let mut fs = MockFileSystem::new();
-        fs.expect_write_file_no_follow_executable()
+        fs.expect_write_file_no_follow_with_mode()
             .withf(|_, _, if_present, _| *if_present == IfPresent::Keep)
             .times(1)
             .returning(|_, _, _, _| Ok(Placed::Written));
@@ -697,7 +848,7 @@ mod tests {
     #[tokio::test]
     async fn a_write_that_kept_what_appeared_leaves_the_target_unsettled() {
         let mut fs = MockFileSystem::new();
-        fs.expect_write_file_no_follow_executable()
+        fs.expect_write_file_no_follow_with_mode()
             .times(1)
             .returning(|_, _, _, _| Ok(Placed::Kept));
         let mut backed_up = HashMap::new();
@@ -713,7 +864,7 @@ mod tests {
     #[tokio::test]
     async fn a_write_that_kept_what_appeared_leaves_the_earlier_copy_recorded() {
         let mut fs = MockFileSystem::new();
-        fs.expect_write_file_no_follow_executable()
+        fs.expect_write_file_no_follow_with_mode()
             .times(1)
             .returning(|_, _, _, _| Ok(Placed::Kept));
         let copy = PathBuf::from("/state/backups/app.toml/copy");

@@ -113,7 +113,7 @@ pub struct EventProcessingResult {
     pub exit: Exit,
 }
 
-/// Whether the conflict diff of a target only its owner can access is shown.
+/// Whether the conflict diff of a private entry is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PrivateDiffs {
     Shown,
@@ -126,7 +126,7 @@ impl PrivateDiffs {
         let diff = match report {
             // The user's own terminal, so the diff is whole: neither masked nor cut.
             ConflictReport::Diff(diff) => Diff::new(diff.as_str()),
-            ConflictReport::OwnerOnly { diff, .. } => match self {
+            ConflictReport::Private { diff, .. } => match self {
                 Self::Shown => Diff::new(diff.as_str()),
                 Self::Hidden => {
                     // Not as a diff, which would indent the summary a second time.
@@ -162,7 +162,7 @@ impl EventProcessor {
         }
     }
 
-    /// Show or hide the conflict diffs of targets only their owner can access.
+    /// Show or hide the conflict diffs of private entries.
     /// They are hidden unless this says otherwise.
     pub(crate) fn with_private_diffs(self, private_diffs: PrivateDiffs) -> Self {
         Self {
@@ -276,6 +276,8 @@ impl EventProcessor {
                 | PackageEvent::DotfileConflict { .. }
                 | PackageEvent::DotfileOrphaned { .. }
                 | PackageEvent::DotfileDriftDetected { .. }
+                | PackageEvent::DotfileModeSet { .. }
+                | PackageEvent::DotfileModePending { .. }
         )
         .then(|| self.display.hold_block());
         match event {
@@ -668,6 +670,7 @@ impl EventProcessor {
                         Channel::Stderr
                     }
                     SkipReason::PermissionsTightened
+                    | SkipReason::ModeOnly
                     | SkipReason::DryRun
                     | SkipReason::SecretDryRun { .. }
                     | SkipReason::Unverifiable => Channel::Stdout,
@@ -700,11 +703,40 @@ impl EventProcessor {
                 self.private_diffs.print_under_row(&detail, &self.display);
             }
 
+            // Under the row for the entry's content, naming the target again since a
+            // conflict's diff can come between the two.
+            PackageEvent::DotfileModeSet {
+                target,
+                difference,
+                dry_run,
+                ..
+            } => {
+                self.display.println(shown!(
+                    "{}{}",
+                    under_row(),
+                    received::mode_set(&target, difference, dry_run)
+                ));
+            }
+
+            PackageEvent::DotfileModePending {
+                target,
+                difference,
+                until,
+                ..
+            } => {
+                self.display.println(shown!(
+                    "{}{}",
+                    under_row(),
+                    received::mode_pending(&target, difference, until)
+                ));
+            }
+
             // Drift is what `dotfiles drift` was asked to find: its answer.
             PackageEvent::DotfileDriftDetected {
                 source,
                 target,
                 drift_type,
+                mode,
                 ..
             } => {
                 self.print_entry_row(
@@ -712,7 +744,7 @@ impl EventProcessor {
                     EntryOutcome::Drifted,
                     &source,
                     &target,
-                    Some(Shown::from(Name::new(&drift_type.to_string()))),
+                    Some(received::drift(drift_type.as_ref(), mode)),
                 );
             }
 
@@ -3355,6 +3387,77 @@ mod tests {
         assert!(display.waiting_messages().is_empty());
     }
 
+    // A mode's line names its target, since a conflict's diff can come between it and
+    // the entry's row.
+    #[tokio::test]
+    async fn a_mode_is_reported_with_both_values() {
+        use selfie::package::event::{DotfileSource, DriftType, ModeDifference, PendingUntil};
+
+        let difference = ModeDifference {
+            found: "0644".parse().unwrap(),
+            wanted: "0600".parse().unwrap(),
+        };
+        let source = || DotfileSource::Recorded("bat/config".to_string());
+        let set = |dry_run| PackageEvent::DotfileModeSet {
+            operation_info: make_operation_info("bat"),
+            source: source(),
+            target: "/h/.batrc".to_string(),
+            difference,
+            dry_run,
+        };
+        let drifted = |drift_type| PackageEvent::DotfileDriftDetected {
+            operation_info: make_operation_info("bat"),
+            source: source(),
+            target: "/h/.batrc".to_string(),
+            drift_type,
+            mode: Some(difference),
+        };
+        let events = vec![
+            set(false),
+            set(true),
+            PackageEvent::DotfileModePending {
+                operation_info: make_operation_info("bat"),
+                source: source(),
+                target: "/h/.batrc".to_string(),
+                difference,
+                until: PendingUntil::ConflictResolved,
+            },
+            PackageEvent::DotfileModePending {
+                operation_info: make_operation_info("bat"),
+                source: source(),
+                target: "/h/.batrc".to_string(),
+                difference,
+                until: PendingUntil::ContentSettled,
+            },
+            drifted(None),
+            drifted(Some(DriftType::RepoChanged)),
+        ];
+        let printed = printed_for(DisplayManager::new(false), events).await;
+
+        let lines: Vec<&str> = printed.iter().map(|(_, line)| line.trim()).collect();
+        assert_eq!(
+            lines[..4],
+            [
+                "changed mode of /h/.batrc from 0644 to 0600",
+                "would change mode of /h/.batrc from 0644 to 0600",
+                "mode of /h/.batrc stays at 0644 until the conflict is resolved, then becomes 0600",
+                "mode of /h/.batrc stays at 0644 until its content is settled, then becomes 0600",
+            ]
+        );
+        let details: Vec<&str> = lines
+            .iter()
+            .filter_map(|line| line.split_once("/h/.batrc  "))
+            .map(|(_, detail)| detail)
+            .collect();
+        assert_eq!(
+            details,
+            [
+                "mode is 0644, not 0600",
+                "repo changed, mode is 0644, not 0600"
+            ]
+        );
+    }
+
     // A line naming a source waits for a block the conflict prompt holds, so it
     // cannot print between the prompt's heading and its line.
     #[tokio::test]
@@ -4097,15 +4200,14 @@ mod tests {
         assert_eq!(lines[3], "conflict      b → /h/.b", "{lines:?}");
     }
 
-    // What a conflict of a file whose diff is `diff` shows, for a target others can
-    // reach, or for one only its owner can.
-    fn conflict_shown(owner_only: bool, private_diffs: PrivateDiffs, diff: &str) -> String {
-        use selfie::package::event::{ConflictDiff, OwnerOnlyDiff, OwnerOnlySide};
+    // What the conflict of a repository file whose diff is `diff` shows, for a private
+    // entry or for any other.
+    fn conflict_shown(private: bool, private_diffs: PrivateDiffs, diff: &str) -> String {
+        use selfie::package::event::{ConflictDiff, PrivateDiff};
 
-        let detail = if owner_only {
-            ConflictReport::OwnerOnly {
-                owner_only: OwnerOnlySide::Target,
-                diff: OwnerOnlyDiff::new(diff.to_string()),
+        let detail = if private {
+            ConflictReport::Private {
+                diff: PrivateDiff::new(diff.to_string()),
                 resolved_lines: 1,
                 current_lines: 2,
             }
@@ -4130,22 +4232,22 @@ mod tests {
     fn a_conflict_diff_is_shown_whole() {
         let long = "x".repeat(3000);
         let diff = format!("@@ -1 +1 @@\n-git@old\n+{long}\n");
-        for (owner_only, private_diffs) in [
+        for (private, private_diffs) in [
             (false, PrivateDiffs::Hidden),
             (false, PrivateDiffs::Shown),
             (true, PrivateDiffs::Shown),
         ] {
-            let shown = conflict_shown(owner_only, private_diffs, &diff);
+            let shown = conflict_shown(private, private_diffs, &diff);
             assert!(shown.contains("-git@old"), "{shown}");
             assert!(shown.contains(&long), "{shown}");
             assert!(!shown.contains("--show-private-diffs"), "{shown}");
         }
     }
 
-    // A target only its owner can access shows line counts, why, and the flag that
+    // A private entry shows line counts, why, and the flag that
     // shows the diff.
     #[test]
-    fn an_owner_only_targets_conflict_names_the_flag_instead_of_its_content() {
+    fn the_conflict_of_a_private_entry_names_the_flag_instead_of_its_content() {
         let shown = conflict_shown(true, PrivateDiffs::Hidden, "@@ -1 +1 @@\n-token\n+x\n");
 
         assert!(!shown.contains("token"), "{shown}");
@@ -4153,7 +4255,7 @@ mod tests {
             shown.ends_with(
                 "  target exists and differs from the repository file\n\n  \
                  repository file : 1 line\n  current target  : 2 lines\n  \
-                 (content hidden, since only the target's owner can access it)\n  \
+                 (content hidden, since the entry's mode makes it private)\n  \
                  pass --show-private-diffs to show the diff"
             ),
             "{shown}"

@@ -16,14 +16,14 @@ use crate::{
         resolve::{ResolvedContent, resolve_content},
     },
     fs::{
-        filesystem::{FileSystem, FileSystemError, IfPresent, Placed},
+        filesystem::{FileSystem, FileSystemError, IfPresent, ModeSet, Placed, PrivateMode},
         target::TargetPath,
     },
     package::{
         DotfileEntry,
         event::{
-            ConflictReport, EntryOperation, EventSender, FailedOperation, LinkAtTarget, Refusal,
-            Settle, SkipReason, StepEnding,
+            ConflictReport, EntryOperation, EventSender, FailedOperation, LinkAtTarget,
+            ModeDifference, PendingUntil, Refusal, Settle, SkipReason, StepEnding,
         },
     },
 };
@@ -38,6 +38,7 @@ use super::refusal::{
     readable_or_refusal, refusal_for, repository_place_refusal,
 };
 use super::state_file::StateLoadFailure;
+use super::target_mode::{self, NotSet};
 use crate::parts::{Composed as _, Message, Parts};
 
 /// The program a command runs: its first word after any leading `NAME=value`
@@ -222,6 +223,23 @@ where
         }
     }
 
+    /// End an entry whose content could not be produced in `outcome`, already reported,
+    /// taking from its target the permissions the entry's mode does not give.
+    pub(super) async fn leave_unresolved(
+        &self,
+        target: &SecretEntry<'_>,
+        before_write: &mut BeforeWrite<'_>,
+        outcome: SecretOutcome,
+    ) -> SecretOutcome {
+        let until = PendingUntil::ContentSettled;
+        match self.restrict_mode(target, before_write, until).await {
+            Err(stop @ SecretOutcome::StateNotWritable(_)) => stop,
+            // A mode that could not be set is reported beside the failure of the content,
+            // which is what the entry ended in.
+            Ok(()) | Err(_) => outcome,
+        }
+    }
+
     async fn run(
         &self,
         target: &SecretEntry<'_>,
@@ -229,7 +247,14 @@ where
     ) -> Phase<SecretOutcome> {
         self.short_circuit_dry_run(target).await?;
 
-        let mut resolved = self.resolve(target).await?;
+        let mut resolved = match self.resolve(target).await {
+            Ok(resolved) => resolved,
+            Err(outcome @ (SecretOutcome::Failed | SecretOutcome::CommandFailed(_))) => {
+                return Err(self.leave_unresolved(target, before_write, outcome).await);
+            }
+            // A canceled run changes nothing more, and a refused entry changes nothing.
+            Err(outcome) => return Err(outcome),
+        };
         for warning in std::mem::take(&mut resolved.warnings) {
             self.sender.send_composed_warning(warning).await;
         }
@@ -448,6 +473,13 @@ where
         self.sender
             .send_dotfile_skipped(&target.source, target.path.display(), reason)
             .await;
+        // The mode is the one thing a preview can compare without the content. What the
+        // commands print decides when permissions are added, and only then.
+        let steps = target_mode::while_unsettled(self.mode_difference(target));
+        let (source, path) = (&target.source, &target.path);
+        target_mode::announce(self.sender, source, path, steps.removal, true).await;
+        let until = PendingUntil::ContentSettled;
+        target_mode::announce_pending(self.sender, source, path, steps.addition, until).await;
         Err(match target.link {
             Some(_) => SecretOutcome::WouldDeploy,
             None => SecretOutcome::Unverified,
@@ -554,7 +586,7 @@ where
             return Ok(());
         }
 
-        match self.filesystem.is_owner_only(&target.path) {
+        match self.filesystem.target_mode(&target.path) {
             // A link put there since the read: replaced like any link, never
             // reported in sync on the strength of a file it no longer is.
             Err(refusal @ FileSystemError::SymlinkedTarget { .. }) => {
@@ -563,10 +595,31 @@ where
                     return Err(self.replace_link(target, resolved, &link).await);
                 }
             }
+            // An entry that names a mode is given it in place. No new content lands, so
+            // there is nothing for an atomic rewrite to protect.
+            Ok(_) if target.entry.mode().is_some() => {
+                let difference = self.mode_difference(target);
+                match self
+                    .set_mode(target, resolved, difference, before_write)
+                    .await?
+                {
+                    ModeSet::Set => {}
+                    ModeSet::Kept => {
+                        return Err(self.settle_changed(target, resolved, before_write).await);
+                    }
+                }
+                let reason = target_mode::skipped_for(SkipReason::InSync, difference);
+                self.sender
+                    .send_dotfile_skipped(&target.source, target.path.display(), reason)
+                    .await;
+                self.announce(target, difference).await;
+                return Err(SecretOutcome::UpToDate);
+            }
+            Ok(mode) if !mode.is_private() => {}
             // The content read above succeeded, so a mode that cannot be read is
             // close to unreachable, and is not a reason to rewrite on a guess. None of
             // these errors says anything about what is at the target.
-            Ok(true)
+            Ok(_)
             | Err(
                 FileSystemError::IoError(_)
                 | FileSystemError::HomeDirNotFound
@@ -587,7 +640,6 @@ where
                 let refusal = refusal_for(target.entry.target(), &refusal);
                 return Err(self.refuse(target.entry.target(), refusal).await);
             }
-            Ok(false) => {}
         }
 
         // Same content, written the one way that establishes the mode atomically,
@@ -665,7 +717,93 @@ where
         self.sender
             .send_dotfile_conflict(&target.source, target.path.display(), report, declined)
             .await;
-        Err(SecretOutcome::Conflicted)
+        Err(self.settle_conflicting_mode(target, before_write).await)
+    }
+
+    /// End an entry whose conflict is reported and left in place, taking from its target
+    /// the permissions the entry's mode does not give.
+    async fn settle_conflicting_mode(
+        &self,
+        target: &SecretEntry<'_>,
+        before_write: &mut BeforeWrite<'_>,
+    ) -> SecretOutcome {
+        match self
+            .restrict_mode(target, before_write, PendingUntil::ConflictResolved)
+            .await
+        {
+            Ok(()) => SecretOutcome::Conflicted,
+            Err(outcome) => outcome,
+        }
+    }
+
+    /// How the mode of the file at `target` differs from the one its entry names.
+    /// `None` too when it cannot be read, as for a link.
+    fn mode_difference(&self, target: &SecretEntry<'_>) -> Option<ModeDifference> {
+        target.entry.mode()?;
+        self.filesystem
+            .target_mode(&target.path)
+            .ok()
+            .and_then(|found| target_mode::difference(target.entry, found))
+    }
+
+    /// Give a target that holds the `resolved` content the mode `difference` wants, if
+    /// any. A refusal or failure ends the entry, already reported.
+    async fn set_mode(
+        &self,
+        target: &SecretEntry<'_>,
+        resolved: &ResolvedContent,
+        difference: Option<ModeDifference>,
+        before_write: &mut BeforeWrite<'_>,
+    ) -> Phase<ModeSet> {
+        let Some(difference) = difference else {
+            return Ok(ModeSet::Set);
+        };
+        before_write().map_err(SecretOutcome::StateNotWritable)?;
+        let (named, content) = (target.entry.target(), &resolved.bytes);
+        match target_mode::set(self.filesystem, named, &target.path, content, difference) {
+            Ok(set) => Ok(set),
+            Err(not_set) => Err(self.mode_not_set(target, not_set).await),
+        }
+    }
+
+    /// Take from a target, whatever it holds, the permissions its entry does not give,
+    /// and report them and the ones that wait for `until`. A refusal or failure is
+    /// returned already reported.
+    async fn restrict_mode(
+        &self,
+        target: &SecretEntry<'_>,
+        before_write: &mut BeforeWrite<'_>,
+        until: PendingUntil,
+    ) -> Phase {
+        let difference = self.mode_difference(target);
+        let mut steps = target_mode::while_unsettled(difference);
+        if let (Some(_), Some(difference)) = (steps.removal, difference) {
+            before_write().map_err(SecretOutcome::StateNotWritable)?;
+            let (named, wanted) = (target.entry.target(), difference.wanted);
+            steps = match target_mode::restrict(self.filesystem, named, &target.path, wanted) {
+                Ok(steps) => steps,
+                Err(not_set) => return Err(self.mode_not_set(target, not_set).await),
+            };
+        }
+        self.announce(target, steps.removal).await;
+        let (source, path) = (&target.source, &target.path);
+        target_mode::announce_pending(self.sender, source, path, steps.addition, until).await;
+        Ok(())
+    }
+
+    /// Report why `target` did not get its mode, and return the outcome it is.
+    async fn mode_not_set(&self, target: &SecretEntry<'_>, not_set: NotSet) -> SecretOutcome {
+        match not_set {
+            NotSet::Refused(refusal) => self.refuse(target.entry.target(), refusal).await,
+            NotSet::Failed(failure) => {
+                self.fail(target, failure).await;
+                SecretOutcome::Failed
+            }
+        }
+    }
+
+    async fn announce(&self, target: &SecretEntry<'_>, difference: Option<ModeDifference>) {
+        target_mode::announce(self.sender, &target.source, &target.path, difference, false).await;
     }
 
     /// Read the target again once a resolver has accepted a conflict about
@@ -736,6 +874,7 @@ where
         let source = target.source.clone();
         let incoming = resolved.bytes.clone();
         let current = current.to_vec();
+        let mode = self.mode_difference(target);
 
         put_to_resolver(resolver, self.settle, self.token, move |r| {
             r.resolve(
@@ -745,6 +884,7 @@ where
                     summary: &summary,
                     incoming: &incoming,
                     current: &current,
+                    mode,
                 },
             )
         })
@@ -770,9 +910,16 @@ where
         if_present: IfPresent,
         before_write: &mut BeforeWrite<'_>,
     ) -> SecretOutcome {
+        let difference = self.mode_difference(target);
         match self.place(target, resolved, if_present) {
             Ok(Placed::Kept) => self.settle_changed(target, resolved, before_write).await,
-            written => self.report_write(target, written).await,
+            written => {
+                let outcome = self.report_write(target, written).await;
+                if matches!(outcome, SecretOutcome::Deployed) {
+                    self.announce(target, difference).await;
+                }
+                outcome
+            }
         }
     }
 
@@ -809,7 +956,7 @@ where
     }
 
     /// Write the resolved content to `target` through the private writer, with the
-    /// mode it resolved with.
+    /// entry's mode, or without one the mode it resolved with.
     fn place(
         &self,
         target: &SecretEntry<'_>,
@@ -817,7 +964,7 @@ where
         if_present: IfPresent,
     ) -> Result<Placed, NotWritten> {
         // Every write of a secret target goes through here, so none can forget the
-        // execute bit or this check. A command, or a program running beside it, can
+        // mode or this check. A command, or a program running beside it, can
         // link a directory above the target into the repository at any time, so an
         // answer from before the read or the prompt does not hold for the write.
         //
@@ -826,11 +973,14 @@ where
         self.outside_repository(target)
             .map_err(NotWritten::Refused)?;
         self.filesystem
-            .write_file_private_executable(
+            .write_file_private_with_mode(
                 &target.path,
                 &resolved.bytes,
                 if_present,
-                resolved.execute,
+                match target.entry.mode() {
+                    Some(mode) => PrivateMode::Exactly(mode),
+                    None => PrivateMode::Usual(resolved.execute),
+                },
             )
             .map_err(NotWritten::Failed)
     }
@@ -919,23 +1069,41 @@ where
     // tightens it: tightening means a replacing write, which could destroy whatever
     // the writer of this file puts there next.
     async fn in_sync(&mut self) -> SecretOutcome {
+        // A named mode is set in place, which writes over nothing.
+        let (apply, target) = (self.apply, self.target);
+        let difference = apply.mode_difference(target);
+        let warning = appeared::warning(&target.path, self.during);
+        match apply
+            .set_mode(target, self.resolved, difference, self.before_write)
+            .await
+        {
+            Ok(ModeSet::Set) => {}
+            // Changed once more, so what is there is not what this entry holds. The next
+            // run compares it.
+            Ok(ModeSet::Kept) => {
+                if let Err(outcome) = apply
+                    .restrict_mode(target, self.before_write, PendingUntil::ConflictResolved)
+                    .await
+                {
+                    return outcome;
+                }
+                apply.sender.send_composed_warning(warning).await;
+                return SecretOutcome::Conflicted;
+            }
+            Err(outcome) => return outcome,
+        }
         if matches!(
-            self.apply.filesystem.is_owner_only(&self.target.path),
-            Ok(true)
+            apply.filesystem.target_mode(&target.path),
+            Ok(mode) if mode.is_private()
         ) {
-            self.apply
+            let reason = target_mode::skipped_for(SkipReason::InSync, difference);
+            apply
                 .sender
-                .send_dotfile_skipped(
-                    &self.target.source,
-                    self.target.path.display(),
-                    SkipReason::InSync,
-                )
+                .send_dotfile_skipped(&target.source, target.path.display(), reason)
                 .await;
+            apply.announce(target, difference).await;
         } else {
-            self.apply
-                .sender
-                .send_composed_warning(appeared::warning(&self.target.path, self.during))
-                .await;
+            apply.sender.send_composed_warning(warning).await;
         }
         SecretOutcome::UpToDate
     }
@@ -952,7 +1120,9 @@ where
                 false,
             )
             .await;
-        SecretOutcome::Conflicted
+        self.apply
+            .settle_conflicting_mode(self.target, self.before_write)
+            .await
     }
 }
 

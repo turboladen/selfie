@@ -363,3 +363,42 @@ fn an_install_only_ambiguous_pair_exits_found() {
         "{stderr}"
     );
 }
+
+// The mode column is how a user sees which entries are private, so an entry without a
+// `mode` leaves it empty rather than showing one selfie would not set.
+#[test]
+fn the_mode_of_an_entry_is_listed_and_one_without_it_shows_none() {
+    let base = setup_default_test_config();
+    write_readable_sibling(&base);
+    std::fs::write(
+        base.path().join("packages/npm.yaml"),
+        format!(
+            "name: npm\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\ndotfiles:\n  \
+             - source: npm/npmrc\n    target: ~/.npmrc\n    mode: \"600\"\n"
+        ),
+    )
+    .unwrap();
+
+    let output = sandboxed_command(&base)
+        .args(["dotfiles", "list"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert_eq!(output.status.code(), Some(CLEAN), "{stdout}");
+    let last_cell = |target: &str| {
+        let row = stdout
+            .lines()
+            .find(|line| line.contains(target))
+            .unwrap_or_else(|| panic!("no row for {target}:\n{stdout}"));
+        row.trim_end_matches('│')
+            .rsplit('┆')
+            .next()
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    assert_eq!(last_cell("Target"), "Mode");
+    assert_eq!(last_cell("~/.npmrc"), "0600");
+    assert_eq!(last_cell("~/.config/bat/config"), "");
+}

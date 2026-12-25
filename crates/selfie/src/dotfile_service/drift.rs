@@ -25,6 +25,7 @@ use super::classify::{
 };
 use super::orphan::{self, Catalog};
 use super::state_file::{DeployStateWarning, StateLoad, load_deploy_state};
+use super::target_mode::difference;
 
 /// Core logic for checking drift, or `None` if the run was canceled part way.
 ///
@@ -174,6 +175,25 @@ where
                 // refusal. Either would leave `dotfiles drift` permanently dirty on
                 // any machine with one provider-sourced dotfile (ADR-0003).
                 Ok(Classified::SecretBearing(secret)) => {
+                    // The mode takes no command to compare, so one that differs from
+                    // the entry's `mode` is drift.
+                    let mode = filesystem
+                        .target_mode(&secret.path)
+                        .ok()
+                        .and_then(|found| difference(scoped.entry, found));
+                    if mode.is_some() {
+                        sender
+                            .send_dotfile_drift_detected(
+                                &secret.source,
+                                secret.path.display(),
+                                None,
+                                mode,
+                            )
+                            .await;
+                        tally.compared += 1;
+                        tally.drifted += 1;
+                        continue;
+                    }
                     sender
                         .send_dotfile_skipped(
                             &secret.source,
@@ -192,7 +212,6 @@ where
                     continue;
                 }
             };
-            // Drift compares content only, so it ignores the source's execute bits.
             let RepoRead {
                 source_content,
                 current,
@@ -208,6 +227,9 @@ where
                 }
             };
             let source_checksum = compute_checksum(source_content.as_bytes());
+            let mode = current
+                .as_ref()
+                .and_then(|current| difference(scoped.entry, current.mode));
             let target_checksum = current
                 .map(|current| compute_checksum(&current.bytes))
                 .unwrap_or_default();
@@ -218,9 +240,14 @@ where
                 &source_checksum,
                 &target_checksum,
             );
-            if let Some(drift) = drift {
+            if drift.is_some() || mode.is_some() {
                 sender
-                    .send_dotfile_drift_detected(&repo.event_source, repo.target.display(), drift)
+                    .send_dotfile_drift_detected(
+                        &repo.event_source,
+                        repo.target.display(),
+                        drift,
+                        mode,
+                    )
                     .await;
                 tally.drifted += 1;
             }

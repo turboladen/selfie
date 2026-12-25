@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use clap::{Args, ColorChoice, CommandFactory, FromArgMatches, Parser, Subcommand};
 use clap_complete::engine::ArgValueCompleter;
+use selfie::{dotfile_service::port::TrackMode, fs::FileMode};
 
 use crate::completers::complete_package_names;
 use crate::display_manager::{Channel, colors_on};
@@ -178,6 +179,9 @@ pub(crate) enum ClapCommands {
     Track {
         /// Path to the file to track (the deploy target)
         file: String,
+
+        #[command(flatten)]
+        mode: TrackModeArgs,
     },
 
     /// Configuration management operations
@@ -451,6 +455,9 @@ pub(crate) enum PackageSubcommands {
 
         /// Path to the file to track (the deploy target)
         file: String,
+
+        #[command(flatten)]
+        mode: TrackModeArgs,
     },
 }
 
@@ -488,7 +495,7 @@ pub(crate) enum DotfilesSubcommands {
     /// Shows all dotfile mappings (source → target) from both the packages
     /// directory and the standalone dotfiles directory. A secret-bearing
     /// entry's content is never resolved here: only its var names or command
-    /// string are shown, never a value.
+    /// string are shown, never a value. An entry with a `mode` shows it.
     ///
     /// Example: `selfie dotfiles list`
     List,
@@ -506,7 +513,38 @@ pub(crate) enum DotfilesSubcommands {
 
         /// Path to the file to track (the deploy target)
         file: String,
+
+        #[command(flatten)]
+        mode: TrackModeArgs,
     },
+}
+
+/// The `mode` a tracked file's entry gets, in place of the one selfie detects.
+#[derive(Args, Debug, Clone)]
+pub(crate) struct TrackModeArgs {
+    /// Give the entry this mode, such as 0600, whatever the file's is
+    ///
+    /// Without this or --no-mode, the entry gets the file's own mode when only you
+    /// can access the file, or when your umask would give a new file another mode.
+    #[arg(long, value_name = "OCTAL", conflicts_with = "no_mode")]
+    mode: Option<FileMode>,
+
+    /// Give the entry no mode, whatever the file's is
+    ///
+    /// An entry without a mode is never private: a conflict shows its content, and
+    /// --yes overwrites its target.
+    #[arg(long)]
+    no_mode: bool,
+}
+
+impl From<&TrackModeArgs> for TrackMode {
+    fn from(args: &TrackModeArgs) -> Self {
+        match args.mode {
+            Some(mode) => Self::Set(mode),
+            None if args.no_mode => Self::Omit,
+            None => Self::Detect,
+        }
+    }
 }
 
 /// Sync command group container
@@ -620,16 +658,16 @@ pub(crate) struct ApplyArgs {
     pub(crate) dry_run: bool,
 
     /// Auto-accept overwrite for conflicts (non-interactive mode). Does not
-    /// apply to secret-bearing entries, or where only you can access the source
-    /// or the target: those conflicts are still asked about, and skipped when no
-    /// terminal is attached.
+    /// apply to private entries, which are secret-bearing ones and those whose
+    /// `mode` is owner-only: their conflicts are still asked about, and skipped
+    /// when no terminal is attached.
     #[arg(long, short)]
     pub(crate) yes: bool,
 
-    /// Show a conflict's diff even when only you can access one of its files
+    /// Show the conflict diffs of entries whose `mode` makes them private
     ///
-    /// Such a file, at mode 0600 for example, may hold a credential, so its
-    /// conflict shows how many lines each side has instead. The diff then stays in
+    /// An entry whose `mode` is owner-only, "0600" for example, may hold a
+    /// credential, so its conflict shows how many lines each side has instead. The diff then stays in
     /// your terminal's scrollback, and in the log of a run that is captured. Has no
     /// effect on secret-bearing entries, whose values are shown only on request at
     /// the prompt.

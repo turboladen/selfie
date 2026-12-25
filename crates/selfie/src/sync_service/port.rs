@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use crate::git::RemoteBranch;
 use crate::git::sync_provider::{gone, not_there};
 use crate::package::event::EventStream;
-use crate::parts::{Message, Parts};
+use crate::parts::{Composed as _, Message, Parts};
 
 /// Errors from sync preparation operations.
 #[derive(Debug)]
@@ -368,12 +368,16 @@ pub enum PushWarning {
         /// How many files were left out.
         count: usize,
     },
-    /// Files in the proposed commits that only their owner can access, relative
-    /// to the repository root.
-    OwnerOnly {
-        /// The files, at least one.
+    /// Files in the proposed commits that private entries copy.
+    Private {
+        /// The files, at least one, relative to the repository root.
         files: Vec<PathBuf>,
+        /// What makes them private.
+        because: PrivateBecause,
     },
+    /// Specs selfie could not read in full, so [`Private`](Self::Private) may be missing some of
+    /// the files.
+    UnreadSpecs(UnreadSpecs),
     /// The upstream is gone from the remote, and pushing makes it again.
     CreatesUpstream {
         /// The local branch.
@@ -404,6 +408,68 @@ pub enum PushFate {
     Refused,
 }
 
+/// A changed file that a private entry of some spec copies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivateFile {
+    /// The file, relative to the repository root.
+    pub path: PathBuf,
+    /// What makes it private.
+    pub because: PrivateBecause,
+}
+
+/// What makes an entry that copies a repository file private.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrivateBecause {
+    /// Its `mode` gives the group and others nothing.
+    OwnerOnlyMode,
+    /// Selfie refuses the entry for this reason, so what it was meant to say is unknown.
+    /// The reason ends without a period.
+    Refused(Message),
+}
+
+/// Specs that did not load, or that hold keys selfie does not know outside their entries,
+/// so which of the changed files below them are private is unknown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadSpecs(Vec<PathBuf>);
+
+impl UnreadSpecs {
+    /// `specs`, relative to the repository root, or `None` when there are none.
+    #[must_use]
+    pub fn of(specs: Vec<PathBuf>) -> Option<Self> {
+        (!specs.is_empty()).then_some(Self(specs))
+    }
+
+    /// The specs, at least one, relative to the repository root.
+    #[must_use]
+    pub fn specs(&self) -> &[PathBuf] {
+        &self.0
+    }
+
+    /// What the user is told of them.
+    #[must_use]
+    pub fn sentence(&self) -> Message {
+        self.parts().into()
+    }
+
+    fn parts(&self) -> Parts<'_> {
+        let specs = crate::pluralize(self.0.len(), "the spec", "the specs");
+        let below = crate::pluralize(self.0.len(), "its directory", "their directories");
+        Parts::new()
+            .text(format!("Could not read all of {specs} "))
+            .append(quoted(&self.0))
+            .text(format!(
+                ", so selfie cannot tell whether the changed files below {below} are private."
+            ))
+    }
+}
+
+// The paths as a sentence lists them.
+fn quoted(paths: &[PathBuf]) -> Parts<'_> {
+    Parts::joined(paths, ", ", |path| {
+        Parts::new().text("'").path(path.as_path()).text("'")
+    })
+}
+
 impl PushWarning {
     /// The warning as sentences for the user, true of a push with this `fate`.
     #[must_use]
@@ -432,22 +498,22 @@ impl PushWarning {
                 "The commit message given was not used: there is nothing to commit, so only \
                  commits already made are pushed",
             ),
-            Self::OwnerOnly { files } => {
+            Self::UnreadSpecs(specs) => specs.parts(),
+            Self::Private { files, because } => {
                 let commits = match fate {
                     PushFate::GoingAhead => "This push commits",
                     PushFate::Refused => "A push would commit",
                 };
-                let mut parts = Parts::new().text(format!(
-                    "{commits} {} only you can access: ",
-                    crate::pluralize(files.len(), "a file", "files")
-                ));
-                for (at, file) in files.iter().enumerate() {
-                    parts = parts
-                        .text(if at == 0 { "'" } else { ", '" })
-                        .path(file.as_path())
-                        .text("'");
-                }
-                parts.text(
+                let what = crate::pluralize(files.len(), "the file", "files");
+                let of = Parts::new().text(format!("{commits} {what} "));
+                let of = match because {
+                    PrivateBecause::OwnerOnlyMode => of.text("of a private entry"),
+                    PrivateBecause::Refused(reason) => of
+                        .text("of an entry selfie refuses, so taken for private (")
+                        .append(reason.parts())
+                        .text(")"),
+                };
+                of.text(": ").append(quoted(files)).text(
                     ". Anyone who can read the remote can read what it pushes, so keep a file \
                      that holds a secret out of the repository.",
                 )
@@ -481,7 +547,7 @@ pub trait SyncService: Send + Sync {
     /// Get combined repo status and dotfile drift summary.
     ///
     /// Emits [`SyncRepoStatus`](crate::package::event::PackageEvent::SyncRepoStatus),
-    /// which names the changed files only their owner can access, then the drift check's own
+    /// which names the changed files that private entries copy, then the drift check's own
     /// [`Warning`](crate::package::event::PackageEvent::Warning),
     /// [`ComposedWarning`](crate::package::event::PackageEvent::ComposedWarning),
     /// [`PackagesRefused`](crate::package::event::PackageEvent::PackagesRefused),
@@ -550,7 +616,7 @@ pub trait SyncService: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parts::{Composed as _, Part};
+    use crate::parts::Part;
 
     // A caller escapes a name or a path for display, so each has to reach it as
     // a part of its own.
@@ -566,9 +632,16 @@ mod tests {
             to: RemoteBranch::new("o".to_string(), "refs/heads/r"),
         };
         let goes = "A push of branch 'l' goes to 'r' on remote 'o', which has no copy here";
-        let owner_only = PushWarning::OwnerOnly {
+        let of_files = |because| PushWarning::Private {
             files: vec![PathBuf::from("a"), PathBuf::from("b")],
+            because,
         };
+        let private = of_files(PrivateBecause::OwnerOnlyMode);
+        let why = "'mode' is a number without quotes, which YAML does not read as octal digits";
+        let refused = of_files(PrivateBecause::Refused(Message::of(
+            &crate::fs::InvalidMode::Number,
+        )));
+        let unread = PushWarning::UnreadSpecs(UnreadSpecs(vec!["a.yml".into(), "b.yml".into()]));
         let gone = "Branch 'l' tracks 'r' on remote 'o', which was not there at the last fetch";
         let read = "Anyone who can read the remote can read what it pushes, so keep a file that \
                     holds a secret out of the repository.";
@@ -594,14 +667,29 @@ mod tests {
                 format!("{goes}, so a push would create it unless the remote already has it"),
             ),
             (
-                &owner_only,
+                &private,
                 PushFate::GoingAhead,
-                format!("This push commits files only you can access: 'a', 'b'. {read}"),
+                format!("This push commits files of a private entry: 'a', 'b'. {read}"),
             ),
             (
-                &owner_only,
+                &private,
                 PushFate::Refused,
-                format!("A push would commit files only you can access: 'a', 'b'. {read}"),
+                format!("A push would commit files of a private entry: 'a', 'b'. {read}"),
+            ),
+            (
+                &refused,
+                PushFate::GoingAhead,
+                format!(
+                    "This push commits files of an entry selfie refuses, so taken for private \
+                     ({why}): 'a', 'b'. {read}"
+                ),
+            ),
+            (
+                &unread,
+                PushFate::GoingAhead,
+                "Could not read all of the specs 'a.yml', 'b.yml', so selfie cannot tell whether \
+                 the changed files below their directories are private."
+                    .to_string(),
             ),
         ] {
             assert_eq!(warning.sentence(fate).to_string(), says);
@@ -613,6 +701,8 @@ mod tests {
                 .filter(|part| matches!(part, Part::Name(_) | Part::Path(_)))
                 .count()
         };
-        assert_eq!((kept_apart(&creates), kept_apart(&owner_only)), (3, 2));
+        for (warning, count) in [(&creates, 3), (&private, 2), (&refused, 2), (&unread, 2)] {
+            assert_eq!(kept_apart(warning), count);
+        }
     }
 }

@@ -1233,6 +1233,15 @@ mod recommends_after_the_root_stops_loading {
             self.inner.home_directory()
         }
 
+        fn referenced_execute_bits(
+            &self,
+            package_path: &Path,
+            relative_path: &str,
+        ) -> Option<selfie::fs::ExecuteBits> {
+            self.inner
+                .referenced_execute_bits(package_path, relative_path)
+        }
+
         fn get_package(&self, name: &str) -> Result<GetPackage, PackageRepoError> {
             if name == "root"
                 && self

@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use selfie::fs::{
-    DirectoryState, ExecuteBits, FileIdentity, FileSystem, FileSystemError, IfPresent, OpenRefusal,
-    OwnerExecute, Placed, RealFileSystem, Removal, RepositoryRead, RepositoryText, TargetPath,
-    TargetRead,
+    DirectoryState, ExecuteBits, FileIdentity, FileMode, FileSystem, FileSystemError, IfPresent,
+    ModeSet, OpenRefusal, Placed, PrivateMode, RealFileSystem, Removal, RepositoryRead, TargetPath,
+    TargetRead, WriteMode,
 };
 
 /// A high-entropy value standing in for another tool's own credential, written at
@@ -40,6 +40,9 @@ pub enum Rewrite {
     /// `git checkout` replaces one. It gets a new inode and a modification time
     /// ten seconds after the old one, whether or not the content differs.
     File(&'static str),
+    /// The file is replaced by a rename with this content, readable only by its owner,
+    /// as a program that stores a credential writes one.
+    Private(&'static str),
     /// The file is removed.
     Removed,
     /// The file is removed, and a named pipe is made in its place.
@@ -58,7 +61,8 @@ pub enum Rewrite {
 pub type Stamp = (u64, SystemTime);
 
 /// [`RealFileSystem`], except that `plant` appears at `target` immediately before
-/// the first write to it is delegated, as an app writing its first config would.
+/// the first write to it is delegated, as an app writing its first config would. A
+/// change of its mode is such a write.
 /// Optionally, what is at `target` is removed again at the first read after that.
 /// Built with [`chmodded_after_first_read`](Self::chmodded_after_first_read), it
 /// plants nothing and instead changes `target`'s mode right after it is read.
@@ -159,6 +163,14 @@ impl PlantsBeforeWrite {
         self
     }
 
+    /// Also apply `rewrite` to what was planted, immediately before the next write to
+    /// `target` after it.
+    #[must_use]
+    pub fn then_rewritten(mut self, rewrite: Rewrite) -> Self {
+        self.rewrite = Some(rewrite);
+        self
+    }
+
     /// Put the plant at `path` instead of at the target. It still appears just
     /// before the first write to the target.
     #[must_use]
@@ -219,7 +231,7 @@ impl PlantsBeforeWrite {
     }
 
     fn rewrite_before_write(&self, path: &Path) {
-        if !self.rewrite_before_remove {
+        if !self.rewrite_before_remove && (self.plant.is_none() || self.planted()) {
             self.rewrite_if_first(path);
         }
     }
@@ -244,6 +256,12 @@ impl PlantsBeforeWrite {
                     .unwrap();
                 std::fs::rename(&staged, path).unwrap();
                 *self.stamps.lock().unwrap() = Some((before, stamp(path)));
+            }
+            Rewrite::Private(content) => {
+                let staged = path.with_extension("rewrite");
+                std::fs::write(&staged, content).unwrap();
+                set_mode(&staged, 0o600);
+                std::fs::rename(&staged, path).unwrap();
             }
             Rewrite::Removed => std::fs::remove_file(path).unwrap(),
             Rewrite::Fifo => {
@@ -313,7 +331,7 @@ impl FileSystem for PlantsBeforeWrite {
     fn read_file(&self, path: &Path) -> Result<String, FileSystemError> {
         RealFileSystem.read_file(path)
     }
-    fn read_repository_file(&self, path: &Path) -> Result<RepositoryText, RepositoryRead> {
+    fn read_repository_file(&self, path: &Path) -> Result<String, RepositoryRead> {
         RealFileSystem.read_repository_file(path)
     }
     fn read_file_no_follow(&self, path: &TargetPath) -> Result<TargetRead, FileSystemError> {
@@ -322,29 +340,29 @@ impl FileSystem for PlantsBeforeWrite {
         self.chmod_if_first_read(path.path());
         read
     }
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &TargetPath,
         data: &[u8],
         if_present: IfPresent,
-        execute: OwnerExecute,
+        mode: PrivateMode,
     ) -> Result<Placed, FileSystemError> {
         self.rewrite_before_write(path.path());
         self.plant_if_first(path.path());
-        RealFileSystem.write_file_private_executable(path, data, if_present, execute)
+        RealFileSystem.write_file_private_with_mode(path, data, if_present, mode)
     }
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &TargetPath,
         data: &[u8],
         if_present: IfPresent,
-        execute: ExecuteBits,
+        mode: WriteMode,
     ) -> Result<Placed, FileSystemError> {
         self.rewrite_before_write(path.path());
         self.plant_if_first(path.path());
-        RealFileSystem.write_file_no_follow_executable(path, data, if_present, execute)
+        RealFileSystem.write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &Path) -> ExecuteBits {
+    fn execute_bits(&self, path: &Path) -> Option<ExecuteBits> {
         RealFileSystem.execute_bits(path)
     }
     fn symlink_refusal(&self, path: &TargetPath) -> Option<FileSystemError> {
@@ -363,8 +381,34 @@ impl FileSystem for PlantsBeforeWrite {
     fn can_search(&self, directory: &Path) -> bool {
         RealFileSystem.can_search(directory)
     }
-    fn is_owner_only(&self, path: &TargetPath) -> Result<bool, FileSystemError> {
-        RealFileSystem.is_owner_only(path)
+
+    fn new_file_mode(&self, path: &TargetPath) -> Result<FileMode, FileSystemError> {
+        RealFileSystem.new_file_mode(path)
+    }
+
+    fn set_mode_if_holding(
+        &self,
+        path: &TargetPath,
+        expected: &[u8],
+        mode: FileMode,
+    ) -> Result<ModeSet, FileSystemError> {
+        self.rewrite_before_write(path.path());
+        self.plant_if_first(path.path());
+        RealFileSystem.set_mode_if_holding(path, expected, mode)
+    }
+
+    fn restrict_mode(
+        &self,
+        path: &TargetPath,
+        mode: FileMode,
+    ) -> Result<FileMode, FileSystemError> {
+        self.rewrite_before_write(path.path());
+        self.plant_if_first(path.path());
+        RealFileSystem.restrict_mode(path, mode)
+    }
+
+    fn target_mode(&self, path: &TargetPath) -> Result<FileMode, FileSystemError> {
+        RealFileSystem.target_mode(path)
     }
     fn remove_file(&self, path: &Path) -> Result<(), FileSystemError> {
         RealFileSystem.remove_file(path)

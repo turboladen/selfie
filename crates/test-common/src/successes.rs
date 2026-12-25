@@ -173,6 +173,7 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
             name: package.to_string(),
             source_path: path.into(),
             target_path: path.to_string(),
+            mode: None,
             was_already_tracked: false,
             environment: environment.to_string(),
             steps_completed: steps(),

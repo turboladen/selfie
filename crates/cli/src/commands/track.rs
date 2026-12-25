@@ -6,7 +6,7 @@
 //! to the appropriate tracking handler.
 
 use crate::terminal_text::{DisplayPath, Name, Shown, lit, shown};
-use selfie::dotfile_service::track::Tracker;
+use selfie::dotfile_service::{port::TrackMode, track::Tracker};
 use selfie::parts::SuggestedCommand;
 use std::collections::HashSet;
 
@@ -53,6 +53,7 @@ enum TrackChoice {
 /// Handle the `selfie track` interactive command
 pub(crate) async fn handle_track(
     file: &str,
+    mode: TrackMode,
     config: &CliConfig,
     display: &DisplayManager,
     cancellation_token: CancellationToken,
@@ -81,7 +82,7 @@ pub(crate) async fn handle_track(
                 display.print_warning(warning);
             }
         }
-        return report_existing_trackers(&trackers, display);
+        return report_existing_trackers(&trackers, mode, display);
     }
 
     // Collect available package names for the prompt. Done before anything from
@@ -117,21 +118,19 @@ pub(crate) async fn handle_track(
             return display.refuse_prompt(
                 &failure,
                 lit!("Choosing where to track a file"),
-                lit!(
-                    "Name the destination instead: `selfie package track-dotfile <package> <file>` \
-                     to add it to an existing package, or `selfie dotfiles track <name> <file>` to \
-                     make it a standalone dotfile."
-                ),
+                name_the_destination(mode),
             );
         }
     };
 
     match choice {
         TrackChoice::ExistingPackage(ref name) => {
-            common::handle_track_for_package(name, file, config, display, cancellation_token).await
+            common::handle_track_for_package(name, file, mode, config, display, cancellation_token)
+                .await
         }
         TrackChoice::NewStandalone(ref name) => {
-            common::handle_track_standalone(name, file, config, display, cancellation_token).await
+            common::handle_track_standalone(name, file, mode, config, display, cancellation_token)
+                .await
         }
         // Nothing was tracked, so the run did not do what it was asked.
         TrackChoice::Declined => {
@@ -141,15 +140,36 @@ pub(crate) async fn handle_track(
     }
 }
 
+/// The suggestion that names the two commands which ask nothing, each with the flag
+/// that asked for `mode`.
+fn name_the_destination(mode: TrackMode) -> Shown {
+    let flag = match mode {
+        TrackMode::Detect => Shown::default(),
+        TrackMode::Set(mode) => shown!(" --mode {}", Name::new(&mode.to_string())),
+        TrackMode::Omit => lit!(" --no-mode").into(),
+    };
+    shown!(
+        "Name the destination instead: `selfie package track-dotfile <package> <file>{}` \
+         to add it to an existing package, or `selfie dotfiles track <name> <file>{}` to \
+         make it a standalone dotfile.",
+        flag.clone(),
+        flag
+    )
+}
+
 /// Report every spec that already tracks a file, and the [`Exit`] for them: the
-/// highest of each one's.
-fn report_existing_trackers(trackers: &[Tracker], display: &DisplayManager) -> Exit {
+/// highest of each one's. `mode` is the one the run asked for.
+fn report_existing_trackers(
+    trackers: &[Tracker],
+    mode: TrackMode,
+    display: &DisplayManager,
+) -> Exit {
     let mut warned = HashSet::new();
     // A fold visits every tracker, so each is reported even after one fails: an
     // `any` would stop printing at the first.
     let exit = trackers
         .iter()
-        .map(|tracked| report_existing_tracker(tracked, display, &mut warned))
+        .map(|tracked| report_existing_tracker(tracked, mode, display, &mut warned))
         .fold(Exit::Clean, Exit::max);
 
     // Two specs deploying one file overwrite each other on every apply, so the
@@ -169,11 +189,12 @@ fn report_existing_trackers(trackers: &[Tracker], display: &DisplayManager) -> E
 
 /// Report a file some spec already tracks, and the [`Exit`] for it.
 ///
-/// Returns [`Exit::Failed`] for an entry no apply can ever deploy, and
-/// [`Exit::Clean`] otherwise. A warning about the target is printed once,
+/// Returns [`Exit::Failed`] for an entry no apply can ever deploy and for one whose
+/// mode is not the one `mode` asks for, and [`Exit::Clean`] otherwise. A warning about the target is printed once,
 /// however many specs track it: `warned` holds the ones already printed.
 fn report_existing_tracker(
     tracked: &Tracker,
+    mode: TrackMode,
     display: &DisplayManager,
     warned: &mut HashSet<String>,
 ) -> Exit {
@@ -181,6 +202,7 @@ fn report_existing_tracker(
         spec_name,
         spec_path,
         target,
+        mode: entry_mode,
         ..
     } = tracked;
 
@@ -231,11 +253,26 @@ fn report_existing_tracker(
         display.print_warning(crate::received::composed(&warning));
     }
 
-    display.print_info(shown!(
+    // This answer is given before the library is reached, so it refuses for itself:
+    // a success would say the mode asked for is there.
+    if let Some(refusal) = tracked.mode_refusal(mode) {
+        display.print_error(crate::received::composed(&refusal));
+        return Exit::Failed;
+    }
+
+    let already = shown!(
         "Already tracking '{}' in spec '{}'",
         DisplayPath::new(target),
         Name::new(spec_name)
-    ));
+    );
+    display.print_info(match entry_mode {
+        Some(entry_mode) => shown!(
+            "{} with mode {}",
+            already,
+            Name::new(&entry_mode.to_string())
+        ),
+        None => already,
+    });
     Exit::Clean
 }
 
@@ -513,7 +550,12 @@ fn find_existing_trackers(
             claimed = listing.claimed;
         }
     }
-    let trackers = selfie::dotfile_service::track::trackers_of(&packages, &fs, &expanded);
+    let trackers = selfie::dotfile_service::track::trackers_of(
+        &packages,
+        &fs,
+        &expanded,
+        config.selfie_config().environment(),
+    );
     (trackers, skipped)
 }
 
@@ -555,8 +597,10 @@ mod tests {
                 spec_name: "only".to_string(),
                 spec_path: temp.path().join("only.yml"),
                 target: "relative/rc".to_string(),
+                mode: None,
                 origin: selfie::package::SpecOrigin::PackageDirectory,
             }],
+            TrackMode::Detect,
             &display,
         );
 
@@ -574,6 +618,7 @@ mod tests {
             spec_name: spec_name.to_string(),
             spec_path: temp.path().join(format!("{spec_name}.yml")),
             target: target.to_string(),
+            mode: None,
             origin: selfie::package::SpecOrigin::PackageDirectory,
         };
         let display = DisplayManager::new(false);
@@ -583,6 +628,7 @@ mod tests {
                 tracker("first", "relative/rc"),
                 tracker("second", &file.display().to_string()),
             ],
+            TrackMode::Detect,
             &display,
         );
 
@@ -617,6 +663,7 @@ mod tests {
 
         let exit = handle_track(
             file.to_str().unwrap(),
+            TrackMode::Detect,
             &config,
             &display,
             CancellationToken::new(),
@@ -1058,7 +1105,14 @@ mod tests {
         let display = DisplayManager::new(false)
             .answering(vec![crate::display_manager::answer(None::<usize>)]);
 
-        let exit = handle_track(&file, &config, &display, CancellationToken::new()).await;
+        let exit = handle_track(
+            &file,
+            TrackMode::Detect,
+            &config,
+            &display,
+            CancellationToken::new(),
+        )
+        .await;
 
         assert_eq!(exit, Exit::Failed);
     }
@@ -1074,7 +1128,14 @@ mod tests {
         let display = DisplayManager::new(false)
             .answering(vec![answer(Some(0_usize)), answer("  ".to_string())]);
 
-        let exit = handle_track(&file, &config, &display, CancellationToken::new()).await;
+        let exit = handle_track(
+            &file,
+            TrackMode::Detect,
+            &config,
+            &display,
+            CancellationToken::new(),
+        )
+        .await;
 
         // Declined, not passed on as a name to be refused, which also fails.
         assert_eq!(exit, Exit::Failed);

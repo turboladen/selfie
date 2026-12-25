@@ -16,8 +16,9 @@ pub mod service;
 
 pub use self::port::{
     BLANK_COMMIT_MESSAGE, BeforeAsking, ConfirmedCommit, NotARepository, PackageValidationFailure,
-    PackageValidationIssue, PendingCommit, PrepareResult, PushFate, PushIssueCategory, PushMode,
-    PushOptions, PushWarning, SyncError, SyncService, is_blank_message,
+    PackageValidationIssue, PendingCommit, PrepareResult, PrivateBecause, PrivateFile, PushFate,
+    PushIssueCategory, PushMode, PushOptions, PushWarning, SyncError, SyncService, UnreadSpecs,
+    is_blank_message,
 };
 pub use self::service::SyncServiceImpl;
 

@@ -12,8 +12,8 @@ use std::{
 
 use crate::{
     fs::{
-        DirectoryState, FileSystem, RepositoryDirectories, RepositoryPlace, TargetPath,
-        filesystem::FileSystemError,
+        DirectoryState, ExecuteBits, FileSystem, RepositoryDirectories, RepositoryPlace,
+        TargetPath, filesystem::FileSystemError,
     },
     package::{GetPackage, Package},
     parts::{Composed, Message, Parts},
@@ -42,6 +42,16 @@ pub trait PackageRepository: Send + Sync {
     /// [`Self::get_package`] cannot answer it, because a name and a path do not
     /// have to agree about what is stored.
     fn path_is_occupied(&self, path: &Path) -> bool;
+
+    /// The execute bits of a file a package refers to, whose `relative_path`
+    /// resolves as [`read_referenced_file`](Self::read_referenced_file) resolves it.
+    ///
+    /// `None` when that is not a regular file, or is outside the package directory.
+    fn referenced_execute_bits(
+        &self,
+        package_path: &Path,
+        relative_path: &str,
+    ) -> Option<ExecuteBits>;
 
     /// Read a file a package refers to but does not contain, such as a dotfile
     /// template whose contents validation inspects.
@@ -281,7 +291,8 @@ pub enum PackageRepoError {
     Unserializable(crate::yaml::SerializeFailure),
 
     /// Refused to rewrite a package file because it carries keys the struct does
-    /// not model, or because its top level could not be read back to tell.
+    /// not model, or a `mode` that is not a file mode, or because its top level
+    /// could not be read back to tell.
     ///
     /// Saving re-serializes from the struct, so every such key would be dropped,
     /// with whatever it holds. The message names every level in `levels`, so the
@@ -990,6 +1001,9 @@ pub enum UntrustedLevel {
         /// How many distinct entries carry them.
         entries: usize,
     },
+    /// Dotfile entries give these keys, e.g. `dotfiles[0].mode`, a value that is
+    /// not a file mode. A rewrite has nothing to write back for them.
+    DotfileModes(Vec<String>),
     /// The top level carries these keys, e.g. `_dotfiles` or `configs`. A
     /// rewrite would take every entry under the key with it.
     TopLevelFields(Vec<String>),
@@ -1044,6 +1058,7 @@ impl UntrustedLevel {
     fn fields(&self) -> &[String] {
         match self {
             Self::DotfileFields { fields, .. }
+            | Self::DotfileModes(fields)
             | Self::TopLevelFields(fields)
             | Self::EnvironmentFields(fields) => fields,
             Self::UncheckedTopLevel(_) => &[],
@@ -1057,11 +1072,20 @@ impl UntrustedLevel {
     fn clause(&self, after_keys: bool) -> Parts<'_> {
         let fields = self.fields();
         let several = fields.len() > 1;
+        let names = Parts::joined(fields, ", ", |field| Parts::new().name(field));
         let harm = match self {
             Self::DotfileFields { entries, .. } if *entries > 1 => {
                 "silently make the entries deployable"
             }
             Self::DotfileFields { .. } => "silently make the entry deployable",
+            Self::DotfileModes(_) => {
+                let (are, modes) = if several {
+                    ("are not file modes", "the modes")
+                } else {
+                    ("is not a file mode", "the mode")
+                };
+                return names.text(format!(" {are}. Saving would delete {modes}"));
+            }
             Self::TopLevelFields(_) if several => "everything under them",
             Self::TopLevelFields(_) => "everything under it",
             Self::EnvironmentFields(_) if several => "whatever they were set to",
@@ -1077,9 +1101,7 @@ impl UntrustedLevel {
         let key = if several { "keys" } else { "key" };
         Parts::new()
             .text("unrecognized ")
-            .append(Parts::joined(fields, ", ", |field| {
-                Parts::new().name(field)
-            }))
+            .append(names)
             .text(format!(". Saving would delete the {key} and {harm}"))
     }
 }
@@ -2713,10 +2735,12 @@ mod conflicting_path_tests {
                         fields: vec!["dotfiles[0].var".to_string(), "dotfiles[1].x".to_string()],
                         entries: 2,
                     },
+                    UntrustedLevel::DotfileModes(vec!["dotfiles[2].mode".to_string()]),
                     UntrustedLevel::EnvironmentFields(vec!["environments.work.audt".to_string()]),
                 ]),
                 "refusing to rewrite /p/a.yml: unrecognized dotfiles[0].var, dotfiles[1].x. Saving \
-                 would delete the keys and silently make the entries deployable. Unrecognized \
+                 would delete the keys and silently make the entries deployable. \
+                 dotfiles[2].mode is not a file mode. Saving would delete the mode. Unrecognized \
                  environments.work.audt. Saving would delete the key and whatever it was set to. \
                  Edit /p/a.yml directly to correct or remove the keys.",
             ),

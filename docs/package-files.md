@@ -177,9 +177,17 @@ dotfiles:
   alongside their package or dotfile definition)
 - `command` — A command whose stdout becomes the whole file
 - `vars` — A map of names to commands, rendering `source` as a template
+- `mode` — Optional. The target's permissions, as a quoted string of three or four octal digits,
+  such as `"0600"`, which [every apply sets](#the-mode-of-a-target)
 
 Set **exactly one** of `source` or `command`. `vars` goes only with `source`: with `command` there
 is no template to render, and that combination is rejected rather than ignored.
+
+The quotes around a `mode` are required, because YAML reads an unquoted `0600` as the number six
+hundred. An entry whose `mode` is unquoted, sets the setuid, setgid or sticky bit, or is anything
+else than three or four octal digits is an error, and the entry is skipped rather than deployed. So
+is one with `command` or `vars` whose `mode` gives the group or others anything: its content may be
+a credential.
 
 Any other key inside a dotfile entry — except an underscore-prefixed [YAML anchor](#yaml-anchors)
 that is not named after one of these fields — is an error, and the entry is skipped rather than
@@ -1052,8 +1060,8 @@ summary count. When the write replaced content, the row is followed by a line na
 prints its `conflict` row and then the `deployed` row.
 
 A file that is already up to date is only counted. `selfie -v apply` lists each one in an
-`up to date` row on stderr. The exception is a secret-bearing file whose permissions selfie
-narrowed: its content was up to date, and its row shows at every verbosity.
+`up to date` row on stderr. The exception is a file whose content was up to date and whose
+permissions selfie changed: its row shows at every verbosity.
 
 Under `--dry-run` each file that would be written gets a `would deploy` row. A dry run does not run
 the commands behind a secret-bearing entry, so it shows that entry as `unverified`, or as
@@ -1083,15 +1091,15 @@ conflict      starship/starship.toml → ~/.config/starship.toml
 ```
 
 The prompt appears only in a terminal; a run without one skips the conflict, reports it, and ends by
-saying what would settle it: `--yes` for a repository file; a terminal for a secret-bearing entry or
-where only you can access the source or the target, which `--yes` never overwrites.
+saying what would settle it: `--yes` for a repository file; a terminal for a
+[private entry](#private-entries), which `--yes` never overwrites.
 
 Without `--yes`, conflicts are reported but the target file is left untouched. With `--dry-run` they
 are reported the same way, diff included, and you are not asked to resolve them: nothing would be
 written either way.
 
-When only its owner can access the target or the repository file (mode `0600`, for example), that
-file may hold a credential, so the conflict shows how many lines each side has instead of the diff:
+When the entry's `mode` makes it [private](#private-entries), its files may hold a credential, so
+the conflict shows how many lines each side has instead of the diff:
 
 ```
 conflict      npm/npmrc → ~/.npmrc
@@ -1099,7 +1107,7 @@ conflict      npm/npmrc → ~/.npmrc
 
   repository file : 1 line
   current target  : 2 lines
-  (content hidden, since only the target's owner can access it)
+  (content hidden, since the entry's mode makes it private)
   pass --show-private-diffs to show the diff
 ```
 
@@ -1114,12 +1122,6 @@ conflict alone; to accept it, run `selfie apply` in a terminal. For any other co
 the diff, with [whatever stands before an `@`](#credentials-in-command-output) in a URL or an
 address shown as `***`, control characters shown as escapes such as `\u{1b}`, and the middle of a
 long diff cut out.
-
-**Limits.** selfie judges "only you can access" by the file's own permission bits, here and wherever
-these docs say it. With a umask of `077` every file you create counts, secret or not. A `0644` file
-inside a `0700` directory does not count, though nobody else can reach it. Git does not record mode
-`0600`, so a file that a clone or a pull writes has your usual permissions: on that machine it
-deploys as an ordinary file, its diffs are shown, and `selfie sync push` does not warn about it.
 
 A repository-file target that selfie cannot read is not a conflict, and it is not empty. That
 includes a target behind a parent directory selfie is not allowed to search, or below a symlink
@@ -1192,21 +1194,21 @@ Every target, repository-file or secret, is written to a temporary file beside i
 place, so a reader sees either the old file or the complete new one, and an interrupted
 `selfie apply` leaves the old file intact. What an interruption can leave behind is the temporary
 file itself, a `.selfie-*` name beside the target holding whatever had been written so far (readable
-only by you when it holds a secret); nothing sweeps those up. A repository-file target keeps its
-permission bits across the rewrite. A new one is created the way an ordinary write would create it,
-plus the source file's execute bits, so an executable script in the repository deploys as an
-executable; your umask applies to both. Only a newly created target takes them: an existing target
-keeps its own mode. When only you can access the source file (mode `0600`, for example), the new
-target is owner-only too, and an existing target that others can access is made owner-only when
-apply writes it, with a warning. Apply never widens a mode, and `selfie dotfiles drift` compares
-content only, so a mode difference alone is not drift; to make one executable, `chmod` it in place.
-The track commands carry the target's execute bits into a new copy in the same way, except that the
-copy of a file only you can access is [owner-only too](#tracking-new-files). The directory, not the
-file, decides whether a name can be replaced: a read-only target (mode `0444`) is replaced like any
-other once selfie decides to write it, and a write to a target inside a directory you cannot write
-to fails with a permission error even when the file itself is writable. In a directory with the
-sticky bit set, such as a shared drop directory, a target owned by someone else fails the same way,
-because replacing a name there requires owning the file.
+only by you when it holds a secret); nothing sweeps those up.
+
+A target whose entry has a [`mode`](#the-mode-of-a-target) gets that mode. Without one, a
+repository-file target keeps its permission bits across the rewrite. A new one is created the way an
+ordinary write would create it, plus the source file's execute bits, so an executable script in the
+repository deploys as an executable; your umask applies to both. Only a newly created target takes
+them: an existing target keeps its own mode; to make one executable, `chmod` it in place or name a
+`mode`. The track commands carry the target's execute bits into a new copy in the same way, except
+that the copy for a private entry is [owner-only](#the-mode-a-track-writes).
+
+The directory, not the file, decides whether a name can be replaced: a read-only target (mode
+`0444`) is replaced like any other once selfie decides to write it, and a write to a target inside a
+directory you cannot write to fails with a permission error even when the file itself is writable.
+In a directory with the sticky bit set, such as a shared drop directory, a target owned by someone
+else fails the same way, because replacing a name there requires owning the file.
 
 Because the target is replaced rather than rewritten, any other hard link to it keeps the old
 content, and the new file does not carry over the old one's extended attributes, ACLs, or ownership:
@@ -1217,12 +1219,119 @@ A target that was not there when selfie looked is created without replacing anyt
 appears there before selfie's write lands, an app writing its first config for example, selfie
 leaves it in place and writes nothing to that target in this run: a file with different content is
 reported as a conflict, with a warning, even under `--yes` or a resolver that accepts; one that
-already matches is in sync, except that a secret-bearing one that is not owner-only is left with a
-warning, for the next run to tighten; a symlink at a secret-bearing target is replaced as any is,
-unless a fifo, socket or device node is behind it, which is refused. The next `selfie apply` treats
-it as any other existing target. On a volume that supports neither an exclusive rename nor, on
-Linux, hard links, or in a sandbox that refuses the exclusive rename, selfie looks once more just
-before an ordinary rename, which narrows the window rather than closing it.
+already matches is in sync, except that a secret-bearing one that is not owner-only, and whose entry
+has no `mode`, is left with a warning, for the next run to tighten; a symlink at a secret-bearing
+target is replaced as any is, unless a fifo, socket or device node is behind it, which is refused.
+The next `selfie apply` treats it as any other existing target. On a volume that supports neither an
+exclusive rename nor, on Linux, hard links, or in a sandbox that refuses the exclusive rename,
+selfie looks once more just before an ordinary rename, which narrows the window rather than closing
+it.
+
+### The mode of a target
+
+Give an entry a `mode` and `selfie apply` sets it on the target on **every** run, past your umask:
+
+```yaml
+dotfiles:
+  - source: ssh/config
+    target: ~/.ssh/config
+    mode: "0600"
+```
+
+A target that is already in sync gets its mode too. When apply had to change the mode, a line under
+the entry's row says so:
+
+```
+up to date    ssh/config → ~/.ssh/config
+              changed mode of ~/.ssh/config from 0644 to 0600
+```
+
+A dry run says `would change mode of …` and changes nothing.
+
+A target left in place as a [conflict](#conflict-detection) may hold something you locked down, so
+apply takes permissions away from it but gives it none:
+
+- the permissions the entry's `mode` does not give are removed at once, under `--yes` and through
+  the MCP server as well, so `"0600"` on a target at `0644` is set in full;
+- the ones it would add wait. Apply says so, and drift goes on reporting the difference.
+
+With `"0700"` on a target at `0644`, both happen:
+
+```
+conflict      bin/backup → ~/bin/backup
+              changed mode of ~/bin/backup from 0644 to 0600
+              mode of ~/bin/backup stays at 0600 until the conflict is resolved, then becomes 0700
+```
+
+The same happens to the target of an entry with `command` or `vars` when its commands fail, or are
+not run because an earlier one failed: a locked password manager does not leave a target at `0644`
+that should be `0600`. A dry run does not run those commands, so it says which permissions apply
+removes in any case, and which wait until the content is settled.
+
+Accepting the repository's content sets the mode with it. Keeping the target's content keeps the
+mode too, until the two agree. The prompt says what your answer does to the mode.
+
+`selfie dotfiles drift` reports a target whose mode is not the one its entry names, whether or not
+the content differs too:
+
+```
+drifted       ssh/config → ~/.ssh/config  mode is 0644, not 0600
+```
+
+For an entry with `command` or `vars`, whose content drift does not compare, that row is about the
+mode alone.
+
+Apply reads a target before it sets its mode, so a mode that takes your own read access away, such
+as `0200`, makes the next apply refuse the target as unreadable. `selfie spec validate` warns about
+such a mode, or gives a note when only another environment has the entry. A mode apply may not
+change, as for a file another user owns, counts the entry as failed.
+
+The `mode` also decides whether the target is executable, whatever the repository file's own execute
+bit, which Git does record, says. While the two disagree, `selfie spec validate` and every
+`selfie apply` warn, since one of them is probably a mistake. For an entry that only another
+environment has, `spec validate` gives a note instead:
+
+```
+The repository file 'bin/backup' is executable, but its entry's mode 0600 makes the target not executable. The mode is used.
+```
+
+selfie reads the bit from the file in your working copy. To settle it, change the mode or `chmod`
+the repository file.
+
+An entry without a `mode` is written as described [above](#how-targets-are-written): apply does not
+look after its mode, and drift compares its content only. Nor is it [private](#private-entries).
+
+### Private entries
+
+An entry is **private** when its `mode` gives the group and others nothing: `"0600"`, `"0700"`,
+`"0400"` and the like. selfie takes the content of a private entry for a possible credential:
+
+- a conflict shows how many lines each side has instead of the diff, in the terminal unless you pass
+  `--show-private-diffs`, and always through the MCP server;
+- `--yes`, and the MCP server's `auto_accept`, leave its conflict alone, so that only you, in a
+  terminal, can accept one;
+- `selfie sync status` and `selfie sync push` warn when its repository file is about to be pushed.
+  They also take the file of an entry `selfie apply` refuses for private, whether for an invalid
+  `mode`, a misspelled key or any other fault in the entry, and say why.
+
+An entry with `command` or `vars` is always private, and stricter still: see
+[What is shown, and what is not](#what-is-shown-and-what-is-not).
+
+**An entry with no `mode` is never private, even when the file on disk is at mode `0600`.** selfie
+does not look at the files' permissions to decide: Git does not record `0600`, and your umask can
+give it to every file you create, so a mode on disk does not say what you meant. For such an entry:
+
+- a conflict prints the diff, credentials included, and the MCP server returns it to the assistant;
+- `--yes` and `auto_accept` overwrite the target;
+- a push sends the file with no warning;
+- a new target gets the permissions your umask gives any new file, usually readable by everyone on
+  the machine.
+
+If a file holds something others should not read, give its entry `mode: "0600"`. That includes an
+entry you turn from a template into a plain file by deleting its `vars`: until the next deploy, the
+target still holds the old values, and a conflict shows them unless the entry has a private `mode`.
+A private entry is still stored in your repository as plain text, and a push still sends it. To keep
+a secret out of the repository, [take it from a command](#provider-sourced-and-templated-dotfiles).
 
 ### What an overwrite keeps
 
@@ -1707,14 +1816,15 @@ Consequences worth knowing before you adopt this:
 - Every apply runs the commands, which may prompt for authentication. Results are never cached: a
   cache would be a secret at rest.
 - `selfie dotfiles drift` reports these entries as provider-sourced and unverifiable rather than
-  checking them. Checking would mean resolving, which would run your commands from a read-only
-  command. They are counted as not verifiable, apart from the entries drift compared, and are not
-  refusals, so they do not make the check exit non-zero. An entry `selfie apply` would refuse
-  without running anything — a target it will not write to, a template escaping the package
-  directory or missing, unreadable or a fifo, a directory or a fifo at the target, a target it
-  cannot read, a target below a regular file or a dangling symlink — is reported by drift as that
-  same refusal, worded for a check that writes and runs nothing, and does make it exit `1`. A
-  symlink at the target is reported as unverifiable whatever it points at: drift does not follow it.
+  checking them, unless the target's mode is not the one the entry's `mode` names, which is drift.
+  Checking would mean resolving, which would run your commands from a read-only command. They are
+  counted as not verifiable, apart from the entries drift compared, and are not refusals, so they do
+  not make the check exit non-zero. An entry `selfie apply` would refuse without running anything —
+  a target it will not write to, a template escaping the package directory or missing, unreadable or
+  a fifo, a directory or a fifo at the target, a target it cannot read, a target below a regular
+  file or a dangling symlink — is reported by drift as that same refusal, worded for a check that
+  writes and runs nothing, and does make it exit `1`. A symlink at the target is reported as
+  unverifiable whatever it points at: drift does not follow it.
 - Overwriting one keeps **no copy** of what was there, unlike
   [every other overwrite](#what-an-overwrite-keeps). The content a secret target already held is
   itself a credential, and a plaintext copy of it on disk is worse than the checksum this section
@@ -1736,7 +1846,9 @@ Consequences worth knowing before you adopt this:
 
 Targets are created readable only by their owner (mode `0600` on Unix, or `0700` for an executable
 template, as below) and put in place atomically, so there is no window in which the content is
-world-readable and no interrupted write can leave a truncated credential.
+world-readable and no interrupted write can leave a truncated credential. An entry with a
+[`mode`](#the-mode-of-a-target), which has to be an owner-only one, gets that mode instead, and the
+rest of what this section says about execute bits is for an entry without one.
 
 A `source` plus `vars` entry also takes its template's owner execute bit, so an executable script
 that substitutes a token deploys at mode `0700`. Only the owner's bit is carried: a group or other
@@ -1867,13 +1979,12 @@ its own keypress. It is never the default and is never reachable by accepting on
 provides no interactive resolver at all, so it cannot reach that path.
 
 `--yes` / `auto_accept` does **not** apply to these entries. For an ordinary dotfile it forces the
-overwrite of a conflicting target, never of a target that is a symlink, which apply refuses, or
-[where only you can access the source or the target](#conflict-detection); for a secret-bearing one
-the conflict is always reported and skipped, and only an interactive answer can overwrite. The
-reason is asymmetric risk: an ordinary target that gets overwritten wrongly can be recovered from
-the repository, whereas a credential can not, because selfie recorded nothing about it. This matters
-most for non-interactive callers such as the MCP server, which can set the flag but has no human
-behind it.
+overwrite of a conflicting target, never of a target that is a symlink, which apply refuses, or of a
+[private entry](#private-entries); for a secret-bearing one the conflict is always reported and
+skipped, and only an interactive answer can overwrite. The reason is asymmetric risk: an ordinary
+target that gets overwritten wrongly can be recovered from the repository, whereas a credential can
+not, because selfie recorded nothing about it. This matters most for non-interactive callers such as
+the MCP server, which can set the flag but has no human behind it.
 
 `--dry-run` does not run any provider or `vars` command. That means it usually cannot tell you
 whether a secret-bearing entry would change — knowing that needs the content, and the content needs
@@ -1939,6 +2050,10 @@ The list shows what `selfie apply` would use, and says what apply says about the
 spec whose name a package spec also has is left out with apply's warning, and every file of a name
 several files claim is a refused row.
 
+The `Mode` column holds the entry's [`mode`](#the-mode-of-a-target), and is empty for an entry
+without one. An entry is [private](#private-entries) when that mode is owner-only, or when its
+content comes from `command` or `vars`.
+
 ### Tracking New Files
 
 Start tracking an existing config file so it can be deployed to other machines:
@@ -1957,8 +2072,31 @@ selfie package track-dotfile starship ~/.config/starship.toml
 The track commands copy the file into the repo, create or update the YAML spec with the
 source→target mapping, and record initial deploy state for drift detection.
 
-When only you can access the file (mode `0600`, for example), the copy is created owner-only as
-well, with your execute bit if the file has it, and a warning says that the copy's content will be
+#### The mode a track writes
+
+A track gives the new entry a [`mode`](#the-mode-of-a-target), and says so, in two cases:
+
+- only you can access the file (mode `0600`, `0700` or `0400`, for example), whatever your umask is;
+- a new file would not get the file's mode from your umask. Under the usual umask `022` a new file
+  is `0644`, or `0755` when it is executable, so a file at `0640` gets `mode: "0640"`.
+
+Otherwise the entry has no `mode`. Two flags decide it for you, on all three commands:
+
+```bash
+# The entry gets this mode, whatever the file's is
+selfie dotfiles track netrc ~/.netrc --mode 0600
+
+# The entry gets no mode, so it is never private
+selfie dotfiles track starship ~/.config/starship.toml --no-mode
+```
+
+The MCP server's `selfie_dotfiles_track` and `selfie_package_track_dotfile` take the same two as
+`mode` and `no_mode`. A track changes only the repository, so when `--mode` names a mode the file
+does not have, the next `selfie apply` sets it. For a file that is already tracked, a flag asking
+for something other than what its entry has fails: edit the entry instead.
+
+When the mode makes the entry [private](#private-entries), the copy is created owner-only as well,
+with your execute bit if the entry has it, and a warning says that the copy's content will be
 committed with the repository. Git does not record who may read a file, so a clone has the copy at
 your usual permissions. If the file holds a secret, delete the copy and its entry before you commit,
 and use an entry with [`command` or `vars`](#provider-sourced-and-templated-dotfiles) instead.
@@ -2028,7 +2166,9 @@ refuses.
   deployed file
 - `target` must be an absolute path or start with `~/` — see [Dotfiles](#dotfiles) for which to use
 - `target` must not use the `~user/…` form; selfie does not resolve another user's home directory
-- A dotfile entry accepts only `source`, `command`, `vars` and `target`
+- `mode` must be a quoted string of three or four octal digits, without the setuid, setgid or sticky
+  bit, and must give the group and others nothing in an entry with `command` or `vars`
+- A dotfile entry accepts only `source`, `command`, `vars`, `target` and `mode`
 
 Selfie validates these rules when you run `selfie spec validate`, which reports the line each
 problem is on. A package assembled by another tool rather than parsed from a file has no line to
@@ -2056,7 +2196,8 @@ anchor inside the entry whose name matches one of the entry's fields, such as `_
 - Commands that rewrite the file **refuse to save** it, naming the key:
   `selfie package track-dotfile` and the `selfie_spec_update` MCP tool. A rewrite is produced from
   the fields selfie understands, so saving would delete the unrecognized key and quietly turn an
-  entry that was being skipped into one that deploys.
+  entry that was being skipped into one that deploys. They refuse in the same way over a `mode` that
+  is not a file mode, which saving would delete.
 
   Correct the key in your editor. `selfie spec edit` opens an existing package file exactly as it is
   written, without saving it first, so it opens an affected file too. `selfie spec remove` is
@@ -2093,7 +2234,7 @@ rewrites the file (for example via `selfie package track-dotfile`).
 ### An anchor inside an entry may not be named after one of that entry's fields
 
 Inside a dotfile entry, an underscore-prefixed key whose remaining name is `source`, `command`,
-`vars` or `target` is an **error**, and the entry is skipped rather than deployed:
+`vars`, `target` or `mode` is an **error**, and the entry is skipped rather than deployed:
 
 ```yaml
 dotfiles:

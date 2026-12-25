@@ -8,19 +8,20 @@ what differs. Anything not listed here is meant to behave the same in both.
 
 The CLI can ask; the MCP server never does. Where the CLI asks, a tool call does this instead:
 
-| Where the CLI asks                                                                                   | What the MCP server does                                                                                                                               |
-| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `spec remove` confirms the removal, unless `--yes`                                                   | `selfie_spec_remove` removes the spec at once and lists the packages that depended on it in the result                                                 |
-| `sync push` shows each commit message to edit, unless `--yes`                                        | `selfie_sync_push` commits with the generated messages, or the ones given in `message` or `messages`                                                   |
-| `apply` asks about each conflict; `--yes` accepts the ordinary ones                                  | `selfie_apply_dotfiles` skips a conflict and reports it; `auto_accept` accepts the ordinary ones                                                       |
-| `apply` asks about a secret-bearing conflict even with `--yes`                                       | It is always skipped and reported. Only the CLI on a terminal can accept one, or reveal its two values                                                 |
-| `apply` asks, even with `--yes`, about a conflict where only you can access the source or the target | It is always skipped and reported, without its diff. Only the CLI on a terminal can accept one                                                         |
-| `spec create` offers a menu when the name is taken                                                   | `selfie_spec_create` refuses the name and lists the files claiming it                                                                                  |
-| A command that asks a question of its own, such as `sudo`'s password                                 | The command is ended and the call fails, naming the question. For an install or a check, `run_in_terminal` gives the command to run where you can type |
+| Where the CLI asks                                                                                         | What the MCP server does                                                                                                                               |
+| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `spec remove` confirms the removal, unless `--yes`                                                         | `selfie_spec_remove` removes the spec at once and lists the packages that depended on it in the result                                                 |
+| `sync push` shows each commit message to edit, unless `--yes`                                              | `selfie_sync_push` commits with the generated messages, or the ones given in `message` or `messages`                                                   |
+| `apply` asks about each conflict; `--yes` accepts the ordinary ones                                        | `selfie_apply_dotfiles` skips a conflict and reports it; `auto_accept` accepts the ordinary ones                                                       |
+| `apply` asks about a secret-bearing conflict even with `--yes`                                             | It is always skipped and reported. Only the CLI on a terminal can accept one, or reveal its two values                                                 |
+| `apply` asks, even with `--yes`, about the conflict of a [private entry](package-files.md#private-entries) | It is always skipped and reported, without its diff. Only the CLI on a terminal can accept one                                                         |
+| `spec create` offers a menu when the name is taken                                                         | `selfie_spec_create` refuses the name and lists the files claiming it                                                                                  |
+| A command that asks a question of its own, such as `sudo`'s password                                       | The command is ended and the call fails, naming the question. For an install or a check, `run_in_terminal` gives the command to run where you can type |
 
-Both warn about a push that commits a file only you can access. The CLI warns before it asks about
-the commit messages, so you can stop. `selfie_sync_push` returns the warning in its result, once the
-file is pushed; `owner_only_files` in `selfie_sync_status` names such files beforehand.
+Both warn about a push that commits the file of a [private entry](package-files.md#private-entries).
+The CLI warns before it asks about the commit messages, so you can stop. `selfie_sync_push` returns
+the warning in its result, once the file is pushed; `private_files` in `selfie_sync_status` names
+such files beforehand.
 
 ## Commands and tools only one of them has
 
@@ -44,19 +45,20 @@ Only the MCP server has:
 
 These do the same thing under different names:
 
-| CLI                                                | MCP                                                    |
-| -------------------------------------------------- | ------------------------------------------------------ |
-| `package install --no-recommends`                  | `skip_recommends` on `selfie_package_install`          |
-| `apply --yes`                                      | `auto_accept` on `selfie_apply_dotfiles`               |
-| `package list --all-environments`                  | `all_environments` on `selfie_package_list`            |
-| `spec validate --all`, `package audit --all`       | `selfie_spec_validate_all`, `selfie_package_audit_all` |
-| `sync push --batch`, `--message`, `--push-waiting` | `batch`, `message`, `push_waiting`                     |
+| CLI                                                                       | MCP                                                                             |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `package install --no-recommends`                                         | `skip_recommends` on `selfie_package_install`                                   |
+| `apply --yes`                                                             | `auto_accept` on `selfie_apply_dotfiles`                                        |
+| `package list --all-environments`                                         | `all_environments` on `selfie_package_list`                                     |
+| `spec validate --all`, `package audit --all`                              | `selfie_spec_validate_all`, `selfie_package_audit_all`                          |
+| `track`, `dotfiles track`, `package track-dotfile`: `--mode`, `--no-mode` | `mode`, `no_mode` on `selfie_dotfiles_track` and `selfie_package_track_dotfile` |
+| `sync push --batch`, `--message`, `--push-waiting`                        | `batch`, `message`, `push_waiting`                                              |
 
 These flags have no parameter:
 
 - `--environment`, `--package-directory`, `--dotfiles-directory` and `--state-directory`. The MCP
   server takes all four from the configuration file.
-- `apply --show-private-diffs`. No parameter returns the diff of a file only you can access.
+- `apply --show-private-diffs`. No parameter returns the diff of a private entry.
 - `--allow-sudo`. The MCP server always refuses to write under sudo.
 - `--verbose` and `--no-color`, and the `cli:` section of the configuration file
 - `spec list --all-environments`. `selfie_spec_list` lists only the current environment's specs.

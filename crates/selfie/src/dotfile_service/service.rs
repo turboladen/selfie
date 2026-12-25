@@ -27,8 +27,8 @@ use crate::{
 use super::apply::{APPLY_CANCELED, ApplyContext, Scope, handle_apply};
 use super::drift::handle_check_drift;
 use super::orphan::Catalog;
-use super::port::{ApplyOptions, DotfileService};
-use super::track::{handle_track_for_package, handle_track_standalone};
+use super::port::{ApplyOptions, DotfileService, TrackMode};
+use super::track::{TrackRequest, handle_track_for_package, handle_track_standalone};
 use super::unread::Unread;
 use crate::package::collect::unchecked::collect_others;
 use crate::package::collect::warning::{CollectionRefusal, Finding, no_such_package};
@@ -507,6 +507,7 @@ where
         &self,
         name: &str,
         target_path: &str,
+        mode: TrackMode,
     ) -> Result<EventStream, NamespaceValidationError> {
         validate_unique_name(name, &self.package_repository, &self.dotfiles_repository)?;
 
@@ -547,7 +548,10 @@ where
                 None => {
                     handle_track_standalone(
                         &name,
-                        &target_path,
+                        TrackRequest {
+                            target_path: &target_path,
+                            mode,
+                        },
                         || collect_others(&package_repo, &dotfiles_repo, &config),
                         &dotfiles_repo,
                         &fs,
@@ -562,7 +566,12 @@ where
         }))
     }
 
-    async fn track_for_package(&self, package_name: &str, target_path: &str) -> EventStream {
+    async fn track_for_package(
+        &self,
+        package_name: &str,
+        target_path: &str,
+        mode: TrackMode,
+    ) -> EventStream {
         let refusal = self.sudo_refusal();
         let dotfiles_repo = self.dotfiles_repository.clone();
         let repo = self.package_repository.clone();
@@ -586,7 +595,10 @@ where
                 None => {
                     handle_track_for_package(
                         &package_name,
-                        &target_path,
+                        TrackRequest {
+                            target_path: &target_path,
+                            mode,
+                        },
                         || collect_others(&repo, &dotfiles_repo, &config),
                         &repo,
                         &fs,

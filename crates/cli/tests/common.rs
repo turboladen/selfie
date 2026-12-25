@@ -326,6 +326,29 @@ pub fn run_sandboxed_from(
     captured(&mut command)
 }
 
+/// Run `selfie` as [`run_sandboxed`] does, under the umask `umask`, in octal digits.
+///
+/// # Panics
+///
+/// Panics if the binary cannot be run.
+// The shell sets it, since setting it here would change every test's in this process.
+#[must_use]
+pub fn run_sandboxed_under_umask(temp_dir: &TempDir, umask: &str, args: &[&str]) -> RunOutput {
+    let selfie = sandboxed_std_command(temp_dir);
+    let mut command = std::process::Command::new("/bin/sh");
+    command.env_clear();
+    for (name, value) in selfie.get_envs() {
+        if let Some(value) = value {
+            command.env(name, value);
+        }
+    }
+    command
+        .args(["-c", "umask \"$1\" && shift && exec \"$@\"", "sh", umask])
+        .arg(selfie.get_program())
+        .args(args);
+    captured(&mut command)
+}
+
 fn captured(command: &mut std::process::Command) -> RunOutput {
     let output = command.output().unwrap();
     RunOutput {

@@ -106,9 +106,12 @@ The changes line counts each changed path once, by what a push would record for 
 and not in the last commit), modified, or deleted (gone from disk). The count in parentheses says
 how many of those paths are staged.
 
-A changed file that only you can access (mode `0600`, for example) may hold a secret, so a warning
-names each one under the repository's lines. The MCP server's `selfie_sync_status` lists them as
-`owner_only_files`. See [Files only you can access](#selfie-sync-push).
+A changed file that a [private entry](package-files.md#private-entries) copies may hold a secret, so
+a warning names each one under the repository's lines. The MCP server's `selfie_sync_status` lists
+them as `private_files`. When a spec does not load, or has an unknown key outside its dotfile
+entries, one more warning says that selfie cannot tell whether the changed files below its directory
+are private; the MCP server returns it in `unread_specs`. See
+[Files of private entries](#selfie-sync-push).
 
 The summary reports counts and target paths. Above it, in the order the drift check reported them,
 `sync status` prints everything that check warned about, such as a package it would refuse, and
@@ -243,12 +246,17 @@ committed locally, and the next `sync push` pushes them. A package whose files m
 once staged, as an edit you staged and then reverted leaves them, gets no commit and a warning
 naming it, and the push goes on with the rest.
 
-**Files only you can access.** Git does not record who may read a file, so a file at mode `0600`
-goes to the remote like any other. Before it proposes commits, push prints a warning naming every
-such file it would commit. When one holds a secret, press Ctrl+C at any of the message prompts:
-nothing is committed or pushed until you have answered them all. The prompt edits the message and
-asks nothing else, so an `n` typed there becomes part of it and the commit is made. Once you have
-stopped the push, deploy that file with a
+**Files of private entries.** An entry's `mode` protects the file on your machines and not in the
+repository, so the file of a [private entry](package-files.md#private-entries) goes to the remote
+like any other. Before it proposes commits, push prints a warning naming every such file it would
+commit, whichever environment the entry is for. A file whose entry has no `mode` is not named. The
+file of an entry `selfie apply` refuses, for a misspelled key or an invalid `mode` for example, is
+named too, with the reason, since the entry may have meant to be private. Another warning names each
+spec that does not load, or that has an unknown key outside its dotfile entries, when a changed file
+below its directory could be its. When a file holds a secret, press Ctrl+C at any of the message
+prompts: nothing is committed or pushed until you have answered them all. The prompt edits the
+message and asks nothing else, so an `n` typed there becomes part of it and the commit is made. Once
+you have stopped the push, deploy that file with a
 [`command` or `vars` entry](package-files.md#provider-sourced-and-templated-dotfiles) instead. `-y`
 prints the warning and pushes.
 

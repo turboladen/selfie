@@ -6,7 +6,10 @@
 use crate::terminal_text::{DisplayPath, Name, Shown, lit, shown};
 use selfie::{
     commands::{FallbackNotice, PromptHandler, ShellCommandRunner, TerminalAnswer},
-    dotfile_service::{port::DotfileService, service::DotfileServiceImpl},
+    dotfile_service::{
+        port::{DotfileService, TrackMode},
+        service::DotfileServiceImpl,
+    },
     fs::{filesystem::FileSystem, real::RealFileSystem},
     git::GixGitAdapter,
     package::{
@@ -308,6 +311,7 @@ pub(crate) fn name_check_message(
 pub(crate) async fn handle_track_standalone(
     name: &str,
     file: &str,
+    mode: TrackMode,
     config: &CliConfig,
     display: &DisplayManager,
     cancellation_token: CancellationToken,
@@ -320,7 +324,7 @@ pub(crate) async fn handle_track_standalone(
     }
 
     let service = create_dotfile_service(config, cancellation_token);
-    let event_stream = match service.track_standalone(name, file).await {
+    let event_stream = match service.track_standalone(name, file, mode).await {
         Ok(event_stream) => event_stream,
         Err(e) => {
             display.print_error(name_check_message(name, &e));
@@ -344,6 +348,7 @@ pub(crate) async fn handle_track_standalone(
 pub(crate) async fn handle_track_for_package(
     package_name: &str,
     file: &str,
+    mode: TrackMode,
     config: &CliConfig,
     display: &DisplayManager,
     cancellation_token: CancellationToken,
@@ -356,7 +361,7 @@ pub(crate) async fn handle_track_for_package(
     }
 
     let service = create_dotfile_service(config, cancellation_token);
-    let event_stream = service.track_for_package(package_name, file).await;
+    let event_stream = service.track_for_package(package_name, file, mode).await;
 
     let processor = EventProcessor::new(display.clone());
     let display_for_handler = display.clone();

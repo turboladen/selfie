@@ -14,9 +14,10 @@ use crate::{
     fs::{
         extent::RepositoryPlace,
         filesystem::{
-            AbsentReason, DirectoryState, ExecuteBits, FileSystem, FileSystemError, OpenRefusal,
-            RepositoryRead, TargetAccess, TargetRead,
+            AbsentReason, DirectoryState, FileSystem, FileSystemError, OpenRefusal, RepositoryRead,
+            TargetRead,
         },
+        mode::FileMode,
         target::{TargetPath, TargetRejection},
     },
     package::event::{Condition, Location, Refusal},
@@ -151,13 +152,8 @@ pub(super) enum TargetState {
     /// A component above the target is not a directory, so nothing is there and
     /// nothing can be written there. `parent` is the first such component.
     BelowNonDirectory { parent: Option<PathBuf> },
-    /// A regular file: its bytes, and the execute bits of the file they came from
-    /// and who can reach it.
-    Readable {
-        bytes: Vec<u8>,
-        execute: ExecuteBits,
-        access: TargetAccess,
-    },
+    /// A regular file: its bytes, and the mode of the file they came from.
+    Readable { bytes: Vec<u8>, mode: FileMode },
     /// A directory, which a file cannot replace.
     Directory,
     /// A symlink, found by the read after every look missed it.
@@ -185,15 +181,7 @@ pub(super) enum TargetState {
 // never written over: apply refuses it on both paths, and drift refuses it too.
 pub(super) fn read_target_state<F: FileSystem>(filesystem: &F, target: &TargetPath) -> TargetState {
     match filesystem.read_file_no_follow(target) {
-        Ok(TargetRead::Bytes {
-            bytes,
-            execute,
-            access,
-        }) => TargetState::Readable {
-            bytes,
-            execute,
-            access,
-        },
+        Ok(TargetRead::Bytes { bytes, mode }) => TargetState::Readable { bytes, mode },
         Ok(TargetRead::Absent) => TargetState::Absent,
         Ok(TargetRead::BelowNonDirectory { parent }) => TargetState::BelowNonDirectory { parent },
         Ok(TargetRead::Directory) => TargetState::Directory,
@@ -323,10 +311,8 @@ pub(super) fn classify_write(
 #[derive(Clone)]
 pub(super) struct TargetContent {
     pub(super) bytes: Vec<u8>,
-    /// Who could reach the file the bytes came from.
-    pub(super) access: TargetAccess,
-    /// That file's execute bits.
-    pub(super) execute: ExecuteBits,
+    /// The mode of the file the bytes came from.
+    pub(super) mode: FileMode,
 }
 
 /// The content of a target an entry may go on to compare (`None` for nothing there),
@@ -341,16 +327,8 @@ pub(super) fn readable_or_refusal(
 ) -> Result<Option<TargetContent>, Refusal> {
     Err(match state {
         TargetState::Absent => return Ok(None),
-        TargetState::Readable {
-            bytes,
-            access,
-            execute,
-        } => {
-            return Ok(Some(TargetContent {
-                bytes,
-                access,
-                execute,
-            }));
+        TargetState::Readable { bytes, mode } => {
+            return Ok(Some(TargetContent { bytes, mode }));
         }
         TargetState::BelowNonDirectory { parent } => {
             below_non_directory_refusal(source, target, parent.as_deref())

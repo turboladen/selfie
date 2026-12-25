@@ -20,7 +20,7 @@ use test_common::{FakeCommandRunner, within_deadline};
 use selfie::{
     config::SelfieConfigBuilder,
     dotfile_service::{
-        port::{ApplyOptions, DotfileService},
+        port::{ApplyOptions, DotfileService, TrackMode},
         service::DotfileServiceImpl,
         state::DeployState,
     },
@@ -63,7 +63,7 @@ async fn track_events(
     target: &str,
 ) -> Vec<PackageEvent> {
     let stream = service
-        .track_standalone(name, target)
+        .track_standalone(name, target, TrackMode::Detect)
         .await
         .expect("the name is free");
     collect_events(stream).await
@@ -688,7 +688,7 @@ impl selfie::fs::FileSystem for CancelOnReadOf {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
+    ) -> Result<String, selfie::fs::RepositoryRead> {
         if path == self.1 {
             self.2.cancel();
         }
@@ -702,28 +702,28 @@ impl selfie::fs::FileSystem for CancelOnReadOf {
         self.0.read_file_no_follow(path)
     }
 
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::OwnerExecute,
+        mode: selfie::fs::PrivateMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.0
-            .write_file_private_executable(path, data, if_present, execute)
+            .write_file_private_with_mode(path, data, if_present, mode)
     }
 
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::ExecuteBits,
+        mode: selfie::fs::WriteMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.0
-            .write_file_no_follow_executable(path, data, if_present, execute)
+            .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+    fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
         self.0.execute_bits(path)
     }
 
@@ -741,11 +741,35 @@ impl selfie::fs::FileSystem for CancelOnReadOf {
         self.0.irregular_target_refusal(path)
     }
 
-    fn is_owner_only(
+    fn new_file_mode(
         &self,
         path: &selfie::fs::TargetPath,
-    ) -> Result<bool, selfie::fs::FileSystemError> {
-        self.0.is_owner_only(path)
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.0.new_file_mode(path)
+    }
+
+    fn set_mode_if_holding(
+        &self,
+        path: &selfie::fs::TargetPath,
+        expected: &[u8],
+        mode: selfie::fs::FileMode,
+    ) -> Result<selfie::fs::ModeSet, selfie::fs::FileSystemError> {
+        self.0.set_mode_if_holding(path, expected, mode)
+    }
+
+    fn restrict_mode(
+        &self,
+        path: &selfie::fs::TargetPath,
+        mode: selfie::fs::FileMode,
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.0.restrict_mode(path, mode)
+    }
+
+    fn target_mode(
+        &self,
+        path: &selfie::fs::TargetPath,
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.0.target_mode(path)
     }
 
     fn remove_file(&self, path: &std::path::Path) -> Result<(), selfie::fs::FileSystemError> {
@@ -1013,7 +1037,7 @@ impl selfie::fs::FileSystem for RecordsTargetReads {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
+    ) -> Result<String, selfie::fs::RepositoryRead> {
         if let Some((gone, reads)) = &self.repository_gone_after
             && gone == path
             && reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0
@@ -1047,30 +1071,30 @@ impl selfie::fs::FileSystem for RecordsTargetReads {
         found
     }
 
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::OwnerExecute,
+        mode: selfie::fs::PrivateMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.writes.lock().unwrap().push(path.path().to_path_buf());
         self.inner
-            .write_file_private_executable(path, data, if_present, execute)
+            .write_file_private_with_mode(path, data, if_present, mode)
     }
 
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::ExecuteBits,
+        mode: selfie::fs::WriteMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.writes.lock().unwrap().push(path.path().to_path_buf());
         self.inner
-            .write_file_no_follow_executable(path, data, if_present, execute)
+            .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+    fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
         self.inner.execute_bits(path)
     }
 
@@ -1112,10 +1136,34 @@ impl selfie::fs::FileSystem for RecordsTargetReads {
         self.inner.irregular_target_refusal(path)
     }
 
-    fn is_owner_only(
+    fn new_file_mode(
         &self,
         path: &selfie::fs::TargetPath,
-    ) -> Result<bool, selfie::fs::FileSystemError> {
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.new_file_mode(path)
+    }
+
+    fn set_mode_if_holding(
+        &self,
+        path: &selfie::fs::TargetPath,
+        expected: &[u8],
+        mode: selfie::fs::FileMode,
+    ) -> Result<selfie::fs::ModeSet, selfie::fs::FileSystemError> {
+        self.inner.set_mode_if_holding(path, expected, mode)
+    }
+
+    fn restrict_mode(
+        &self,
+        path: &selfie::fs::TargetPath,
+        mode: selfie::fs::FileMode,
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.restrict_mode(path, mode)
+    }
+
+    fn target_mode(
+        &self,
+        path: &selfie::fs::TargetPath,
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
         if let Some((swapped, destination)) = &self.link_before_mode_check
             && swapped == path.path()
             && !std::fs::symlink_metadata(swapped)
@@ -1126,7 +1174,7 @@ impl selfie::fs::FileSystem for RecordsTargetReads {
             std::fs::remove_file(swapped).unwrap();
             std::os::unix::fs::symlink(destination, swapped).unwrap();
         }
-        self.inner.is_owner_only(path)
+        self.inner.target_mode(path)
     }
 
     fn remove_file(&self, path: &std::path::Path) -> Result<(), selfie::fs::FileSystemError> {
@@ -1236,7 +1284,7 @@ impl selfie::fs::FileSystem for HomeAt {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
+    ) -> Result<String, selfie::fs::RepositoryRead> {
         self.0.read_repository_file(path)
     }
     fn read_file_no_follow(
@@ -1245,27 +1293,27 @@ impl selfie::fs::FileSystem for HomeAt {
     ) -> Result<selfie::fs::TargetRead, selfie::fs::FileSystemError> {
         self.0.read_file_no_follow(path)
     }
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::OwnerExecute,
+        mode: selfie::fs::PrivateMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.0
-            .write_file_private_executable(path, data, if_present, execute)
+            .write_file_private_with_mode(path, data, if_present, mode)
     }
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::ExecuteBits,
+        mode: selfie::fs::WriteMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.0
-            .write_file_no_follow_executable(path, data, if_present, execute)
+            .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+    fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
         self.0.execute_bits(path)
     }
     fn symlink_refusal(
@@ -1274,11 +1322,35 @@ impl selfie::fs::FileSystem for HomeAt {
     ) -> Option<selfie::fs::FileSystemError> {
         self.0.symlink_refusal(path)
     }
-    fn is_owner_only(
+    fn new_file_mode(
         &self,
         path: &selfie::fs::TargetPath,
-    ) -> Result<bool, selfie::fs::FileSystemError> {
-        self.0.is_owner_only(path)
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.0.new_file_mode(path)
+    }
+
+    fn set_mode_if_holding(
+        &self,
+        path: &selfie::fs::TargetPath,
+        expected: &[u8],
+        mode: selfie::fs::FileMode,
+    ) -> Result<selfie::fs::ModeSet, selfie::fs::FileSystemError> {
+        self.0.set_mode_if_holding(path, expected, mode)
+    }
+
+    fn restrict_mode(
+        &self,
+        path: &selfie::fs::TargetPath,
+        mode: selfie::fs::FileMode,
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.0.restrict_mode(path, mode)
+    }
+
+    fn target_mode(
+        &self,
+        path: &selfie::fs::TargetPath,
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.0.target_mode(path)
     }
     fn remove_file(&self, path: &std::path::Path) -> Result<(), selfie::fs::FileSystemError> {
         self.0.remove_file(path)
@@ -1383,7 +1455,7 @@ impl selfie::fs::FileSystem for SymlinkAppearsAfterFirstLook {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
+    ) -> Result<String, selfie::fs::RepositoryRead> {
         self.inner.read_repository_file(path)
     }
 
@@ -1394,28 +1466,28 @@ impl selfie::fs::FileSystem for SymlinkAppearsAfterFirstLook {
         self.inner.read_file_no_follow(path)
     }
 
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::OwnerExecute,
+        mode: selfie::fs::PrivateMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.inner
-            .write_file_private_executable(path, data, if_present, execute)
+            .write_file_private_with_mode(path, data, if_present, mode)
     }
 
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::ExecuteBits,
+        mode: selfie::fs::WriteMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.inner
-            .write_file_no_follow_executable(path, data, if_present, execute)
+            .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+    fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
         self.inner.execute_bits(path)
     }
 
@@ -1426,11 +1498,35 @@ impl selfie::fs::FileSystem for SymlinkAppearsAfterFirstLook {
         self.inner.irregular_target_refusal(path)
     }
 
-    fn is_owner_only(
+    fn new_file_mode(
         &self,
         path: &selfie::fs::TargetPath,
-    ) -> Result<bool, selfie::fs::FileSystemError> {
-        self.inner.is_owner_only(path)
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.new_file_mode(path)
+    }
+
+    fn set_mode_if_holding(
+        &self,
+        path: &selfie::fs::TargetPath,
+        expected: &[u8],
+        mode: selfie::fs::FileMode,
+    ) -> Result<selfie::fs::ModeSet, selfie::fs::FileSystemError> {
+        self.inner.set_mode_if_holding(path, expected, mode)
+    }
+
+    fn restrict_mode(
+        &self,
+        path: &selfie::fs::TargetPath,
+        mode: selfie::fs::FileMode,
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.restrict_mode(path, mode)
+    }
+
+    fn target_mode(
+        &self,
+        path: &selfie::fs::TargetPath,
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.target_mode(path)
     }
 
     fn remove_file(&self, path: &std::path::Path) -> Result<(), selfie::fs::FileSystemError> {
@@ -1538,7 +1634,7 @@ impl selfie::fs::FileSystem for FollowingStatPanicsAt {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
+    ) -> Result<String, selfie::fs::RepositoryRead> {
         self.inner.read_repository_file(path)
     }
 
@@ -1549,28 +1645,28 @@ impl selfie::fs::FileSystem for FollowingStatPanicsAt {
         self.inner.read_file_no_follow(path)
     }
 
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::OwnerExecute,
+        mode: selfie::fs::PrivateMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.inner
-            .write_file_private_executable(path, data, if_present, execute)
+            .write_file_private_with_mode(path, data, if_present, mode)
     }
 
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::ExecuteBits,
+        mode: selfie::fs::WriteMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.inner
-            .write_file_no_follow_executable(path, data, if_present, execute)
+            .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+    fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
         self.inner.execute_bits(path)
     }
 
@@ -1586,11 +1682,35 @@ impl selfie::fs::FileSystem for FollowingStatPanicsAt {
         self.inner.irregular_target_refusal(path)
     }
 
-    fn is_owner_only(
+    fn new_file_mode(
         &self,
         path: &selfie::fs::TargetPath,
-    ) -> Result<bool, selfie::fs::FileSystemError> {
-        self.inner.is_owner_only(path)
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.new_file_mode(path)
+    }
+
+    fn set_mode_if_holding(
+        &self,
+        path: &selfie::fs::TargetPath,
+        expected: &[u8],
+        mode: selfie::fs::FileMode,
+    ) -> Result<selfie::fs::ModeSet, selfie::fs::FileSystemError> {
+        self.inner.set_mode_if_holding(path, expected, mode)
+    }
+
+    fn restrict_mode(
+        &self,
+        path: &selfie::fs::TargetPath,
+        mode: selfie::fs::FileMode,
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.restrict_mode(path, mode)
+    }
+
+    fn target_mode(
+        &self,
+        path: &selfie::fs::TargetPath,
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.target_mode(path)
     }
 
     fn remove_file(&self, path: &std::path::Path) -> Result<(), selfie::fs::FileSystemError> {
@@ -1704,7 +1824,7 @@ impl selfie::fs::FileSystem for SecondLookIsAnUnknownRefusal {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
+    ) -> Result<String, selfie::fs::RepositoryRead> {
         self.inner.read_repository_file(path)
     }
 
@@ -1715,28 +1835,28 @@ impl selfie::fs::FileSystem for SecondLookIsAnUnknownRefusal {
         self.inner.read_file_no_follow(path)
     }
 
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::OwnerExecute,
+        mode: selfie::fs::PrivateMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.inner
-            .write_file_private_executable(path, data, if_present, execute)
+            .write_file_private_with_mode(path, data, if_present, mode)
     }
 
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::ExecuteBits,
+        mode: selfie::fs::WriteMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.inner
-            .write_file_no_follow_executable(path, data, if_present, execute)
+            .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+    fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
         self.inner.execute_bits(path)
     }
 
@@ -1747,11 +1867,35 @@ impl selfie::fs::FileSystem for SecondLookIsAnUnknownRefusal {
         self.inner.irregular_target_refusal(path)
     }
 
-    fn is_owner_only(
+    fn new_file_mode(
         &self,
         path: &selfie::fs::TargetPath,
-    ) -> Result<bool, selfie::fs::FileSystemError> {
-        self.inner.is_owner_only(path)
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.new_file_mode(path)
+    }
+
+    fn set_mode_if_holding(
+        &self,
+        path: &selfie::fs::TargetPath,
+        expected: &[u8],
+        mode: selfie::fs::FileMode,
+    ) -> Result<selfie::fs::ModeSet, selfie::fs::FileSystemError> {
+        self.inner.set_mode_if_holding(path, expected, mode)
+    }
+
+    fn restrict_mode(
+        &self,
+        path: &selfie::fs::TargetPath,
+        mode: selfie::fs::FileMode,
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.restrict_mode(path, mode)
+    }
+
+    fn target_mode(
+        &self,
+        path: &selfie::fs::TargetPath,
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.target_mode(path)
     }
 
     fn remove_file(&self, path: &std::path::Path) -> Result<(), selfie::fs::FileSystemError> {
@@ -1844,12 +1988,12 @@ impl selfie::fs::FileSystem for StateWritesFailAfter {
         self.inner.directory_state(path)
     }
 
-    fn write_file_private_executable(
+    fn write_file_private_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::OwnerExecute,
+        mode: selfie::fs::PrivateMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         use std::sync::atomic::Ordering::SeqCst;
         if path.path() == self.state_file
@@ -1863,7 +2007,7 @@ impl selfie::fs::FileSystem for StateWritesFailAfter {
             ));
         }
         self.inner
-            .write_file_private_executable(path, data, if_present, execute)
+            .write_file_private_with_mode(path, data, if_present, mode)
     }
 
     fn irregular_target_refusal(
@@ -1882,7 +2026,7 @@ impl selfie::fs::FileSystem for StateWritesFailAfter {
     fn read_repository_file(
         &self,
         path: &std::path::Path,
-    ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
+    ) -> Result<String, selfie::fs::RepositoryRead> {
         self.inner.read_repository_file(path)
     }
     fn read_file_no_follow(
@@ -1891,17 +2035,17 @@ impl selfie::fs::FileSystem for StateWritesFailAfter {
     ) -> Result<selfie::fs::TargetRead, selfie::fs::FileSystemError> {
         self.inner.read_file_no_follow(path)
     }
-    fn write_file_no_follow_executable(
+    fn write_file_no_follow_with_mode(
         &self,
         path: &selfie::fs::TargetPath,
         data: &[u8],
         if_present: selfie::fs::IfPresent,
-        execute: selfie::fs::ExecuteBits,
+        mode: selfie::fs::WriteMode,
     ) -> Result<selfie::fs::Placed, selfie::fs::FileSystemError> {
         self.inner
-            .write_file_no_follow_executable(path, data, if_present, execute)
+            .write_file_no_follow_with_mode(path, data, if_present, mode)
     }
-    fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+    fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
         self.inner.execute_bits(path)
     }
     fn symlink_refusal(
@@ -1910,11 +2054,35 @@ impl selfie::fs::FileSystem for StateWritesFailAfter {
     ) -> Option<selfie::fs::FileSystemError> {
         self.inner.symlink_refusal(path)
     }
-    fn is_owner_only(
+    fn new_file_mode(
         &self,
         path: &selfie::fs::TargetPath,
-    ) -> Result<bool, selfie::fs::FileSystemError> {
-        self.inner.is_owner_only(path)
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.new_file_mode(path)
+    }
+
+    fn set_mode_if_holding(
+        &self,
+        path: &selfie::fs::TargetPath,
+        expected: &[u8],
+        mode: selfie::fs::FileMode,
+    ) -> Result<selfie::fs::ModeSet, selfie::fs::FileSystemError> {
+        self.inner.set_mode_if_holding(path, expected, mode)
+    }
+
+    fn restrict_mode(
+        &self,
+        path: &selfie::fs::TargetPath,
+        mode: selfie::fs::FileMode,
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.restrict_mode(path, mode)
+    }
+
+    fn target_mode(
+        &self,
+        path: &selfie::fs::TargetPath,
+    ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+        self.inner.target_mode(path)
     }
     fn remove_file(&self, path: &std::path::Path) -> Result<(), selfie::fs::FileSystemError> {
         self.inner.remove_file(path)
@@ -2259,173 +2427,11 @@ async fn test_apply_all_skips_when_up_to_date() {
     }
 }
 
-// A target only its owner can reach may hold a credential the repository copy
-// does not, so its conflict is told apart from an ordinary one, in a real run and
-// in a dry one. Rendered, it is line counts: only asking for the diff by name gives
-// the content, and `Debug`, which a log could carry, holds none of it.
-#[tokio::test]
-async fn an_owner_only_targets_conflict_is_reported_as_owner_only() {
-    use std::os::unix::fs::PermissionsExt as _;
-    use test_common::secrets::{FIXTURE_TOKEN, assert_secret_free};
-
-    for dry_run in [false, true] {
-        let dirs = TestDirs::new();
-        std::fs::write(dirs.package_dir.join("npmrc"), "registry=r\n").unwrap();
-        let target = dirs.target_dir.join(".npmrc");
-        std::fs::write(&target, format!("registry=r\n_authToken={FIXTURE_TOKEN}\n")).unwrap();
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
-        create_package_with_dotfiles(
-            &dirs.package_dir,
-            "npm",
-            &[("npmrc", target.to_str().unwrap())],
-        );
-
-        let options = ApplyOptions {
-            dry_run,
-            ..Default::default()
-        };
-        let events = collect_events(dirs.service().apply_all(options).await).await;
-
-        let details: Vec<_> = events
-            .iter()
-            .filter_map(|event| match event {
-                PackageEvent::DotfileConflict { detail, .. } => Some(detail),
-                _ => None,
-            })
-            .collect();
-        assert!(
-            matches!(
-                details[..],
-                [ConflictReport::OwnerOnly {
-                    resolved_lines: 1,
-                    current_lines: 2,
-                    ..
-                }]
-            ),
-            "dry run {dry_run}: {details:?}"
-        );
-        let ConflictReport::OwnerOnly { diff, .. } = details[0] else {
-            unreachable!("matched above");
-        };
-        assert!(
-            diff.as_str().contains(FIXTURE_TOKEN),
-            "control: the diff itself holds the target's content"
-        );
-        assert_eq!(
-            details[0].to_string(),
-            "  target exists and differs from the repository file\n\n  repository file : 1 line\n  \
-             current target  : 2 lines\n  (content hidden, since only the target's owner can \
-             access it)"
-        );
-        assert_secret_free(&format!("{events:?}"), FIXTURE_TOKEN, "the events' Debug");
-    }
-}
-
-// The diff holds the repository file's lines as well, so an owner-only repository
-// file hides it where anyone can read the target.
-#[tokio::test]
-async fn an_owner_only_sources_conflict_is_reported_as_owner_only() {
-    use std::os::unix::fs::PermissionsExt as _;
-    use test_common::secrets::{FIXTURE_TOKEN, assert_secret_free};
-
-    let dirs = TestDirs::new();
-    let source = dirs.package_dir.join("netrc");
-    std::fs::write(&source, format!("machine m\npassword {FIXTURE_TOKEN}\n")).unwrap();
-    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let target = dirs.target_dir.join(".netrc");
-    std::fs::write(&target, "machine m\n").unwrap();
-    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
-    create_package_with_dotfiles(
-        &dirs.package_dir,
-        "net",
-        &[("netrc", target.to_str().unwrap())],
-    );
-
-    let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
-
-    let details: Vec<_> = events
-        .iter()
-        .filter_map(|event| match event {
-            PackageEvent::DotfileConflict { detail, .. } => Some(detail),
-            _ => None,
-        })
-        .collect();
-    let [report @ ConflictReport::OwnerOnly { diff, .. }] = details[..] else {
-        panic!("{details:?}");
-    };
-    assert!(diff.as_str().contains(FIXTURE_TOKEN), "control");
-    assert!(
-        report
-            .to_string()
-            .ends_with("(content hidden, since only the repository file's owner can access it)"),
-        "{report}"
-    );
-    assert_secret_free(&format!("{events:?}"), FIXTURE_TOKEN, "the events' Debug");
-}
-
-// `auto_accept` does not overwrite what it was not shown: a conflict where either
-// file is owner-only is left, and only a resolver can accept it.
-#[tokio::test]
-async fn auto_accept_leaves_a_conflict_over_an_owner_only_file() {
-    use selfie::dotfile_service::port::{ConflictDetail, ConflictResolution, ConflictResolver};
-    use std::os::unix::fs::PermissionsExt as _;
-    use std::sync::Arc;
-
-    struct FixedAnswer(ConflictResolution);
-
-    impl ConflictResolver for FixedAnswer {
-        fn resolve(&self, _: &str, _: ConflictDetail<'_>) -> ConflictResolution {
-            self.0
-        }
-    }
-
-    for (source_mode, target_mode, resolver, overwritten) in [
-        (0o644, 0o600, None, false),
-        (0o600, 0o644, None, false),
-        (0o644, 0o600, Some(ConflictResolution::Skip), false),
-        (0o644, 0o600, Some(ConflictResolution::Accept), true),
-        (0o644, 0o644, None, true),
-    ] {
-        let dirs = TestDirs::new();
-        let source = dirs.package_dir.join("npmrc");
-        std::fs::write(&source, "from-repo\n").unwrap();
-        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(source_mode)).unwrap();
-        let target = dirs.target_dir.join(".npmrc");
-        std::fs::write(&target, "mine\n").unwrap();
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(target_mode)).unwrap();
-        create_package_with_dotfiles(
-            &dirs.package_dir,
-            "npm",
-            &[("npmrc", target.to_str().unwrap())],
-        );
-
-        let options = ApplyOptions {
-            auto_accept: true,
-            conflict_resolver: resolver
-                .map(|answer| Arc::new(FixedAnswer(answer)) as Arc<dyn ConflictResolver>),
-            ..Default::default()
-        };
-        let events = collect_events(dirs.service().apply_all(options).await).await;
-
-        let held = std::fs::read_to_string(&target).unwrap();
-        assert_eq!(
-            held == "from-repo\n",
-            overwritten,
-            "{source_mode:o} over {target_mode:o}, {resolver:?}: {events:?}"
-        );
-        let conflicts = events
-            .iter()
-            .filter(|event| matches!(event, PackageEvent::DotfileConflict { .. }))
-            .count();
-        assert_eq!(conflicts, usize::from(!overwritten), "{events:?}");
-    }
-}
-
 // Deleting `vars:` turns a deployed secret into an ordinary repository file, whose
-// conflict shows a diff. The credential is still in the target, which was written
-// owner-only, and that keeps it apart.
+// conflict shows a diff, while the credential is still in the target. A `mode` on the
+// entry is what keeps it hidden.
 #[tokio::test]
-async fn an_entry_that_was_secret_bearing_conflicts_as_owner_only() {
+async fn an_entry_that_was_secret_bearing_stays_private_by_its_mode() {
     use test_common::secrets::{FIXTURE_TOKEN, assert_secret_free};
 
     let dirs = TestDirs::new();
@@ -2434,7 +2440,7 @@ async fn an_entry_that_was_secret_bearing_conflicts_as_owner_only() {
     let spec = dirs.package_dir.join("creds.yml");
     let plain = format!(
         "name: creds\nenvironments:\n  test:\n    install: \"true\"\ndotfiles:\n  \
-         - source: creds.tmpl\n    target: \"{}\"\n",
+         - source: creds.tmpl\n    target: \"{}\"\n    mode: \"0600\"\n",
         target.display()
     );
     std::fs::write(
@@ -2459,7 +2465,7 @@ async fn an_entry_that_was_secret_bearing_conflicts_as_owner_only() {
         events.iter().any(|event| matches!(
             event,
             PackageEvent::DotfileConflict {
-                detail: ConflictReport::OwnerOnly { .. },
+                detail: ConflictReport::Private { .. },
                 ..
             }
         )),
@@ -4718,7 +4724,7 @@ async fn name_refusal(
     target: &Path,
 ) -> NamespaceValidationError {
     match service
-        .track_standalone(name, target.to_str().unwrap())
+        .track_standalone(name, target.to_str().unwrap(), TrackMode::Detect)
         .await
     {
         Err(refusal) => refusal,
@@ -4810,7 +4816,11 @@ environments:
 
     let service = dirs.service();
     let stream = service
-        .track_for_package("alacritty", target_file.to_str().unwrap())
+        .track_for_package(
+            "alacritty",
+            target_file.to_str().unwrap(),
+            TrackMode::Detect,
+        )
         .await;
     let events = collect_events(stream).await;
 
@@ -5004,7 +5014,7 @@ environments:
     let service = dirs.service();
     let events = collect_events(
         service
-            .track_for_package("BAT", target_file.to_str().unwrap())
+            .track_for_package("BAT", target_file.to_str().unwrap(), TrackMode::Detect)
             .await,
     )
     .await;
@@ -5050,7 +5060,7 @@ environments:
     let service = dirs.service();
     let events = collect_events(
         service
-            .track_for_package(stem, target_file.to_str().unwrap())
+            .track_for_package(stem, target_file.to_str().unwrap(), TrackMode::Detect)
             .await,
     )
     .await;
@@ -5110,7 +5120,11 @@ environments:
     let service = dirs.service();
     let events = collect_events(
         service
-            .track_for_package("python3.11", target_file.to_str().unwrap())
+            .track_for_package(
+                "python3.11",
+                target_file.to_str().unwrap(),
+                TrackMode::Detect,
+            )
             .await,
     )
     .await;
@@ -5154,7 +5168,7 @@ environments:
 
     let events = collect_events(
         dirs.service_with_home(&home)
-            .track_for_package("gem", target_file.to_str().unwrap())
+            .track_for_package("gem", target_file.to_str().unwrap(), TrackMode::Detect)
             .await,
     )
     .await;
@@ -5207,7 +5221,7 @@ environments:
 
     let events = collect_events(
         dirs.service_with_home(&home)
-            .track_for_package("gem", target_file.to_str().unwrap())
+            .track_for_package("gem", target_file.to_str().unwrap(), TrackMode::Detect)
             .await,
     )
     .await;
@@ -5242,7 +5256,11 @@ async fn test_track_for_package_fails_when_package_not_found() {
 
     let service = dirs.service();
     let stream = service
-        .track_for_package("nonexistent", target_file.to_str().unwrap())
+        .track_for_package(
+            "nonexistent",
+            target_file.to_str().unwrap(),
+            TrackMode::Detect,
+        )
         .await;
     let events = collect_events(stream).await;
 
@@ -5337,7 +5355,7 @@ async fn a_target_tracked_into_a_package_is_recorded_relative_to_home() {
 
     let events = collect_events(
         dirs.service_with_home(&home)
-            .track_for_package("bat", target_file.to_str().unwrap())
+            .track_for_package("bat", target_file.to_str().unwrap(), TrackMode::Detect)
             .await,
     )
     .await;
@@ -5377,7 +5395,7 @@ async fn re_tracking_reports_the_target_the_spec_holds() {
 
     let events = collect_events(
         dirs.service_with_home(&home)
-            .track_for_package("bat", target_file.to_str().unwrap())
+            .track_for_package("bat", target_file.to_str().unwrap(), TrackMode::Detect)
             .await,
     )
     .await;
@@ -9353,7 +9371,7 @@ mod symlinked_targets {
             fn read_repository_file(
                 &self,
                 path: &Path,
-            ) -> Result<selfie::fs::RepositoryText, selfie::fs::RepositoryRead> {
+            ) -> Result<String, selfie::fs::RepositoryRead> {
                 self.0.read_repository_file(path)
             }
             // Follows, as a link planted between the read and the write is never
@@ -9372,38 +9390,64 @@ mod symlinked_targets {
                     file.read_to_end(&mut bytes)?;
                     Ok(selfie::fs::TargetRead::Bytes {
                         bytes,
-                        execute: selfie::fs::ExecuteBits::of_mode(mode),
-                        access: selfie::fs::TargetAccess::of_mode(mode),
+                        mode: selfie::fs::FileMode::of_bits(mode),
                     })
                 };
                 read().map_err(|e| FileSystemError::IoError(e.into()))
             }
-            fn write_file_private_executable(
+            fn write_file_private_with_mode(
                 &self,
                 path: &TargetPath,
                 data: &[u8],
                 if_present: selfie::fs::IfPresent,
-                execute: selfie::fs::OwnerExecute,
+                mode: selfie::fs::PrivateMode,
             ) -> Result<selfie::fs::Placed, FileSystemError> {
                 self.0
-                    .write_file_private_executable(path, data, if_present, execute)
+                    .write_file_private_with_mode(path, data, if_present, mode)
             }
-            fn write_file_no_follow_executable(
+            fn write_file_no_follow_with_mode(
                 &self,
                 path: &TargetPath,
                 data: &[u8],
                 if_present: selfie::fs::IfPresent,
-                execute: selfie::fs::ExecuteBits,
+                mode: selfie::fs::WriteMode,
             ) -> Result<selfie::fs::Placed, FileSystemError> {
                 self.1.fetch_add(1, Ordering::SeqCst);
                 self.0
-                    .write_file_no_follow_executable(path, data, if_present, execute)
+                    .write_file_no_follow_with_mode(path, data, if_present, mode)
             }
-            fn execute_bits(&self, path: &std::path::Path) -> selfie::fs::ExecuteBits {
+            fn execute_bits(&self, path: &std::path::Path) -> Option<selfie::fs::ExecuteBits> {
                 self.0.execute_bits(path)
             }
-            fn is_owner_only(&self, path: &TargetPath) -> Result<bool, FileSystemError> {
-                self.0.is_owner_only(path)
+            fn new_file_mode(
+                &self,
+                path: &selfie::fs::TargetPath,
+            ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+                self.0.new_file_mode(path)
+            }
+
+            fn set_mode_if_holding(
+                &self,
+                path: &selfie::fs::TargetPath,
+                expected: &[u8],
+                mode: selfie::fs::FileMode,
+            ) -> Result<selfie::fs::ModeSet, selfie::fs::FileSystemError> {
+                self.0.set_mode_if_holding(path, expected, mode)
+            }
+
+            fn restrict_mode(
+                &self,
+                path: &selfie::fs::TargetPath,
+                mode: selfie::fs::FileMode,
+            ) -> Result<selfie::fs::FileMode, selfie::fs::FileSystemError> {
+                self.0.restrict_mode(path, mode)
+            }
+
+            fn target_mode(
+                &self,
+                path: &TargetPath,
+            ) -> Result<selfie::fs::FileMode, FileSystemError> {
+                self.0.target_mode(path)
             }
             fn remove_file(&self, path: &Path) -> Result<(), FileSystemError> {
                 self.0.remove_file(path)
@@ -9690,7 +9734,7 @@ mod symlink_consistency {
             .iter()
             .filter_map(|event| match event {
                 PackageEvent::DotfileDriftDetected { drift_type, .. } => {
-                    Some(drift_type.to_string())
+                    drift_type.as_ref().map(ToString::to_string)
                 }
                 _ => None,
             })
@@ -10008,7 +10052,7 @@ mod symlink_consistency {
 
         let events = collect_events(
             dirs.service()
-                .track_for_package("myapp", target.to_str().unwrap())
+                .track_for_package("myapp", target.to_str().unwrap(), TrackMode::Detect)
                 .await,
         )
         .await;
@@ -10238,7 +10282,7 @@ mod target_rule {
 
         let events = collect_events(
             dirs.service()
-                .track_for_package("myapp", "relative/config.toml")
+                .track_for_package("myapp", "relative/config.toml", TrackMode::Detect)
                 .await,
         )
         .await;
@@ -10266,7 +10310,7 @@ mod target_rule {
 
         let events = collect_events(
             dirs.service()
-                .track_for_package("myapp", "~alice/config.toml")
+                .track_for_package("myapp", "~alice/config.toml", TrackMode::Detect)
                 .await,
         )
         .await;
@@ -10520,7 +10564,7 @@ mod deploy_state_diagnostics {
 
         let events = collect_events(
             dirs.service()
-                .track_for_package("alacritty", target.to_str().unwrap())
+                .track_for_package("alacritty", target.to_str().unwrap(), TrackMode::Detect)
                 .await,
         )
         .await;
@@ -12258,7 +12302,7 @@ mod repository_writes_do_not_follow_symlinks {
 
         let events = collect_events(
             dirs.service_with_dotfiles()
-                .track_for_package("ruby", target.to_str().unwrap())
+                .track_for_package("ruby", target.to_str().unwrap(), TrackMode::Detect)
                 .await,
         )
         .await;
@@ -12615,7 +12659,7 @@ mod running_under_sudo {
 
         let events = collect_events(
             dirs.service()
-                .track_for_package("bat", target.to_str().unwrap())
+                .track_for_package("bat", target.to_str().unwrap(), TrackMode::Detect)
                 .await,
         )
         .await;
@@ -13236,7 +13280,7 @@ mod target_classification {
             .iter()
             .filter_map(|event| match event {
                 PackageEvent::DotfileDriftDetected { drift_type, .. } => {
-                    Some(drift_type.to_string())
+                    drift_type.as_ref().map(ToString::to_string)
                 }
                 _ => None,
             })
@@ -13885,9 +13929,18 @@ mod target_reads_never_follow {
             plain.to_str().unwrap().to_string(),
         );
         let (refused, tracked) = within_deadline(DEADLINE, move || async move {
-            let refused = collect_events(service.track_for_package("myapp", &fifo_arg).await).await;
-            let tracked =
-                collect_events(service.track_for_package("myapp", &plain_arg).await).await;
+            let refused = collect_events(
+                service
+                    .track_for_package("myapp", &fifo_arg, TrackMode::Detect)
+                    .await,
+            )
+            .await;
+            let tracked = collect_events(
+                service
+                    .track_for_package("myapp", &plain_arg, TrackMode::Detect)
+                    .await,
+            )
+            .await;
             (refused, tracked)
         })
         .expect("track must not block on a fifo target");
@@ -15868,7 +15921,7 @@ mod track_entry_points_agree {
         let standalone = track_events(&dirs.service_with_dotfiles(), "fresh", target).await;
         let for_package = collect_events(
             dirs.service_with_dotfiles()
-                .track_for_package("bat", target)
+                .track_for_package("bat", target, TrackMode::Detect)
                 .await,
         )
         .await;
@@ -15951,7 +16004,7 @@ mod track_entry_points_agree {
         for events in [
             collect_events(
                 dirs.service_with_dotfiles()
-                    .track_for_package("bat", target.to_str().unwrap())
+                    .track_for_package("bat", target.to_str().unwrap(), TrackMode::Detect)
                     .await,
             )
             .await,
@@ -16036,7 +16089,7 @@ mod track_entry_points_agree {
             .await,
             collect_events(
                 dirs.service_with_dotfiles()
-                    .track_for_package("bat", packaged.to_str().unwrap())
+                    .track_for_package("bat", packaged.to_str().unwrap(), TrackMode::Detect)
                     .await,
             )
             .await,
@@ -16083,7 +16136,7 @@ mod a_failed_spec_save_strands_nothing {
 
         let events = collect_events(
             dirs.service_with_dotfiles()
-                .track_for_package("creds", target.to_str().unwrap())
+                .track_for_package("creds", target.to_str().unwrap(), TrackMode::Detect)
                 .await,
         )
         .await;
@@ -16305,7 +16358,7 @@ async fn an_already_tracked_entry_reports_the_copy_the_spec_holds() {
 
     let events = collect_events(
         dirs.service_with_home(&home)
-            .track_for_package("bat", target.to_str().unwrap())
+            .track_for_package("bat", target.to_str().unwrap(), TrackMode::Detect)
             .await,
     )
     .await;
@@ -16364,7 +16417,7 @@ mod an_already_tracked_target_selfie_cannot_write {
     async fn track_again(dirs: &TestDirs, home: &Path, target: &Path) -> Vec<PackageEvent> {
         collect_events(
             dirs.service_with_home(home)
-                .track_for_package("bat", target.to_str().unwrap())
+                .track_for_package("bat", target.to_str().unwrap(), TrackMode::Detect)
                 .await,
         )
         .await
@@ -18975,7 +19028,7 @@ mod track_refuses_another_specs_file {
 
         let events = collect_events(
             dirs.service_with_home(&home)
-                .track_for_package("gem", file.to_str().unwrap())
+                .track_for_package("gem", file.to_str().unwrap(), TrackMode::Detect)
                 .await,
         )
         .await;
@@ -19134,7 +19187,7 @@ mod track_refuses_another_specs_file {
 
         let events = collect_events(
             dirs.service_with_home(&home)
-                .track_for_package("gem", file.to_str().unwrap())
+                .track_for_package("gem", file.to_str().unwrap(), TrackMode::Detect)
                 .await,
         )
         .await;
@@ -19438,7 +19491,7 @@ mod recorded_package {
         create_package_with_dotfiles(&dirs.package_dir, "bat", &[]);
         collect_events(
             dirs.service_with_dotfiles()
-                .track_for_package("bat", packaged.to_str().unwrap())
+                .track_for_package("bat", packaged.to_str().unwrap(), TrackMode::Detect)
                 .await,
         )
         .await;
@@ -21400,7 +21453,7 @@ mod drift_reports_its_type {
         events
             .iter()
             .filter_map(|e| match e {
-                PackageEvent::DotfileDriftDetected { drift_type, .. } => Some(drift_type.clone()),
+                PackageEvent::DotfileDriftDetected { drift_type, .. } => drift_type.clone(),
                 _ => None,
             })
             .collect()
@@ -21935,7 +21988,7 @@ mod entry_failures {
         assert!(
             messages
                 .iter()
-                .any(|m| m.contains("Failed to tighten permissions")),
+                .any(|m| m.contains("Failed to set its mode")),
             "{messages:?}"
         );
         assert!(
@@ -22053,31 +22106,6 @@ mod an_appearing_target_is_kept {
         assert!(
             !dirs.state_dir.join("backups").exists(),
             "nothing was overwritten to copy"
-        );
-    }
-
-    // One only its owner can reach is reported as such, by the mode the second
-    // read found: the first read found nothing, so there was no mode to keep.
-    #[tokio::test]
-    async fn an_owner_only_file_appearing_at_a_repository_target_is_reported_as_owner_only() {
-        let dirs = TestDirs::new();
-        let target = dirs.target_dir.join("config.toml");
-        package_targeting(&dirs, "FROM REPO\n", &target);
-        let fs = PlantsBeforeWrite::new(&target, Plant::File("one\ntwo\n", 0o600));
-
-        let events = apply(&dirs, &fs, ApplyOptions::default()).await;
-
-        let reports = conflicts(&events);
-        assert!(
-            matches!(
-                reports[..],
-                [ConflictReport::OwnerOnly {
-                    resolved_lines: 1,
-                    current_lines: 2,
-                    ..
-                }]
-            ),
-            "{reports:?}"
         );
     }
 
@@ -22846,8 +22874,11 @@ mod an_appearing_target_is_kept {
     async fn an_owner_only_copy_kept_for_another_spec_is_warned_about() {
         const OTHER: &str = "name: gemrc\n";
         for (appears, says) in [
-            ("gemrc.yml", "'. If its copy is still at '"),
-            ("gemrc.yaml", "'. Its copy at '"),
+            (
+                "gemrc.yml",
+                "' was to be private. If its copy is still at '",
+            ),
+            ("gemrc.yaml", "' is private. Its copy at '"),
         ] {
             for (mode, warnings) in [(0o600, 1), (0o644, 0)] {
                 let dirs = TestDirs::new();
@@ -22865,7 +22896,7 @@ mod an_appearing_target_is_kept {
                 assert!(failure_message(&events).contains(&kept(&copy)));
                 assert!(copy.exists());
                 let expected = format!(
-                    "Only you can access '{}{says}{}'",
+                    "The entry for '{}{says}{}'",
                     target.display(),
                     copy.display()
                 );
@@ -24111,7 +24142,7 @@ mod a_spec_changed_after_it_was_loaded {
 
         let events = collect_events(
             dirs.service_with_repository_fs(fs.clone())
-                .track_for_package("bat", target.to_str().unwrap())
+                .track_for_package("bat", target.to_str().unwrap(), TrackMode::Detect)
                 .await,
         )
         .await;
@@ -24622,7 +24653,7 @@ mod track_sentences {
         let package = failure_message(
             &collect_events(
                 dirs.service_with_dotfiles()
-                    .track_for_package("bat", "my rc")
+                    .track_for_package("bat", "my rc", TrackMode::Detect)
                     .await,
             )
             .await,
@@ -25030,92 +25061,6 @@ mod execute_bits_follow_the_file {
         assert_eq!(mode_of(&target), created_at(0o666));
     }
 
-    // A source only its owner can access may hold a credential, so the target it
-    // creates is owner-only as well, with the owner's execute bit and no other.
-    #[tokio::test]
-    async fn apply_creates_an_owner_only_source_as_owner_only() {
-        for (mode, created) in [
-            (0o600, 0o600),
-            (0o400, 0o600),
-            (0o700, 0o700),
-            (0o640, created_at(0o666)),
-        ] {
-            let dirs = TestDirs::new();
-            let (source, target) = script_package(&dirs);
-            chmod(&source, mode);
-
-            let events =
-                collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
-
-            assert_eq!(
-                std::fs::read_to_string(&target).unwrap(),
-                "#!/bin/sh\necho hello\n",
-                "{events:?}"
-            );
-            assert_eq!(mode_of(&target), created, "{mode:o}");
-        }
-    }
-
-    // Writing an owner-only source to a target others can reach makes it owner-only,
-    // keeping its own owner's execute bit, and says so once. A target that is
-    // owner-only already keeps its mode, and a shared source changes nothing.
-    #[tokio::test]
-    async fn an_owner_only_source_tightens_an_existing_shared_target() {
-        for (source_mode, mode, left, said) in [
-            (0o600, 0o644, 0o600, 1),
-            (0o600, 0o755, 0o700, 1),
-            (0o700, 0o640, 0o600, 1),
-            (0o600, 0o400, 0o400, 0),
-            (0o600, 0o700, 0o700, 0),
-            (0o644, 0o644, 0o644, 0),
-        ] {
-            let dirs = TestDirs::new();
-            let (source, target) = script_package(&dirs);
-            chmod(&source, 0o644);
-            collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
-            chmod(&target, mode);
-
-            std::fs::write(&source, "changed\n").unwrap();
-            chmod(&source, source_mode);
-            let events =
-                collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
-
-            assert_eq!(
-                std::fs::read_to_string(&target).unwrap(),
-                "changed\n",
-                "{events:?}"
-            );
-            assert_eq!(mode_of(&target), left, "{source_mode:o} over {mode:o}");
-            let warned = warning_messages(&events)
-                .iter()
-                .filter(|message| {
-                    **message
-                        == format!(
-                            "Only you can access '{}' now, as only you can access its source. \
-                             Others could before.",
-                            target.display()
-                        )
-                })
-                .count();
-            assert_eq!(warned, said, "{source_mode:o} over {mode:o}: {events:?}");
-        }
-    }
-
-    // A target that already matches is not written, so its mode stays.
-    #[tokio::test]
-    async fn an_owner_only_source_leaves_a_matching_target_alone() {
-        let dirs = TestDirs::new();
-        let (source, target) = script_package(&dirs);
-        chmod(&source, 0o644);
-        collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
-        chmod(&target, 0o644);
-        chmod(&source, 0o600);
-
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
-
-        assert_eq!(mode_of(&target), 0o644, "{events:?}");
-    }
-
     #[tokio::test]
     async fn apply_leaves_an_existing_targets_mode_alone() {
         let dirs = TestDirs::new();
@@ -25340,7 +25285,7 @@ mod execute_bits_follow_the_file {
 
         let stream = dirs
             .service()
-            .track_for_package("npm", target.to_str().unwrap())
+            .track_for_package("npm", target.to_str().unwrap(), TrackMode::Detect)
             .await;
         let events = collect_events(stream).await;
 

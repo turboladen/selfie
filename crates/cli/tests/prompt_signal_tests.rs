@@ -8,9 +8,9 @@
 pub mod common;
 
 use std::{
-    fs::File,
+    fs::{File, Permissions},
     io::{ErrorKind, Read, Write},
-    os::fd::OwnedFd,
+    os::{fd::OwnedFd, unix::fs::PermissionsExt as _},
     path::{Path, PathBuf},
     process::{Child, Stdio},
     thread::sleep,
@@ -18,8 +18,9 @@ use std::{
 };
 
 use common::{
-    CANCELED, CLEAN, FAILED, SELFIE_ENV, git_output, pushed_repo, sandboxed_std_command,
-    setup_default_test_config, setup_test_config_with_state_directory, write_package,
+    CANCELED, CLEAN, FAILED, SELFIE_ENV, git_output, package_repo_with_remote,
+    sandboxed_std_command, setup_default_test_config, setup_test_config_with_state_directory,
+    valid_spec, write_package,
 };
 use nix::{
     fcntl::{FcntlArg, OFlag, fcntl},
@@ -773,18 +774,21 @@ fn ctrl_c_typed_at_a_conflict_prompt_ends_apply_as_canceled() {
     );
 }
 
-// A pushed repository with two packages changed since, one of them by a file only
-// its owner can access, and `sync push` waiting at its first message prompt.
+// A pushed repository with two packages changed since, one of them by the file of a
+// private entry, and `sync push` waiting at its first message prompt.
 fn push_two_changes() -> (TempDir, PtyRun) {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let temp = pushed_repo();
+    let temp = setup_default_test_config();
     let packages = temp.path().join("packages");
-    for (name, mode) in [("bat", 0o600), ("fd", 0o644)] {
-        let source = packages.join(name).join("rc");
-        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
-        std::fs::write(&source, "x\n").unwrap();
-        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(mode)).unwrap();
+    let private = "dotfiles:\n  - source: bat/rc\n    target: ~/.batrc\n    mode: \"0600\"\n";
+    std::fs::write(packages.join("bat.yml"), valid_spec("bat") + private).unwrap();
+    std::fs::write(packages.join("fd.yml"), valid_spec("fd")).unwrap();
+    for name in ["bat", "fd"] {
+        std::fs::create_dir(packages.join(name)).unwrap();
+        std::fs::write(packages.join(name).join("rc"), "old\n").unwrap();
+    }
+    package_repo_with_remote(&temp);
+    for name in ["bat", "fd"] {
+        std::fs::write(packages.join(name).join("rc"), "x\n").unwrap();
     }
     let mut run = PtyRun::spawn(&temp, &["sync", "push"]);
     run.wait_for_text("Commit message (1/2)");
@@ -841,4 +845,43 @@ fn an_n_typed_at_a_push_prompt_joins_the_commit_message() {
     let pushed = subjects(&temp.path().join("remote.git"));
     assert_eq!(pushed.len(), before + 2, "{pushed:?}");
     assert_eq!(pushed[1], "chore(bat): update dotfilen", "{pushed:?}");
+}
+
+// `selfie track` gives the entry the mode its flags ask for, in the package or the
+// standalone spec picked at its question.
+#[test]
+fn a_track_that_asks_where_writes_the_mode_its_flags_name() {
+    for (flags, written) in [
+        (&["--mode", "0644"][..], Some("0644")),
+        (&["--no-mode"], None),
+        (&[], Some("0600")),
+    ] {
+        // Enter picks the package, which is first; the arrow moves to a new
+        // standalone spec, whose suggested name a second Enter takes.
+        for (keys, spec) in [("\r", "packages/app.yml"), ("\x1b[B\r", "dotfiles/rc.yml")] {
+            let temp = setup_test_config_with_state_directory();
+            std::fs::create_dir_all(temp.path().join("dotfiles")).unwrap();
+            std::fs::write(temp.path().join("packages/app.yml"), valid_spec("app")).unwrap();
+            let file = temp.path().join("rc");
+            std::fs::write(&file, "content\n").unwrap();
+            std::fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
+
+            let mut run = PtyRun::spawn(&temp, &[&["track", "~/rc"], flags].concat());
+            run.wait_for_text("Where should this file be tracked?");
+            run.type_keys(keys.as_bytes());
+            if spec.starts_with("dotfiles") {
+                run.wait_for_text("Name for the new dotfile");
+                run.type_keys(b"\r");
+            }
+            let finished = run.finish();
+
+            assert_eq!(finished.code, Some(CLEAN), "{flags:?}: {}", finished.output);
+            let text = std::fs::read_to_string(temp.path().join(spec)).unwrap();
+            let mode = text
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("mode: "))
+                .map(|mode| mode.trim_matches(['"', '\'']));
+            assert_eq!(mode, written, "{flags:?}, {spec}:\n{text}");
+        }
+    }
 }

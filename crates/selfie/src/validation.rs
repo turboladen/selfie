@@ -349,6 +349,11 @@ impl ValidationIssue {
         }
     }
 
+    /// This issue, located at `location` in the file.
+    pub(super) fn at(self, location: Option<crate::yaml::SourceLocation>) -> Self {
+        Self { location, ..self }
+    }
+
     #[must_use]
     pub fn category(&self) -> ValidationErrorCategory {
         self.category

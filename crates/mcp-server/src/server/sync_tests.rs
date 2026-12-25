@@ -14,7 +14,8 @@ use selfie::{
         OperationSuccess, OperationType, PackageEvent,
     },
     sync_service::{
-        MockSyncService, PendingCommit, PrepareResult, PushMode, PushWarning, SyncError,
+        MockSyncService, PendingCommit, PrepareResult, PrivateBecause, PushMode, PushWarning,
+        SyncError,
         port::{GitFailure, GitStep},
     },
 };
@@ -349,10 +350,10 @@ async fn sync_push_refuses_a_message_that_matches_no_pending_commit() {
     }
 }
 
-// The warning about owner-only files says what a refused push did not do and what
+// The warning about private files says what a refused push did not do and what
 // one that went ahead did.
 #[tokio::test]
-async fn sync_push_words_the_owner_only_warning_by_what_the_push_did() {
+async fn sync_push_words_the_private_file_warning_by_what_the_push_did() {
     for (name, commits, refused) in [
         ("zz", "A push would commit", true),
         ("bat", "This push commits", false),
@@ -363,7 +364,10 @@ async fn sync_push_words_the_owner_only_warning_by_what_the_push_did() {
             &mut sync,
             vec![pending("bat")],
             0,
-            &[PushWarning::OwnerOnly { files }],
+            &[PushWarning::Private {
+                files,
+                because: PrivateBecause::OwnerOnlyMode,
+            }],
         );
         sync.expect_execute_push()
             .times(usize::from(!refused))
@@ -386,7 +390,7 @@ async fn sync_push_words_the_owner_only_warning_by_what_the_push_did() {
         assert_eq!(
             tool_json(&result)["warnings"],
             serde_json::json!([format!(
-                "{commits} a file only you can access: 'bat/netrc'. Anyone who can read the \
+                "{commits} the file of a private entry: 'bat/netrc'. Anyone who can read the \
                  remote can read what it pushes, so keep a file that holds a secret out of the \
                  repository."
             )])
