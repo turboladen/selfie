@@ -298,3 +298,37 @@ fn a_package_directory_that_is_not_absolute_offers_nothing() {
         assert!(candidates(&complete(cmd, PREFIX)).is_empty(), "{setting}");
     }
 }
+
+// `selfie --help` is where a user looks for tab completion.
+#[test]
+fn help_lists_the_completion_command() {
+    let home = tempfile::TempDir::new().unwrap();
+
+    let output = sandboxed_command(&home).arg("--help").output().unwrap();
+
+    assert_eq!(output.status.code(), Some(CLEAN));
+    let help = String::from_utf8_lossy(&output.stdout);
+    let listed = help
+        .lines()
+        .filter(|line| line.trim_start().starts_with("completion "))
+        .count();
+    assert_eq!(listed, 1, "{help}");
+}
+
+// A shell is often set up before selfie is configured, and a failed run would
+// leave the redirected script empty. The sandbox holds no config file.
+#[test]
+fn a_completion_script_needs_no_config_file() {
+    let home = tempfile::TempDir::new().unwrap();
+
+    for shell in ["bash", "elvish", "fish", "powershell", "zsh"] {
+        let output = sandboxed_command(&home)
+            .args(["completion", shell])
+            .output()
+            .unwrap();
+
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{shell}");
+        assert_eq!(output.status.code(), Some(CLEAN), "{shell}");
+        assert!(!output.stdout.is_empty(), "{shell}");
+    }
+}

@@ -227,6 +227,33 @@ Cursor, etc.
 selfie --help
 ```
 
+### Shell Completion (Optional)
+
+`selfie completion <shell>` prints a completion script for `bash`, `zsh`, `fish`, `powershell` or
+`elvish`. Run the lines for your shell, then start a new one.
+
+```fish
+# fish
+mkdir -p ~/.config/fish/completions
+selfie completion fish > ~/.config/fish/completions/selfie.fish
+```
+
+```bash
+# zsh
+mkdir -p ~/.zfunc
+selfie completion zsh > ~/.zfunc/_selfie
+echo 'fpath=(~/.zfunc $fpath); autoload -U compinit && compinit' >> ~/.zshrc
+```
+
+```bash
+# bash (on macOS, use ~/.bash_profile in place of ~/.bashrc)
+selfie completion bash > ~/.selfie-completion.bash
+echo 'source ~/.selfie-completion.bash' >> ~/.bashrc
+```
+
+These scripts complete commands and flags. To complete package names too, use the
+[dynamic completions](docs/getting-started.md#1-set-up-shell-completion-optional) instead.
+
 ## Quick Start
 
 1. **Install the selfie CLI** (see [Installation](#installation) above)

@@ -190,11 +190,10 @@ pub(crate) enum ClapCommands {
     /// These operations work with the application settings and validation.
     Config(ConfigCommands),
 
-    /// Generate shell completion scripts
+    /// Print a shell completion script
     ///
-    /// Creates completion scripts for various shells to enable tab completion
-    /// for selfie commands, subcommands, and options.
-    #[clap(hide = true)] // Hide from main help to keep it clean
+    /// Redirect the output to the file your shell loads completions from, for
+    /// example `selfie completion fish > ~/.config/fish/completions/selfie.fish`.
     Completion {
         /// The shell to generate completions for
         #[clap(value_enum)]

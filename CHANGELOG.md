@@ -104,6 +104,7 @@ use instead of replacing them.
 - Exit codes are the same for every command: `0` clean, `1` failed, `2` usage, `3` something to
   report, and `130` canceled.
 - Shell completion for bash, zsh and fish includes package names. Static completion scripts are
-  available for bash, zsh, fish, PowerShell and Elvish.
+  available for bash, zsh, fish, PowerShell and Elvish from `selfie completion <shell>`, which
+  `selfie --help` lists.
 
 [0.1.0]: https://github.com/turboladen/selfie/releases/tag/v0.1.0

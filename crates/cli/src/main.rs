@@ -158,6 +158,14 @@ async fn main() -> anyhow::Result<()> {
 
     let args = ClapCli::parse_args();
 
+    // Ahead of the config load: the script depends on no setting, and a shell is
+    // often set up before there is a config file. A failure here would also
+    // leave the file the output is redirected to empty.
+    if let cli::ClapCommands::Completion { shell } = &args.command {
+        commands::completion::generate_completion(*shell);
+        process::exit(event_processor::Exit::Clean.code());
+    }
+
     let fs = RealFileSystem;
 
     // `config validate` reports the file, not a run built from it, so it must not
