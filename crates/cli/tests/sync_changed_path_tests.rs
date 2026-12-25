@@ -1234,6 +1234,45 @@ fn a_staged_file_where_a_directory_was_removed_is_named_beside_the_removal() {
     assert_eq!(git_output(&packages, &staged), "A\tbat/themes");
 }
 
+// git cannot hold a staged file beside a directory of its name, or in one a file replaces,
+// so the push that commits the other drops it. Its content is nowhere else by then. A
+// staged file that nothing replaces stays, as `why` says.
+#[test]
+fn a_staged_file_the_push_drops_from_the_index_is_named() {
+    let why = "because on disk it matches the last commit";
+    for (staged, committed) in [
+        ("bat", "bat/lua/init.lua"),
+        ("bat/lua/init.lua", "bat/lua"),
+        ("bat/gone", "bat/init.lua"),
+    ] {
+        let temp_dir = pushed_repo();
+        let packages = temp_dir.path().join("packages");
+        let write = |file: &str| {
+            fs::create_dir_all(packages.join(file).parent().unwrap()).unwrap();
+            fs::write(packages.join(file), "x\n").unwrap();
+        };
+        write(staged);
+        git(&packages, &["add", staged]);
+        fs::remove_file(packages.join(staged)).unwrap();
+        if staged.starts_with(committed) {
+            fs::remove_dir(packages.join(committed)).unwrap();
+        }
+        write(committed);
+
+        let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+        assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+        assert_eq!(listed(&out.stdout), [format!("A\t{committed}")]);
+        let in_index = git_output(&packages, &["ls-files"]);
+        let kept = in_index.lines().any(|file| file == staged);
+        assert_eq!(kept, staged == "bat/gone", "{in_index}");
+        let says = format!("This push drops the staged file '{staged}' from git's index");
+        assert_eq!(out.stderr.contains(&says), !kept, "{}", shown(&out));
+        let left: &[&str] = if kept { &[staged] } else { &[] };
+        assert_eq!(left_out(&out.stderr, why), left, "{}", shown(&out));
+    }
+}
+
 // A file the user stopped tracking may hold what they mean to keep from the remote, so
 // no push stages it, edited or not and whatever the flags. The rest of its package goes.
 #[test]

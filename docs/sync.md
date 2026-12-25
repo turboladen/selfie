@@ -308,7 +308,10 @@ staging, for example on a signing error, leaves that group's files staged. The g
 committed locally, the message says how many there are, and the next `sync push` that gets past the
 failure pushes them. A path that is on disk what the last commit has, such as an edit you staged and
 then reverted, or a new file you staged and then deleted, is left out with a warning, and what is
-staged stays staged.
+staged stays staged. The exception is a file you staged and deleted whose name a directory in the
+commit now has, or whose directory a file in the commit replaced. git cannot hold both, so staging
+the commit drops yours from the index, and a warning names it first. To keep what is in it, press
+Ctrl+C at a message prompt and run `git show :<path>`, which prints it.
 
 **Files removed from git's index.** After `git rm --cached`, a file is still on disk and still in
 your last commit. Push does not commit what is in it:

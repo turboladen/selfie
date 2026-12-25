@@ -494,6 +494,12 @@ pub enum LeftOutReason {
 pub enum PushWarning {
     /// Changed paths the push does not commit.
     LeftOut(LeftOut),
+    /// Staged files that are on disk no more and in no commit, which leave git's index
+    /// because a commit puts a directory in a file's place, or a file in a directory's.
+    DroppedFromIndex {
+        /// The files, at least one, relative to the repository root.
+        files: Vec<PathBuf>,
+    },
     /// Files in the proposed commits that private entries copy.
     Private {
         /// The files, at least one, relative to the repository root.
@@ -611,6 +617,25 @@ impl PushWarning {
                  commits already made are pushed",
             ),
             Self::UnreadSpecs(specs) => specs.parts(),
+            Self::DroppedFromIndex { files } => {
+                let drops = match fate {
+                    PushFate::GoingAhead => "This push drops",
+                    PushFate::Refused => "A push would drop",
+                };
+                let (what, whose, they) = if files.len() == 1 {
+                    ("the staged file", "its", "It is")
+                } else {
+                    ("staged files", "their", "They are")
+                };
+                Parts::new()
+                    .text(format!("{drops} {what} "))
+                    .append(quoted(files))
+                    .text(format!(
+                        " from git's index, because what it commits takes {whose} place: git \
+                         cannot hold a file and a directory of the same name. {they} \
+                         neither on disk nor in a commit."
+                    ))
+            }
             Self::Private { files, because } => {
                 let commits = match fate {
                     PushFate::GoingAhead => "This push commits",
@@ -855,7 +880,18 @@ mod tests {
         let gone = "Branch 'l' tracks 'r' on remote 'o', which was not there at the last fetch";
         let read = "Anyone who can read the remote can read what it pushes, so keep a file that \
                     holds a secret out of the repository.";
+        let dropped = PushWarning::DroppedFromIndex {
+            files: vec!["a".into(), "b".into()],
+        };
         for (warning, fate, says) in [
+            (
+                &dropped,
+                PushFate::Refused,
+                "A push would drop staged files 'a', 'b' from git's index, because what it commits \
+                 takes their place: git cannot hold a file and a directory of the same name. They \
+                 are neither on disk nor in a commit."
+                    .to_string(),
+            ),
             (
                 &creates,
                 PushFate::GoingAhead,
@@ -919,7 +955,13 @@ mod tests {
                 .filter(|part| matches!(part, Part::Name(_) | Part::Path(_)))
                 .count()
         };
-        for (warning, count) in [(&creates, 3), (&private, 2), (&refused, 2), (&unread, 2)] {
+        for (warning, count) in [
+            (&creates, 3),
+            (&dropped, 2),
+            (&private, 2),
+            (&refused, 2),
+            (&unread, 2),
+        ] {
             assert_eq!(kept_apart(warning), count);
         }
     }

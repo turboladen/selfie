@@ -416,10 +416,10 @@ where
             (commits, private)
         };
         // git cannot hold a staged file above or below one it commits, so staging the
-        // commit drops it from the index and leaves nothing to say about it.
-        staged.retain(|change| {
+        // commit drops it from the index.
+        let (dropped, staged): (Vec<_>, Vec<_>) = staged.into_iter().partition(|change| {
             let committed = commits.iter().flat_map(|commit| &commit.files);
-            !committed
+            committed
                 .filter(|other| other.kind != ChangeType::Deleted)
                 .any(|other| one_replaces(&other.path, &change.path))
         });
@@ -468,6 +468,10 @@ where
             warnings.extend(creates);
         }
         warnings.extend(left_out);
+        if !dropped.is_empty() {
+            let files = dropped.into_iter().map(|change| change.path).collect();
+            warnings.push(PushWarning::DroppedFromIndex { files });
+        }
         warnings.extend(private);
 
         // Asked only when there is something to commit, and last, since it goes to
