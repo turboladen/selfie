@@ -12,6 +12,9 @@ yet.
 Refined by [0017](0017-a-changed-paths-kind-is-decided-once-from-head-and-the-disk.md), which
 decides what each changed path is, and that only what was checked and shown is committed.
 
+Refined by [0021](0021-a-push-destination-is-counted-against-as-an-upstream-is.md), which decides
+what a push that does not go to the upstream is counted against, and when git is asked first.
+
 ## Context
 
 `selfie sync push` stages the files it groups by package and commits each group. Its commit was
