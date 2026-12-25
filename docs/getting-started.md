@@ -47,8 +47,8 @@ reads, in `SELFIE_CONFIG_DIR` when it is set; a `--package-directory` given on t
 does not reach completion. Add one of these lines to your shell config:
 
 ```bash
-# Bash — add to ~/.bashrc
-source <(COMPLETE=bash selfie)
+# Bash — add to ~/.bashrc (on macOS, ~/.bash_profile)
+eval "$(COMPLETE=bash selfie)"
 
 # Zsh — add to ~/.zshrc
 source <(COMPLETE=zsh selfie)
@@ -66,50 +66,35 @@ After restarting your shell, `selfie package install <TAB>` will show available 
 If you prefer pre-generated completion scripts (no binary callback), you can generate them with
 `selfie completion <shell>`. These complete commands, subcommands, and flags but not package names.
 
-**Note:** Completion paths and setup vary by system and shell configuration — these are common
-examples that you may need to adapt for your environment.
-
 ##### Bash
 
 ```bash
-# User-local (most Linux distributions)
-selfie completion bash > ~/.local/share/bash-completion/completions/selfie
-
-# System-wide (most Linux distributions)
-sudo selfie completion bash > /usr/local/share/bash-completion/completions/selfie
-
-# macOS (user-local)
-selfie completion bash > ~/.bash_completion.d/selfie
+selfie completion bash > ~/.selfie-completion.bash
+echo 'source ~/.selfie-completion.bash' >> ~/.bashrc # on macOS, ~/.bash_profile
 ```
 
-Check your system's bash completion setup or consult your distribution's documentation for the
-correct path.
+If you have the `bash-completion` package (version 2), you can instead save the script as
+`~/.local/share/bash-completion/completions/selfie`, and it loads with no line in your shell config.
 
 ##### Zsh
 
 ```bash
-# Create the completion directory if it doesn't exist
 mkdir -p ~/.zfunc
-
-# Generate the completion script
 selfie completion zsh > ~/.zfunc/_selfie
-
-# Add to your ~/.zshrc if not already present
-echo 'fpath=(~/.zfunc $fpath)' >> ~/.zshrc
-echo 'autoload -U compinit && compinit' >> ~/.zshrc
+echo 'fpath=(~/.zfunc $fpath); autoload -U compinit && compinit' >> ~/.zshrc
 ```
 
-If you use a framework like Oh My Zsh or have a custom setup, you may need to place the completion
-file in a different location or modify your configuration accordingly.
+If a framework such as Oh My Zsh already runs `compinit`, add the `fpath=(~/.zfunc $fpath)` part
+above the line that loads the framework instead.
 
 ##### Fish
 
 ```fish
-# Standard location (most systems)
+mkdir -p ~/.config/fish/completions
 selfie completion fish > ~/.config/fish/completions/selfie.fish
 ```
 
-Fish will automatically load the completions on next shell start.
+Fish loads the file the next time you complete a `selfie` command.
 
 ##### PowerShell
 
