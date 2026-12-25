@@ -85,6 +85,7 @@ pub struct PlantsBeforeWrite {
     stamps: Arc<Mutex<Option<(Stamp, Stamp)>>>,
     chmod_after_read: Option<u32>,
     chmodded: Arc<AtomicBool>,
+    new_file_mode: Option<FileMode>,
 }
 
 impl PlantsBeforeWrite {
@@ -127,6 +128,16 @@ impl PlantsBeforeWrite {
     pub fn chmodded_after_first_read(target: &Path, mode: u32) -> Self {
         let mut fs = Self::with(target, None);
         fs.chmod_after_read = Some(mode);
+        fs
+    }
+
+    /// Plant nothing, and answer [`new_file_mode`](FileSystem::new_file_mode) with
+    /// `mode`, whatever the umask of the test process is. What is written still gets the
+    /// mode that umask gives.
+    #[must_use]
+    pub fn answering_new_file_mode(target: &Path, mode: u32) -> Self {
+        let mut fs = Self::with(target, None);
+        fs.new_file_mode = Some(FileMode::of_bits(mode));
         fs
     }
 
@@ -217,6 +228,7 @@ impl PlantsBeforeWrite {
             stamps: Arc::default(),
             chmod_after_read: None,
             chmodded: Arc::default(),
+            new_file_mode: None,
         }
     }
 
@@ -383,7 +395,8 @@ impl FileSystem for PlantsBeforeWrite {
     }
 
     fn new_file_mode(&self, path: &TargetPath) -> Result<FileMode, FileSystemError> {
-        RealFileSystem.new_file_mode(path)
+        self.new_file_mode
+            .map_or_else(|| RealFileSystem.new_file_mode(path), Ok)
     }
 
     fn set_mode_if_holding(

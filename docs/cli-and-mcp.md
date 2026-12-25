@@ -172,6 +172,11 @@ When changed paths are not committed, `sync push` prints a warning for each reas
 | `count`  | How many paths there are                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `paths`  | The first 20 of them                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
+A file listed for a commit can still be stopped after that. When a new file is taken out of git's
+index between the listing and the commit, the push fails and says so, and the MCP result has `kind`
+`removed_since_listed`. The next push adds the file again unless you delete it or git ignores it.
+Any other listed file that the commit would treat differently fails the push with `not_as_listed`.
+
 ## Output while a command runs
 
 The CLI shows progress and an install's output as it runs. A tool call returns one result at the

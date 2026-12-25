@@ -416,10 +416,10 @@ where
             (commits, private)
         };
         // git cannot hold a staged file above or below one it commits, so staging the
-        // commit drops it from the index and leaves nothing to say about it.
-        staged.retain(|change| {
+        // commit drops it from the index.
+        let (dropped, staged): (Vec<_>, Vec<_>) = staged.into_iter().partition(|change| {
             let committed = commits.iter().flat_map(|commit| &commit.files);
-            !committed
+            committed
                 .filter(|other| other.kind != ChangeType::Deleted)
                 .any(|other| one_replaces(&other.path, &change.path))
         });
@@ -468,6 +468,10 @@ where
             warnings.extend(creates);
         }
         warnings.extend(left_out);
+        if !dropped.is_empty() {
+            let files = dropped.into_iter().map(|change| change.path).collect();
+            warnings.push(PushWarning::DroppedFromIndex { files });
+        }
         warnings.extend(private);
 
         // Asked only when there is something to commit, and last, since it goes to
@@ -596,11 +600,11 @@ where
 
                 // The commit is handed the same files it staged, so it records
                 // those and nothing else the index holds, or it is not made.
-                let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
                 if let Err(e) = blocking_git("stage", {
                     let git = git.clone();
                     let root = repo_info.root.clone();
-                    move || git.stage_files(&root, &paths)
+                    let files = files.clone();
+                    move || git.stage_files(&root, &files)
                 })
                 .await
                 {
@@ -1511,8 +1515,9 @@ impl SpecListing {
     // commit.
     //
     // git keeps no more of a mode than the execute bit, so a checkout leaves the
-    // repository's copy at the umask's mode. The target `environment` deploys the entry to
-    // still tells that the file is locked down.
+    // repository's copy at the umask's mode. The target of an entry that concerns
+    // `environment` still tells that the file is locked down. That of another, such as a
+    // shared one it overrides, says nothing about the file.
     fn private_among<'a, F: crate::fs::FileSystem>(
         &self,
         fs: &F,
@@ -1549,6 +1554,13 @@ impl SpecListing {
                         unread.push(file.clone());
                     }
                     let directory = file.parent().unwrap_or(repo_root);
+                    let set_aside =
+                        origin == SpecOrigin::DotfilesDirectory && self.table.is_set_aside(name);
+                    let concerning = if set_aside {
+                        Vec::new()
+                    } else {
+                        package.entries_concerning(fs, environment)
+                    };
                     for scoped in package.scoped_entries() {
                         let Some(source) = scoped.entry.copied_file() else {
                             continue;
@@ -1556,9 +1568,9 @@ impl SpecListing {
                         let Ok(path) = fs.canonicalize(&directory.join(source)) else {
                             continue;
                         };
-                        let target = scoped
-                            .environment
-                            .is_none_or(|name| name == environment)
+                        let target = concerning
+                            .iter()
+                            .any(|entry| entry.is(&scoped))
                             .then(|| deploy_target(fs, scoped.entry.target()).ok())
                             .flatten();
                         let on_disk = ModesOnDisk {
@@ -3277,7 +3289,7 @@ mod tests {
             Ok(crate::git::PushDestination::upstream())
         }
 
-        fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
+        fn stage_files(&self, _: &Path, _: &[PathChange]) -> Result<(), GitSyncError> {
             unreachable!("status() does not stage files")
         }
 
@@ -4575,7 +4587,7 @@ mod credential_egress_tests {
             Ok(crate::git::PushDestination::upstream())
         }
 
-        fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
+        fn stage_files(&self, _: &Path, _: &[PathChange]) -> Result<(), GitSyncError> {
             Ok(())
         }
 
@@ -4850,8 +4862,8 @@ mod credential_egress_tests {
         }
 
         impl RecordingGit {
-            fn record(&self, call: &str, files: &[PathBuf]) {
-                let files: Vec<_> = files.iter().map(|f| f.display().to_string()).collect();
+            fn record(&self, call: &str, files: &[PathChange]) {
+                let files: Vec<_> = files.iter().map(|f| f.path.display().to_string()).collect();
                 self.calls
                     .lock()
                     .unwrap()
@@ -4887,7 +4899,7 @@ mod credential_egress_tests {
                 Ok(crate::git::PushDestination::upstream())
             }
 
-            fn stage_files(&self, _: &Path, files: &[PathBuf]) -> Result<(), GitSyncError> {
+            fn stage_files(&self, _: &Path, files: &[PathChange]) -> Result<(), GitSyncError> {
                 self.record("stage", files);
                 Ok(())
             }
@@ -4898,10 +4910,10 @@ mod credential_egress_tests {
                 files: &[PathChange],
                 _: &str,
             ) -> Result<CommitId, GitSyncError> {
-                let files: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
-                self.record("commit", &files);
+                self.record("commit", files);
                 if let Some(refused) = self.refused
-                    && files == [PathBuf::from(refused)]
+                    && let [file] = files
+                    && file.path == Path::new(refused)
                 {
                     return Err(GitSyncError::NotAsListed {
                         path: refused.into(),
@@ -5122,7 +5134,7 @@ mod credential_egress_tests {
                 unreachable!("a refused run reads no push destination")
             }
 
-            fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
+            fn stage_files(&self, _: &Path, _: &[PathChange]) -> Result<(), GitSyncError> {
                 unreachable!("{NEVER}")
             }
             fn commit(
@@ -5358,7 +5370,7 @@ mod name_collision_tests {
     use crate::git::{
         CommitId, FastForwardResult, GitSyncError, GitSyncProvider, RepoInfo, RepoStatus,
     };
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     // The repo is discovered by walking up from the package directory, so a
     // package directory below the repo root leaves the two distinct. Nothing
@@ -5394,7 +5406,7 @@ mod name_collision_tests {
             Ok(crate::git::PushDestination::upstream())
         }
 
-        fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
+        fn stage_files(&self, _: &Path, _: &[PathChange]) -> Result<(), GitSyncError> {
             unreachable!("preparing a push stages nothing")
         }
 
@@ -6784,7 +6796,7 @@ mod git_failure_words {
             Ok(crate::git::PushDestination::upstream())
         }
 
-        fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
+        fn stage_files(&self, _: &Path, _: &[PathChange]) -> Result<(), GitSyncError> {
             Ok(())
         }
 

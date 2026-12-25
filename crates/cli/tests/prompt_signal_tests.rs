@@ -18,7 +18,7 @@ use std::{
 };
 
 use common::{
-    CANCELED, CLEAN, FAILED, SELFIE_ENV, git_output, package_repo_with_remote,
+    CANCELED, CLEAN, FAILED, SELFIE_ENV, git, git_output, package_repo_with_remote,
     sandboxed_std_command, setup_default_test_config, setup_test_config_with_state_directory,
     valid_spec, write_package,
 };
@@ -845,6 +845,54 @@ fn an_n_typed_at_a_push_prompt_joins_the_commit_message() {
     let pushed = subjects(&temp.path().join("remote.git"));
     assert_eq!(pushed.len(), before + 2, "{pushed:?}");
     assert_eq!(pushed[1], "chore(bat): update dotfilen", "{pushed:?}");
+}
+
+// A new file the user had staged and takes out of the index while the message prompt
+// waits is one they changed their mind about, so the push stops. One that was never staged
+// goes, as any new file does.
+#[test]
+fn a_new_file_removed_from_the_index_at_a_push_prompt_is_not_pushed() {
+    for (staged, code) in [(true, FAILED), (false, CLEAN)] {
+        let temp = setup_default_test_config();
+        let packages = temp.path().join("packages");
+        std::fs::write(packages.join("bat.yml"), valid_spec("bat")).unwrap();
+        package_repo_with_remote(&temp);
+        std::fs::create_dir(packages.join("bat")).unwrap();
+        std::fs::write(packages.join("bat/token"), "x\n").unwrap();
+        if staged {
+            git(&packages, &["add", "bat/token"]);
+        }
+        let before = subjects(&packages);
+
+        let mut run = PtyRun::spawn(&temp, &["sync", "push"]);
+        run.wait_for_text("Commit message");
+        if staged {
+            git(&packages, &["rm", "-q", "--cached", "bat/token"]);
+        }
+        run.type_keys(b"\r");
+        let finished = run.finish();
+
+        assert_eq!(finished.code, Some(code), "{}", finished.output);
+        let remote = temp.path().join("remote.git");
+        let sent = git_output(&remote, &["ls-tree", "-r", "--name-only", "main"]);
+        assert_eq!(sent.contains("bat/token"), !staged, "{sent}");
+        if staged {
+            let unwrapped = finished.output.replace("\r\n", " ");
+            for says in [
+                "'bat/token' was removed from git's index after the push listed it",
+                "the next push adds it again, unless you delete it or add it to .gitignore",
+            ] {
+                assert!(unwrapped.contains(says), "{says}: {}", finished.output);
+            }
+            assert!(!unwrapped.contains("Push again"), "{}", finished.output);
+            assert_eq!(subjects(&packages), before);
+            assert_eq!(git_output(&packages, &["ls-files"]), "bat.yml");
+            assert_eq!(
+                std::fs::read_to_string(packages.join("bat/token")).unwrap(),
+                "x\n"
+            );
+        }
+    }
 }
 
 // `selfie track` gives the entry the mode its flags ask for, in the package or the

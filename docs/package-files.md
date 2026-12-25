@@ -1306,8 +1306,9 @@ the repository file.
 An entry without a `mode` whose repository file only you can access gets a warning from
 `selfie spec validate`, since selfie does not carry that protection to the target. `selfie apply`
 gives it too, except when the target is owner-only itself, or when your umask closes a new one to
-others. `spec validate` gives a note instead when your umask does that, and for an entry that only
-another environment has:
+others. `spec validate` gives a note instead when your umask does that, and for an entry this
+environment does not deploy, because only another environment has it or an entry of this one
+overrides it:
 
 ```
 Only you can access the repository file 'netrc/netrc', but its entry has no mode, so your umask decides whether others can access a new target. To keep others out of the target, give the entry mode: "0600".

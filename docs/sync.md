@@ -223,8 +223,9 @@ A file that a directory replaced is listed as deleted, beside each file added in
 The list is read from what is on disk, and each commit is compared with it before it is made. A
 commit that would do something else is not made, and push stops, names the file and pushes nothing.
 That happens when a file changes in kind while push waits for your answers, such as one that is
-removed or restored, or when you remove a listed file from git's index. A file that is edited again
-is committed as it is on disk then. It also happens for two changes that git records in another way:
+removed or restored, when a git repository takes a listed file's place, or when you remove a listed
+file from git's index. A file that is edited again is committed as it is on disk then. It also
+happens for two changes that git records in another way:
 
 - A new file in a directory you renamed by case alone outside git, on a volume that ignores case.
   git keeps the old spelling of the directory. Push again, and the file is listed under that
@@ -307,24 +308,35 @@ staging, for example on a signing error, leaves that group's files staged. The g
 committed locally, the message says how many there are, and the next `sync push` that gets past the
 failure pushes them. A path that is on disk what the last commit has, such as an edit you staged and
 then reverted, or a new file you staged and then deleted, is left out with a warning, and what is
-staged stays staged.
+staged stays staged. The exception is a file you staged and deleted whose name a directory in the
+commit now has, or whose directory a file in the commit replaced. git cannot hold both, so staging
+the commit drops yours from the index, and a warning names it first. To keep what is in it, press
+Ctrl+C at a message prompt and run `git show :<path>`, which prints it.
 
 **Files removed from git's index.** After `git rm --cached`, a file is still on disk and still in
-your last commit. Push never sends what is in it:
+your last commit. Push does not commit what is in it:
 
 - When git ignores the file, push commits its removal and leaves the file on your disk. Other
-  machines lose the file from their clone at their next pull.
+  machines lose the file from their clone at their next pull. The removal of a file that no package
+  owns needs `--include-ungrouped`, like any other change to one. Without the flag, push leaves it
+  out with a warning, and it stays staged.
 - When git does not ignore it, push leaves it out with a warning, whatever the flags, and what is
   staged stays staged. Add it to `.gitignore` to stop tracking it, or run `git add` on it to keep
   it. A file you removed with `git rm` and then wrote again looks the same to git, so it waits for
   `git add` too.
 
+This takes nothing out of the commits you already have. When one that was never pushed holds the
+file, the next push sends that commit, and what was in the file with it. To keep a secret from the
+remote, rewrite that commit with git before you push. A new file that is in no commit is only
+untracked once it is out of the index, so the next push lists it as added unless git ignores it.
+
 **Git repositories inside yours.** A clone below a package, such as a plugin manager in
 `tmux/plugins/tpm`, is never committed, whatever the flags: git would record an empty pointer to it,
 and other machines would get an empty directory. Push names it and commits the rest. Add it to
-`.gitignore`, or add it as a submodule and commit that with git. A submodule already in your last
-commit is pushed as usual when it is at another commit. Changes to the files inside it are its own,
-and neither `sync status` nor push counts them.
+`.gitignore`, or add it as a submodule and commit that with git. A submodule you added and have not
+committed is left out and named too, checked out or not, until you run `git commit`. A submodule
+already in your last commit is pushed as usual when it is at another commit. Changes to the files
+inside it are its own, and neither `sync status` nor push counts them.
 
 **Files of private entries.** An entry's `mode` protects the file on your machines and not in the
 repository, so the file of a [private entry](package-files.md#private-entries) goes to the remote
@@ -464,9 +476,11 @@ refused: the call succeeds with status `nothing_to_push`.
 `push_waiting` is `--push-waiting`: with `message` and nothing to commit, the waiting commits are
 pushed and `warnings` in the result says the message was not used. It does not apply to `messages`.
 
-The tool prepares and commits in one call, so it lists what it sent instead of asking first: each
-`sync_commit_created` row has `files`, each with its `path` and a `change` of `added`, `modified` or
-`deleted`. What is left out is in [`left_out`](cli-and-mcp.md#files-a-push-leaves-out).
+The tool prepares and commits in one call, so it lists what it committed instead of asking first:
+each `sync_commit_created` row has `files`, each with its `path` and a `change` of `added`,
+`modified` or `deleted`. The rows cover only the commits that this call made. `result` says whether
+the push went through, and commits that an earlier call left waiting are pushed without a row. What
+is left out is in [`left_out`](cli-and-mcp.md#files-a-push-leaves-out).
 
 [Where the CLI and the MCP server differ](cli-and-mcp.md) lists the other differences.
 

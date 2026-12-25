@@ -58,6 +58,7 @@ fn validate_file_modes<PR>(package: &Package, repo: &PR, current_env: &str) -> V
 where
     PR: PackageRepository,
 {
+    let concerning = package.entries_concerning(&RepoHome(repo), current_env);
     package
         .scoped_entries()
         .filter_map(|scoped| {
@@ -73,9 +74,12 @@ where
                     let found = ExecuteBits::of_mode(found.bits());
                     execute_disagreement_issue(&scoped, current_env, source, found, mode)
                 }
-                None => exposed_target_issue(&scoped, current_env, source, found, || {
-                    repo.new_files_are_owner_only()
-                }),
+                None => {
+                    let concerns = concerning.iter().any(|other| other.is(&scoped));
+                    exposed_target_issue(&scoped, concerns, source, found, || {
+                        repo.new_files_are_owner_only()
+                    })
+                }
             }
         })
         .collect()

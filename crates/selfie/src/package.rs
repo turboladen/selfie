@@ -1396,20 +1396,21 @@ impl DotfileEntry {
     // The mode of an entry with no key is never set, so a warning is all it gets. A target
     // that is owner-only keeps its mode when it is written, so it exposes nothing. That
     // also keeps apply quiet under a umask of 077 once the target is there.
+    //
+    // Validation asks this too, so it reads the entry's fields and not `content_source`,
+    // whose answer is whether apply may deploy the entry. Any unknown key may be the
+    // `mode` misspelled, and then "has no mode" would be wrong.
     pub(crate) fn exposed_target(
         &self,
         file: &Path,
         found: FileMode,
         target: Option<FileMode>,
     ) -> Option<Message> {
-        let only_on_disk = matches!(
-            self.private_because(ModesOnDisk {
-                target: None,
-                repository: Some(found),
-            }),
-            Some(PrivateBecause::OwnerOnlyOnDisk)
-        );
-        if !only_on_disk || target.is_some_and(FileMode::is_private) {
+        let may_have_mode = self.mode.is_some() || !self.unknown_keys.is_empty();
+        if may_have_mode || self.runs_commands() || !found.is_private() {
+            return None;
+        }
+        if target.is_some_and(FileMode::is_private) {
             return None;
         }
         let becomes = match target {
@@ -2140,6 +2141,25 @@ impl Package {
         }
 
         effective
+    }
+
+    /// The entries that concern `environment`: each of its own, and each shared one it
+    /// does not override.
+    // Not `effective_dotfiles`, which keeps the first of two entries of the environment that
+    // override one shared entry. Apply refuses both, and the file of the second is no less
+    // private for that.
+    pub(crate) fn entries_concerning<H: HomeDir + ?Sized>(
+        &self,
+        home: &H,
+        environment: &str,
+    ) -> Vec<ScopedEntry<'_>> {
+        let effective = self.effective_dotfiles(home, Some(environment));
+        self.scoped_entries()
+            .filter(|scoped| {
+                scoped.environment == Some(environment)
+                    || effective.iter().any(|entry| entry.is(scoped))
+            })
+            .collect()
     }
 
     /// Every target that two or more of the entries for `environment` resolve
@@ -3271,6 +3291,9 @@ environments:
             ("source: a\nmode: \"0600\"", 0o600, None, None),
             ("source: a\nmode: \"0644\"", 0o600, Some(0o644), None),
             ("source: a\nmod: \"0600\"", 0o600, None, None),
+            ("source: a\n_mode: \"0600\"", 0o600, None, None),
+            ("source: a\nmode: 0600", 0o600, None, None),
+            ("source: a\nmode: \"4600\"", 0o600, None, None),
             ("source: a\nvars:\n  k: op read x", 0o600, None, None),
         ] {
             let entry = entry_from_yaml(&format!("target: ~/.a\n{yaml}\n"));

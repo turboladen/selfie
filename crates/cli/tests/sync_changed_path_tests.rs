@@ -440,7 +440,8 @@ fn a_push_names_the_files_of_private_entries() {
 
 // A checkout leaves the repository's copy at the umask's mode, so the target on this
 // machine says that the file is locked down. The target of an entry this environment does
-// not deploy says nothing about it.
+// not deploy says nothing about it. Of two entries of its own for one target, which apply
+// refuses, each counts.
 #[test]
 fn an_owner_only_target_makes_the_file_it_is_deployed_from_private() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -460,8 +461,23 @@ fn an_owner_only_target_makes_the_file_it_is_deployed_from_private() {
     };
     let elsewhere = format!("{}  elsewhere:\n    install: \"true\"\n", valid_spec("bat"));
     let elsewhere = format!("{elsewhere}{}", entry("    ", "~/.netrc", ""));
+    // The shared entry, and one of `environment` for the same target.
+    let overridden_in = |environment: &str| {
+        format!(
+            "name: bat\nenvironments:\n  {environment}:\n    install: \"true\"\n    dotfiles:\n      \
+             - source: bat/other\n        target: ~/.netrc\n{}",
+            entry("", "~/.netrc", "")
+        )
+    };
+    let twice = overridden_in(SELFIE_ENV).replace(
+        "\ndotfiles:",
+        "\n      - source: bat/netrc\n        target: ~/.netrc\ndotfiles:",
+    );
     for (spec, on_target, named) in [
         (shared("~/.netrc", ""), 0o600, true),
+        (twice, 0o600, true),
+        (overridden_in(SELFIE_ENV), 0o600, false),
+        (overridden_in("elsewhere"), 0o600, true),
         (of(SELFIE_ENV), 0o600, true),
         (elsewhere, 0o600, false),
         (shared("~/.netrc", ""), 0o644, false),
@@ -487,6 +503,45 @@ fn an_owner_only_target_makes_the_file_it_is_deployed_from_private() {
                 shown(&out)
             );
         }
+    }
+}
+
+// Apply does not use a standalone dotfile spec whose name a package spec has, so what is at
+// its target says nothing about its file.
+#[test]
+fn the_target_of_a_spec_a_package_sets_aside_makes_no_file_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for (set_aside, named) in [(false, true), (true, false)] {
+        let temp_dir = setup_default_test_config();
+        let packages = temp_dir.path().join("packages");
+        let dots = packages.join("dots");
+        let config = temp_dir.path().join(".config/selfie/config.yaml");
+        let mut settings = fs::read_to_string(&config).unwrap();
+        settings.push_str(&format!("\ndotfiles_directory: {}\n", dots.display()));
+        fs::write(&config, settings).unwrap();
+        fs::create_dir_all(dots.join("bat")).unwrap();
+        let spec = "name: bat\ndotfiles:\n  - source: bat/netrc\n    target: ~/.netrc\n";
+        fs::write(dots.join("bat.yml"), spec).unwrap();
+        fs::write(dots.join("bat/netrc"), "old\n").unwrap();
+        let package = if set_aside { "bat" } else { "fd" };
+        fs::write(packages.join(format!("{package}.yml")), valid_spec(package)).unwrap();
+        package_repo_with_remote(&temp_dir);
+        fs::write(dots.join("bat/netrc"), "new\n").unwrap();
+        let target = temp_dir.path().join(".netrc");
+        fs::write(&target, "mine\n").unwrap();
+        for (file, mode) in [(&target, 0o600), (&dots.join("bat/netrc"), 0o644)] {
+            fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+        }
+
+        let out = run_sandboxed(&temp_dir, &["sync", "status"]);
+
+        assert_eq!(
+            out.stderr.contains("only you can access the"),
+            named,
+            "{set_aside}: {}",
+            shown(&out)
+        );
     }
 }
 
@@ -1179,6 +1234,45 @@ fn a_staged_file_where_a_directory_was_removed_is_named_beside_the_removal() {
     assert_eq!(git_output(&packages, &staged), "A\tbat/themes");
 }
 
+// git cannot hold a staged file beside a directory of its name, or in one a file replaces,
+// so the push that commits the other drops it. Its content is nowhere else by then. A
+// staged file that nothing replaces stays, as `why` says.
+#[test]
+fn a_staged_file_the_push_drops_from_the_index_is_named() {
+    let why = "because on disk it matches the last commit";
+    for (staged, committed) in [
+        ("bat", "bat/lua/init.lua"),
+        ("bat/lua/init.lua", "bat/lua"),
+        ("bat/gone", "bat/init.lua"),
+    ] {
+        let temp_dir = pushed_repo();
+        let packages = temp_dir.path().join("packages");
+        let write = |file: &str| {
+            fs::create_dir_all(packages.join(file).parent().unwrap()).unwrap();
+            fs::write(packages.join(file), "x\n").unwrap();
+        };
+        write(staged);
+        git(&packages, &["add", staged]);
+        fs::remove_file(packages.join(staged)).unwrap();
+        if staged.starts_with(committed) {
+            fs::remove_dir(packages.join(committed)).unwrap();
+        }
+        write(committed);
+
+        let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+        assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+        assert_eq!(listed(&out.stdout), [format!("A\t{committed}")]);
+        let in_index = git_output(&packages, &["ls-files"]);
+        let kept = in_index.lines().any(|file| file == staged);
+        assert_eq!(kept, staged == "bat/gone", "{in_index}");
+        let says = format!("This push drops the staged file '{staged}' from git's index");
+        assert_eq!(out.stderr.contains(&says), !kept, "{}", shown(&out));
+        let left: &[&str] = if kept { &[staged] } else { &[] };
+        assert_eq!(left_out(&out.stderr, why), left, "{}", shown(&out));
+    }
+}
+
 // A file the user stopped tracking may hold what they mean to keep from the remote, so
 // no push stages it, edited or not and whatever the flags. The rest of its package goes.
 #[test]
@@ -1483,6 +1577,31 @@ fn a_spec_that_was_never_committed_owns_nothing_in_its_place() {
     assert_eq!(listed(&all.stdout), ["A\tfoo.yml/x"], "{}", shown(&all));
     assert!(!all.stderr.contains("not committed"), "{}", shown(&all));
     assert_eq!(git_output(&packages, &["status", "--porcelain"]), "");
+}
+
+// A submodule that was added and is not checked out is an empty directory with a pointer in
+// the index. It is left out and named, and does not keep the rest from going.
+#[test]
+fn an_added_submodule_that_is_not_checked_out_is_left_out() {
+    let temp_dir = pushed_repo();
+    let packages = temp_dir.path().join("packages");
+    fs::create_dir_all(packages.join("bat/sub")).unwrap();
+    let pointer = format!("160000,{},bat/sub", "1".repeat(40));
+    git(
+        &packages,
+        &["update-index", "--add", "--cacheinfo", &pointer],
+    );
+    fs::write(packages.join("bat/rc"), "x\n").unwrap();
+
+    let args = ["sync", "push", "--yes", "--include-ungrouped"];
+    let out = run_sandboxed(&temp_dir, &args);
+
+    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+    assert_eq!(listed(&out.stdout), ["A\tbat/rc"], "{}", shown(&out));
+    let why = "is a git repository of its own";
+    assert_eq!(left_out(&out.stderr, why), ["bat/sub"], "{}", shown(&out));
+    let staged = ["diff", "--cached", "--name-status"];
+    assert_eq!(git_output(&packages, &staged), "A\tbat/sub");
 }
 
 // A commit records which commit a submodule is at and nothing about its files, so an
