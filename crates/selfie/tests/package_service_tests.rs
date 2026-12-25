@@ -2476,7 +2476,7 @@ mod validate_all_covers_standalone_specs {
     // `spec validate <name>` does: a collision the write brings in is refused, and
     // one the file already had is reported.
     mod writes {
-        use selfie::namespace::{NameLocation, NamespaceValidationError};
+        use selfie::namespace::{NameLocation, NamespaceValidationError, Remedy};
         use selfie::package::{
             DotfileEntry, PackageBuilder, SpecOrigin,
             event::{AddEnvironment, PackageUpdateFields, SpecWrite, ValidationIssueData},
@@ -2845,7 +2845,15 @@ mod validate_all_covers_standalone_specs {
             };
 
             assert_eq!(conflict.found_in, NameLocation::Packages);
-            assert_eq!(conflict.paths(), [broken]);
+            assert_eq!(conflict.paths(), std::slice::from_ref(&broken));
+            assert_eq!(conflict.remedy(), Remedy::FixOrRemoveTheFile);
+            assert_eq!(
+                conflict.to_string(),
+                format!(
+                    "The name 'gem' is taken by a package spec that could not be loaded ({}).",
+                    broken.display()
+                )
+            );
             assert!(
                 !dirs.packages.join("gem.yml").exists(),
                 "nothing was written"

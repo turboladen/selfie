@@ -202,3 +202,58 @@ fn spec_edit_refusal_for_an_occupied_path_does_not_blame_capitalization() {
     }
     assert_eq!(fs::read_to_string(&existing).unwrap(), "keep");
 }
+
+// What stands at a spec path a claimant test names.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy)]
+enum AtPath {
+    Unparsable,
+    Directory,
+    DanglingLink,
+}
+
+// `spec edit` of a name whose one file does not load says how to get past that
+// file, for a spec in either directory: editing it is how to fix one that does not
+// parse, and an editor cannot fix a directory or a link to nothing.
+#[cfg(unix)]
+#[test]
+fn spec_edit_over_a_spec_that_does_not_load_says_how_to_fix_it() {
+    for at_path in [AtPath::Unparsable, AtPath::Directory, AtPath::DanglingLink] {
+        for directory in ["packages", "dotfiles"] {
+            let temp_dir = setup_default_test_config();
+            let dir = temp_dir.path().join(directory);
+            fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("rc.yml");
+            match at_path {
+                AtPath::Unparsable => fs::write(&file, "name: [unterminated\n").unwrap(),
+                AtPath::Directory => fs::create_dir(&file).unwrap(),
+                AtPath::DanglingLink => std::os::unix::fs::symlink("nowhere", &file).unwrap(),
+            }
+
+            let output = sandboxed_command(&temp_dir)
+                .env("EDITOR", "true")
+                .args(["--no-color", "spec", "edit", "rc"])
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+
+            let case = format!("{at_path:?} in {directory}: {stderr}");
+            assert_eq!(output.status.code(), Some(FAILED), "{case}");
+            assert!(stderr.contains(&file.display().to_string()), "{case}");
+            let says_edit = stderr.contains("directly");
+            let says_fix = stderr.contains("Fix or remove that file");
+            match at_path {
+                AtPath::Unparsable => {
+                    assert!(says_edit && !says_fix, "{case}");
+                    assert!(
+                        stderr.contains("does not parse") || stderr.contains("Parse error"),
+                        "{case}"
+                    );
+                }
+                AtPath::Directory | AtPath::DanglingLink => {
+                    assert!(says_fix && !says_edit, "{case}");
+                }
+            }
+        }
+    }
+}

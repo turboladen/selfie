@@ -181,7 +181,10 @@ fn spec_create_over_an_unloadable_package_reports_a_package() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
 
-    assert!(stderr.contains("'vim' is already a package"), "{stderr}");
+    assert!(
+        stderr.contains("The name 'vim' is taken by a package spec that could not be loaded"),
+        "{stderr}"
+    );
     assert!(stderr.contains("could not be loaded"), "{stderr}");
     assert!(!stderr.contains("dotfile spec"), "{stderr}");
 }

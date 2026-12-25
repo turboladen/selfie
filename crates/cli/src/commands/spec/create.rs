@@ -245,16 +245,26 @@ pub(super) async fn write_spec(
         .ok_or(Exit::Failed)
 }
 
+/// Why a spec cannot be created under a name another spec file claims, and what
+/// to do about it.
+fn taken_name_refusal(conflict: &namespace::NamespaceConflict) -> Shown {
+    let remedy = match conflict.remedy() {
+        namespace::Remedy::FixOrRemoveTheFile => {
+            lit!("Fix or remove that file, or choose a different name.")
+        }
+        // A create cannot act on a spec that holds the name.
+        namespace::Remedy::UseThePackage
+        | namespace::Remedy::ChooseAnotherName
+        | namespace::Remedy::RemoveTheDotfileSpec => lit!("Choose a different name."),
+    };
+    shown!("{} {}", crate::received::sentence(conflict), remedy)
+}
+
 /// Why a spec cannot be created under `name`, given the namespace check's
 /// refusal.
 pub(super) fn name_check_refusal(name: &str, error: &NamespaceValidationError) -> Shown {
     match error {
-        NamespaceValidationError::Conflict(conflict) => {
-            shown!(
-                "{} Choose a different name.",
-                crate::received::sentence(conflict)
-            )
-        }
+        NamespaceValidationError::Conflict(conflict) => taken_name_refusal(conflict),
         // The directory is the problem, not the name.
         NamespaceValidationError::PackageDirectoryUnreadable(_)
         | NamespaceValidationError::DotfilesDirectoryUnreadable(_) => shown!(
@@ -362,21 +372,7 @@ fn get_valid_package_name(
                         }
                     }
                 } else {
-                    // Not a package this command can edit, so a different name is
-                    // the way out. Only a single package spec could have been
-                    // edited, so only it failed to load.
-                    let why = match conflict.remedy() {
-                        namespace::Remedy::UseThePackage => {
-                            lit!(" It could not be loaded, so it cannot be edited here.")
-                        }
-                        namespace::Remedy::ChooseAnotherName
-                        | namespace::Remedy::RemoveTheDotfileSpec => lit!(""),
-                    };
-                    display.print_warning(shown!(
-                        "{}{} Choose a different name.",
-                        crate::received::sentence(&conflict),
-                        why
-                    ));
+                    display.print_warning(taken_name_refusal(&conflict));
                 }
 
                 // Prompt for a new name
@@ -1382,6 +1378,7 @@ mod tests {
                     "fresh",
                     NameLocation::Dotfiles,
                     vec!["/d/fresh.yml".into()],
+                    || selfie::namespace::ClaimantKind::Spec,
                 );
                 Err(conflict.expect("one claimant").into())
             })
@@ -1759,8 +1756,8 @@ mod tests {
     }
 
     // Two package files claiming the name are not one that failed to load, so
-    // the warning says only what the conflict says. One unloadable file keeps
-    // the reason it cannot be edited.
+    // the warning says only what the conflict says. One unloadable file is the
+    // file to fix.
     #[test]
     fn a_name_several_packages_claim_is_not_called_unloadable() {
         let warning_for = |files: &[(&str, &str)]| {
@@ -1797,7 +1794,9 @@ mod tests {
 
         let unloadable = warning_for(&[("twin.yml", "name: [unclosed\n")]);
         assert!(
-            unloadable.contains("It could not be loaded, so it cannot be edited here."),
+            unloadable.contains("a package spec that could not be loaded")
+                && unloadable
+                    .ends_with("twin.yml). Fix or remove that file, or choose a different name."),
             "{unloadable}"
         );
     }

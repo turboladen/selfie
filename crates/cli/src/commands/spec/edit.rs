@@ -1,7 +1,10 @@
 use crate::terminal_text::{DisplayPath, Name, Shown, lit, shown, then_command};
 use selfie::{
     namespace,
-    package::{SpecService, port::PackageRepository},
+    package::{
+        SpecService,
+        port::{PackageError, PackageRepoError, PackageRepository},
+    },
 };
 
 use crate::config::CliConfig;
@@ -36,7 +39,7 @@ pub(crate) async fn handle_edit(
         Err(e) if e.means_no_such_package() => None,
         // Not about a file at this name, so "a file is already there" would be
         // false. The error names the directory and what is at it.
-        Err(e @ selfie::package::port::PackageRepoError::PackageListError(_)) => {
+        Err(e @ PackageRepoError::PackageListError(_)) => {
             display.print_error(shown!(
                 "Cannot edit '{}': {}",
                 Name::new(package_name),
@@ -45,11 +48,20 @@ pub(crate) async fn handle_edit(
             return Exit::Failed;
         }
         Err(e) => {
+            // An editor fixes text, and not a directory or a link to nothing.
+            let remedy = match &e {
+                PackageRepoError::PackageError(error)
+                    if matches!(**error, PackageError::UnreadableFile { .. }) =>
+                {
+                    lit!("Fix or remove that file.")
+                }
+                _ => lit!("Edit the existing file directly."),
+            };
             display.print_error(shown!(
                 "Cannot edit '{}': selfie could not use what already answers to \
-                 that name, and opens no new package beside it. Edit the existing file directly. \
-                 {}",
+                 that name, and opens no new package beside it. {} {}",
                 Name::new(package_name),
+                remedy,
                 crate::received::composed(&e)
             ));
             return Exit::Failed;
@@ -143,30 +155,37 @@ async fn create_for_edit(
     if let Err(error) = service.check_new_name(package_name) {
         // The user asked to edit that spec, so a different name is not the way
         // out: say which kind it is and where to edit it.
-        display.print_error(match &error {
-            namespace::NamespaceValidationError::Conflict(
-                conflict @ namespace::NamespaceConflict {
-                    found_in: namespace::NameLocation::Dotfiles,
-                    ..
-                },
-            ) if conflict.paths().len() == 1 => shown!(
+        let standalone = match &error {
+            namespace::NamespaceValidationError::Conflict(conflict)
+                if conflict.found_in == namespace::NameLocation::Dotfiles =>
+            {
+                Some((conflict, conflict.lone_claimant()))
+            }
+            _ => None,
+        };
+        display.print_error(match standalone {
+            Some((conflict, Some(namespace::ClaimantKind::Spec))) => shown!(
                 "'{}' is a standalone dotfile spec, and `spec edit` opens package specs only. \
                  Edit {} directly.",
                 Name::new(package_name),
                 crate::received::message(conflict.claimants())
             ),
-            namespace::NamespaceValidationError::Conflict(
-                conflict @ namespace::NamespaceConflict {
-                    found_in: namespace::NameLocation::Dotfiles,
-                    ..
-                },
-            ) => shown!(
+            Some((conflict, Some(namespace::ClaimantKind::Unparsable))) => shown!(
+                "'{}' is a standalone dotfile spec that does not parse, and `spec edit` opens \
+                 package specs only. Edit {} directly to fix it.",
+                Name::new(package_name),
+                crate::received::message(conflict.claimants())
+            ),
+            Some((conflict, None)) => shown!(
                 "Several standalone dotfile specs claim '{}', {}, and `spec edit` opens package \
                  specs only. Remove all but one, then edit the one left directly.",
                 Name::new(package_name),
                 crate::received::message(conflict.claimants())
             ),
-            _ => name_check_refusal(package_name, &error),
+            // An editor cannot fix one that is not a readable file.
+            Some((_, Some(namespace::ClaimantKind::Unloadable))) | None => {
+                name_check_refusal(package_name, &error)
+            }
         });
         return Err(Exit::Failed);
     }
