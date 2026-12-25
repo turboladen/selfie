@@ -9,7 +9,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    process::{Output, Stdio},
+    process::{ExitStatus, Output, Stdio},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -28,8 +28,8 @@ use tokio_util::{
 
 use super::{
     runner::{
-        CommandError, CommandOutput, CommandRunner, ContentOutput, OutputChunk, OutputStream,
-        StreamedExit, TailWindows, TimeLimit,
+        BoundedOutput, CommandError, CommandOutput, CommandRunner, ContentOutput, OutputChunk,
+        OutputStream, StreamedExit, TailWindows, TimeLimit,
     },
     terminal::{self, Budget, PromptHandler},
 };
@@ -229,7 +229,7 @@ impl ShellCommandRunner {
         cmd
     }
 
-    /// Run `cmd` to completion, buffering stdout and stderr.
+    /// Run `cmd` to completion, keeping of stdout and stderr what `P` keeps.
     ///
     /// Takes the `Command` already built and, separately, the command string to
     /// **report**. Every error below names `reported`, and this function has no
@@ -237,7 +237,7 @@ impl ShellCommandRunner {
     /// selfie's own scaffolding out of a failure a user reads. `collect` gets
     /// `reported` for the same reason: it builds two of the five error variants
     /// itself.
-    async fn run_buffered(
+    async fn run_buffered<P: PipeOutput>(
         &self,
         cmd: Command,
         reported: &str,
@@ -245,8 +245,7 @@ impl ShellCommandRunner {
         timeout: Duration,
         token: &CancellationToken,
         with_terminal: bool,
-    ) -> Result<CommandOutput, CommandError> {
-        let start_time = Instant::now();
+    ) -> Result<(ExitStatus, P, P), CommandError> {
         let working_directory = working_dir.to_path_buf();
 
         // Check for pre-cancellation before spawning
@@ -267,8 +266,8 @@ impl ShellCommandRunner {
         // never get there, because the child cannot exit until something drains
         // the pipe it is blocked writing to.
         let pace = Pace::default();
-        let stdout = read_stream(child.stdout.take().map(|pipe| pace.pipe(pipe)));
-        let stderr = read_stream(child.stderr.take().map(|pipe| pace.pipe(pipe)));
+        let stdout = P::read(child.stdout.take().map(|pipe| pace.pipe(pipe)));
+        let stderr = P::read(child.stderr.take().map(|pipe| pace.pipe(pipe)));
 
         let outcome = tokio::select! {
             // Biased for the same reason as `execute_streaming`: a command that
@@ -306,16 +305,7 @@ impl ShellCommandRunner {
             abandon(&mut child, has_terminal).await;
         }
 
-        let (status, stdout, stderr) = outcome?;
-
-        Ok(CommandOutput {
-            output: Output {
-                status,
-                stdout,
-                stderr,
-            },
-            duration: start_time.elapsed(),
-        })
+        outcome
     }
 
     /// Start `cmd` and return the child, whether it has a terminal, and the
@@ -383,15 +373,32 @@ impl CommandRunner for ShellCommandRunner {
         timeout: Duration,
         token: &CancellationToken,
     ) -> Result<CommandOutput, CommandError> {
-        self.run_buffered(
-            self.build_command(command, working_dir),
-            command,
-            working_dir,
-            timeout,
-            token,
-            true,
-        )
-        .await
+        let start_time = Instant::now();
+        let cmd = self.build_command(command, working_dir);
+        let (status, stdout, stderr) = self
+            .run_buffered(cmd, command, working_dir, timeout, token, true)
+            .await?;
+        Ok(CommandOutput {
+            output: Output {
+                status,
+                stdout,
+                stderr,
+            },
+            duration: start_time.elapsed(),
+        })
+    }
+
+    async fn execute_bounded(
+        &self,
+        command: &str,
+        working_dir: &Path,
+        token: &CancellationToken,
+    ) -> Result<BoundedOutput, CommandError> {
+        let cmd = self.build_command(command, working_dir);
+        let (status, stdout, stderr) = self
+            .run_buffered(cmd, command, working_dir, self.default_timeout, token, true)
+            .await?;
+        Ok(BoundedOutput::new(status, stdout, stderr))
     }
 
     // A chunk the receiver has no room for is sent with `send().await`, with the
@@ -521,8 +528,8 @@ impl CommandRunner for ShellCommandRunner {
             fd,
         );
 
-        let output = self
-            .run_buffered(
+        let (status, stdout, stderr) = self
+            .run_buffered::<Vec<u8>>(
                 self.build_content_command(&recipe, working_dir, fd),
                 command,
                 working_dir,
@@ -532,9 +539,8 @@ impl CommandRunner for ShellCommandRunner {
             )
             .await?;
 
-        let success = output.is_success();
-        let stderr = output.stderr().to_vec();
-        match content::extract(output.into_stdout(), &markers) {
+        let success = status.success();
+        match content::extract(stdout, &markers) {
             Some(extracted) => Ok(ContentOutput::from_capture(
                 success,
                 extracted.content,
@@ -764,6 +770,45 @@ where
     Ok(buf)
 }
 
+/// What a finished command keeps of one of its pipes.
+trait PipeOutput: Sized {
+    /// Read `reader` to the end, or fail as [`read_stream`] does.
+    fn read<R>(reader: Option<R>) -> impl Future<Output = std::io::Result<Self>> + Send
+    where
+        R: tokio::io::AsyncRead + Unpin + Send;
+}
+
+/// Keeps the whole pipe.
+impl PipeOutput for Vec<u8> {
+    async fn read<R>(reader: Option<R>) -> std::io::Result<Self>
+    where
+        R: tokio::io::AsyncRead + Unpin + Send,
+    {
+        read_stream(reader).await
+    }
+}
+
+/// Keeps the two ends of the pipe.
+impl PipeOutput for TailWindows {
+    async fn read<R>(reader: Option<R>) -> std::io::Result<Self>
+    where
+        R: tokio::io::AsyncRead + Unpin + Send,
+    {
+        let mut windows = Self::new();
+        if let Some(mut reader) = reader {
+            let mut buf = BytesMut::with_capacity(READ_BYTES);
+            while reader.read_buf(&mut buf).await? > 0 {
+                windows.push(&buf);
+                buf.clear();
+            }
+        }
+        Ok(windows)
+    }
+}
+
+/// The most of a pipe [`TailWindows`] is given at once.
+const READ_BYTES: usize = 8 * 1024;
+
 /// Run a child to completion while both its pipes drain, or report the first
 /// thing that went wrong.
 ///
@@ -781,17 +826,17 @@ where
 // Do not read the pipes in a `tokio::spawn`. That makes a `JoinError` reachable,
 // whose `Display` renders the panic payload of the task holding this command's
 // bytes into `CommandError::OutputReadFailed` and on to the MCP server's JSON.
-async fn collect<S, O, E>(
+async fn collect<S, O, E, P>(
     wait: S,
     stdout: O,
     stderr: E,
     command: &str,
     working_directory: &Path,
-) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), CommandError>
+) -> Result<(ExitStatus, P, P), CommandError>
 where
-    S: Future<Output = std::io::Result<std::process::ExitStatus>>,
-    O: Future<Output = std::io::Result<Vec<u8>>>,
-    E: Future<Output = std::io::Result<Vec<u8>>>,
+    S: Future<Output = std::io::Result<ExitStatus>>,
+    O: Future<Output = std::io::Result<P>>,
+    E: Future<Output = std::io::Result<P>>,
 {
     let read_failed = |stream: OutputStream| {
         move |source: std::io::Error| CommandError::OutputReadFailed {
@@ -1016,6 +1061,7 @@ impl Relay<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::BoundedText;
     use std::path::PathBuf;
 
     fn token() -> CancellationToken {
@@ -1116,6 +1162,16 @@ mod tests {
             .unwrap();
 
         assert_eq!(bytes, b"partial");
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_keeps_no_windows() {
+        let failed = TailWindows::read(Some(FailingReader::failing_after(b"partial"))).await;
+        // Control: the same bytes read to the end.
+        let clean = TailWindows::read(Some(FailingReader::clean(b"partial"))).await;
+
+        assert!(failed.is_err(), "{failed:?}");
+        assert_eq!(clean.unwrap().finish().as_str(), "partial");
     }
 
     #[tokio::test]
@@ -1236,17 +1292,26 @@ mod tests {
         }));
     }
 
-    #[test]
-    fn a_buffered_commands_pipes_out_of_step_leave_time_for_a_timer() {
-        assert!(a_timer_ends(|| async {
+    fn a_timer_ends_reading<P: PipeOutput>() -> bool {
+        a_timer_ends(|| async {
             let pace = Pace::default();
             pace.run(async {
                 let [stdout, stderr] = out_of_step(&pace).await;
-                let (stdout, stderr) = (read_stream(Some(stdout)), read_stream(Some(stderr)));
+                let (stdout, stderr) = (P::read(Some(stdout)), P::read(Some(stderr)));
                 collect(std::future::pending(), stdout, stderr, "c", Path::new("/")).await
             })
             .await
-        }));
+        })
+    }
+
+    #[test]
+    fn a_buffered_commands_pipes_out_of_step_leave_time_for_a_timer() {
+        assert!(a_timer_ends_reading::<Vec<u8>>());
+    }
+
+    #[test]
+    fn a_bounded_commands_pipes_out_of_step_leave_time_for_a_timer() {
+        assert!(a_timer_ends_reading::<TailWindows>());
     }
 
     // Runs a command that never stops writing to either pipe under a one second
@@ -1267,6 +1332,21 @@ mod tests {
     fn a_buffered_command_that_never_stops_writing_times_out() {
         let error = endless_writer(|runner, command| async move {
             let run = runner.execute(command, Path::new("."), &token()).await;
+            run.unwrap_err()
+        });
+
+        assert!(
+            matches!(error, Some(CommandError::Timeout { .. })),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_bounded_command_that_never_stops_writing_times_out() {
+        let error = endless_writer(|runner, command| async move {
+            let run = runner
+                .execute_bounded(command, Path::new("."), &token())
+                .await;
             run.unwrap_err()
         });
 
@@ -1466,6 +1546,31 @@ mod tests {
             "stderr was only {} bytes, under the pipe buffer",
             output.stderr().len()
         );
+    }
+
+    #[tokio::test]
+    async fn a_bounded_command_past_the_pipe_buffer_keeps_what_bounding_it_whole_keeps() {
+        let runner =
+            ShellCommandRunner::new(ShellCommandRunner::default_shell(), Duration::from_secs(30));
+        let command = format!("{BOTH_PIPES_PAST_THE_BUFFER}; echo last; exit 3");
+
+        let bounded = runner
+            .execute_bounded(&command, Path::new("."), &token())
+            .await
+            .unwrap();
+        let whole = runner
+            .execute(&command, Path::new("."), &token())
+            .await
+            .unwrap();
+
+        assert_eq!(bounded.code(), Some(3));
+        let (stdout, stderr) = bounded.into_pipes();
+        assert_eq!(stdout.as_str(), BoundedText::bound(whole.stdout()).as_str());
+        assert_eq!(stderr.as_str(), BoundedText::bound(whole.stderr()).as_str());
+        // Positive control: the middle was cut, and each pipe is its own.
+        assert!(stdout.as_str().contains("bytes elided"), "{stdout}");
+        assert!(stdout.as_str().ends_with("a\nlast\n"), "{stdout}");
+        assert!(stderr.as_str().ends_with("b\n"), "{stderr}");
     }
 
     #[tokio::test]

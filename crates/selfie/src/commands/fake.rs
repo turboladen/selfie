@@ -9,8 +9,8 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::runner::{
-    CommandError, CommandOutput, CommandRunner, ContentOutput, OutputChunk, OutputStream,
-    StreamedExit,
+    BoundedOutput, CommandError, CommandOutput, CommandRunner, ContentOutput, OutputChunk,
+    OutputStream, StreamedExit,
 };
 
 /// What a scripted command does when run.
@@ -354,6 +354,17 @@ impl CommandRunner for FakeCommandRunner {
         _token: &CancellationToken,
     ) -> Result<CommandOutput, CommandError> {
         self.output_of(command, working_dir).await
+    }
+
+    async fn execute_bounded(
+        &self,
+        command: &str,
+        working_dir: &Path,
+        _token: &CancellationToken,
+    ) -> Result<BoundedOutput, CommandError> {
+        self.output_of(command, working_dir)
+            .await
+            .map(|output| BoundedOutput::from_output(&output))
     }
 
     async fn execute_streaming(

@@ -394,6 +394,17 @@ mod tests {
             self.execute(command, working_dir, token).await
         }
 
+        async fn execute_bounded(
+            &self,
+            command: &str,
+            working_dir: &std::path::Path,
+            token: &CancellationToken,
+        ) -> Result<crate::commands::BoundedOutput, CommandError> {
+            self.execute(command, working_dir, token)
+                .await
+                .map(|output| crate::commands::BoundedOutput::from_output(&output))
+        }
+
         async fn execute_streaming(
             &self,
             _command: &str,

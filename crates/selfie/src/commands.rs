@@ -8,8 +8,8 @@ mod terminal;
 
 pub use redact::{LONGEST_WORD, LineCut, RedactedText, open_word_start, redact_urls};
 pub use runner::{
-    BoundedText, CommandError, CommandOutput, CommandRunner, ContentOutput, Elision, Ends,
-    OutputChunk, OutputStream, StreamedExit, StreamedOutput, StreamedTail,
+    BoundedOutput, BoundedText, CommandError, CommandOutput, CommandRunner, ContentOutput, Elision,
+    Ends, OutputChunk, OutputStream, StreamedExit, StreamedOutput, StreamedTail,
 };
 pub use shell::{FallbackNotice, ShellCommandRunner, ShellFallback};
 pub use terminal::{PromptHandler, TerminalAnswer, TerminalPrompt};

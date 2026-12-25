@@ -462,7 +462,7 @@ pub(super) fn git_status_unavailable(error: &crate::git::GitStatusError) -> Part
 mod tests {
     use super::*;
     use crate::{
-        commands::runner::{CommandOutput, MockCommandRunner},
+        commands::{BoundedOutput, CommandOutput, MockCommandRunner},
         config::SelfieConfigBuilder,
         package::{
             GetPackage, PackageBuilder,
@@ -707,16 +707,16 @@ environments:
         assert!(found_warning, "Expected Warning event for git failure");
     }
 
-    fn mock_command_output(success: bool) -> CommandOutput {
+    fn mock_command_output(success: bool) -> BoundedOutput {
         let exit_code = if success { 0 } else { 1 };
-        CommandOutput {
+        BoundedOutput::from_output(&CommandOutput {
             output: Output {
                 status: std::process::ExitStatus::from_raw(exit_code * 256),
                 stdout: Vec::new(),
                 stderr: Vec::new(),
             },
             duration: std::time::Duration::from_millis(10),
-        }
+        })
     }
 
     fn status_test_sender() -> (EventSender, mpsc::Receiver<PackageEvent>) {
@@ -787,7 +787,7 @@ environments:
 
         let mut mock_runner = MockCommandRunner::new();
         mock_runner
-            .expect_execute()
+            .expect_execute_bounded()
             .returning(|_, _, _| Box::pin(async { Ok(mock_command_output(true)) }));
 
         let (sender, mut rx) = status_test_sender();
@@ -868,7 +868,7 @@ environments:
 
         let mut mock_runner = MockCommandRunner::new();
         mock_runner
-            .expect_execute()
+            .expect_execute_bounded()
             .returning(|_, _, _| Box::pin(async { Ok(mock_command_output(true)) }));
 
         let (sender, mut rx) = status_test_sender();
@@ -955,7 +955,7 @@ environments:
 
         let mut mock_runner = MockCommandRunner::new();
         mock_runner
-            .expect_execute()
+            .expect_execute_bounded()
             .returning(|_, _, _| Box::pin(async { Ok(mock_command_output(true)) }));
 
         let (sender, mut rx) = status_test_sender();
@@ -1059,7 +1059,7 @@ environments:
 
         let mut mock_runner = MockCommandRunner::new();
         mock_runner
-            .expect_execute()
+            .expect_execute_bounded()
             .returning(|_, _, _| Box::pin(async { Ok(mock_command_output(true)) }));
 
         let (sender, mut rx) = status_test_sender();
@@ -1154,7 +1154,7 @@ environments:
 
         let mut mock_runner = MockCommandRunner::new();
         // Main package check succeeds, dep check fails
-        mock_runner.expect_execute().returning(|cmd, _, _| {
+        mock_runner.expect_execute_bounded().returning(|cmd, _, _| {
             let success = cmd != "false";
             Box::pin(async move { Ok(mock_command_output(success)) })
         });
@@ -1223,7 +1223,7 @@ environments:
 
         let mut mock_runner = MockCommandRunner::new();
         mock_runner
-            .expect_execute()
+            .expect_execute_bounded()
             .returning(|_, _, _| Box::pin(async { Ok(mock_command_output(true)) }));
 
         let (sender, mut rx) = status_test_sender();

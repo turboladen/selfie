@@ -740,6 +740,20 @@ impl CommandRunner for CancelAware {
             .await
     }
 
+    async fn execute_bounded(
+        &self,
+        command: &str,
+        working_dir: &Path,
+        token: &CancellationToken,
+    ) -> Result<selfie::commands::BoundedOutput, selfie::commands::CommandError> {
+        if token.is_cancelled() {
+            return Err(Self::canceled(command, working_dir));
+        }
+        self.inner
+            .execute_bounded(command, working_dir, token)
+            .await
+    }
+
     async fn execute_streaming(
         &self,
         command: &str,

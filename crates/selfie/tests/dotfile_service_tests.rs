@@ -8502,6 +8502,16 @@ mod secret_bearing {
                 self.answer(command, token)
             }
 
+            async fn execute_bounded(
+                &self,
+                command: &str,
+                _working_dir: &Path,
+                token: &CancellationToken,
+            ) -> Result<selfie::commands::BoundedOutput, CommandError> {
+                self.answer(command, token)
+                    .map(|output| selfie::commands::BoundedOutput::from_output(&output))
+            }
+
             async fn execute_streaming(
                 &self,
                 command: &str,

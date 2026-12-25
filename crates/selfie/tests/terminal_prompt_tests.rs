@@ -138,6 +138,33 @@ fn a_streaming_command_that_never_stops_writing_is_answered() {
 }
 
 #[tokio::test]
+async fn a_bounded_command_is_answered_the_same_way() {
+    let (handler, _) = answering("hunter2-correct");
+    let dir = dir();
+
+    let output = runner()
+        .with_prompt_handler(handler)
+        .execute_bounded(ASKS, dir.path(), &CancellationToken::new())
+        .await
+        .unwrap();
+
+    assert_eq!(output.into_pipes().0.as_str(), "got:hunter2-correct");
+}
+
+#[test]
+fn a_bounded_command_that_never_stops_writing_is_answered() {
+    let stdout = test_common::within_deadline(Duration::from_secs(20), || async {
+        let token = CancellationToken::new();
+        let runner = runner().with_prompt_handler(answering("hunter2-correct").0);
+        let run = runner.execute_bounded(ASKS_WHILE_WRITING, std::path::Path::new("/"), &token);
+        run.await.unwrap().into_pipes().0
+    });
+
+    let stdout = stdout.expect("the question was never answered");
+    assert!(stdout.as_str().ends_with("got:hunter2-correct"), "{stdout}");
+}
+
+#[tokio::test]
 async fn two_questions_in_one_command_are_both_answered() {
     let (handler, asked) = answering("same");
     let dir = dir();
