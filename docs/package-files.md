@@ -1288,13 +1288,14 @@ mode alone.
 
 Apply reads a target before it sets its mode, so a mode that takes your own read access away, such
 as `0200`, makes the next apply refuse the target as unreadable. `selfie spec validate` warns about
-such a mode, or gives a note when only another environment has the entry. A mode apply may not
-change, as for a file another user owns, counts the entry as failed.
+such a mode, or gives a note for an entry this environment does not deploy, because only another
+environment has it or an entry of this one overrides it. A mode apply may not change, as for a file
+another user owns, counts the entry as failed.
 
 The `mode` also decides whether the target is executable, whatever the repository file's own execute
 bit, which Git does record, says. While the two disagree, `selfie spec validate` and every
-`selfie apply` warn, since one of them is probably a mistake. For an entry that only another
-environment has, `spec validate` gives a note instead:
+`selfie apply` warn, since one of them is probably a mistake. For an entry this environment does not
+deploy, `spec validate` gives a note instead and `selfie apply` says nothing:
 
 ```
 The repository file 'bin/backup' is executable, but its entry's mode 0600 makes the target not executable. The mode is used.
@@ -1307,8 +1308,7 @@ An entry without a `mode` whose repository file only you can access gets a warni
 `selfie spec validate`, since selfie does not carry that protection to the target. `selfie apply`
 gives it too, except when the target is owner-only itself, or when your umask closes a new one to
 others. `spec validate` gives a note instead when your umask does that, and for an entry this
-environment does not deploy, because only another environment has it or an entry of this one
-overrides it:
+environment does not deploy:
 
 ```
 Only you can access the repository file 'netrc/netrc', but its entry has no mode, so your umask decides whether others can access a new target. To keep others out of the target, give the entry mode: "0600".

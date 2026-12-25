@@ -784,6 +784,42 @@ fn a_push_of_a_spec_with_an_unusable_mode_is_refused() {
     }
 }
 
+// A warning refuses the push of a changed spec. The mode of a shared entry that this
+// environment overrides draws none, also when the two targets are one file only for this
+// home directory.
+#[test]
+fn an_unreadable_mode_refuses_a_push_only_for_an_entry_used_here() {
+    for (environment, absolute, code) in [
+        (SELFIE_ENV, false, CLEAN),
+        (SELFIE_ENV, true, CLEAN),
+        ("elsewhere", false, FAILED),
+    ] {
+        let temp_dir = changed_below(&spec_with_mode("\"0600\""));
+        let packages = temp_dir.path().join("packages");
+        let target = if absolute {
+            // The home directory is compared with its links resolved.
+            let home = temp_dir.path().canonicalize().unwrap();
+            home.join(".netrc").display().to_string()
+        } else {
+            "~/.netrc".to_string()
+        };
+        fs::write(packages.join("bat/other"), "other\n").unwrap();
+        let spec = format!(
+            "name: bat\ndotfiles:\n  - source: bat/netrc\n    target: ~/.netrc\n    mode: \
+             \"0200\"\nenvironments:\n  {environment}:\n    install: \"true\"\n    dotfiles:\n      \
+             - source: bat/other\n        target: {target}\n"
+        );
+        fs::write(packages.join("bat.yml"), spec).unwrap();
+
+        let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+        let case = format!("{environment}, {target}: {}", shown(&out));
+        assert_eq!(out.code, Some(code), "{case}");
+        let refused = out.stderr.contains("does not let you read the target");
+        assert_eq!(refused, code == FAILED, "{case}");
+    }
+}
+
 // Status names each changed file its specs call private, before any push.
 #[test]
 fn status_names_the_changed_files_of_private_entries() {

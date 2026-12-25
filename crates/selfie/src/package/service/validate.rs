@@ -69,17 +69,15 @@ where
             }
             let source = entry.source()?;
             let found = repo.referenced_mode(package.path(), source)?;
+            let concerns = concerning.iter().any(|other| other.is(&scoped));
             match entry.mode() {
                 Some(mode) => {
                     let found = ExecuteBits::of_mode(found.bits());
-                    execute_disagreement_issue(&scoped, current_env, source, found, mode)
+                    execute_disagreement_issue(&scoped, concerns, source, found, mode)
                 }
-                None => {
-                    let concerns = concerning.iter().any(|other| other.is(&scoped));
-                    exposed_target_issue(&scoped, concerns, source, found, || {
-                        repo.new_files_are_owner_only()
-                    })
-                }
+                None => exposed_target_issue(&scoped, concerns, source, found, || {
+                    repo.new_files_are_owner_only()
+                }),
             }
         })
         .collect()
@@ -173,7 +171,7 @@ where
     PR: PackageRepository,
 {
     let mut issues = package
-        .validate(config.environment())
+        .validate_on(&RepoHome(repo), config.environment())
         .issues()
         .all_issues()
         .to_vec();

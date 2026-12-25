@@ -15,13 +15,24 @@ use common::{
 // Validates a package whose one entry is `entry`, with `app/run` in the repository at
 // `in_repository`, under a umask that lets others read a new file.
 fn validated(entry: &str, in_repository: u32) -> common::RunOutput {
+    let spec = format!("{}dotfiles:\n{entry}", valid_spec("app"));
+    validated_spec(&spec, in_repository)
+}
+
+// The same with an entry of this environment for the target `~/run`.
+fn validated_overridden(entry: &str, in_repository: u32) -> common::RunOutput {
+    let own = "    dotfiles:\n      - source: app/run\n        target: ~/run\n";
+    let spec = format!("{}{own}dotfiles:\n{entry}", valid_spec("app"));
+    validated_spec(&spec, in_repository)
+}
+
+fn validated_spec(spec: &str, in_repository: u32) -> common::RunOutput {
     let temp = setup_default_test_config();
     let packages = temp.path().join("packages");
     fs::create_dir(packages.join("app")).unwrap();
     fs::write(packages.join("app/run"), "x\n").unwrap();
     let mode = Permissions::from_mode(in_repository);
     fs::set_permissions(packages.join("app/run"), mode).unwrap();
-    let spec = format!("{}dotfiles:\n{entry}", valid_spec("app"));
     fs::write(packages.join("app.yml"), spec).unwrap();
     run_sandboxed_under_umask(&temp, "022", &["spec", "validate", "app"])
 }
@@ -112,8 +123,109 @@ fn a_doubtful_mode_for_another_environment_is_a_notice() {
     }
 }
 
+// Apply does not deploy a shared entry that this environment overrides, however the two
+// spell the target, so its mode draws a notice and apply says nothing of it. Each entry
+// of this environment draws the warning, also the second of two for one target, and so does
+// a shared one that only another environment overrides.
+#[test]
+fn a_doubtful_mode_of_an_overridden_shared_entry_is_a_notice() {
+    let other = |target: &str| format!("      - source: app/other\n        target: {target}\n");
+    // `applied` is what apply says once it has deployed an entry with the mode: about the
+    // first on every run, and about the second when it next reads the target.
+    for (mode, says, applied) in [
+        (
+            "0600",
+            "is executable, but its entry's mode",
+            "is executable, but its entry's mode",
+        ),
+        (
+            "0300",
+            "does not let you read the target",
+            "could not be read",
+        ),
+    ] {
+        for (environment, absolute, second, levels, code) in [
+            (SELFIE_ENV, false, false, &["INFO"][..], CLEAN),
+            (SELFIE_ENV, true, false, &["INFO"], CLEAN),
+            (SELFIE_ENV, false, true, &["WARN", "INFO"], FAILED),
+            ("elsewhere", false, false, &["WARN"], FOUND),
+        ] {
+            let temp = setup_default_test_config();
+            let packages = temp.path().join("packages");
+            fs::create_dir(packages.join("app")).unwrap();
+            fs::write(packages.join("app/other"), "y\n").unwrap();
+            fs::write(packages.join("app/run"), "x\n").unwrap();
+            fs::set_permissions(packages.join("app/run"), Permissions::from_mode(0o755)).unwrap();
+            // The home directory is compared with its links resolved.
+            let home = temp.path().canonicalize().unwrap();
+            let mut own = if absolute {
+                other(&home.join("run").display().to_string())
+            } else {
+                other("~/run")
+            };
+            if second {
+                own += &format!(
+                    "      - source: app/run\n        target: ~/run\n        mode: \"{mode}\"\n"
+                );
+            }
+            let spec = format!(
+                "name: app\ndotfiles:\n  - source: app/run\n    target: ~/run\n    mode: \
+                 \"{mode}\"\nenvironments:\n  {environment}:\n    install: \"true\"\n    \
+                 dotfiles:\n{own}"
+            );
+            fs::write(packages.join("app.yml"), &spec).unwrap();
+
+            for asked in ["app", "--all"] {
+                let run = run_sandboxed(&temp, &["spec", "validate", asked]);
+
+                let output = shown(&run);
+                assert_eq!(run.code, Some(code), "{asked}\n{spec}{output}");
+                let found: Vec<&str> = output
+                    .lines()
+                    .filter(|line| line.contains(says))
+                    .filter_map(|line| line.split(['│', '┆']).nth(1).map(str::trim))
+                    .collect();
+                // `--all` counts the notices of a valid spec and does not list them.
+                if asked == "--all" && code == CLEAN {
+                    assert!(output.contains("notice(s)"), "{spec}{output}");
+                } else {
+                    assert_eq!(found, levels, "{asked}\n{spec}{output}");
+                }
+            }
+            if environment != SELFIE_ENV {
+                continue;
+            }
+            let target = temp.path().join("run");
+            for _ in 0..2 {
+                // Under umask 077 a new target would have the mode 0600 without the entry.
+                let run = run_sandboxed_under_umask(&temp, "022", &["apply"]);
+
+                let case = format!("{spec}{}", shown(&run));
+                if second {
+                    assert_eq!(run.code, Some(FAILED), "{case}");
+                    assert!(
+                        run.stderr.contains(
+                            "environments.test-env.dotfiles[0] and \
+                             environments.test-env.dotfiles[1] both deploy to"
+                        ),
+                        "{case}"
+                    );
+                    assert!(!target.exists(), "{case}");
+                } else {
+                    assert_eq!(run.code, Some(CLEAN), "{case}");
+                    let deployed = fs::metadata(&target).unwrap().permissions().mode();
+                    assert_eq!(deployed & 0o777, 0o644, "{case}");
+                    assert_eq!(fs::read_to_string(&target).unwrap(), "y\n", "{case}");
+                    assert!(!shown(&run).contains(applied), "{case}");
+                }
+            }
+        }
+    }
+}
+
 // Every value that is not a mode fails the spec, and an entry whose content comes from a
-// command takes only an owner-only one.
+// command takes only an owner-only one. That holds for a shared entry this environment
+// overrides too, since no machine can use it.
 #[test]
 fn a_mode_selfie_cannot_use_fails_the_spec() {
     let file = "  - source: app/run\n    target: ~/run\n    mode: ";
@@ -129,9 +241,17 @@ fn a_mode_selfie_cannot_use_fails_the_spec() {
         (command, "\"0640\"", false),
         (command, "\"0604\"", false),
     ] {
-        let run = validated(&format!("{entry}{mode}\n"), 0o644);
         let expected = if valid { CLEAN } else { FAILED };
-        assert_eq!(run.code, Some(expected), "{entry}{mode}: {}", shown(&run));
+        let shared = format!("{entry}{mode}\n");
+        for overridden in [false, true] {
+            let run = if overridden {
+                validated_overridden(&shared, 0o644)
+            } else {
+                validated(&shared, 0o644)
+            };
+            let case = format!("{shared}{overridden}: {}", shown(&run));
+            assert_eq!(run.code, Some(expected), "{case}");
+        }
     }
 }
 

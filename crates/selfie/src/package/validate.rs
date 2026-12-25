@@ -16,10 +16,11 @@ use super::{Override, overrides, seen_in};
 // Validation has no file system, so it compares targets through `NoHome`. What it
 // cannot match is `~/x` against the absolute path of the same file, or a pair that
 // meets only after a `..` climbs out of home and back in. Apply compares against the
-// real home and decides those.
+// real home and decides those. `validate_on` takes a home for the one question whose
+// answer depends on the machine it runs on: which shared entries are overridden there.
 use crate::fs::{
     ExecuteBits, FileMode,
-    target::{NoHome, expand_target_path},
+    target::{HomeDir, NoHome, expand_target_path},
 };
 
 /// A templated dotfile entry whose file has still to be read.
@@ -359,16 +360,19 @@ pub(crate) fn level_in(
 }
 
 /// The issue with a `mode` that selfie accepts and that is probably a mistake, located
-/// at the mode: a notice for an entry only another environment than `current_env`
-/// deploys, and a warning for any other.
+/// at the mode: a warning when the entry concerns the current environment, as `concerns`
+/// tells, and a notice for any other.
 fn doubtful_mode(
     scoped: &ScopedEntry<'_>,
-    current_env: &str,
+    concerns: bool,
     message: IssueMessage,
     suggestion: &str,
 ) -> ValidationIssue {
-    // Every environment deploys a shared entry, so it counts as this one's.
-    let make = level_in(scoped.environment.unwrap_or(current_env), current_env);
+    let make = if concerns {
+        ValidationIssue::warning
+    } else {
+        ValidationIssue::info
+    };
     make(
         ValidationErrorCategory::InvalidValue,
         &format!("{}.mode", scoped.field()),
@@ -382,10 +386,11 @@ fn doubtful_mode(
 }
 
 /// The issue with an entry whose `mode` disagrees with `found`, the execute bits of
-/// its repository file.
+/// its repository file. A notice when the entry does not concern the current environment,
+/// as `concerns` tells.
 pub(crate) fn execute_disagreement_issue(
     scoped: &ScopedEntry<'_>,
-    current_env: &str,
+    concerns: bool,
     source: &str,
     found: ExecuteBits,
     mode: FileMode,
@@ -393,7 +398,7 @@ pub(crate) fn execute_disagreement_issue(
     crate::fs::mode::execute_disagreement(Path::new(source), found, mode).map(|message| {
         doubtful_mode(
             scoped,
-            current_env,
+            concerns,
             message.into(),
             "Change the mode, or the file's execute bit in the repository.",
         )
@@ -432,14 +437,14 @@ pub(crate) fn exposed_target_issue(
 
 /// The issue with an entry whose `mode` does not let the owner read the target.
 // Not an error, since the first apply does deploy the file.
-fn unreadable_mode_issue(scoped: &ScopedEntry<'_>, current_env: &str) -> Option<ValidationIssue> {
+fn unreadable_mode_issue(scoped: &ScopedEntry<'_>, concerns: bool) -> Option<ValidationIssue> {
     let mode = scoped
         .entry
         .mode()
         .filter(|mode| !mode.is_owner_readable())?;
     Some(doubtful_mode(
         scoped,
-        current_env,
+        concerns,
         IssueMessage::Text(format!(
             "'mode' is '{mode}', which does not let you read the target, so 'selfie apply' refuses \
              the entry once the target has it"
@@ -582,8 +587,21 @@ impl Package {
     ///
     /// `current_env` is the environment the checks are made relative to. Every
     /// issue found is collected rather than stopping at the first.
+    ///
+    /// Compares targets without a home directory, so an entry for `/home/you/.x` is not
+    /// seen to override a shared one for `~/.x`.
     #[must_use]
     pub fn validate(&self, current_env: &str) -> ValidationResult {
+        self.validate_on(&NoHome, current_env)
+    }
+
+    /// [`Self::validate`] for the machine whose home directory is `home`, which tells
+    /// every shared entry that `current_env` overrides there.
+    pub(crate) fn validate_on<H: HomeDir + ?Sized>(
+        &self,
+        home: &H,
+        current_env: &str,
+    ) -> ValidationResult {
         let mut issues = Vec::new();
 
         issues.extend(self.validate_required_fields());
@@ -592,10 +610,11 @@ impl Package {
         issues.extend(self.validate_environments_contents(current_env));
         issues.extend(self.validate_command_syntax());
         issues.extend(self.validate_dotfiles());
-        issues.extend(
-            self.scoped_entries()
-                .filter_map(|scoped| unreadable_mode_issue(&scoped, current_env)),
-        );
+        let concerning = self.entries_concerning(home, current_env);
+        issues.extend(self.scoped_entries().filter_map(|scoped| {
+            let concerns = concerning.iter().any(|other| other.is(&scoped));
+            unreadable_mode_issue(&scoped, concerns)
+        }));
         issues.extend(self.validate_filename_consistency());
 
         ValidationResult {
