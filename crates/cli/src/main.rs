@@ -3,6 +3,7 @@
 //! Parses arguments, loads configuration, and hands off to a command handler,
 //! which renders the library's event stream to the terminal.
 
+mod apply_advice;
 mod cli;
 mod commands;
 mod completers;

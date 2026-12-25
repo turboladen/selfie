@@ -1,21 +1,23 @@
 //! Handler for `selfie sync status`.
 
-use crate::terminal_text::{DisplayPath, Name, Shown, lit, shown};
+use crate::terminal_text::{DisplayPath, Name, Shown, lit, padded, shown, width};
 use tokio_util::sync::CancellationToken;
 
 use selfie::{
     git::{PushDestination, PushTarget, RemoteBranch, Upstream, Waiting},
     package::{
         PrivateBecause,
-        event::{OperationResult, OperationSuccess, Outcome, PackageEvent},
+        event::{DriftedTarget, OperationResult, OperationSuccess, Outcome, PackageEvent},
     },
     sync_service::SyncService,
 };
 
 use crate::{
+    apply_advice::{apply_advice, stops_apply},
     commands::common::create_sync_service,
     config::CliConfig,
     display_manager::{DisplayManager, INDENT, shorten_path},
+    entry_rows::{COLUMN_CAP, EntryOutcome},
     event_processor::{EventProcessor, Exit},
     formatters::plural,
 };
@@ -31,16 +33,24 @@ pub(crate) async fn handle_status(
 
     let display_for_handler = display.clone();
     let processor = EventProcessor::new(display.clone());
+    let mut apply_stopped = false;
     let result = processor
         .process_events(event_stream, move |event| {
-            handle_status_event(event, &display_for_handler)
+            apply_stopped |= stops_apply(event);
+            handle_status_event(event, &display_for_handler, apply_stopped)
         })
         .await;
 
     result.exit
 }
 
-fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
+// `apply_stopped` says whether an earlier event reported a state that `selfie
+// apply` refuses to run with.
+fn handle_status_event(
+    event: &PackageEvent,
+    display: &DisplayManager,
+    apply_stopped: bool,
+) -> bool {
     match event {
         PackageEvent::SyncRepoStatus {
             repo_root,
@@ -84,7 +94,8 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
                     } else {
                         display.print_info(repository);
                     }
-                    for line in tracked_lines(changes, *ahead, *behind) {
+                    let position = position_line(pulls_from.as_ref(), *ahead, *behind);
+                    for line in [changes_or_none(changes), position] {
                         display.println(shown!("{}{}", INDENT, line));
                     }
                 }
@@ -134,6 +145,7 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
 
         PackageEvent::SyncDriftSummary {
             operation_info,
+            new_targets,
             drifted_targets,
             total_deployed,
             refused_count,
@@ -142,13 +154,11 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
             orphan_count,
             unjudged_count,
             drift_outcome,
-            ..
         } => {
             display.println(lit!(""));
-            // Something drift could not check is neither drifted nor clean, and
-            // saying "no drift" for it answers a question nobody asked. The
-            // count is reported first because it bounds what the rest of the
-            // line is worth: the deployed total covers only what was examined.
+            // Something drift could not check is neither drifted nor up to date.
+            // The count is reported first because it bounds what the rest of the
+            // line is worth: the counts there cover only what was examined.
             // It counts specs that could not be loaded, packages and unlistable
             // directories alike, so the line names none of them.
             if *refused_count > 0 {
@@ -157,44 +167,35 @@ fn handle_status_event(event: &PackageEvent, display: &DisplayManager) -> bool {
                     refused_count
                 ));
             }
-            // The drift line is part of this command's answer, so it is on
-            // stdout, marked by what it found.
-            if drifted_targets.is_empty() {
-                let (line, clean) =
-                    no_drift_line(*total_deployed, *drift_outcome, *warned, *unverified);
-                let outcome = if clean {
-                    Outcome::Clean
-                } else {
-                    Outcome::Found
-                };
-                // Drift depends on the environment, so the line names it.
-                display.print_result(
-                    outcome,
-                    shown!(
-                        "{} in environment '{}'",
-                        line,
-                        crate::received::Operation::from(operation_info).environment
-                    ),
-                );
+            // The line and its rows are part of this command's answer, so they are
+            // on stdout, marked by what was found.
+            let counts = DotfileCounts {
+                new: new_targets.len(),
+                drifted: drifted_targets.len(),
+                compared: *total_deployed,
+                unverified: *unverified,
+                partial: *drift_outcome == Outcome::Failed || *warned > 0,
+            };
+            // What is new and what drifted depend on the environment, so the line
+            // names it.
+            let environment = crate::received::Operation::from(operation_info).environment;
+            display.print_result(
+                counts.outcome(),
+                shown!("Dotfiles in '{}'{}", environment, counts.phrase()),
+            );
+            for row in target_rows(new_targets, drifted_targets) {
+                display.println(shown!("{}{}", INDENT, row));
+            }
+            // Advice about the answer, so on stderr.
+            let details =
+                (counts.drifted > 0).then_some(lit!("Run 'selfie dotfiles drift' for details."));
+            let apply = if apply_stopped {
+                None
             } else {
-                let count = drifted_targets.len();
-                display.print_result(
-                    Outcome::Found,
-                    shown!(
-                        "Dotfile drift in environment '{}': {} drifted out of {}",
-                        crate::received::Operation::from(operation_info).environment,
-                        count,
-                        deployed_phrase(*total_deployed, *unverified)
-                    ),
-                );
-                // Show drifted file paths (shortened)
-                for target in drifted_targets {
-                    let short = Shown::from(shorten_path(target)).painted(|s| s.yellow());
-                    display.println(shown!("{}{}", INDENT, short));
-                }
-                display.print_suggestion(lit!(
-                    "Run 'selfie apply' to redeploy or 'selfie dotfiles drift' for details"
-                ));
+                apply_advice(counts.new, counts.drifted)
+            };
+            for advice in [details, apply].into_iter().flatten() {
+                display.print_note(shown!("{}{}", INDENT, advice));
             }
             // Their own line: an orphan is neither drift nor a gap in the check.
             if *orphan_count > 0 {
@@ -300,19 +301,20 @@ fn print_two_remotes(
     }
 }
 
-// The lines under a repository whose branch was compared with its upstream.
-fn tracked_lines(changes: Option<Shown>, ahead: usize, behind: usize) -> Vec<Shown> {
+// Where the branch stands against its upstream, by the upstream's name. An
+// upstream that is a local branch is on no remote and has none here.
+fn position_line(upstream: Option<&RemoteBranch>, ahead: usize, behind: usize) -> Shown {
     let label = |count| plural(count, lit!("commit"), lit!("commits"));
-    let position = match (ahead, behind) {
-        (0, 0) if changes.is_none() => {
-            lit!("No uncommitted changes, up to date with remote").into()
-        }
-        (0, 0) => lit!("Up to date with remote").into(),
-        (_, 0) => shown!("{} {} ahead of remote", ahead, label(ahead)),
-        (0, _) => shown!("{} {} behind remote", behind, label(behind)),
-        _ => shown!("{} ahead, {} behind remote", ahead, behind),
-    };
-    changes.into_iter().chain([position]).collect()
+    let name = upstream.map_or_else(
+        || lit!("the upstream").into(),
+        |of| shown!("{}/{}", Name::new(&of.remote), Name::new(&of.branch)),
+    );
+    match (ahead, behind) {
+        (0, 0) => shown!("Up to date with {}", name),
+        (_, 0) => shown!("{} {} ahead of {}", ahead, label(ahead), name),
+        (0, _) => shown!("{} {} behind {}", behind, label(behind), name),
+        _ => shown!("{} ahead, {} behind {}", ahead, behind, name),
+    }
 }
 
 fn changes_or_none(changes: Option<Shown>) -> Shown {
@@ -321,68 +323,119 @@ fn changes_or_none(changes: Option<Shown>) -> Shown {
 
 // The changed paths by kind, or `None` when nothing changed. A staged path is
 // also counted by its kind, so the staged count follows in parentheses rather
-// than as another part of the sum. Split out for the reason `no_drift_line` is.
+// than as another part of the sum.
 fn changes_line(added: usize, modified: usize, deleted: usize, staged: usize) -> Option<Shown> {
-    if added + modified + deleted == 0 {
-        return None;
-    }
-    let parts = [
+    let kinds = [
         (added, lit!("added")),
         (modified, lit!("modified")),
         (deleted, lit!("deleted")),
-    ]
-    .into_iter()
-    .filter(|(count, _)| *count > 0)
-    .map(|(count, word)| shown!("{} {}", count, word));
-    let joined = crate::formatters::comma_joined(parts);
-    Some(if staged > 0 {
-        shown!("{} ({} staged)", joined, staged)
-    } else {
-        joined
-    })
+    ];
+    // The first count says what is counted.
+    let mut parts = kinds.into_iter().filter(|(count, _)| *count > 0);
+    let (count, word) = parts.next()?;
+    let files = plural(count, lit!("file"), lit!("files"));
+    let first = shown!("{} {} {}", count, files, word);
+    let joined = crate::formatters::comma_joined(
+        std::iter::once(first).chain(parts.map(|(count, word)| shown!("{} {}", count, word))),
+    );
+    let staged = match staged {
+        0 => Shown::default(),
+        _ => shown!(" ({} staged)", staged),
+    };
+    Some(shown!("{}{}, not yet committed", joined, staged))
 }
 
-// The wording and the level for a run that found no drift.
-//
-// The check mark may not appear over a run that skipped something: a failed
-// check, such as one that refused a spec it could not load, or another relayed
-// warning keeps the line a warning that names what it covers. An orphan leaves
-// the line clean, since it is reported on a line of its own, and so does an
-// unverifiable secret-bearing entry, which is unverifiable by design.
-//
-// Split out so a test can see it: `DisplayManager` writes through a
-// `MultiProgress`, which a test cannot capture.
-fn no_drift_line(
-    total_deployed: usize,
-    drift_outcome: Outcome,
-    warned: usize,
+// What the drift check counted, for the line that sums it up.
+#[derive(Debug, Clone, Copy)]
+struct DotfileCounts {
+    new: usize,
+    drifted: usize,
+    // Every entry compared, the new and the drifted ones included.
+    compared: usize,
+    // Entries drift does not verify, by design. Not in `compared`.
     unverified: usize,
-) -> (Shown, bool) {
-    let deployed = deployed_phrase(total_deployed, unverified);
-    if drift_outcome == Outcome::Failed || warned > 0 {
-        (
-            shown!("No drift among what could be checked ({})", deployed),
-            false,
+    // Whether the check left something out: it failed, refused something, or
+    // relayed a warning.
+    partial: bool,
+}
+
+impl DotfileCounts {
+    // The check mark may not appear over a partial check. An orphan leaves the
+    // line clean, since it is reported on a line of its own, and so does an entry
+    // that is unverifiable by design.
+    fn outcome(self) -> Outcome {
+        if self.new > 0 || self.drifted > 0 || self.partial {
+            Outcome::Found
+        } else {
+            Outcome::Clean
+        }
+    }
+
+    // What follows the environment's name.
+    fn phrase(self) -> Shown {
+        let scope = if self.partial {
+            lit!(", among what could be checked")
+        } else {
+            lit!("")
+        };
+        // A check that failed part way can have listed targets and no total.
+        let up_to_date = self.compared.saturating_sub(self.new + self.drifted);
+        let unverified = match self.unverified {
+            0 => Shown::default(),
+            count => shown!(", {} not verifiable", count),
+        };
+        shown!(
+            "{}: {} new, {} drifted, {} up to date{}",
+            scope,
+            self.new,
+            self.drifted,
+            up_to_date,
+            unverified
         )
-    } else {
-        (shown!("No dotfile drift ({})", deployed), true)
     }
 }
 
-// The deployed total, and beside it the entries drift could not verify, which
-// the total leaves out.
-fn deployed_phrase(total_deployed: usize, unverified: usize) -> Shown {
-    if unverified > 0 {
-        shown!("{} deployed, {} not verifiable", total_deployed, unverified)
-    } else {
-        shown!("{} deployed", total_deployed)
-    }
+// A row for each new target and then each drifted one, which says why in the
+// words `dotfiles drift` uses.
+fn target_rows(new: &[String], drifted: &[DriftedTarget]) -> Vec<Shown> {
+    let labels = [
+        (!new.is_empty()).then_some(EntryOutcome::New),
+        (!drifted.is_empty()).then_some(EntryOutcome::Drifted),
+    ];
+    let label_width = labels
+        .into_iter()
+        .flatten()
+        .map(|outcome| width(&outcome.label()))
+        .max()
+        .unwrap_or_default();
+    let label =
+        |outcome: EntryOutcome| padded(&outcome.label(), label_width).painted(|s| s.yellow());
+    let shortened: Vec<DisplayPath> = drifted.iter().map(|d| shorten_path(&d.target)).collect();
+    let target_width = shortened
+        .iter()
+        .map(|target| width(target).min(COLUMN_CAP))
+        .max()
+        .unwrap_or_default();
+
+    let new_rows = new
+        .iter()
+        .map(|target| shown!("{}  {}", label(EntryOutcome::New), shorten_path(target)));
+    let drifted_rows = drifted.iter().zip(&shortened).map(|(drifted, target)| {
+        shown!(
+            "{}  {}  {}",
+            label(EntryOutcome::Drifted),
+            padded(target, target_width),
+            crate::received::drift(drifted.drift_type.as_ref(), drifted.mode)
+        )
+    });
+    new_rows.chain(drifted_rows).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use selfie::package::event::{OperationContext, OperationInfo, OperationType};
+    use crate::display_manager::Channel;
+    use selfie::package::event::{DriftType, OperationContext, OperationInfo, OperationType};
     use std::path::PathBuf;
 
     fn make_operation_info() -> OperationInfo {
@@ -422,7 +475,7 @@ mod tests {
             unread_specs: None,
         };
 
-        assert!(handle_status_event(&event, &display));
+        assert!(handle_status_event(&event, &display, false));
     }
 
     #[test]
@@ -451,165 +504,240 @@ mod tests {
             unread_specs: None,
         };
 
-        assert!(handle_status_event(&event, &display));
+        assert!(handle_status_event(&event, &display, false));
     }
 
     #[test]
-    fn the_position_line_names_each_side_that_differs() {
-        let lines = [(0, 0), (1, 0), (2, 0), (0, 1), (0, 2), (2, 1)].map(|(ahead, behind)| {
-            let lines = super::tracked_lines(None, ahead, behind);
-            assert_eq!(lines.len(), 1);
-            lines[0].to_string()
-        });
+    fn the_position_line_names_the_upstream_and_each_side_that_differs() {
+        let main = RemoteBranch {
+            remote: "origin".to_string(),
+            branch: "main".to_string(),
+        };
+        let lines = [(0, 0), (1, 0), (2, 0), (0, 1), (0, 2), (2, 1)]
+            .map(|(ahead, behind)| position_line(Some(&main), ahead, behind).to_string());
         assert_eq!(
             lines,
             [
-                "No uncommitted changes, up to date with remote",
-                "1 commit ahead of remote",
-                "2 commits ahead of remote",
-                "1 commit behind remote",
-                "2 commits behind remote",
-                "2 ahead, 1 behind remote",
+                "Up to date with origin/main",
+                "1 commit ahead of origin/main",
+                "2 commits ahead of origin/main",
+                "1 commit behind origin/main",
+                "2 commits behind origin/main",
+                "2 ahead, 1 behind origin/main",
             ]
         );
-        let changed = super::tracked_lines(super::changes_line(1, 0, 0, 0), 0, 0);
-        assert_eq!(changed, ["1 added", "Up to date with remote"]);
+        // An upstream that is a local branch is on no remote.
+        assert_eq!(position_line(None, 0, 0), "Up to date with the upstream");
     }
 
-    // One deleted file is one change, and nothing is staged.
+    // The first count names files, whichever kind comes first, and the staged
+    // count is not part of the sum.
     #[test]
-    fn one_deleted_file_is_one_change() {
-        let line = super::changes_line(0, 0, 1, 0).unwrap();
-        assert_eq!(line.to_string(), "1 deleted");
+    fn the_changes_line_says_what_is_counted() {
+        for (counts, line) in [
+            ((5, 0, 0, 0), "5 files added, not yet committed"),
+            ((0, 0, 1, 0), "1 file deleted, not yet committed"),
+            (
+                (1, 2, 1, 1),
+                "1 file added, 2 modified, 1 deleted (1 staged), not yet committed",
+            ),
+        ] {
+            let (added, modified, deleted, staged) = counts;
+            let shown = changes_line(added, modified, deleted, staged).unwrap();
+            assert_eq!(shown, line);
+        }
+        assert!(changes_line(0, 0, 0, 0).is_none());
     }
 
-    // The staged count is part of the line but not of the sum of kinds.
+    fn drift_summary(new: &[&str], drifted: Vec<DriftedTarget>) -> PackageEvent {
+        PackageEvent::SyncDriftSummary {
+            operation_info: make_operation_info(),
+            new_targets: new.iter().map(ToString::to_string).collect(),
+            drifted_targets: drifted,
+            total_deployed: 5,
+            refused_count: 0,
+            warned: 0,
+            unverified_count: 0,
+            orphan_count: 0,
+            unjudged_count: 0,
+            drift_outcome: Outcome::Clean,
+        }
+    }
+
+    fn drifted(target: &str, drift_type: Option<DriftType>) -> DriftedTarget {
+        DriftedTarget {
+            target: target.to_string(),
+            drift_type,
+            mode: None,
+        }
+    }
+
+    // What the handler printed for `event`, without the marks.
+    fn printed(event: &PackageEvent) -> Vec<(Channel, String)> {
+        let display = DisplayManager::new(false);
+        assert!(handle_status_event(event, &display, false));
+        display.printed()
+    }
+
+    fn out(line: &str) -> (Channel, String) {
+        (Channel::Stdout, line.to_string())
+    }
+
+    fn err(line: &str) -> (Channel, String) {
+        (Channel::Stderr, line.to_string())
+    }
+
     #[test]
-    fn the_staged_count_follows_the_kinds() {
-        let line = super::changes_line(1, 2, 1, 1).unwrap();
+    fn everything_up_to_date_is_one_line() {
         assert_eq!(
-            line.to_string(),
-            "1 added, 2 modified, 1 deleted (1 staged)"
+            printed(&drift_summary(&[], vec![])),
+            [
+                out(""),
+                out("Dotfiles in 'test': 0 new, 0 drifted, 5 up to date")
+            ]
+        );
+    }
+
+    // New targets alone: the advice is to apply, and it goes to stderr.
+    #[test]
+    fn new_targets_are_listed_with_the_command_that_deploys_them() {
+        assert_eq!(
+            printed(&drift_summary(&["/etc/a", "/etc/b"], vec![])),
+            [
+                out(""),
+                out("Dotfiles in 'test': 2 new, 0 drifted, 3 up to date"),
+                out("   new  /etc/a"),
+                out("   new  /etc/b"),
+                err("   Run 'selfie apply' to deploy them."),
+            ]
+        );
+    }
+
+    // Each drifted row says why, in a column of its own.
+    #[test]
+    fn drifted_targets_say_why() {
+        let mode = DriftedTarget {
+            mode: Some(selfie::package::event::ModeDifference {
+                found: "0644".parse().unwrap(),
+                wanted: "0600".parse().unwrap(),
+            }),
+            ..drifted("/etc/longer", None)
+        };
+        assert_eq!(
+            printed(&drift_summary(
+                &[],
+                vec![drifted("/etc/a", Some(DriftType::RepoChanged)), mode]
+            )),
+            [
+                out(""),
+                out("Dotfiles in 'test': 0 new, 2 drifted, 3 up to date"),
+                out("   drifted  /etc/a       repo changed"),
+                out("   drifted  /etc/longer  mode is 0644, not 0600"),
+                err("   Run 'selfie dotfiles drift' for details."),
+                err(
+                    "   Run 'selfie apply' to redeploy; it asks before it overwrites a file you \
+                     changed."
+                ),
+            ]
         );
     }
 
     #[test]
-    fn no_changed_path_is_no_line() {
-        assert!(super::changes_line(0, 0, 0, 0).is_none());
-    }
-
-    // Copilot flagged the shipped version of this: a green check beside a
-    // warning saying packages were skipped is the contradiction this branch
-    // removes from `dotfiles drift`, reproduced one command over.
-    #[test]
-    fn a_run_that_skipped_nothing_may_report_success() {
-        let (line, clean) = super::no_drift_line(5, Outcome::Clean, 0, 0);
-        assert!(clean, "nothing was skipped, so the check mark is earned");
-        assert!(line.contains("No dotfile drift"), "got: {line}");
-    }
-
-    #[test]
-    fn a_run_that_skipped_a_package_may_not_report_success() {
-        let (line, clean) = super::no_drift_line(5, Outcome::Failed, 0, 0);
-        assert!(!clean, "a skipped package must not be reported as clean");
-        assert!(
-            line.contains("could be checked"),
-            "the line must name what it covers: {line}"
+    fn new_and_drifted_targets_line_up_and_name_both_commands() {
+        assert_eq!(
+            printed(&drift_summary(
+                &["/etc/a"],
+                vec![drifted("/etc/b", Some(DriftType::NotTracked))]
+            )),
+            [
+                out(""),
+                out("Dotfiles in 'test': 1 new, 1 drifted, 3 up to date"),
+                out("   new      /etc/a"),
+                out("   drifted  /etc/b  not tracked"),
+                err("   Run 'selfie dotfiles drift' for details."),
+                err(
+                    "   Run 'selfie apply' to deploy the new ones and redeploy the drifted ones; \
+                     it asks before it overwrites a file you changed."
+                ),
+            ]
         );
     }
 
-    // A warning alone, with zero refusals, has to move the gate by itself -- a case
-    // that also set a refusal would pass even if `warned` were never read.
+    const CHECKED: DotfileCounts = DotfileCounts {
+        new: 0,
+        drifted: 0,
+        compared: 5,
+        unverified: 0,
+        partial: false,
+    };
+
+    // The check mark is for a whole check that found nothing: each of the other
+    // counts takes it away by itself.
     #[test]
-    fn a_relayed_warning_alone_may_not_report_success() {
-        let (line, clean) = super::no_drift_line(5, Outcome::Clean, 1, 0);
-        assert!(!clean, "a relayed warning must not be reported as clean");
-        assert!(
-            !line.contains("No dotfile drift"),
-            "the line must not claim no drift: {line}"
-        );
+    fn only_a_whole_check_that_found_nothing_is_clean() {
+        assert_eq!(CHECKED.outcome(), Outcome::Clean);
+        for counts in [
+            DotfileCounts { new: 1, ..CHECKED },
+            DotfileCounts {
+                drifted: 1,
+                ..CHECKED
+            },
+            DotfileCounts {
+                partial: true,
+                ..CHECKED
+            },
+        ] {
+            assert_eq!(counts.outcome(), Outcome::Found, "{counts:?}");
+        }
     }
 
-    // Orphans alone: the check was complete, so the line keeps its check mark,
-    // and the orphans get a line of their own rather than a claim that the check
-    // covered less than it did.
+    // A refusal and a relayed warning each make the line say what it covers, and
+    // an orphan does not. The refusal is counted ahead of the line.
     #[test]
-    fn an_orphan_alone_leaves_the_line_clean() {
-        let (line, clean) = super::no_drift_line(5, Outcome::Found, 0, 0);
-        assert!(clean, "an orphan must not read as a partial check");
-        assert_eq!(line, "No dotfile drift (5 deployed)");
+    fn a_partial_check_names_what_it_covers() {
+        const PARTIAL: &str =
+            "Dotfiles in 'test', among what could be checked: 0 new, 0 drifted, 5 up to date";
+        const WHOLE: &str = "Dotfiles in 'test': 0 new, 0 drifted, 5 up to date";
+        for (refused, warnings, outcome, line) in [
+            (1, 0, Outcome::Failed, PARTIAL),
+            (0, 1, Outcome::Clean, PARTIAL),
+            (0, 0, Outcome::Found, WHOLE),
+        ] {
+            let mut event = drift_summary(&[], vec![]);
+            if let PackageEvent::SyncDriftSummary {
+                refused_count,
+                warned,
+                drift_outcome,
+                ..
+            } = &mut event
+            {
+                *refused_count = refused;
+                *warned = warnings;
+                *drift_outcome = outcome;
+            }
+            let refusal = err("1 refusal(s) left dotfiles unchecked -- see the warnings above");
+            let expected: Vec<_> = [out("")]
+                .into_iter()
+                .chain((refused > 0).then_some(refusal))
+                .chain([out(line)])
+                .collect();
+            assert_eq!(printed(&event), expected);
+        }
     }
 
-    // Entries drift could not verify, and nothing else: a machine whose dotfiles
-    // all come from providers. They are unverifiable by design, so the line stays
+    // Entries drift could not verify are unverifiable by design, so the line stays
     // clean and names them.
     #[test]
     fn an_unverified_entry_is_counted_on_a_clean_line() {
-        let (line, clean) = super::no_drift_line(1, Outcome::Clean, 0, 2);
-        assert!(
-            clean,
-            "an unverified entry must not keep the line off the check mark"
+        let counts = DotfileCounts {
+            unverified: 2,
+            ..CHECKED
+        };
+        assert_eq!(counts.outcome(), Outcome::Clean);
+        assert_eq!(
+            counts.phrase(),
+            ": 0 new, 0 drifted, 5 up to date, 2 not verifiable"
         );
-        assert_eq!(line, "No dotfile drift (1 deployed, 2 not verifiable)");
-    }
-
-    #[test]
-    fn handles_drift_summary_no_drift() {
-        let display = DisplayManager::new(false);
-        let event = PackageEvent::SyncDriftSummary {
-            operation_info: make_operation_info(),
-            drifted_targets: vec![],
-            total_deployed: 5,
-            refused_count: 0,
-            warned: 0,
-            unverified_count: 0,
-            orphan_count: 0,
-            unjudged_count: 0,
-            drift_outcome: Outcome::Clean,
-        };
-
-        assert!(handle_status_event(&event, &display));
-    }
-
-    #[test]
-    fn handles_drift_summary_with_drift() {
-        let display = DisplayManager::new(false);
-        let event = PackageEvent::SyncDriftSummary {
-            operation_info: make_operation_info(),
-            drifted_targets: vec!["~/.config/starship.toml".to_string()],
-            total_deployed: 5,
-            refused_count: 0,
-            warned: 0,
-            unverified_count: 0,
-            orphan_count: 0,
-            unjudged_count: 0,
-            drift_outcome: Outcome::Clean,
-        };
-
-        assert!(handle_status_event(&event, &display));
-    }
-
-    #[test]
-    fn handles_drift_summary_with_an_unloaded_spec() {
-        // A spec drift could not load reaches status as one refusal, and the line
-        // under it must not read as clean.
-        let display = DisplayManager::new(false);
-        let event = PackageEvent::SyncDriftSummary {
-            operation_info: make_operation_info(),
-            drifted_targets: vec![],
-            total_deployed: 5,
-            refused_count: 1,
-            warned: 0,
-            unverified_count: 0,
-            orphan_count: 0,
-            unjudged_count: 0,
-            drift_outcome: Outcome::Failed,
-        };
-
-        // What it renders is asserted against the binary's own output, since
-        // `DisplayManager` cannot be captured: see
-        // `sync_status_does_not_report_success_over_a_spec_it_could_not_load`.
-        assert!(handle_status_event(&event, &display));
     }
 
     // The header is the shared handler's, shown only under `--verbose`.
@@ -619,7 +747,7 @@ mod tests {
         let started = PackageEvent::Started {
             operation_info: make_operation_info(),
         };
-        assert!(!handle_status_event(&started, &display));
+        assert!(!handle_status_event(&started, &display, false));
     }
 
     #[test]
@@ -629,6 +757,6 @@ mod tests {
             operation_info: make_operation_info(),
             message: "test".to_string(),
         };
-        assert!(!handle_status_event(&event, &display));
+        assert!(!handle_status_event(&event, &display, false));
     }
 }

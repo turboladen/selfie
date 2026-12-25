@@ -52,7 +52,7 @@ fn a_spec_removed_from_disk_is_one_deleted_change_in_status() {
         .lines()
         .find(|line| line.contains("deleted"))
         .unwrap_or_else(|| panic!("no changes line: {}", shown(&out)));
-    assert_eq!(line.trim(), "1 deleted");
+    assert_eq!(line.trim(), "1 file deleted, not yet committed");
 }
 
 // A spec written again after `git rm` looks as one that `git rm --cached` left on disk
@@ -205,7 +205,10 @@ fn a_case_only_rename_is_counted_and_pushed_as_a_rename() {
         .lines()
         .find(|line| line.contains("added"))
         .unwrap_or_else(|| panic!("no changes line: {}", shown(&status)));
-    assert_eq!(line.trim(), "1 added, 1 deleted (2 staged)");
+    assert_eq!(
+        line.trim(),
+        "1 file added, 1 deleted (2 staged), not yet committed"
+    );
     assert_eq!(push.code, Some(CLEAN), "{}", shown(&push));
     assert!(
         push.stdout.contains("chore(bat): rename package spec"),

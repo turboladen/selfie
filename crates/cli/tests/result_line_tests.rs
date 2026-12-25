@@ -170,10 +170,10 @@ fn a_validator_prints_its_verdict_on_stdout() {
     assert!(!stderr.contains("verbos"), "{stderr}");
 }
 
-// `sync status` relays drift, which depends on the environment, so its drift
+// `sync status` relays drift, which depends on the environment, so its dotfiles
 // line names it, on stdout.
 #[test]
-fn sync_status_names_the_environment_of_its_drift_line() {
+fn sync_status_names_the_environment_of_its_dotfiles_line() {
     let temp_dir = sandbox();
 
     let output = sandboxed_command(&temp_dir)
@@ -185,7 +185,7 @@ fn sync_status_names_the_environment_of_its_drift_line() {
     assert!(
         stdout
             .lines()
-            .any(|line| line.contains("drift") && line.contains("in environment 'test-env'")),
+            .any(|line| line.contains("Dotfiles in 'test-env'")),
         "{stdout}"
     );
 }

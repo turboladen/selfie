@@ -110,7 +110,7 @@ fn a_status_ignores_variables_about_replaced_commits() {
         assert_eq!(out.code, Some(CLEAN), "{env:?}: {}", shown(&out));
         // The replaced commit lacks the edit, so the index differs from it.
         assert!(
-            out.stdout.contains("1 modified"),
+            out.stdout.contains("1 file modified"),
             "{env:?}: {}",
             shown(&out)
         );

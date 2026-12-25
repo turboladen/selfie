@@ -1491,8 +1491,8 @@ pub enum OperationSuccess {
         /// and could not be listed.
         ///
         /// Its own field rather than part of `total_count`: `sync status`
-        /// renders that total as "N deployed", so a refusal counted there would
-        /// report an entry nobody checked as one that is in place. Apply's total
+        /// counts what is left of that total as up to date, so a refusal counted
+        /// there would report an entry nobody checked as one that is in place. Apply's total
         /// does include its refusals, because that one feeds a step count and
         /// records outcomes rather than entries.
         refused_count: usize,
@@ -4231,7 +4231,11 @@ pub enum PackageEvent {
     /// Dotfile drift summary for sync status command
     SyncDriftSummary {
         operation_info: OperationInfo,
-        drifted_targets: Vec<String>,
+        /// The targets of entries never deployed, with nothing there now.
+        new_targets: Vec<String>,
+        /// The targets that drifted. New ones are not among them.
+        drifted_targets: Vec<DriftedTarget>,
+        /// Entries the check compared, the new and the drifted ones included.
         total_deployed: usize,
         /// What the drift run could not check at all: specs it could not load,
         /// names several spec files claim, packages, entries, or a dotfiles
@@ -4825,6 +4829,17 @@ pub struct RefusedPackage {
     /// The spec file it was read from, or every file claiming the name for
     /// [`RefusalKind::AmbiguousName`].
     pub paths: Vec<std::path::PathBuf>,
+}
+
+/// A target `sync status` lists as drifted, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriftedTarget {
+    pub target: String,
+    /// How its content stands against the last deploy. `None` when only the mode
+    /// differs.
+    pub drift_type: Option<DriftType>,
+    /// How its mode differs from the one its entry names.
+    pub mode: Option<ModeDifference>,
 }
 
 /// How an entry's target and source stand against what selfie last deployed

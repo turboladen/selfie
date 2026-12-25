@@ -167,8 +167,9 @@ fn sync_status_keeps_its_drift_list_and_moves_its_advice() {
     let out = run_sandboxed(&temp_dir, &["sync", "status"]);
 
     assert!(out.stdout.contains(".batrc"), "{}", out.stdout);
-    assert!(!out.stdout.contains("Run 'selfie apply'"), "{}", out.stdout);
-    assert!(out.stderr.contains("Run 'selfie apply'"), "{}", out.stderr);
+    let advice = "Run 'selfie dotfiles drift'";
+    assert!(!out.stdout.contains(advice), "{}", out.stdout);
+    assert!(out.stderr.contains(advice), "{}", out.stderr);
 }
 
 // A push refused for a failing spec explains itself on stderr: the error, the

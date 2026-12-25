@@ -12,11 +12,11 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::{
+    apply_advice::{apply_advice, stops_apply},
     commands::common::create_dotfile_service,
     config::CliConfig,
     display_manager::DisplayManager,
     event_processor::{EventProcessor, Exit},
-    terminal_text::lit,
 };
 
 /// Handle the `selfie dotfiles drift` command
@@ -37,24 +37,29 @@ pub(crate) async fn handle_drift(
     // The default rendering prints the summary at the level of the library's
     // verdict: drift or an orphan found is a warning, a refusal an error.
     let processor = EventProcessor::new(display.clone());
-    let mut found_new = false;
+    let mut apply_stopped = false;
+    let mut advice = None;
     let result = processor
         .process_events(event_stream, |event| {
+            apply_stopped |= stops_apply(event);
             if let PackageEvent::Completed {
                 result:
                     OperationResult::Success(OperationSuccess::DotfileDriftChecked {
-                        new_count, ..
+                        new_count,
+                        drift_count,
+                        ..
                     }),
                 ..
             } = event
+                && !apply_stopped
             {
-                found_new = *new_count > 0;
+                advice = apply_advice(*new_count, *drift_count);
             }
             false
         })
         .await;
-    if found_new {
-        display.print_suggestion(lit!("Run 'selfie apply' to deploy the new entries"));
+    if let Some(advice) = advice {
+        display.print_suggestion(advice);
     }
 
     result.exit

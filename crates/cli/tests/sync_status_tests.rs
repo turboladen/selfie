@@ -7,6 +7,10 @@ use common::{
     setup_test_config_with_state_directory,
 };
 
+// The dotfiles line of a check that left something out and found nothing else.
+const PARTIAL: &str =
+    "⚠ Dotfiles in 'test-env', among what could be checked: 0 new, 0 drifted, 0 up to date";
+
 fn sandbox_with_one_unparsable_spec_in_a_git_repo() -> tempfile::TempDir {
     let temp_dir = setup_default_test_config();
     let packages_dir = temp_dir.path().join("packages");
@@ -22,10 +26,9 @@ fn sandbox_with_one_unparsable_spec_in_a_git_repo() -> tempfile::TempDir {
     temp_dir
 }
 
-// Reproduces the defect Copilot found on this branch: `sync status` printed
-// "No dotfile drift" directly under the warning naming a spec it could not
-// load. The unit tests on `no_drift_line` cover the renderer's gate in
-// isolation; this drives the real binary so a wrong gate cannot pass by
+// `sync status` puts no check mark on the dotfiles line under a warning naming a
+// spec it could not load. The unit tests on `DotfileCounts` cover the renderer's
+// gate in isolation; this drives the real binary so a wrong gate cannot pass by
 // itself.
 #[test]
 fn sync_status_does_not_report_success_over_a_spec_it_could_not_load() {
@@ -46,13 +49,12 @@ fn sync_status_does_not_report_success_over_a_spec_it_could_not_load() {
         "must name the spec it could not load: {text}"
     );
     assert!(
-        !text.contains("No dotfile drift"),
+        !text.contains("✓ Dotfiles in"),
         "must not claim a clean repository over an unloaded spec: {text}"
     );
     // The spec is one refusal, and the summary says what it covers.
     assert!(
-        text.contains("1 refusal(s) left dotfiles unchecked")
-            && text.contains("No drift among what could be checked"),
+        text.contains("1 refusal(s) left dotfiles unchecked") && text.contains(PARTIAL),
         "must render the refusal and the bounded line: {text}"
     );
     // The repository is still reported, and the refusal fails the run.
@@ -122,7 +124,7 @@ fn sync_status_does_not_report_success_over_an_unparsable_deploy_state() {
         "must name the corrupted deploy state: {text}"
     );
     assert!(
-        !text.contains("No dotfile drift"),
+        text.contains(PARTIAL) && !text.contains("✓ Dotfiles in"),
         "must not claim a clean repository over a warning it could not act on: {text}"
     );
     // Drift itself is clean over this warning, so status is too.
@@ -166,9 +168,8 @@ fn sandbox_with_a_missing_dotfiles_directory_in_a_git_repo(leaf: &str) -> tempfi
     temp_dir
 }
 
-// Reproduces the headline defect Copilot found on this branch: a warning
-// about a missing configured dotfiles directory raises no count, so `sync
-// status` still printed "No dotfile drift" directly under it.
+// A warning about a missing configured dotfiles directory raises no count, and
+// the dotfiles line under it must still not read as a whole check.
 #[test]
 fn sync_status_does_not_report_success_over_a_missing_dotfiles_directory() {
     let temp_dir = sandbox_with_a_missing_dotfiles_directory_in_a_git_repo("missing-dots");
@@ -188,7 +189,7 @@ fn sync_status_does_not_report_success_over_a_missing_dotfiles_directory() {
         "must name the configured dotfiles directory: {text}"
     );
     assert!(
-        !text.contains("No dotfile drift"),
+        text.contains(PARTIAL) && !text.contains("✓ Dotfiles in"),
         "must not claim a clean repository over a warning it could not act on: {text}"
     );
     // Drift itself is clean over this warning, so status is too.
@@ -257,8 +258,14 @@ fn deployed_in_a_git_repo() -> tempfile::TempDir {
 fn sync_status_exits_clean_over_drift() {
     let temp_dir = deployed_in_a_git_repo();
     for (content, line) in [
-        ("REPO\n", "No dotfile drift"),
-        ("EDITED\n", "1 drifted out of 1"),
+        (
+            "REPO\n",
+            "✓ Dotfiles in 'test-env': 0 new, 0 drifted, 1 up to date\n",
+        ),
+        (
+            "EDITED\n",
+            "⚠ Dotfiles in 'test-env': 0 new, 1 drifted, 0 up to date\n   drifted  ",
+        ),
     ] {
         fs::write(temp_dir.path().join(".apprc"), content).unwrap();
 
@@ -271,6 +278,53 @@ fn sync_status_exits_clean_over_drift() {
         assert!(stdout.contains(line), "{output:?}");
         assert_eq!(output.status.code(), Some(CLEAN), "{output:?}");
     }
+}
+
+// Entries never deployed leave the run clean too, and are told apart from drift.
+#[test]
+fn sync_status_lists_a_new_entry_apart_from_a_drifted_one() {
+    let temp_dir = deployed_in_a_git_repo();
+    let packages = temp_dir.path().join("packages");
+    fs::write(temp_dir.path().join(".apprc"), "EDITED\n").unwrap();
+    fs::write(packages.join("app/new"), "REPO\n").unwrap();
+    fs::write(
+        packages.join("app.yml"),
+        format!(
+            "name: app\ndotfiles:\n  - source: app/rc\n    target: ~/.apprc\n  \
+             - source: app/new\n    target: ~/.newrc\n\
+             environments:\n  {SELFIE_ENV}:\n    install: \"true\"\n"
+        ),
+    )
+    .unwrap();
+
+    let output = sandboxed_command(&temp_dir)
+        .args(["sync", "status"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let rows: Vec<&str> = stdout
+        .lines()
+        .skip_while(|line| !line.contains("Dotfiles in"))
+        .collect();
+
+    assert_eq!(output.status.code(), Some(CLEAN), "{output:?}");
+    assert_eq!(rows.len(), 3, "{stdout}");
+    assert_eq!(
+        rows[0],
+        "⚠ Dotfiles in 'test-env': 1 new, 1 drifted, 0 up to date"
+    );
+    assert!(
+        rows[1].starts_with("   new      ") && rows[1].ends_with("/.newrc"),
+        "{stdout}"
+    );
+    assert!(
+        rows[2].starts_with("   drifted  ") && rows[2].ends_with("/.apprc  target changed"),
+        "{stdout}"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Run 'selfie apply' to deploy the new"),
+        "{output:?}"
+    );
 }
 
 // A drift check that cannot list the packages gives no answer, which fails the

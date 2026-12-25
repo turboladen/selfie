@@ -292,7 +292,7 @@ struct DriftTally {
     new: usize,
     drifted: usize,
     /// Entries compared against their source, and nothing else. `sync status`
-    /// renders this as the entries in place, so an entry refused or reported
+    /// takes the entries in place from this, so an entry refused or reported
     /// unverified never reaches it.
     compared: usize,
     refused: usize,

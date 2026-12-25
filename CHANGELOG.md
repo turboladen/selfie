@@ -80,7 +80,8 @@ use instead of replacing them.
   it commits.
 - `sync push` never sends the content of a file you removed from git's index with `git rm --cached`.
   It commits the removal when git ignores the file, and otherwise leaves the file out and names it.
-- `selfie sync status` shows the state of the repository and any dotfile drift.
+- `selfie sync status` shows the state of the repository, and which dotfiles are new or have drifted
+  and why.
 - Credentials in URLs and in `user@host:path` remotes are shown as `***` in git errors and in your
   commands' output. A dotfile diff sent to an assistant hides whatever stands before an `@`.
 

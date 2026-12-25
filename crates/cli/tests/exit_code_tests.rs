@@ -121,7 +121,7 @@ fn drift_exits_three_when_an_entry_is_only_new() {
 }
 
 // A target selfie has no record of may hold content the user wrote, so it is not
-// new, and applying is not offered as the way out.
+// new, and the advice says that applying asks first.
 #[test]
 fn drift_does_not_call_an_existing_target_new() {
     let temp = sandbox();
@@ -133,7 +133,33 @@ fn drift_does_not_call_an_existing_target_new() {
     assert_eq!(code, Some(FOUND), "{output}");
     assert!(output.contains("0 new, 1 drifted out of 1"), "{output}");
     assert!(output.contains("not tracked"), "{output}");
-    assert!(!output.contains("Run 'selfie apply'"), "{output}");
+    assert!(output.contains(REDEPLOY), "{output}");
+}
+
+const REDEPLOY: &str =
+    "Run 'selfie apply' to redeploy; it asks before it overwrites a file you changed.";
+
+// Both commands name the way out of drift, in the same words, and neither names it
+// while apply would refuse to run.
+#[test]
+fn drift_and_sync_status_offer_apply_for_drift_unless_it_would_refuse() {
+    let temp = drifted();
+    let git = |args: &[&str]| common::git(temp.path(), args);
+    git(&["init", "-q", "-b", "main"]);
+
+    for command in [["dotfiles", "drift"], ["sync", "status"]] {
+        let (_, output) = run(&temp, &command);
+        assert!(output.contains(REDEPLOY), "{command:?}: {output}");
+    }
+
+    std::fs::write(temp.path().join("state/deploy-state.yml"), "not: [valid\n").unwrap();
+    let (code, output) = run(&temp, &["apply"]);
+    assert_eq!(code, Some(FAILED), "control: apply refuses: {output}");
+    for command in [["dotfiles", "drift"], ["sync", "status"]] {
+        let (_, output) = run(&temp, &command);
+        assert!(output.contains("1 drifted"), "{command:?}: {output}");
+        assert!(!output.contains("selfie apply"), "{command:?}: {output}");
+    }
 }
 
 #[test]
