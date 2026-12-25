@@ -21,9 +21,6 @@ target/alpine/
 repomix-output.xml
 *.profraw
 
-# Tilt
-.tilt-resource-deps
-
 # Docker
 .docker
 

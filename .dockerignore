@@ -7,10 +7,6 @@ debug/
 .git/
 .gitignore
 
-# Ignore Tilt files
-.tilt-resource-deps
-Tiltfile
-
 # Ignore documentation and non-essential files
 *.md
 LICENSE
