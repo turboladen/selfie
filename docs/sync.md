@@ -112,8 +112,8 @@ Push and pull work without that. Push cannot tell whether there is anything to p
 `git push` every time and reports no count.
 
 The changes line counts each changed path once, by what a push would record for it: added (on disk
-and not in the last commit), modified, or deleted (gone from disk). The count in parentheses says
-how many of those paths are staged.
+and not in the last commit), modified, or deleted (gone from disk, or removed from git's index and
+ignored). The count in parentheses says how many of those paths are staged.
 
 A changed file that a [private entry](package-files.md#private-entries) copies may hold a secret, so
 a warning names each one under the repository's lines. The MCP server's `selfie_sync_status` lists
@@ -213,8 +213,8 @@ A file that a directory replaced is listed as deleted, beside each file added in
 The list is read from what is on disk, and each commit is compared with it before it is made. A
 commit that would do something else is not made, and push stops, names the file and pushes nothing.
 That happens when a file changes in kind while push waits for your answers, such as one that is
-removed or restored. A file that is edited again is committed as it is on disk then. It also happens
-for two changes that git records in another way:
+removed or restored, or when you remove a listed file from git's index. A file that is edited again
+is committed as it is on disk then. It also happens for two changes that git records in another way:
 
 - A new file in a directory you renamed by case alone outside git, on a volume that ignores case.
   git keeps the old spelling of the directory. Push again, and the file is listed under that
@@ -292,13 +292,22 @@ no count.
 Push stops at the first group it cannot stage or commit, and pushes nothing. Before anything of that
 group is staged, it stops while git has a merge, rebase, cherry-pick, revert, bisect or `git am` in
 progress, or when a file in the group has unresolved conflicts. It also stops when `git add` refuses
-a path, such as one beyond a symlink, which leaves the index as it was, or one you removed with
-`git rm --cached`, then ignored and edited, which leaves the group's other files staged. A commit
-that fails after staging, for example on a signing error, leaves that group's files staged. The
-groups before it stay committed locally, the message says how many there are, and the next
-`sync push` that gets past the failure pushes them. A path that is on disk what the last commit has,
-such as an edit you staged and then reverted, or a new file you staged and then deleted, is left out
-with a warning, and what is staged stays staged.
+a path, such as one beyond a symlink, and leaves the index as it was. A commit that fails after
+staging, for example on a signing error, leaves that group's files staged. The groups before it stay
+committed locally, the message says how many there are, and the next `sync push` that gets past the
+failure pushes them. A path that is on disk what the last commit has, such as an edit you staged and
+then reverted, or a new file you staged and then deleted, is left out with a warning, and what is
+staged stays staged.
+
+**Files removed from git's index.** After `git rm --cached`, a file is still on disk and still in
+your last commit. Push never sends what is in it:
+
+- When git ignores the file, push commits its removal and leaves the file on your disk. Other
+  machines lose the file from their clone at their next pull.
+- When git does not ignore it, push leaves it out with a warning, whatever the flags, and what is
+  staged stays staged. Add it to `.gitignore` to stop tracking it, or run `git add` on it to keep
+  it. A file you removed with `git rm` and then wrote again looks the same to git, so it waits for
+  `git add` too.
 
 **Git repositories inside yours.** A clone below a package, such as a plugin manager in
 `tmux/plugins/tpm`, is never committed, whatever the flags: git would record an empty pointer to it,

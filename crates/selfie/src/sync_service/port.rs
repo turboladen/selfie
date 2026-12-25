@@ -454,6 +454,11 @@ impl LeftOut {
                 "{not_committed}{each} is a git repository of its own. Add {them} to .gitignore, \
                  or add {each} as a submodule and commit that with git"
             ),
+            LeftOutReason::RemovedFromIndex => format!(
+                "{not_committed}{each} was removed from git's index and is still on disk. Run 'git \
+                 add' on {them} to keep {them} in the repository, or add {them} to .gitignore to \
+                 stop tracking {them}"
+            ),
             LeftOutReason::MatchesLastCommit => format!(
                 "{not_committed}on disk {} the last commit. Only what is staged differs: commit that with \
                  git, or drop it by running 'git restore --staged' on {them}",
@@ -476,6 +481,9 @@ pub enum LeftOutReason {
     /// It is a git repository of its own, which a commit would record as an empty
     /// pointer. No option includes it.
     NestedRepository,
+    /// It was removed from git's index and is still on disk, not ignored, so committing
+    /// it could send a file the user means to stop tracking. No option includes it.
+    RemovedFromIndex,
     /// On disk it is what the last commit has, and only what is staged differs. No
     /// option includes it.
     MatchesLastCommit,
@@ -778,6 +786,20 @@ mod tests {
                 2,
                 "2 changed paths are not committed, because each is a git repository of its own. \
                  Add them to .gitignore, or add each as a submodule and commit that with git",
+            ),
+            (
+                LeftOutReason::RemovedFromIndex,
+                1,
+                "1 changed path is not committed, because it was removed from git's index and is \
+                 still on disk. Run 'git add' on it to keep it in the repository, or add it to \
+                 .gitignore to stop tracking it",
+            ),
+            (
+                LeftOutReason::RemovedFromIndex,
+                2,
+                "2 changed paths are not committed, because each was removed from git's index and \
+                 is still on disk. Run 'git add' on them to keep them in the repository, or add \
+                 them to .gitignore to stop tracking them",
             ),
             (
                 LeftOutReason::MatchesLastCommit,

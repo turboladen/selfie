@@ -4199,8 +4199,9 @@ pub enum PackageEvent {
         added_count: usize,
         /// Changed paths HEAD has and the disk still has.
         modified_count: usize,
-        /// Changed paths absent from disk. The three counts sum to the number
-        /// of changed paths.
+        /// Changed paths that a commit would remove: absent from disk, or ignored
+        /// and removed from the index. The three counts sum to the number of changed
+        /// paths.
         deleted_count: usize,
         /// Changed paths whose index entry differs from HEAD, counted apart
         /// from the three above.

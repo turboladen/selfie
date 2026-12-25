@@ -4,7 +4,8 @@ Date: 2026-12-22
 
 ## Status
 
-Accepted 2026-12-22. Decided here and not implemented yet.
+Accepted 2026-12-22. `sync push` follows rule 2, and rule 3 for nested repositories and for paths
+the index lacks. The rest is decided here and not implemented yet.
 
 Refines [0017](0017-a-changed-paths-kind-is-decided-once-from-head-and-the-disk.md), which decides
 what each changed path is: this record decides which paths are asked about and whose they are, and

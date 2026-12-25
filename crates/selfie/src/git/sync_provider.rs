@@ -798,8 +798,9 @@ impl RepoStatus {
 pub struct PathChange {
     /// The path relative to the repository root, spelled as git names it.
     pub path: PathBuf,
-    /// The path's state on disk measured against HEAD: `Deleted` when it is
-    /// absent from disk or a directory took its place, `Added` when HEAD lacks it, and `Modified` otherwise.
+    /// The path's state on disk measured against HEAD: `Deleted` when it is absent
+    /// from disk, a directory took its place, or git ignores it and the index lacks it,
+    /// `Added` when HEAD lacks it, and `Modified` otherwise.
     pub kind: ChangeType,
     /// Whether the index differs from HEAD at this path.
     pub staged: bool,
@@ -813,12 +814,22 @@ pub enum Unrecordable {
     /// It is a git repository of its own that HEAD has no submodule for. A commit
     /// would record an empty pointer to it.
     NestedRepository,
+    /// HEAD and the disk have it, the index does not, and git does not ignore it. The
+    /// user may have untracked it, or removed it and written it again, and nothing
+    /// tells the two apart.
+    RemovedFromIndex,
     /// On disk it is as HEAD has it, or is on neither side, and only the index
     /// differs. A commit of what is on disk has nothing to record for it.
     OnlyStaged,
 }
 
 impl PathChange {
+    /// Whether a commit of this change can record what the file holds on disk.
+    #[must_use]
+    pub fn sends_content(&self) -> bool {
+        self.kind != ChangeType::Deleted && self.unrecordable.is_none()
+    }
+
     /// A change to `path`, for a test double of [`GitSyncProvider`].
     #[cfg(any(test, feature = "with_mocks"))]
     #[must_use]
@@ -926,9 +937,10 @@ pub trait GitSyncProvider: Send + Sync {
     /// # Errors
     ///
     /// [`GitSyncError::OperationInProgress`] and [`GitSyncError::Conflicted`]
-    /// as [`commit`](Self::commit) gives them, before anything is written, and
-    /// [`GitSyncError::OperationFailed`] when git refuses a path, such as one
-    /// beyond a symlink, in which case the index is left as it was.
+    /// as [`commit`](Self::commit) gives them, [`GitSyncError::NotAsListed`] when
+    /// HEAD and the disk have a path that was removed from the index and is not
+    /// ignored, and [`GitSyncError::OperationFailed`] when git refuses a path, such
+    /// as one beyond a symlink. In each case the index is left as it was.
     fn stage_files(&self, repo_root: &Path, files: &[PathBuf]) -> Result<(), GitSyncError>;
 
     /// Commit `files`, which [`stage_files`](Self::stage_files) staged.

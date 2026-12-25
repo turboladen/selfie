@@ -55,52 +55,45 @@ fn a_spec_removed_from_disk_is_one_deleted_change_in_status() {
     assert_eq!(line.trim(), "1 deleted");
 }
 
-// A spec written again after `git rm` is on disk, so a broken one is refused
-// and nothing reaches the remote.
+// A spec written again after `git rm` looks as one that `git rm --cached` left on disk
+// does, so it is neither checked nor pushed until the user adds it.
 #[test]
-fn a_broken_spec_rewritten_after_git_rm_is_refused() {
-    let temp_dir = pushed_repo();
-    let packages = temp_dir.path().join("packages");
-    git(&packages, &["rm", "-q", "bat.yml"]);
-    fs::write(packages.join("bat.yml"), "environments: [not, a, map\n").unwrap();
-    let before = git_output(&temp_dir.path().join("remote.git"), &["rev-parse", "main"]);
+fn a_spec_rewritten_after_git_rm_waits_for_git_add() {
+    let valid = format!("{}description: rewritten\n", valid_spec("bat"));
+    for (content, code) in [
+        (valid.as_str(), CLEAN),
+        ("environments: [not, a, map\n", FAILED),
+    ] {
+        let temp_dir = pushed_repo();
+        let packages = temp_dir.path().join("packages");
+        let sent = || {
+            git_output(
+                &temp_dir.path().join("remote.git"),
+                &["show", "main:bat.yml"],
+            )
+        };
+        let before = sent();
+        git(&packages, &["rm", "-q", "bat.yml"]);
+        fs::write(packages.join("bat.yml"), content).unwrap();
 
-    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+        let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
 
-    assert_eq!(out.code, Some(FAILED), "{}", shown(&out));
-    assert!(out.stderr.contains("failed validation"), "{}", shown(&out));
-    assert!(out.stderr.contains("bat.yml"), "{}", shown(&out));
-    assert_eq!(
-        git_output(&temp_dir.path().join("remote.git"), &["rev-parse", "main"]),
-        before
-    );
-}
+        assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+        let why = "because it was removed from git's index and is still on disk";
+        assert_eq!(left_out(&out.stderr, why), ["bat.yml"], "{}", shown(&out));
+        assert_eq!(sent(), before);
 
-// A valid spec written again after `git rm` is pushed as an update holding
-// the new content, not as a removal.
-#[test]
-fn a_valid_spec_rewritten_after_git_rm_is_pushed_as_an_update() {
-    let temp_dir = pushed_repo();
-    let packages = temp_dir.path().join("packages");
-    git(&packages, &["rm", "-q", "bat.yml"]);
-    let rewritten = format!("{}description: rewritten\n", valid_spec("bat"));
-    fs::write(packages.join("bat.yml"), &rewritten).unwrap();
+        git(&packages, &["add", "bat.yml"]);
+        let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
 
-    let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
-
-    assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
-    assert!(
-        out.stdout.contains("chore(bat): update package spec"),
-        "{}",
-        shown(&out)
-    );
-    assert_eq!(
-        git_output(
-            &temp_dir.path().join("remote.git"),
-            &["show", "main:bat.yml"]
-        ),
-        rewritten.trim()
-    );
+        assert_eq!(out.code, Some(code), "{}", shown(&out));
+        if code == CLEAN {
+            assert_eq!(sent(), valid.trim());
+        } else {
+            assert!(out.stderr.contains("failed validation"), "{}", shown(&out));
+            assert_eq!(sent(), before);
+        }
+    }
 }
 
 // A spec whose command redirects to a relative path, a variable or from a file,
@@ -425,6 +418,30 @@ fn a_push_names_the_files_of_private_entries() {
             assert_eq!(named, 1, "{}", shown(&out));
             assert!(out.stderr.contains(expected), "{}", shown(&out));
         }
+    }
+}
+
+// No push sends what is in a file removed from the index, ignored or not, so neither
+// status nor a push says that one would.
+#[test]
+fn a_private_file_removed_from_the_index_is_not_said_to_be_sent() {
+    for ignored in [false, true] {
+        let temp_dir = private_changes();
+        let packages = temp_dir.path().join("packages");
+        git(&packages, &["rm", "-q", "--cached", "bat/netrc"]);
+        if ignored {
+            fs::create_dir_all(packages.join(".git/info")).unwrap();
+            fs::write(packages.join(".git/info/exclude"), "netrc\n").unwrap();
+        }
+
+        let status = run_sandboxed(&temp_dir, &["sync", "status"]);
+        assert!(status.stderr.contains("bat/token"), "{}", shown(&status));
+        assert!(!shown(&status).contains("bat/netrc"), "{}", shown(&status));
+
+        let push = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+        assert_eq!(push.code, Some(CLEAN), "{}", shown(&push));
+        let said = "commits the file of a private entry: 'bat/token'.";
+        assert!(push.stderr.contains(said), "{}", shown(&push));
     }
 }
 
@@ -1049,10 +1066,50 @@ fn a_staged_file_where_a_directory_was_removed_is_named_beside_the_removal() {
     assert_eq!(git_output(&packages, &staged), "A\tbat/themes");
 }
 
-// A source removed from the index alone and then ignored is one git refuses to stage
-// once it is edited. The push stops there, and says that the commit before it was made.
+// A file the user stopped tracking may hold what they mean to keep from the remote, so
+// no push stages it, edited or not and whatever the flags. The rest of its package goes.
 #[test]
-fn an_edited_source_that_is_ignored_stops_the_push_after_the_commits_before_it() {
+fn a_file_removed_from_the_index_alone_is_never_pushed() {
+    let flags: [&[&str]; 3] = [&[], &["--batch"], &["--batch", "--include-ungrouped"]];
+    for flags in flags {
+        for content in ["old\n", "token\n"] {
+            let temp_dir = setup_default_test_config();
+            let packages = temp_dir.path().join("packages");
+            fs::write(packages.join("bat.yml"), valid_spec("bat")).unwrap();
+            fs::create_dir(packages.join("bat")).unwrap();
+            for file in ["bat/config", "bat/theme", "note"] {
+                fs::write(packages.join(file), "old\n").unwrap();
+            }
+            package_repo_with_remote(&temp_dir);
+            git(&packages, &["rm", "-q", "--cached", "bat/config", "note"]);
+            for file in ["bat/config", "note"] {
+                fs::write(packages.join(file), content).unwrap();
+            }
+            fs::write(packages.join("bat/theme"), "new\n").unwrap();
+
+            let out = run_sandboxed(&temp_dir, &[&["sync", "push", "--yes"], flags].concat());
+
+            assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+            assert_eq!(listed(&out.stdout), ["M\tbat/theme"], "{}", shown(&out));
+            let why = "because each was removed from git's index and is still on disk";
+            let left = left_out(&out.stderr, why);
+            assert_eq!(left, ["bat/config", "note"], "{}", shown(&out));
+            let remote = temp_dir.path().join("remote.git");
+            for file in ["bat/config", "note"] {
+                let sent = git_output(&remote, &["show", &format!("main:{file}")]);
+                assert_eq!(sent, "old", "{file}");
+                assert_eq!(fs::read_to_string(packages.join(file)).unwrap(), content);
+            }
+            let staged = ["diff", "--cached", "--name-status"];
+            assert_eq!(git_output(&packages, &staged), "D\tbat/config\nD\tnote");
+        }
+    }
+}
+
+// git refuses to stage a file beyond a symlink. The push stops there, and says that the
+// commit before it was made.
+#[test]
+fn a_source_beyond_a_symlink_stops_the_push_after_the_commits_before_it() {
     let temp_dir = pushed_repo();
     let packages = temp_dir.path().join("packages");
     fs::write(packages.join("fd.yml"), valid_spec("fd")).unwrap();
@@ -1060,44 +1117,59 @@ fn an_edited_source_that_is_ignored_stops_the_push_after_the_commits_before_it()
     fs::write(packages.join("fd/config"), "x\n").unwrap();
     git(&packages, &["add", "fd", "fd.yml"]);
     git(&packages, &["commit", "-q", "-m", "fd"]);
-    git(&packages, &["rm", "-q", "--cached", "fd/config"]);
-    fs::write(packages.join(".gitignore"), "fd/config\n").unwrap();
-    git(&packages, &["add", ".gitignore"]);
-    git(
-        &packages,
-        &["commit", "-q", "-m", "ignore", "--", ".gitignore"],
-    );
     git(&packages, &["push", "-q"]);
+    let elsewhere = temp_dir.path().join("elsewhere");
+    fs::rename(packages.join("fd"), &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, packages.join("fd")).unwrap();
+    fs::write(elsewhere.join("config"), "y\n").unwrap();
     let edited = format!("{}description: x\n", valid_spec("bat"));
     fs::write(packages.join("bat.yml"), edited).unwrap();
 
-    // Not edited, it is as the last commit has it, and stops nothing.
-    let same = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
-    assert_eq!(same.code, Some(CLEAN), "{}", shown(&same));
-    let why = "because on disk it matches the last commit";
-    assert_eq!(
-        left_out(&same.stderr, why),
-        ["fd/config"],
-        "{}",
-        shown(&same)
-    );
-
-    fs::write(packages.join("bat.yml"), valid_spec("bat")).unwrap();
-    fs::write(packages.join("fd/config"), "y\n").unwrap();
     let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
 
     assert_eq!(out.code, Some(FAILED), "{}", shown(&out));
     for part in [
-        "Failed to stage files: git add: The following paths are ignored",
+        "Failed to stage files: git add: ",
+        "is beyond a symbolic link",
         ". The commit made before it is in your repository and was not pushed",
     ] {
         assert!(out.stderr.contains(part), "{part}: {}", shown(&out));
     }
-    let subjects = ["log", "--format=%s", "origin/main..HEAD"];
-    assert_eq!(
-        git_output(&packages, &subjects),
-        "chore(bat): update package spec"
-    );
+}
+
+// A file removed from the index and ignored is one the user stopped tracking. A push
+// commits its removal, edited or not, and never touches the file. The next has nothing
+// to say of it.
+#[test]
+fn an_ignored_file_removed_from_the_index_is_pushed_as_a_removal() {
+    for content in ["x\n", "token\n"] {
+        let temp_dir = pushed_repo();
+        let packages = temp_dir.path().join("packages");
+        fs::write(packages.join("fd.yml"), valid_spec("fd")).unwrap();
+        fs::create_dir(packages.join("fd")).unwrap();
+        fs::write(packages.join("fd/config"), "x\n").unwrap();
+        fs::write(packages.join(".gitignore"), "/fd/\n").unwrap();
+        git(&packages, &["add", "-f", "fd", "fd.yml", ".gitignore"]);
+        git(&packages, &["commit", "-q", "-m", "fd"]);
+        git(&packages, &["push", "-q"]);
+        git(&packages, &["rm", "-q", "--cached", "fd/config"]);
+        fs::write(packages.join("fd/config"), content).unwrap();
+
+        let out = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+
+        assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
+        assert_eq!(listed(&out.stdout), ["D\tfd/config"], "{}", shown(&out));
+        assert_eq!(remote_files(&temp_dir), ".gitignore\nbat.yml\nfd.yml");
+        assert_eq!(
+            fs::read_to_string(packages.join("fd/config")).unwrap(),
+            content
+        );
+        assert_eq!(git_output(&packages, &["status", "--porcelain"]), "");
+
+        let again = run_sandboxed(&temp_dir, &["sync", "push", "--yes"]);
+        assert_eq!(again.code, Some(CLEAN), "{}", shown(&again));
+        assert!(!shown(&again).contains("fd/config"), "{}", shown(&again));
+    }
 }
 
 // `git mv` to another case, undone with a plain `mv`, is still a rename to git.
