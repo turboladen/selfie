@@ -275,7 +275,7 @@ pub(crate) enum SpecSubcommands {
 
     /// Validate spec file(s)
     ///
-    /// Validates a single spec, or all specs with --all.
+    /// Validates a single spec, or every spec file with --all.
     /// Performs comprehensive validation including schema validation,
     /// environment configuration checks, and command syntax verification.
     ///
@@ -286,7 +286,8 @@ pub(crate) enum SpecSubcommands {
         #[arg(conflicts_with = "all", required_unless_present = "all", add = ArgValueCompleter::new(complete_package_names))]
         package_name: Option<String>,
 
-        /// Validate all packages for the current environment
+        /// Validate every spec file, whatever environments it declares, in place
+        /// of one named
         #[arg(long)]
         all: bool,
     },
@@ -297,11 +298,11 @@ pub(crate) enum SpecSubcommands {
     /// No commands are executed — this is a fast file-only operation.
     ///
     /// Example: `selfie spec list`
-    /// Example: `selfie spec list --all`
+    /// Example: `selfie spec list --all-environments`
     List {
-        /// Show all specs regardless of current environment relevance
+        /// List specs for all environments, not only the current one
         #[arg(long)]
-        all: bool,
+        all_environments: bool,
     },
 
     /// Search specs by keyword
@@ -400,7 +401,8 @@ pub(crate) enum PackageSubcommands {
         #[arg(conflicts_with = "all", required_unless_present = "all", add = ArgValueCompleter::new(complete_package_names))]
         package_name: Option<String>,
 
-        /// Audit all packages for the current environment
+        /// Audit every package for the current environment, in place of one
+        /// named
         #[arg(long)]
         all: bool,
     },
@@ -408,17 +410,17 @@ pub(crate) enum PackageSubcommands {
     /// List packages relevant to the current environment
     ///
     /// By default, displays only packages that support the current environment,
-    /// showing name and installation status. Use --all to see all packages
-    /// regardless of environment relevance.
+    /// showing name and installation status. Use --all-environments to see the
+    /// packages for all environments.
     ///
     /// Example: `selfie package list`
+    /// Example: `selfie package list --all-environments`
     List {
-        /// Show all packages regardless of current environment relevance
+        /// List packages for all environments, not only the current one
         ///
-        /// By default, only packages relevant to the current environment are shown.
-        /// Use this flag to display all packages with their supported environments.
+        /// Adds a column naming the environments each package supports.
         #[arg(long)]
-        all: bool,
+        all_environments: bool,
     },
 
     /// Show runtime status for a package in the current environment

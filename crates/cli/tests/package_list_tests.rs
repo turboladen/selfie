@@ -2,7 +2,10 @@ pub mod common;
 
 use std::fs;
 
-use common::{CLEAN, FAILED, FOUND, add_package, sandboxed_command, setup_default_test_config};
+use common::{
+    CLEAN, FAILED, FOUND, USAGE, add_package, run_sandboxed, sandboxed_command,
+    setup_default_test_config, shown,
+};
 use predicates::prelude::*;
 use selfie::package::PackageBuilder;
 
@@ -233,7 +236,7 @@ fn test_package_list_all_flag_environment_ordering() {
     }
 
     let mut cmd = sandboxed_command(&temp_dir);
-    cmd.args(["package", "list", "--all"]);
+    cmd.args(["package", "list", "--all-environments"]);
 
     let output = cmd.assert().code(CLEAN).get_output().stdout.clone();
     let output_str = String::from_utf8_lossy(&output);
@@ -304,7 +307,7 @@ fn test_package_list_all_flag_shows_all_packages() {
 
     // Test --all flag behavior (all packages)
     let mut cmd_all = sandboxed_command(&temp_dir);
-    cmd_all.args(["package", "list", "--all"]);
+    cmd_all.args(["package", "list", "--all-environments"]);
 
     let output_all = cmd_all.assert().code(CLEAN).get_output().stdout.clone();
     let output_all_str = String::from_utf8_lossy(&output_all);
@@ -341,7 +344,7 @@ fn test_package_list_all_flag_not_relevant_status() {
     add_package(&temp_dir, &package_no_check);
 
     let mut cmd = sandboxed_command(&temp_dir);
-    cmd.args(["package", "list", "--all"]);
+    cmd.args(["package", "list", "--all-environments"]);
 
     let output = cmd.assert().code(CLEAN).get_output().stdout.clone();
     let output_str = String::from_utf8_lossy(&output);
@@ -457,7 +460,7 @@ fn test_package_list_environment_mismatch_shows_stats() {
         // The advice is about the run, not the answer, so it is on stderr.
         .stderr(predicate::str::contains("Suggestion"))
         .stderr(predicate::str::contains("--environment <env>"))
-        .stderr(predicate::str::contains("--all"))
+        .stderr(predicate::str::contains("--all-environments"))
         .stdout(predicate::str::contains("Suggestion").not());
 }
 
@@ -623,7 +626,7 @@ mod a_spec_selfie_will_not_read {
     }
 }
 
-// The listing is a table: a package's status and, under `--all`, its
+// The listing is a table: a package's status and, under `--all-environments`, its
 // environments are cells of their own, and an unreadable or refused spec is a
 // row whose Status says why.
 mod table {
@@ -665,7 +668,7 @@ mod table {
 
     #[test]
     fn all_puts_status_and_environments_in_their_own_cells() {
-        let stdout = listing(&["package", "list", "--all"]);
+        let stdout = listing(&["package", "list", "--all-environments"]);
 
         let bat = row(&stdout, "bat");
         assert_eq!(bat[1], "bat", "{bat:?}");
@@ -677,7 +680,7 @@ mod table {
         assert!(!stdout.contains("Installed ("), "{stdout}");
     }
 
-    // Control: without `--all` there is no Environments column.
+    // Control: without `--all-environments` there is no Environments column.
     #[test]
     fn without_all_there_is_no_environments_column() {
         let stdout = listing(&["package", "list"]);
@@ -688,14 +691,17 @@ mod table {
 
     #[test]
     fn an_unreadable_or_refused_spec_is_a_row_saying_why() {
-        let all = listing(&["package", "list", "--all"]);
+        let all = listing(&["package", "list", "--all-environments"]);
         let broken = row(&all, "broken");
         assert!(broken[2].starts_with("unparsable: "), "{broken:?}");
         assert_eq!(broken[3], "-", "{broken:?}");
 
         // A spec with no environment is refused for this one, and for every
-        // one under `--all`, where it has no environments to show.
-        for args in [&["package", "list"][..], &["package", "list", "--all"]] {
+        // one under `--all-environments`, where it has no environments to show.
+        for args in [
+            &["package", "list"][..],
+            &["package", "list", "--all-environments"],
+        ] {
             let stdout = listing(args);
             let noenv = row(&stdout, "noenv");
             assert!(
@@ -707,8 +713,8 @@ mod table {
         assert_eq!(row(&all, "noenv")[3], "-", "{all}");
     }
 
-    // A spec with no environment alone makes `--all` exit 3, as it does without
-    // `--all`: the listing found a spec selfie will not read.
+    // A spec with no environment alone makes `--all-environments` exit 3, as it does without
+    // `--all-environments`: the listing found a spec selfie will not read.
     #[test]
     fn all_exits_3_for_a_spec_declaring_no_environment() {
         let temp_dir = setup_default_test_config();
@@ -721,7 +727,7 @@ mod table {
         fs::write(packages.join("noenv.yaml"), "name: noenv\n").unwrap();
 
         let output = sandboxed_command(&temp_dir)
-            .args(["package", "list", "--all"])
+            .args(["package", "list", "--all-environments"])
             .output()
             .unwrap();
 
@@ -903,4 +909,34 @@ fn package_check_names_the_shells_diagnosis() {
         all.contains("found it not installed (command not found, exit code 127)"),
         "got:\n{all}"
     );
+}
+
+// The listings take `--all-environments`. `--all` means every package a command
+// can act on, in place of one named, so a listing has no such flag.
+#[test]
+fn a_listing_has_no_all_flag() {
+    let temp_dir = setup_default_test_config();
+    add_package(
+        &temp_dir,
+        &PackageBuilder::default()
+            .name("away")
+            .environment("elsewhere", |env| env.install("true"))
+            .build(),
+    );
+
+    for group in ["package", "spec"] {
+        let old = run_sandboxed(&temp_dir, &[group, "list", "--all"]);
+        assert_eq!(old.code, Some(USAGE), "{group}: {}", shown(&old));
+        assert!(
+            old.stderr.contains("unexpected argument '--all'"),
+            "{group}: {}",
+            shown(&old)
+        );
+
+        let here = run_sandboxed(&temp_dir, &[group, "list"]);
+        assert!(!here.stdout.contains("away"), "{group}: {}", shown(&here));
+        let every = run_sandboxed(&temp_dir, &[group, "list", "--all-environments"]);
+        assert_eq!(every.code, Some(CLEAN), "{group}: {}", shown(&every));
+        assert!(every.stdout.contains("away"), "{group}: {}", shown(&every));
+    }
 }

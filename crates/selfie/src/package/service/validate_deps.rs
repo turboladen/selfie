@@ -4,56 +4,50 @@
 //! in every environment it declares, so validation reports what install would
 //! refuse.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
 use crate::package::{
     Package, SpecOrigin, environment_field,
     event::{EventSender, OperationFailure},
-    port::{LookupFailure, PackageRepository},
+    port::{LookupFailure, PackageError, PackageRepository},
     service::deps::resolve_dependencies,
+    validate::level_in,
 };
 use crate::validation::{IssueMessage, ValidationErrorCategory, ValidationIssue};
 
-/// The dependency issues of each spec in `packages`, keyed by its file.
+/// The dependency issues of `package`.
 ///
 /// A dependency cycle, including one through `recommends`, a dependency that
 /// is missing, and a dependency that cannot be installed in an environment the
-/// spec declares are errors, since install refuses each. A recommend that is
-/// missing or cannot be installed there is a warning, since install only warns.
+/// spec declares are errors, since install refuses each, except that a
+/// dependency refused only for a blank install command outside `current_env` is a
+/// notice. A recommend that is
+/// missing or cannot be installed there is a warning in `current_env` and a
+/// notice in any other environment, since install only warns.
 pub(super) async fn dependency_issues<PR>(
     repo: &PR,
-    packages: &[&Package],
+    package: &Package,
+    current_env: &str,
     sender: &EventSender,
-) -> BTreeMap<PathBuf, Vec<ValidationIssue>>
+) -> Vec<ValidationIssue>
 where
     PR: PackageRepository,
 {
-    let mut issues: BTreeMap<PathBuf, Vec<ValidationIssue>> = BTreeMap::new();
-    for package in packages {
-        // A standalone dotfile spec has no environments and is never installed.
-        if package.origin() != SpecOrigin::PackageDirectory {
+    let mut issues = Vec::new();
+    // A standalone dotfile spec has no environments and is never installed.
+    if package.origin() != SpecOrigin::PackageDirectory {
+        return issues;
+    }
+    // Install looks a package up by its file name, never by its `name` field, so
+    // the root is resolved by that name too.
+    let Some(lookup_name) = package.path().file_stem().and_then(|stem| stem.to_str()) else {
+        return issues;
+    };
+    for environment in package.environments().keys() {
+        // A refused spec's edges cannot be trusted, and the refusal is already
+        // reported as an error of its own.
+        if package.is_refused(environment) {
             continue;
         }
-        // Install looks a package up by its file name, never by its `name`
-        // field, so the root is resolved by that name too.
-        let Some(lookup_name) = package.path().file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
-        };
-        for environment in package.environments().keys() {
-            // A refused spec's edges cannot be trusted, and the refusal is
-            // already reported as an error of its own.
-            if package.is_refused(environment) {
-                continue;
-            }
-            let found = issues_in(repo, lookup_name, environment, sender).await;
-            if !found.is_empty() {
-                issues
-                    .entry(package.path().clone())
-                    .or_default()
-                    .extend(found);
-            }
-        }
+        issues.extend(issues_in(repo, lookup_name, environment, current_env, sender).await);
     }
     issues
 }
@@ -62,6 +56,7 @@ async fn issues_in<PR>(
     repo: &PR,
     lookup_name: &str,
     environment: &str,
+    current_env: &str,
     sender: &EventSender,
 ) -> Vec<ValidationIssue>
 where
@@ -91,7 +86,18 @@ where
     // The root's own refusal is not a dependency's, and other checks report it.
     for (name, failure) in graph.refusals() {
         if graph.required_by.contains_key(name) {
-            issues.push(ValidationIssue::error(
+            // A stub for another machine is the same gap here as on its own
+            // spec, so it takes the level the blank install takes there. In this
+            // one, install refuses the dependent.
+            let make = match failure {
+                OperationFailure::Package(PackageError::NoInstallCommand { .. })
+                    if environment != current_env =>
+                {
+                    level_in(environment, current_env)
+                }
+                _ => ValidationIssue::error,
+            };
+            issues.push(make(
                 ValidationErrorCategory::Dependency,
                 &environment_field(environment, "dependencies"),
                 in_environment(environment, failure_message(failure)),
@@ -103,7 +109,8 @@ where
         if let Some(message) =
             recommend_refusal(repo, lookup_name, recommend, environment, sender).await
         {
-            issues.push(ValidationIssue::warning(
+            let make = level_in(environment, current_env);
+            issues.push(make(
                 ValidationErrorCategory::Dependency,
                 &environment_field(environment, "recommends"),
                 in_environment(environment, message),
@@ -439,10 +446,108 @@ mod tests {
         assert!(warning.2.contains("nowhere"), "{issues:#?}");
     }
 
-    // A spec the run does not validate, because it declares only another
-    // environment, is reported by neither validation nor this check.
+    // A recommend install would skip is a warning in this machine's environment
+    // and a notice in another's.
     #[tokio::test]
-    async fn a_spec_the_run_leaves_out_reports_nothing() {
+    async fn a_skipped_recommend_in_another_environment_is_a_notice() {
+        let app = spec(
+            "app",
+            "  home:\n    install: \"true\"\n    recommends: [gone]\n",
+        );
+
+        let on_home = dependency_issues_of(&[("app", &app)], "home").await;
+        let on_work = dependency_issues_of(&[("app", &app)], "work").await;
+
+        let levels = |issues: &[(String, ValidationLevel, String)]| -> Vec<ValidationLevel> {
+            issues.iter().map(|(_, level, _)| *level).collect()
+        };
+        assert_eq!(levels(&on_home), [ValidationLevel::Warning], "{on_home:#?}");
+        assert_eq!(levels(&on_work), [ValidationLevel::Info], "{on_work:#?}");
+    }
+
+    // A dependency whose only fault is a blank install is judged as that blank
+    // install is: an error for the machine being validated on, where install
+    // refuses the dependent, and a notice for any other.
+    #[tokio::test]
+    async fn a_stub_dependency_is_a_notice_only_in_another_environment() {
+        let tool = spec(
+            "tool",
+            "  linux:\n    install: \"true\"\n    dependencies: [dolt]\n",
+        );
+        let dolt = spec("dolt", "  linux:\n    install: \"# TODO\"\n");
+        let specs = [("tool", tool.as_str()), ("dolt", dolt.as_str())];
+
+        let on_mac = dependency_issues_of(&specs, "mac").await;
+        let on_linux = dependency_issues_of(&specs, "linux").await;
+
+        for (issues, level) in [
+            (&on_mac, ValidationLevel::Info),
+            (&on_linux, ValidationLevel::Error),
+        ] {
+            let [(name, found, message)] = issues.as_slice() else {
+                panic!("one issue, on the dependent: {issues:#?}");
+            };
+            assert_eq!(name, "tool", "{issues:#?}");
+            assert_eq!(*found, level, "{issues:#?}");
+            assert!(message.contains("dolt"), "{issues:#?}");
+        }
+    }
+
+    // The same for a stub two dependencies down, on each spec above it.
+    #[tokio::test]
+    async fn a_transitive_stub_dependency_is_a_notice_in_another_environment() {
+        let a = spec(
+            "a",
+            "  linux:\n    install: \"true\"\n    dependencies: [b]\n",
+        );
+        let b = spec(
+            "b",
+            "  linux:\n    install: \"true\"\n    dependencies: [stub]\n",
+        );
+        let stub = spec("stub", "  linux:\n    install: \"# TODO\"\n");
+
+        let issues = dependency_issues_of(&[("a", &a), ("b", &b), ("stub", &stub)], "mac").await;
+
+        let found: Vec<(&str, ValidationLevel)> = issues
+            .iter()
+            .map(|(name, level, _)| (name.as_str(), *level))
+            .collect();
+        assert_eq!(
+            found,
+            [("a", ValidationLevel::Info), ("b", ValidationLevel::Info)],
+            "{issues:#?}"
+        );
+    }
+
+    // A stub beside a dependency that is missing, or that has no entry for the
+    // environment, does not soften that one.
+    #[tokio::test]
+    async fn a_stub_does_not_soften_another_dependency_problem() {
+        let stub = spec("stub", "  linux:\n    install: \"# TODO\"\n");
+        let bsd = spec("bsd", "  bsd:\n    install: \"true\"\n");
+        for other in ["gone", "bsd"] {
+            let tool = spec(
+                "tool",
+                &format!("  linux:\n    install: \"true\"\n    dependencies: [stub, {other}]\n"),
+            );
+
+            let issues =
+                dependency_issues_of(&[("tool", &tool), ("stub", &stub), ("bsd", &bsd)], "mac")
+                    .await;
+
+            assert!(
+                issues.iter().any(|(name, level, message)| name == "tool"
+                    && *level == ValidationLevel::Error
+                    && message.contains(other)),
+                "{other}: {issues:#?}"
+            );
+        }
+    }
+
+    // A dependency problem in another machine's environment is reported from
+    // this one.
+    #[tokio::test]
+    async fn a_spec_for_another_environment_is_resolved_too() {
         let tool = spec(
             "tool",
             "  work:\n    install: \"true\"\n    dependencies: [dolt]\n",
@@ -450,14 +555,10 @@ mod tests {
         let dolt = spec("dolt", "  home:\n    install: \"true\"\n");
 
         let on_home = dependency_issues_of(&[("tool", &tool), ("dolt", &dolt)], "home").await;
-        let on_work = dependency_issues_of(&[("tool", &tool), ("dolt", &dolt)], "work").await;
 
-        assert!(on_home.is_empty(), "{on_home:#?}");
-        assert_eq!(
-            on_work.len(),
-            1,
-            "the control: on work it is found: {on_work:#?}"
-        );
+        assert_eq!(on_home.len(), 1, "{on_home:#?}");
+        assert_eq!(on_home[0].0, "tool", "{on_home:#?}");
+        assert!(on_home[0].2.contains("`work`"), "{on_home:#?}");
     }
 
     // The control: a graph install resolves, with a shared dependency and a

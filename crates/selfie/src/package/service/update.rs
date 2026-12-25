@@ -1000,11 +1000,12 @@ mod tests {
         (result, validation_results(&mut rx))
     }
 
-    // The configured environment is `test-env`; this spec configures only `other`.
-    fn package_warning_about_its_environment() -> crate::package::Package {
+    // A homepage that is not http draws a warning.
+    fn package_with_a_warning() -> crate::package::Package {
         PackageBuilder::default()
             .name("test-pkg")
-            .environment("other", |b| b.install("true"))
+            .homepage("ftp://example.com")
+            .environment("test-env", |b| b.install("true"))
             .path("/test/packages/test-pkg.yml")
             .build()
     }
@@ -1013,8 +1014,7 @@ mod tests {
     // as a create does, and saves.
     #[tokio::test]
     async fn an_update_that_warns_is_saved_and_reports_the_warning() {
-        let (result, results) =
-            update_description_of(package_warning_about_its_environment(), 1, Ok(())).await;
+        let (result, results) = update_description_of(package_with_a_warning(), 1, Ok(())).await;
 
         assert!(
             matches!(result, OperationResult::Success(_)),
@@ -1027,10 +1027,7 @@ mod tests {
         assert!(
             results[0].issues.iter().any(|issue| {
                 matches!(issue.level, ValidationLevel::Warning)
-                    && issue
-                        .message
-                        .to_string()
-                        .contains("Current environment 'test-env' is not configured")
+                    && issue.message.to_string().contains("http or https")
             }),
             "got: {results:?}"
         );
@@ -1045,7 +1042,7 @@ mod tests {
         )));
 
         let (result, results) =
-            update_description_of(package_warning_about_its_environment(), 1, failing_save).await;
+            update_description_of(package_with_a_warning(), 1, failing_save).await;
 
         assert!(matches!(result, OperationResult::Failure(_)), "{result:?}");
         assert_eq!(results.len(), 1, "got: {results:?}");

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::yaml::SourceLocation;
 
 use crate::parts::{Composed, Message, Parts};
-use crate::validation::{ValidationErrorCategory, ValidationIssue, ValidationIssues};
+use crate::validation::{IssueMessage, ValidationErrorCategory, ValidationIssue, ValidationIssues};
 
 use super::{
     DotfileEntry, DotfileField, EnvironmentField, KnownFields, Package, PackageField,
@@ -333,6 +333,22 @@ fn unknown_dotfile_issue(entry_key: UnknownEntryKey) -> ValidationIssue {
     )
 }
 
+/// Returns the constructor for a gap in `environment`'s entry, such as a blank
+/// install: a warning in `current_env`, the machine being validated on, and a
+/// notice in any other.
+// A notice neither fails a run nor stops a push, so a stub for a machine not
+// set up yet blocks nothing here. A malformed entry does not go through this.
+pub(crate) fn level_in(
+    environment: &str,
+    current_env: &str,
+) -> fn(ValidationErrorCategory, &str, IssueMessage, Option<&str>) -> ValidationIssue {
+    if environment == current_env {
+        ValidationIssue::warning
+    } else {
+        ValidationIssue::info
+    }
+}
+
 /// The warning for a command that does not parse as POSIX sh, saying why.
 fn not_posix_sh(field_name: &str, why: &str) -> ValidationIssue {
     ValidationIssue::warning(
@@ -346,8 +362,7 @@ fn not_posix_sh(field_name: &str, why: &str) -> ValidationIssue {
 }
 
 /// The issues with `command` as the `field` command, such as `install`, of
-/// `environment`: where it does not parse as POSIX sh, or uses a form worth a
-/// second look. Each is a warning.
+/// `environment`: where it does not parse as POSIX sh. Each is a warning.
 #[must_use]
 pub fn command_issues(environment: &str, field: &str, command: &str) -> Vec<ValidationIssue> {
     single_command_issues(command, &environment_field(environment, field))
@@ -376,16 +391,6 @@ fn single_command_issues(command: &str, field_name: &str) -> Vec<ValidationIssue
         issues.push(not_posix_sh(
             field_name,
             "it has an empty pipeline stage, `| |`",
-        ));
-    }
-
-    // Check for command injection risks with backticks
-    if command.contains('`') {
-        issues.push(ValidationIssue::warning(
-            ValidationErrorCategory::CommandSyntax,
-            field_name,
-            "Contains command substitution with backticks",
-            Some("Consider using $() for command substitution instead of backticks."),
         ));
     }
 
@@ -667,7 +672,15 @@ impl Package {
             && self.requires_environments()
             && !self.environments.value.contains_key(current_env)
         {
-            issues.push(ValidationIssue::warning(
+            // Having nothing for this machine is no defect in a spec written for
+            // others, so it is a notice, which neither fails a run nor stops a
+            // push. A spec declaring no environment has nothing for any machine.
+            let make = if self.environments.value.is_empty() {
+                ValidationIssue::warning
+            } else {
+                ValidationIssue::info
+            };
+            issues.push(make(
                 ValidationErrorCategory::Environment,
                 "environments",
                 Message::from(
@@ -687,14 +700,15 @@ impl Package {
 
         // Validate each environment's required fields
         for (env_name, env_config) in self.environments_sorted() {
-            // A warning, not an error: the spec loads, and `package install`
-            // refuses this environment for having no install command. spec
+            // Never an error: the spec loads, and `package install` refuses
+            // only this environment for having no install command. spec
             // create's template writes a comment-only install, and must save.
             if env_config.install().is_none() {
-                issues.push(ValidationIssue::warning(
+                let make = level_in(env_name, current_env);
+                issues.push(make(
                     ValidationErrorCategory::RequiredField,
                     &environment_field(env_name, "install"),
-                    "The install command is blank, so `package install` refuses this environment unless its check says the package is already installed",
+                    IssueMessage::from("The install command is blank, so `package install` refuses this environment unless its check says the package is already installed"),
                     Some("Give it a command, such as 'brew install package-name'."),
                 ));
             }
@@ -2498,7 +2512,7 @@ dotfiles:
 
     #[test]
     fn test_validate_environments() {
-        // Test missing current environment
+        // A spec for other environments only is a notice here
         let package = PackageBuilder::default()
             .name("test-package")
             .environment("other-env", |b| b.install("test install"))
@@ -2506,8 +2520,14 @@ dotfiles:
 
         let issues = package.validate_environments_contents("test-env");
         assert_eq!(issues.len(), 1);
-        assert_eq!(issues[0].level(), ValidationLevel::Warning);
+        assert_eq!(issues[0].level(), ValidationLevel::Info);
         assert!(issues[0].message().contains("not configured"));
+
+        // A spec declaring no environment at all has nothing for any machine
+        let package = PackageBuilder::default().name("test-package").build();
+        let issues = package.validate_environments_contents("test-env");
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].level(), ValidationLevel::Warning);
 
         // Test empty install command
         let mut package = PackageBuilder::default().name("test-package").build();
@@ -2576,6 +2596,37 @@ dotfiles:
                 "{blank:?}: {issues:?}"
             );
         }
+    }
+
+    // A blank install is a warning for this machine's environment and a notice
+    // for another's.
+    #[test]
+    fn a_blank_install_for_another_environment_is_a_notice() {
+        let package = PackageBuilder::default()
+            .name("test-package")
+            .environment("here", |b| b.install("# TODO"))
+            .environment("there", |b| b.install("# TODO"))
+            .build();
+
+        let found: Vec<(String, ValidationLevel)> = package
+            .validate_environments_contents("here")
+            .iter()
+            .map(|issue| (issue.field.clone(), issue.level()))
+            .collect();
+
+        assert_eq!(
+            found,
+            [
+                (
+                    "environments.here.install".to_string(),
+                    ValidationLevel::Warning
+                ),
+                (
+                    "environments.there.install".to_string(),
+                    ValidationLevel::Info
+                ),
+            ]
+        );
     }
 
     // The control: a command with words, a trailing comment included, draws none.
@@ -2692,18 +2743,17 @@ dotfiles:
         }
     }
 
+    // Backticks are command substitution, which is valid shell.
     #[test]
-    fn test_validate_command_syntax() {
-        // Test backticks (warning)
-        let package = PackageBuilder::default()
-            .name("test-package")
-            .environment("test-env", |b| b.install("echo `date`"))
-            .build();
-
-        let issues = package.validate_command_syntax();
-        assert_eq!(issues.len(), 1);
-        assert_eq!(issues[0].level(), ValidationLevel::Warning);
-        assert!(issues[0].message().contains("backticks"));
+    fn backticks_draw_no_syntax_issue() {
+        for command in ["echo `date`", "echo 'use `x`'"] {
+            let package = PackageBuilder::default()
+                .name("test-package")
+                .environment("test-env", |b| b.install(command))
+                .build();
+            let issues = package.validate_command_syntax();
+            assert!(issues.is_empty(), "{command}: {issues:?}");
+        }
     }
 
     #[test]
@@ -2723,7 +2773,7 @@ dotfiles:
         let package = PackageBuilder::default()
             .name("")
             .homepage("invalid-url")
-            .environment("other-env", |b| b.install("echo `test`"))
+            .environment("other-env", |b| b.install("echo 'test"))
             .build();
 
         let result = package.validate("test-env");

@@ -147,6 +147,33 @@ where
     issues.into()
 }
 
+/// Every issue `spec validate` reports for `package`: its own, `across` for the
+/// targets it shares with other specs, and what resolving its dependencies finds.
+///
+/// `source` is the repository that loaded `package`, and `packages` is the one
+/// dependencies are looked up in.
+// `spec validate <name>` and `--all` both judge a spec here, so they cannot
+// report different things for it.
+pub(super) async fn spec_issues<PR>(
+    package: &Package,
+    source: &PR,
+    packages: &PR,
+    across: Vec<ValidationIssue>,
+    config: &SelfieConfig,
+    sender: &EventSender,
+) -> ValidationIssues
+where
+    PR: PackageRepository,
+{
+    let mut issues = all_issues(package, source, config).all_issues().to_vec();
+    issues.extend(across);
+    issues.extend(
+        super::validate_deps::dependency_issues(packages, package, config.environment(), sender)
+            .await,
+    );
+    issues.into()
+}
+
 /// Convert issues into the event payload, errors first, then warnings, then
 /// informational notices.
 pub(super) fn issue_payload(issues: &ValidationIssues) -> Vec<ValidationIssueData> {
@@ -408,7 +435,6 @@ where
     // Step 2: Validate the package for the current environment
     progress.next(sender, "Validating package definition").await;
 
-    let mut issues = all_issues(&package_blob.package, source, config);
     // The spec is judged against the others as `--all` judges every spec, and
     // only its own collisions are attached.
     // A spec that cannot be placed is compared with nothing, and still has its own
@@ -424,15 +450,15 @@ where
     )
     .await
     .unwrap_or_default();
-    issues.extend(across.issues.into_iter().map(|(issue, _)| issue));
-    // Resolved as install resolves it, as `--all` resolves every spec.
-    issues.extend(
-        super::validate_deps::dependency_issues(repo, &[&package_blob.package], sender)
-            .await
-            .into_values()
-            .flatten(),
-    );
-    let issues = &issues;
+    let issues = &spec_issues(
+        &package_blob.package,
+        source,
+        repo,
+        across.issues.into_iter().map(|(issue, _)| issue).collect(),
+        config,
+        sender,
+    )
+    .await;
 
     // Step 3: Process validation results
     progress.next(sender, "Processing validation results").await;

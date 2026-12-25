@@ -761,7 +761,7 @@ mod a_spec_selfie_cannot_read {
     }
 
     // A listing is not refused for one spec in it. The shadowed spec leaves the
-    // list of packages and joins the refusals, with or without `--all`: without
+    // list of packages and joins the refusals, with or without `--all-environments`: without
     // it is where the spec would otherwise vanish, since the filter reads the
     // mapping the key shadows.
     #[tokio::test]
@@ -865,9 +865,9 @@ mod a_spec_selfie_cannot_read {
             .expect("the listing must be sent")
     }
 
-    // The rule follows the environments a listing shows. Without `--all` it is
+    // The rule follows the environments a listing shows. Without `--all-environments` it is
     // apply's question here: a key only in 'work' leaves the spec readable, and a
-    // spec declaring no environment is refused. With `--all`, or in a search,
+    // spec declaring no environment is refused. With `--all-environments`, or in a search,
     // every environment is shown, so the key in 'work' refuses the spec too. A
     // spec declaring no environment is refused in both, as apply refuses it in
     // every environment.
@@ -1980,11 +1980,10 @@ mod validate_all_covers_standalone_specs {
         );
     }
 
-    // A key in an environment this run does not use is no reason apply refuses
-    // the package here, so the run does not validate it, as it does not
-    // validate any package declaring only another environment.
+    // A key apply would refuse in another machine's environment is reported
+    // from this one.
     #[tokio::test]
-    async fn a_spec_refused_only_in_another_environment_is_not_validated() {
+    async fn a_spec_refused_only_in_another_environment_is_validated() {
         let dirs = dirs();
         std::fs::write(
             dirs.packages.join("elsewhere.yml"),
@@ -1994,8 +1993,9 @@ mod validate_all_covers_standalone_specs {
 
         let events = collect_events(dirs.service().validate_all().await).await;
 
-        assert_successful_operation(&events);
-        assert!(results(&events).is_empty(), "{:?}", results(&events));
+        let results = results(&events);
+        assert_eq!(results.len(), 1, "{results:?}");
+        assert_eq!(results[0], ("elsewhere".to_string(), Outcome::Failed));
     }
 
     // A mistyped name is answered about the package directory, whatever is wrong

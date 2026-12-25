@@ -306,8 +306,8 @@ package spec that declares no environment at all, since apply refuses that one i
 
 - `selfie package list` lists such a package as refused, with the reason, and exits `3`
   ([ADR 0010](adr/0010-a-package-selfie-could-not-answer-for-makes-the-run-found.md));
-  `selfie spec list` lists it the same way and exits `0`. With `--all` they show every environment
-  and take the second rule.
+  `selfie spec list` lists it the same way and exits `0`. With `--all-environments` they show every
+  environment and take the second rule.
 - `selfie spec search` shows every environment, so it takes the second rule, and lists a refused
   package when its file name matches.
 - `selfie dotfiles list` shows every environment, so it takes the second rule too: such a package is
@@ -339,11 +339,12 @@ The MCP tools' `refused[].kind` is the first reason's kind, and `reason` names t
 target finds nothing for the specs they write, which have no dotfile entries; a spec created through
 the library with an entry another spec deploys is refused. A spec with an error, such as no
 environment at all, is not written: the run exits 1 and lists every issue on stderr (the MCP result
-carries them under `issues`). A spec with only warnings, such as one that configures an environment
-other than the current one, a command that does not parse as POSIX sh, or a blank install command
-such as the template's `# TODO`, is written, and the warnings are listed on stderr; the run still
-exits 0. An install command given to the MCP tools `selfie_spec_create` or `selfie_spec_update` is
-refused when it is blank, since it would put a command that runs nothing where one was meant.
+carries them under `issues`). A spec with only warnings, such as a command that does not parse as
+POSIX sh or a blank install command such as the template's `# TODO`, is written, and the warnings
+are listed on stderr; the run still exits 0. Configuring only environments other than the current
+one is a notice: `spec validate` shows it, and it neither changes the exit code nor stops
+`sync push`. An install command given to the MCP tools `selfie_spec_create` or `selfie_spec_update`
+is refused when it is blank, since it would put a command that runs nothing where one was meant.
 
 The MCP tools `selfie_spec_update` and `selfie_spec_update_batch` validate the whole updated spec
 the same way. An error on a field the update wrote writes nothing and returns every issue under
@@ -471,9 +472,10 @@ and `selfie spec validate` adds a note about it.
 anything, and refuses one that cannot be installed, naming it and the package that requires it. A
 dependency with no entry for the current environment is refused the same way. A recommend that
 cannot be installed is reported as a failed recommend, and none of its dependencies are installed.
-`selfie spec validate` reports a blank install as a warning, and a blank check or audit as a note,
-since leaving one out is valid. A command that is only a comment is blank in any shell's syntax,
-since every shell selfie runs commands through reads `#` as a comment.
+`selfie spec validate` reports a blank install as a warning for the current environment and as a
+note for another, and a blank check or audit as a note, since leaving one out is valid. A command
+that is only a comment is blank in any shell's syntax, since every shell selfie runs commands
+through reads `#` as a comment.
 
 > **Working Directory**: All install, check and audit commands automatically run in the package
 > directory (where the `.yaml` file is located). This means you can use relative paths like
@@ -645,8 +647,8 @@ recommend whose own command the Ctrl+C interrupted is reported as failed.
 ### Checking the dependency graph
 
 `selfie spec validate` resolves a package spec as `selfie package install` would, in every
-environment the spec declares, not only the current one; `--all` resolves every package spec it
-validates. It reports these as errors, because install refuses each one:
+environment the spec declares, not only the current one; `--all` resolves every package spec. It
+reports these as errors, because install refuses each one:
 
 - a circular dependency, including one that runs through `recommends`, such as `fish` recommending
   `fish-fisher` while `fish-fisher` depends on `fish`;
@@ -654,8 +656,12 @@ validates. It reports these as errors, because install refuses each one:
 - a dependency, direct or indirect, that cannot be installed in that environment, such as one with
   no entry for it.
 
-A recommend that install would skip is a warning: one with no spec, or one that cannot be installed
-in that environment. Each issue names its environment and has the category `dependency`.
+A dependency whose only fault is a blank install command in another environment is a note instead,
+as that blank install is on its own spec.
+
+A recommend that install would skip is a warning in the current environment and a note in another:
+one with no spec, or one that cannot be installed there. A note neither changes the exit code nor
+stops `sync push`. Each issue names its environment and has the category `dependency`.
 
 ## Command Execution
 
@@ -2245,12 +2251,14 @@ environments on purpose: it deploys from the shared `dotfiles` list on every mac
 environment would have nothing to say about it. If you want a dotfile deployed without an install
 command, that is where it belongs.
 
-`selfie spec validate --all` checks those specs as well, with every rule except the two about
-environments, and `selfie spec validate <name>` finds one when the package directory has no spec by
-that name. It reads the two directories as `selfie apply` does. A dotfiles spec whose name a package
-spec also claims is not used, so it is reported with a warning and not validated. A name that
-several files in one directory claim fails the run and neither file is validated. A dotfiles
-directory that cannot be listed fails the run, since it may hold specs that were never checked.
+`selfie spec validate --all` checks every package spec, whatever environments it declares, and a
+package spec with no entry for the current environment draws a notice. It checks the dotfiles
+directory's specs as well, with every rule except the two about environments, and
+`selfie spec validate <name>` finds one when the package directory has no spec by that name. It
+reads the two directories as `selfie apply` does. A dotfiles spec whose name a package spec also
+claims is not used, so it is reported with a warning and not validated. A name that several files in
+one directory claim fails the run and neither file is validated. A dotfiles directory that cannot be
+listed fails the run, since it may hold specs that were never checked.
 
 ## Common Patterns
 

@@ -359,7 +359,9 @@ fn validate_all_shows_a_row_per_spec_and_details_for_problems_only() {
     for (name, body) in [
         (
             "warn",
-            format!("environments:\n  {env}:\n    install: \"echo `true`\"\n"),
+            format!(
+                "homepage: \"ftp://example.com\"\nenvironments:\n  {env}:\n    install: \"true\"\n"
+            ),
         ),
         ("noenv", "description: x\n".to_string()),
         (
@@ -423,6 +425,28 @@ fn validate_all_shows_a_row_per_spec_and_details_for_problems_only() {
             "✗ Spec validation completed in environment '{env}': 4 package(s) validated, \
              1 with errors, 1 with warnings, 1 unparsable, 1 ambiguous or unlistable"
         ),
+        "{stdout}"
+    );
+}
+
+// A spec for another environment only is validated, counted and able to fail
+// the run.
+#[test]
+fn validate_all_checks_a_spec_for_another_environment() {
+    let temp_dir = setup_default_test_config();
+    let packages = temp_dir.path().join("packages");
+    fs::write(
+        packages.join("away.yml"),
+        "name: away\nhomepage: \"not a url\"\nenvironments:\n  elsewhere:\n    install: \"true\"\n",
+    )
+    .unwrap();
+
+    let (code, stdout, stderr) = validate_all(&temp_dir);
+
+    assert_eq!(code, Some(FAILED), "{stdout}{stderr}");
+    assert_eq!(row(&stdout, "away")[2], "errors", "{stdout}");
+    assert!(
+        last_line(&stdout).contains("1 package(s) validated, 1 with errors"),
         "{stdout}"
     );
 }

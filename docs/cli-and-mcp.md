@@ -48,6 +48,7 @@ These do the same thing under different names:
 | -------------------------------------------------- | ------------------------------------------------------ |
 | `package install --no-recommends`                  | `skip_recommends` on `selfie_package_install`          |
 | `apply --yes`                                      | `auto_accept` on `selfie_apply_dotfiles`               |
+| `package list --all-environments`                  | `all_environments` on `selfie_package_list`            |
 | `spec validate --all`, `package audit --all`       | `selfie_spec_validate_all`, `selfie_package_audit_all` |
 | `sync push --batch`, `--message`, `--push-waiting` | `batch`, `message`, `push_waiting`                     |
 
@@ -58,7 +59,7 @@ These flags have no parameter:
 - `apply --show-private-diffs`. No parameter returns the diff of a file only you can access.
 - `--allow-sudo`. The MCP server always refuses to write under sudo.
 - `--verbose` and `--no-color`, and the `cli:` section of the configuration file
-- `spec list --all`. `selfie_spec_list` lists only the current environment's specs.
+- `spec list --all-environments`. `selfie_spec_list` lists only the current environment's specs.
 - `spec create --interactive`. The CLI's plain `spec create` writes a template with placeholder
   commands to fill in, while `selfie_spec_create` requires an `install` command and an
   `environment`, and refuses a blank command.

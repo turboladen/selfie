@@ -107,7 +107,9 @@ async fn dispatch_spec_command(
                 spec::validate::handle_validate(&service, name, &display).await
             }
         }
-        SpecSubcommands::List { all } => spec::list::handle_list(&service, &display, *all).await,
+        SpecSubcommands::List { all_environments } => {
+            spec::list::handle_list(&service, &display, *all_environments).await
+        }
         SpecSubcommands::Search { pattern } => {
             spec::search::handle_search(&service, pattern, &display).await
         }
@@ -157,8 +159,8 @@ async fn dispatch_package_command(
                 package::audit::handle_audit(&service, name, config, &display).await
             }
         }
-        PackageSubcommands::List { all } => {
-            ListCommand::new(config, display, *all)
+        PackageSubcommands::List { all_environments } => {
+            ListCommand::new(config, display, *all_environments)
                 .handle_command(&service)
                 .await
         }

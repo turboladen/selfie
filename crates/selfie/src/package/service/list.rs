@@ -69,7 +69,7 @@ where
     // A key shadowing `environments:` makes the filter below miss, and the spec
     // would vanish from the listing with nothing said. The rule follows the
     // environments the listing shows: apply's question in this one, and any
-    // environment's with `--all`.
+    // environment's with `--all-environments`.
     let shown = if show_all {
         crate::package::refusal::Shown::Every
     } else {
@@ -183,7 +183,7 @@ where
                 } else if supports_current_env {
                     EnvironmentStatus::Unknown(UnknownStatus::NoCheckCommand)
                 } else {
-                    // Shown only under `--all`: the spec decides there is
+                    // Shown only under `--all-environments`: the spec decides there is
                     // nothing to check here.
                     EnvironmentStatus::Unknown(UnknownStatus::NotInEnvironment)
                 };

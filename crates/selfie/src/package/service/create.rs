@@ -475,10 +475,11 @@ mod tests {
         let (temp, config, _) = fixture();
         let (sender, mut rx) = test_sender();
         let mut progress = ProgressTracker::new(2);
-        // The configured environment is `test`; this spec configures only `other`.
+        // A homepage that is not http draws a warning.
         let package = PackageBuilder::default()
             .name("myapp")
-            .environment("other", |b| b.install("true"))
+            .homepage("ftp://example.com")
+            .environment("test", |b| b.install("true"))
             .path(temp.path().join("myapp.yml"))
             .build();
 
@@ -496,10 +497,7 @@ mod tests {
                 .issues
                 .iter()
                 .any(|issue| matches!(issue.level, ValidationLevel::Warning)
-                    && issue
-                        .message
-                        .to_string()
-                        .contains("Current environment 'test' is not configured")),
+                    && issue.message.to_string().contains("http or https")),
             "got: {results:?}"
         );
     }
