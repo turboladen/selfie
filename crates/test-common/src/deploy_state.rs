@@ -104,7 +104,7 @@ impl StateValue {
                 ..
             }) => warning(1),
             Self::Warning(W::ReadingPast(_)) => warning(2),
-            Self::Warning(W::DryRunWouldStop(_)) => warning(3),
+            Self::Warning(W::ApplyWouldStop(_)) => warning(3),
             Self::Warning(W::NotRecorded {
                 recorded: Recorded::Deployed,
                 ..
@@ -350,7 +350,7 @@ pub fn every_state_value(root: &str) -> Vec<StateValue> {
                 cannot_create: Some(not_writable("", true)),
             },
             DeployStateWarning::ReadingPast(unusable()),
-            DeployStateWarning::DryRunWouldStop(not_writable("state", false)),
+            DeployStateWarning::ApplyWouldStop(not_writable("state", false)),
             DeployStateWarning::NotRecorded {
                 recorded: Recorded::Deployed,
                 target: at("target"),

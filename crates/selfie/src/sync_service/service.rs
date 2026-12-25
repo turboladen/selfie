@@ -291,6 +291,7 @@ where
                     operation_info: sender.operation_info(),
                     new_targets: summary.new_targets,
                     drifted_targets: summary.drifted_targets,
+                    matches_not_recorded_count: summary.matches_not_recorded,
                     total_deployed: summary.total_deployed,
                     refused_count: summary.refused_count,
                     warned,
@@ -1829,6 +1830,8 @@ struct DriftSummary {
     /// The targets of entries never deployed.
     new_targets: Vec<String>,
     drifted_targets: Vec<DriftedTarget>,
+    /// How many targets match with no record of a deploy.
+    matches_not_recorded: usize,
     total_deployed: usize,
     refused_count: usize,
     /// How many relayed warnings named work the check could not complete.
@@ -1875,6 +1878,10 @@ async fn collect_drift_summary(stream: EventStream) -> DriftSummary {
                 drift_type: Some(DriftType::New),
                 ..
             } => summary.new_targets.push(target),
+            PackageEvent::DotfileDriftDetected {
+                drift_type: Some(DriftType::MatchesNotRecorded),
+                ..
+            } => summary.matches_not_recorded += 1,
             PackageEvent::DotfileDriftDetected {
                 target,
                 drift_type,
@@ -2082,6 +2089,7 @@ mod tests {
             operation_info: op_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                 new_count: 0,
+                matches_not_recorded_count: 0,
                 drift_count: drift,
                 total_count: 2,
                 refused_count: refused,
@@ -2849,6 +2857,7 @@ mod tests {
                 operation_info: test_operation_info(),
                 result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                     new_count: 0,
+                    matches_not_recorded_count: 0,
                     drift_count: 0,
                     total_count: 0,
                     refused_count: 0,
@@ -3057,6 +3066,7 @@ mod tests {
             operation_info: test_operation_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                 new_count: 0,
+                matches_not_recorded_count: 0,
                 drift_count: 0,
                 total_count: 4,
                 refused_count: 2,
@@ -3090,6 +3100,7 @@ mod tests {
             operation_info: test_operation_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                 new_count: 0,
+                matches_not_recorded_count: 0,
                 drift_count: 0,
                 total_count: 1,
                 refused_count: 0,
@@ -3130,10 +3141,18 @@ mod tests {
                 drift_type: Some(DriftType::New),
                 mode: None,
             },
+            PackageEvent::DotfileDriftDetected {
+                operation_info: test_operation_info(),
+                source: crate::package::event::DotfileSource::Recorded("bash/samerc".to_string()),
+                target: "/home/user/.samerc".to_string(),
+                drift_type: Some(DriftType::MatchesNotRecorded),
+                mode: None,
+            },
             PackageEvent::Completed {
                 operation_info: test_operation_info(),
                 result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                     new_count: 1,
+                    matches_not_recorded_count: 1,
                     drift_count: 1,
                     total_count: 3,
                     refused_count: 0,
@@ -3157,6 +3176,7 @@ mod tests {
             }]
         );
         assert_eq!(summary.new_targets, ["/home/user/.newrc"]);
+        assert_eq!(summary.matches_not_recorded, 1);
         assert_eq!(summary.total_deployed, 3);
         assert!(summary.error.is_none());
     }
@@ -3179,6 +3199,7 @@ mod tests {
                     operation_info: test_operation_info(),
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                         new_count: 0,
+                        matches_not_recorded_count: 0,
                         drift_count: 1,
                         total_count: 3,
                         refused_count: 0,
@@ -3406,6 +3427,7 @@ mod tests {
                     operation_info,
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                         new_count: 0,
+                        matches_not_recorded_count: 0,
                         drift_count: 0,
                         total_count: 0,
                         refused_count: 1,
@@ -3651,6 +3673,7 @@ mod tests {
                     operation_info,
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                         new_count: 0,
+                        matches_not_recorded_count: 0,
                         drift_count: 0,
                         total_count: 0,
                         refused_count: 2,
@@ -3753,6 +3776,7 @@ mod tests {
                     operation_info,
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                         new_count: 0,
+                        matches_not_recorded_count: 0,
                         drift_count: 0,
                         total_count: 0,
                         refused_count: 0,
@@ -4017,6 +4041,7 @@ mod tests {
                     operation_info,
                     result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                         new_count: 0,
+                        matches_not_recorded_count: 0,
                         drift_count: 0,
                         total_count: 0,
                         refused_count: 2,

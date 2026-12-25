@@ -185,7 +185,8 @@ impl DeployState {
 
     /// How `target` and its source have moved since the recorded deploy, or `None`
     /// when a recorded target holds what its source does. The target's checksum is
-    /// `None` when nothing is there.
+    /// `None` when nothing is there. Only content is compared, so an entry with a
+    /// `mode` can differ from a target that matches here.
     ///
     /// The two may have moved to the same content, so a `None` answer does not mean
     /// the recorded checksum is theirs.
@@ -197,6 +198,9 @@ impl DeployState {
     ) -> Option<DriftType> {
         let Some(entry) = self.deployed.get(target) else {
             return Some(match current_target_checksum {
+                Some(checksum) if checksum == current_source_checksum => {
+                    DriftType::MatchesNotRecorded
+                }
                 Some(_) => DriftType::NotTracked,
                 None => DriftType::New,
             });
@@ -552,10 +556,10 @@ mod tests {
             state.detect_drift("/t/unknown.txt", "hash1", Some("hash2")),
             Some(DriftType::NotTracked)
         );
-        // A target that already holds the source's content has no record either.
+        // Holding the source's content already, it is no drift, and still unrecorded.
         assert_eq!(
             state.detect_drift("/t/unknown.txt", "hash1", Some("hash1")),
-            Some(DriftType::NotTracked)
+            Some(DriftType::MatchesNotRecorded)
         );
     }
 

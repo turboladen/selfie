@@ -68,6 +68,10 @@ When changes exist:
 A new entry has never been deployed, and nothing is at its target. A drifted one says why, in the
 words `selfie dotfiles drift` uses; [Drift types](cli-and-mcp.md#drift-types) lists them.
 
+A target that already matches, with no record of selfie deploying it, is not drift. The line counts
+it apart, as in `3 up to date, 2 matching but not recorded`, and still reads as clean.
+`selfie dotfiles drift` lists such targets, and `selfie apply` records them without changing them.
+
 When the branch has no upstream, there is nothing to count commits against, so the status says that
 in place of "up to date":
 
@@ -142,9 +146,9 @@ An entry the drift check refused without comparing, such as a
 [symlinked target](package-files.md#symlinked-targets), appears among the relayed warnings and is
 counted as a refusal that left dotfiles unchecked, not as drift.
 
-The three counts cover only entries the check compared. A secret-bearing entry, whose content comes
-from running a command, cannot be compared without running it, so the line names it separately, as
-in `0 new, 0 drifted, 3 up to date, 2 not verifiable`. That is informational: such an entry is
+The counts cover only entries the check compared. A secret-bearing entry, whose content comes from
+running a command, cannot be compared without running it, so the line names it separately, as in
+`0 new, 0 drifted, 3 up to date, 2 not verifiable`. That is informational: such an entry is
 unverifiable by design, so it does not keep the line from reading as clean.
 
 New and drifted entries do not change the exit code, which stays `0`. A refusal, or a drift check

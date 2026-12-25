@@ -162,6 +162,108 @@ fn drift_and_sync_status_offer_apply_for_drift_unless_it_would_refuse() {
     }
 }
 
+const RECORDS: &str = "'selfie apply' records the ones that match, without changing those files.";
+
+// A target that already matches is no drift, whoever put it there, so with nothing
+// else to report drift is clean. An apply then records it and leaves the file alone.
+#[test]
+fn drift_exits_clean_when_a_matching_target_is_only_unrecorded() {
+    let temp = sandbox();
+    write_dotfile_package(&temp, "app", "~/.apprc");
+    let target = temp.path().join(".apprc");
+    std::fs::write(&target, "REPO\n").unwrap();
+    let written = std::fs::metadata(&target).unwrap().modified().unwrap();
+
+    let (code, output) = run(&temp, &["dotfiles", "drift"]);
+
+    assert_eq!(code, Some(CLEAN), "{output}");
+    assert!(
+        output.contains("0 new, 0 drifted out of 1, 1 matching but not recorded"),
+        "{output}"
+    );
+    assert!(
+        output
+            .lines()
+            .any(|line| line.starts_with("matches ") && line.ends_with("  not recorded")),
+        "{output}"
+    );
+    assert!(output.contains(RECORDS), "{output}");
+
+    let (code, output) = run(&temp, &["apply"]);
+    assert_eq!(code, Some(CLEAN), "{output}");
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().modified().unwrap(),
+        written,
+        "the file is left alone"
+    );
+    let (code, output) = run(&temp, &["dotfiles", "drift"]);
+    assert_eq!(code, Some(CLEAN), "{output}");
+    assert!(!output.contains("not recorded"), "{output}");
+}
+
+// Where apply cannot record a matching target, drift neither calls it settled nor
+// says that apply records it, and `sync status` agrees.
+#[test]
+fn drift_exits_three_for_a_matching_target_apply_cannot_record() {
+    for absent in [true, false] {
+        let temp = setup_default_test_config();
+        let shut = temp.path().join("shut");
+        let state = if absent {
+            shut.join("state")
+        } else {
+            shut.clone()
+        };
+        let config = temp.path().join(".config/selfie/config.yaml");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(&format!("state_directory: {}\n", state.display()));
+        std::fs::write(config, text).unwrap();
+        write_dotfile_package(&temp, "app", "~/.apprc");
+        std::fs::write(temp.path().join(".apprc"), "REPO\n").unwrap();
+        common::git(temp.path(), &["init", "-q", "-b", "main"]);
+        let locked = test_common::LockedDir::create(&shut, 0o500);
+        if !locked.refuses_new_files() {
+            eprintln!("SKIP: this user can write into a 0o500 directory");
+            return;
+        }
+
+        let (code, output) = run(&temp, &["apply"]);
+        assert_eq!(code, Some(FAILED), "control: apply stops: {output}");
+        let (code, drift) = run(&temp, &["dotfiles", "drift"]);
+        assert_eq!(code, Some(FOUND), "absent {absent}: {drift}");
+        let (_, status) = run(&temp, &["sync", "status"]);
+        for output in [drift, status] {
+            assert!(output.contains("1 drifted"), "absent {absent}: {output}");
+            assert!(output.contains("not tracked"), "absent {absent}: {output}");
+            assert!(
+                output.contains("deploy state cannot be written"),
+                "absent {absent}: {output}"
+            );
+            assert!(
+                !output.contains("'selfie apply'"),
+                "absent {absent}: {output}"
+            );
+        }
+    }
+}
+
+// A matching target beside a drifted one changes neither the finding nor its count.
+#[test]
+fn drift_exits_three_when_a_matching_target_is_beside_a_drifted_one() {
+    let temp = drifted();
+    write_dotfile_package(&temp, "same", "~/.samerc");
+    std::fs::write(temp.path().join(".samerc"), "REPO\n").unwrap();
+
+    let (code, output) = run(&temp, &["dotfiles", "drift"]);
+
+    assert_eq!(code, Some(FOUND), "{output}");
+    assert!(
+        output.contains("0 new, 1 drifted out of 2, 1 matching but not recorded"),
+        "{output}"
+    );
+    assert!(output.contains(REDEPLOY), "{output}");
+    assert!(output.contains(RECORDS), "{output}");
+}
+
 #[test]
 fn drift_exits_one_when_it_refused_an_entry() {
     let temp = sandbox();

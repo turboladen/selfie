@@ -742,6 +742,9 @@ impl EventProcessor {
                 // A new entry's label says all there is to say of it.
                 let (outcome, detail) = match drift_type {
                     Some(DriftType::New) => (EntryOutcome::New, None),
+                    Some(DriftType::MatchesNotRecorded) => {
+                        (EntryOutcome::Matches, Some(lit!("not recorded").into()))
+                    }
                     drift_type => (
                         EntryOutcome::Drifted,
                         Some(received::drift(drift_type.as_ref(), mode)),
@@ -1181,6 +1184,7 @@ mod tests {
             operation_info: make_operation_info("drift"),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                 new_count: 0,
+                matches_not_recorded_count: 0,
                 drift_count: drift,
                 total_count: 1,
                 refused_count: refused,

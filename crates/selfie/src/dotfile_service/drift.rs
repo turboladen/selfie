@@ -53,15 +53,19 @@ where
     // Drift only reads, so an unusable state file is reported and the check runs
     // against an empty one: every entry then shows as untracked, which is the
     // honest answer while the file cannot be read.
-    let (deploy_state, records_read) = match load_deploy_state(
+    //
+    // `recordable` says whether an apply could record an entry: the state was read,
+    // and its directory's permissions let it be written.
+    let (deploy_state, recordable) = match load_deploy_state(
         filesystem,
         config.state_directory().map(std::path::PathBuf::as_path),
     ) {
         StateLoad::Usable(loaded) => {
-            if let Some(warning) = loaded.directory_warning() {
-                sender.send_composed_warning(warning.clone()).await;
+            if let Some(warning) = loaded.reader_warning() {
+                sender.send_composed_warning(warning).await;
             }
-            (loaded.into_state(), true)
+            let recordable = loaded.creation_refusal().is_none();
+            (loaded.into_state(), recordable)
         }
         StateLoad::Unusable(failure) => {
             sender
@@ -239,14 +243,23 @@ where
                     &source_checksum,
                     target_checksum.as_deref(),
                 )
-                // Without the records nothing says whether an absent target was ever
-                // deployed, and apply refuses to run until they are readable.
                 .map(|drift| match drift {
-                    DriftType::New if !records_read => DriftType::NotTracked,
+                    // Both names promise that an apply settles the entry, and apply
+                    // stops while it cannot read or write the records.
+                    DriftType::New | DriftType::MatchesNotRecorded if !recordable => {
+                        DriftType::NotTracked
+                    }
+                    // Only the content matches, and an apply would change the file.
+                    DriftType::MatchesNotRecorded if mode.is_some() => DriftType::NotTracked,
                     drift => drift,
                 });
             if drift.is_some() || mode.is_some() {
-                let is_new = drift == Some(DriftType::New);
+                let counted = match drift {
+                    Some(DriftType::New) => &mut tally.new,
+                    Some(DriftType::MatchesNotRecorded) => &mut tally.matches_not_recorded,
+                    _ => &mut tally.drifted,
+                };
+                *counted += 1;
                 sender
                     .send_dotfile_drift_detected(
                         &repo.event_source,
@@ -255,11 +268,6 @@ where
                         mode,
                     )
                     .await;
-                if is_new {
-                    tally.new += 1;
-                } else {
-                    tally.drifted += 1;
-                }
             }
         }
     }
@@ -290,6 +298,8 @@ where
 struct DriftTally {
     /// Entries never deployed, with nothing at their targets.
     new: usize,
+    /// Entries with no record whose targets already match.
+    matches_not_recorded: usize,
     drifted: usize,
     /// Entries compared against their source, and nothing else. `sync status`
     /// takes the entries in place from this, so an entry refused or reported
@@ -307,6 +317,7 @@ impl DriftTally {
     fn into_success(self, environment: &str) -> OperationSuccess {
         OperationSuccess::DotfileDriftChecked {
             new_count: self.new,
+            matches_not_recorded_count: self.matches_not_recorded,
             drift_count: self.drifted,
             total_count: self.compared,
             refused_count: self.refused,

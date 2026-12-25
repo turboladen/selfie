@@ -161,8 +161,9 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
         },
         OperationSuccess::DotfileDriftChecked {
             new_count: 1,
+            matches_not_recorded_count: 1,
             drift_count: 1,
-            total_count: 2,
+            total_count: 3,
             refused_count: 0,
             unverified_count: 1,
             orphan_count: 1,

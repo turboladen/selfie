@@ -34,8 +34,10 @@ pub(crate) enum EntryOutcome {
     Conflict,
     /// The entry has never been deployed, and nothing is at its target.
     New,
+    /// The target already matches its entry, with no record of selfie writing it.
+    Matches,
     /// The target or its source has changed since selfie last wrote it, or the
-    /// target exists with no record of selfie writing it.
+    /// target differs from its entry with no record of selfie writing it.
     Drifted,
     /// The entry's content comes from commands, which a drift check or a dry
     /// run does not run, so it was not compared.
@@ -45,12 +47,13 @@ pub(crate) enum EntryOutcome {
 impl EntryOutcome {
     // Every outcome, for the tests; a new one joins it.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Deployed,
         Self::WouldDeploy,
         Self::UpToDate,
         Self::Conflict,
         Self::New,
+        Self::Matches,
         Self::Drifted,
         Self::Unverified,
     ];
@@ -63,6 +66,7 @@ impl EntryOutcome {
             Self::UpToDate => lit!("up to date"),
             Self::Conflict => lit!("conflict"),
             Self::New => lit!("new"),
+            Self::Matches => lit!("matches"),
             Self::Drifted => lit!("drifted"),
             Self::Unverified => lit!("unverified"),
         }
@@ -73,7 +77,7 @@ impl EntryOutcome {
         match self {
             Self::Deployed | Self::WouldDeploy => Some(|label| label.green()),
             Self::Conflict | Self::New | Self::Drifted => Some(|label| label.yellow()),
-            Self::UpToDate | Self::Unverified => None,
+            Self::UpToDate | Self::Matches | Self::Unverified => None,
         }
     }
 }

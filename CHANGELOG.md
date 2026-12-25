@@ -59,7 +59,9 @@ use instead of replacing them.
   and selfie never prints or records their content unless you ask to see it at a conflict prompt.
   selfie refuses to write one where `selfie sync push` could publish it.
 - `selfie dotfiles drift` reports deployed files that differ from the repository, and files selfie
-  deployed that no entry deploys to. An entry never deployed is listed as `new` and counted apart.
+  deployed that no entry deploys to. An entry never deployed is listed as `new` and counted apart. A
+  file that already matches, but that selfie has no record of deploying, is listed as `matches` and
+  is not drift.
 - `selfie track`, `selfie dotfiles track` and `selfie package track-dotfile` bring an existing file
   under management. They write the entry's `mode` when only you can access the file, or when your
   umask would give a new file another mode; `--mode` and `--no-mode` override that.
