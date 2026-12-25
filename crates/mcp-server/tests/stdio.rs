@@ -313,6 +313,49 @@ fn a_client_lists_the_tools_and_calls_them_over_stdio() {
     assert!(status.success(), "{status}; stderr:\n{}", server.stop());
 }
 
+// Both validation tools report a dependency install would refuse as an error in
+// the server's own environment, and as a notice in another.
+#[test]
+fn a_dependency_fault_fails_validation_only_in_the_current_environment() {
+    for (environment, level, status) in [
+        ("sandbox", "error", "failed"),
+        ("elsewhere", "info", "success"),
+    ] {
+        let (_temp, home) = sandbox();
+        std::fs::write(
+            home.join("packages/app.yaml"),
+            format!(
+                "name: app\nenvironments:\n  {environment}:\n    install: \"true\"\n    \
+                 dependencies: [absent]\n"
+            ),
+        )
+        .unwrap();
+        let mut server = Server::spawn(&home);
+        server.initialize();
+
+        for (tool, arguments) in [
+            ("selfie_spec_validate", json!({"package": "app"})),
+            ("selfie_spec_validate_all", json!({})),
+        ] {
+            let (result, failed) = server.call_with(tool, &arguments);
+
+            assert_eq!(failed, status == "failed", "{tool}: {result}");
+            assert_eq!(result["result"]["status"], status, "{tool}: {result}");
+            let levels: Vec<&Value> = result["data"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{tool}: {result}"))
+                .iter()
+                .filter(|row| row["type"] == "validation_result")
+                .flat_map(|row| row["issues"].as_array().unwrap())
+                .filter(|issue| issue["category"] == "dependency")
+                .map(|issue| &issue["level"])
+                .collect();
+            assert_eq!(levels, [&json!(level)], "{tool}: {result}");
+        }
+        server.stop();
+    }
+}
+
 // A client such as Claude Desktop can start the server without HOME, and the
 // commands it runs read that variable. Only an unset one is filled in: an empty
 // or non-UTF-8 one reaches them as it is, as it does from the CLI.

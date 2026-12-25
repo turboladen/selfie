@@ -656,7 +656,7 @@ recommend whose own command the Ctrl+C interrupted is reported as failed.
 
 `selfie spec validate` resolves a package spec as `selfie package install` would, in every
 environment the spec declares, not only the current one; `--all` resolves every package spec. It
-reports these as errors, because install refuses each one:
+reports these as errors in the current environment, because install refuses each one there:
 
 - a circular dependency, including one that runs through `recommends`, such as `fish` recommending
   `fish-fisher` while `fish-fisher` depends on `fish`;
@@ -664,12 +664,17 @@ reports these as errors, because install refuses each one:
 - a dependency, direct or indirect, that cannot be installed in that environment, such as one with
   no entry for it.
 
-A dependency whose only fault is a blank install command in another environment is a note instead,
-as that blank install is on its own spec.
+A recommend that install would skip is a warning in the current environment: one with no spec, or
+one that cannot be installed there.
 
-A recommend that install would skip is a warning in the current environment and a note in another:
-one with no spec, or one that cannot be installed there. A note neither changes the exit code nor
-stops `sync push`. Each issue names its environment and has the category `dependency`.
+In any other environment, each of these is a note, which does not change the exit code. Each issue
+names its environment and has the category `dependency`.
+
+Each environment is resolved on its own, and resolving one stops at its first circular dependency or
+dependency with no spec. That is then the only dependency issue reported for that environment, so
+one run may not list every environment a missing spec affects. Validate again after fixing it.
+
+`selfie sync push` does not resolve dependencies, so none of these stops a push.
 
 ## Command Execution
 
