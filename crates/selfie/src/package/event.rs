@@ -1479,6 +1479,10 @@ pub enum OperationSuccess {
         /// Entries never deployed, with nothing at their targets. Compared, so in
         /// `total_count`, and not in `drift_count`.
         new_count: usize,
+        /// Entries selfie has no record of deploying whose targets already match.
+        /// In `total_count` and not in `drift_count`: nothing differs, so they
+        /// leave [`outcome`](OperationSuccess::outcome) Clean.
+        matches_not_recorded_count: usize,
         drift_count: usize,
         /// How many entries drift compared against their source. Refused and
         /// unverified entries are counted apart and never here.
@@ -2565,6 +2569,7 @@ impl Composed for OperationSuccess {
             }
             OperationSuccess::DotfileDriftChecked {
                 new_count,
+                matches_not_recorded_count,
                 drift_count,
                 total_count,
                 refused_count,
@@ -2579,11 +2584,16 @@ impl Composed for OperationSuccess {
                 } else {
                     format!(", {unjudged_count} not checked for orphans")
                 };
+                let matching = if *matches_not_recorded_count == 0 {
+                    String::new()
+                } else {
+                    format!(", {matches_not_recorded_count} matching but not recorded")
+                };
                 Parts::new()
                     .text("Dotfile drift check")
                     .append(in_environment(environment))
                     .text(format!(
-                        ": {new_count} new, {drift_count} drifted out of {total_count}, \
+                        ": {new_count} new, {drift_count} drifted out of {total_count}{matching}, \
                          {refused_count} refused, {unverified_count} not verifiable{}{unjudged}",
                         orphaned_clause(*orphan_count)
                     ))
@@ -4176,15 +4186,16 @@ pub enum PackageEvent {
     },
 
     /// An entry whose target does not match its repo source, in its content, its
-    /// mode or both, or that has never been deployed. One event per entry.
+    /// mode or both, or that selfie has no record of deploying. One event per
+    /// entry.
     DotfileDriftDetected {
         operation_info: OperationInfo,
         /// The repository file the target was compared against.
         source: DotfileSource,
         target: String,
         /// How the target and its source stand against the last deploy, with
-        /// [`DriftType::New`] for an entry that has had none. `None` when only the
-        /// mode differs.
+        /// [`DriftType::New`] or [`DriftType::MatchesNotRecorded`] for an entry
+        /// that is not drift. `None` when only the mode differs.
         drift_type: Option<DriftType>,
         /// How the target's mode differs from the one its entry names.
         mode: Option<ModeDifference>,
@@ -4235,7 +4246,10 @@ pub enum PackageEvent {
         new_targets: Vec<String>,
         /// The targets that drifted. New ones are not among them.
         drifted_targets: Vec<DriftedTarget>,
-        /// Entries the check compared, the new and the drifted ones included.
+        /// Entries selfie has no record of deploying whose targets already match.
+        /// Not among the drifted ones.
+        matches_not_recorded_count: usize,
+        /// Entries the check compared, those of the three fields above included.
         total_deployed: usize,
         /// What the drift run could not check at all: specs it could not load,
         /// names several spec files claim, packages, entries, or a dotfiles
@@ -4857,9 +4871,13 @@ pub enum DriftType {
     /// The source and the target both changed since the last deploy, and
     /// differ.
     BothChanged,
-    /// The target exists, and selfie has no record of deploying to it. Also what
-    /// every entry has while the records cannot be read.
+    /// The target exists and does not match its entry, and selfie has no record
+    /// of deploying to it. Also what every entry with no record has while the
+    /// records cannot be read or written.
     NotTracked,
+    /// The target already matches its entry, and selfie has no record of
+    /// deploying to it. Not drift: an apply records it and leaves the file alone.
+    MatchesNotRecorded,
     /// The entry has never been deployed: nothing is at its target, and selfie
     /// has no record of deploying to it. Counted apart from the entries that
     /// drifted.
@@ -4873,6 +4891,7 @@ impl std::fmt::Display for DriftType {
             DriftType::TargetChanged => write!(f, "target changed"),
             DriftType::BothChanged => write!(f, "both changed"),
             DriftType::NotTracked => write!(f, "not tracked"),
+            DriftType::MatchesNotRecorded => write!(f, "matches, not recorded"),
             DriftType::New => write!(f, "new"),
         }
     }
@@ -7255,6 +7274,7 @@ mod tests {
             (
                 OperationSuccess::DotfileDriftChecked {
                     new_count: 0,
+                    matches_not_recorded_count: 0,
                     drift_count: 1,
                     total_count: 2,
                     refused_count: 3,
@@ -7362,6 +7382,7 @@ mod tests {
     fn drift(drift: usize, orphan: usize, refused: usize, unverified: usize) -> OperationSuccess {
         OperationSuccess::DotfileDriftChecked {
             new_count: 0,
+            matches_not_recorded_count: 0,
             drift_count: drift,
             total_count: 3,
             refused_count: refused,
@@ -7513,6 +7534,7 @@ mod tests {
                 "drift with unjudged records",
                 OperationSuccess::DotfileDriftChecked {
                     new_count: 0,
+                    matches_not_recorded_count: 0,
                     drift_count: 0,
                     total_count: 3,
                     refused_count: 0,
@@ -7525,9 +7547,26 @@ mod tests {
                 Outcome::Found,
             ),
             (
+                "drift with matching unrecorded entries only",
+                OperationSuccess::DotfileDriftChecked {
+                    new_count: 0,
+                    matches_not_recorded_count: 2,
+                    drift_count: 0,
+                    total_count: 3,
+                    refused_count: 0,
+                    unverified_count: 0,
+                    orphan_count: 0,
+                    unjudged_count: 0,
+                    environment: "test".to_string(),
+                    steps_completed: StepCount::new(1, 1),
+                },
+                Outcome::Clean,
+            ),
+            (
                 "drift with new entries only",
                 OperationSuccess::DotfileDriftChecked {
                     new_count: 2,
+                    matches_not_recorded_count: 0,
                     drift_count: 0,
                     total_count: 3,
                     refused_count: 0,

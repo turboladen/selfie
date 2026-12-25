@@ -38,37 +38,27 @@ pub enum DeployDecision {
     Conflict,
 }
 
-/// Given the drift, if any, and what the target holds, decide what to do.
-/// `target_checksum` is `None` when nothing is at the target.
+/// Decides what to do with an entry given its drift, if any, and whether anything
+/// is at its target.
 ///
 /// `None` means a recorded target holds what its source does, so there is
 /// nothing to deploy.
-///
-/// For `NotTracked` entries (no prior deploy state), `source_checksum` and
-/// `target_checksum` are compared directly: if they match, the file is already
-/// in sync and can be recorded without deploying; if they differ, it's a real
-/// conflict that needs user input.
-pub fn deploy_decision(
-    drift: Option<&DriftType>,
-    source_checksum: &str,
-    target_checksum: Option<&str>,
-) -> DeployDecision {
-    let Some(target_checksum) = target_checksum else {
+pub fn deploy_decision(drift: Option<&DriftType>, target_exists: bool) -> DeployDecision {
+    if !target_exists {
         return DeployDecision::Deploy;
-    };
+    }
     match drift {
         None => DeployDecision::Skip(SkipReason::UpToDate),
         Some(DriftType::RepoChanged) => DeployDecision::Deploy,
-        Some(DriftType::TargetChanged | DriftType::BothChanged) => DeployDecision::Conflict,
-        // `New` means nothing is at the target, so with something there it asks the
-        // same question as a target selfie has no record of.
-        Some(DriftType::NotTracked | DriftType::New) => {
-            if source_checksum == target_checksum {
-                DeployDecision::Skip(SkipReason::InSync)
-            } else {
-                DeployDecision::Conflict
-            }
-        }
+        Some(DriftType::MatchesNotRecorded) => DeployDecision::Skip(SkipReason::InSync),
+        // `New` means nothing is at the target. With something there after all, it is
+        // content selfie has no record of, which is never overwritten unasked.
+        Some(
+            DriftType::TargetChanged
+            | DriftType::BothChanged
+            | DriftType::NotTracked
+            | DriftType::New,
+        ) => DeployDecision::Conflict,
     }
 }
 
@@ -106,43 +96,43 @@ mod tests {
 
     #[test]
     fn test_deploy_decision_target_does_not_exist() {
-        let decision = deploy_decision(Some(&DriftType::New), "a", None);
+        let decision = deploy_decision(Some(&DriftType::New), false);
         assert_eq!(decision, DeployDecision::Deploy);
     }
 
     #[test]
     fn test_deploy_decision_already_current() {
-        let decision = deploy_decision(None, "a", Some("a"));
+        let decision = deploy_decision(None, true);
         assert_eq!(decision, DeployDecision::Skip(SkipReason::UpToDate));
     }
 
     #[test]
     fn test_deploy_decision_repo_changed() {
-        let decision = deploy_decision(Some(&DriftType::RepoChanged), "b", Some("a"));
+        let decision = deploy_decision(Some(&DriftType::RepoChanged), true);
         assert_eq!(decision, DeployDecision::Deploy);
     }
 
     #[test]
     fn test_deploy_decision_target_changed() {
-        let decision = deploy_decision(Some(&DriftType::TargetChanged), "a", Some("b"));
+        let decision = deploy_decision(Some(&DriftType::TargetChanged), true);
         assert_eq!(decision, DeployDecision::Conflict);
     }
 
     #[test]
     fn test_deploy_decision_both_changed() {
-        let decision = deploy_decision(Some(&DriftType::BothChanged), "b", Some("c"));
+        let decision = deploy_decision(Some(&DriftType::BothChanged), true);
         assert_eq!(decision, DeployDecision::Conflict);
     }
 
     #[test]
-    fn test_deploy_decision_not_tracked_matching_checksums() {
-        let decision = deploy_decision(Some(&DriftType::NotTracked), "same", Some("same"));
+    fn test_deploy_decision_matches_not_recorded() {
+        let decision = deploy_decision(Some(&DriftType::MatchesNotRecorded), true);
         assert_eq!(decision, DeployDecision::Skip(SkipReason::InSync));
     }
 
     #[test]
-    fn test_deploy_decision_not_tracked_different_checksums() {
-        let decision = deploy_decision(Some(&DriftType::NotTracked), "source", Some("target"));
+    fn test_deploy_decision_not_tracked() {
+        let decision = deploy_decision(Some(&DriftType::NotTracked), true);
         assert_eq!(decision, DeployDecision::Conflict);
     }
 }

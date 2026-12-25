@@ -234,7 +234,7 @@ fn a_dry_run_and_validate_name_an_unwritable_state_directory() {
     let dry = sandbox.run(&["apply", "--dry-run"]);
     let validate = sandbox.run(&["config", "validate"]);
 
-    assert_shows_the_state_path(&dry, "A real run stops before its first write");
+    assert_shows_the_state_path(&dry, "A real apply stops before its first write");
     assert_shows_the_state_path(&validate, "does not accept a new file");
     assert_eq!(dry.code, Some(CLEAN), "{dry:?}");
     assert_eq!(validate.code, Some(FOUND), "{validate:?}");

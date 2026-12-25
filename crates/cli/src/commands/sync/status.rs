@@ -13,7 +13,7 @@ use selfie::{
 };
 
 use crate::{
-    apply_advice::{apply_advice, stops_apply},
+    apply_advice::{ForApply, apply_advice, stops_apply},
     commands::common::create_sync_service,
     config::CliConfig,
     display_manager::{DisplayManager, INDENT, shorten_path},
@@ -147,6 +147,7 @@ fn handle_status_event(
             operation_info,
             new_targets,
             drifted_targets,
+            matches_not_recorded_count,
             total_deployed,
             refused_count,
             warned,
@@ -172,6 +173,7 @@ fn handle_status_event(
             let counts = DotfileCounts {
                 new: new_targets.len(),
                 drifted: drifted_targets.len(),
+                matches_not_recorded: *matches_not_recorded_count,
                 compared: *total_deployed,
                 unverified: *unverified,
                 partial: *drift_outcome == Outcome::Failed || *warned > 0,
@@ -190,11 +192,15 @@ fn handle_status_event(
             let details =
                 (counts.drifted > 0).then_some(lit!("Run 'selfie dotfiles drift' for details."));
             let apply = if apply_stopped {
-                None
+                ForApply::default()
             } else {
-                apply_advice(counts.new, counts.drifted)
+                ForApply {
+                    new: counts.new,
+                    drifted: counts.drifted,
+                    matches_not_recorded: counts.matches_not_recorded,
+                }
             };
-            for advice in [details, apply].into_iter().flatten() {
+            for advice in details.into_iter().chain(apply_advice(apply)) {
                 display.print_note(shown!("{}{}", INDENT, advice));
             }
             // Their own line: an orphan is neither drift nor a gap in the check.
@@ -350,7 +356,9 @@ fn changes_line(added: usize, modified: usize, deleted: usize, staged: usize) ->
 struct DotfileCounts {
     new: usize,
     drifted: usize,
-    // Every entry compared, the new and the drifted ones included.
+    // Entries whose targets match with no record of a deploy.
+    matches_not_recorded: usize,
+    // Every entry compared, those counted above included.
     compared: usize,
     // Entries drift does not verify, by design. Not in `compared`.
     unverified: usize,
@@ -361,8 +369,8 @@ struct DotfileCounts {
 
 impl DotfileCounts {
     // The check mark may not appear over a partial check. An orphan leaves the
-    // line clean, since it is reported on a line of its own, and so does an entry
-    // that is unverifiable by design.
+    // line clean, since it is reported on a line of its own. So does an entry that
+    // is unverifiable by design, and a target that matches with no record.
     fn outcome(self) -> Outcome {
         if self.new > 0 || self.drifted > 0 || self.partial {
             Outcome::Found
@@ -379,17 +387,24 @@ impl DotfileCounts {
             lit!("")
         };
         // A check that failed part way can have listed targets and no total.
-        let up_to_date = self.compared.saturating_sub(self.new + self.drifted);
+        let up_to_date = self
+            .compared
+            .saturating_sub(self.new + self.drifted + self.matches_not_recorded);
+        let matching = match self.matches_not_recorded {
+            0 => Shown::default(),
+            count => shown!(", {} matching but not recorded", count),
+        };
         let unverified = match self.unverified {
             0 => Shown::default(),
             count => shown!(", {} not verifiable", count),
         };
         shown!(
-            "{}: {} new, {} drifted, {} up to date{}",
+            "{}: {} new, {} drifted, {} up to date{}{}",
             scope,
             self.new,
             self.drifted,
             up_to_date,
+            matching,
             unverified
         )
     }
@@ -554,6 +569,7 @@ mod tests {
             operation_info: make_operation_info(),
             new_targets: new.iter().map(ToString::to_string).collect(),
             drifted_targets: drifted,
+            matches_not_recorded_count: 0,
             total_deployed: 5,
             refused_count: 0,
             warned: 0,
@@ -663,9 +679,40 @@ mod tests {
         );
     }
 
+    // A target that matches with no record is counted on a clean line, out of what is
+    // up to date, and the note says that applying leaves the file alone.
+    #[test]
+    fn a_matching_unrecorded_target_is_counted_on_a_clean_line() {
+        let mut event = drift_summary(&[], vec![]);
+        if let PackageEvent::SyncDriftSummary {
+            matches_not_recorded_count,
+            ..
+        } = &mut event
+        {
+            *matches_not_recorded_count = 2;
+        }
+        assert_eq!(
+            printed(&event),
+            [
+                out(""),
+                out(
+                    "Dotfiles in 'test': 0 new, 0 drifted, 3 up to date, 2 matching but not \
+                     recorded"
+                ),
+                err("   'selfie apply' records the ones that match, without changing those files."),
+            ]
+        );
+        let counts = DotfileCounts {
+            matches_not_recorded: 2,
+            ..CHECKED
+        };
+        assert_eq!(counts.outcome(), Outcome::Clean);
+    }
+
     const CHECKED: DotfileCounts = DotfileCounts {
         new: 0,
         drifted: 0,
+        matches_not_recorded: 0,
         compared: 5,
         unverified: 0,
         partial: false,

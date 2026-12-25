@@ -291,8 +291,9 @@ copy the file. If that write fails, the run stops with nothing written, so it ne
 it then cannot record. A run that writes nothing never writes the state and is not stopped by it,
 except to tidy records of files that are gone, which only warns when it fails. A write can still
 fail later, on a full disk for example; apply then stops after the one file it could not record and
-names it. `apply --dry-run` writes nothing, so it checks the directory's permissions instead and
-warns when a real run would stop.
+names it. `apply --dry-run` and `dotfiles drift` write nothing, so they check the directory's
+permissions instead and warn when a real apply would stop. Drift then reports every entry it has no
+record of as `not tracked`.
 
 If you name a directory that is not there, selfie creates it and says so. The two ways to reach that
 are a first run and a typo in the setting, and they look identical in the output otherwise: a

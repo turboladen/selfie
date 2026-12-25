@@ -1067,6 +1067,7 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
         PackageEvent::SyncDriftSummary {
             new_targets,
             drifted_targets,
+            matches_not_recorded_count,
             total_deployed,
             refused_count,
             warned,
@@ -1083,6 +1084,7 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
                 .iter()
                 .map(|drifted| drifted.target.as_str())
                 .collect::<Vec<_>>(),
+            "matches_not_recorded_count": matches_not_recorded_count,
             "total_deployed": total_deployed,
             "refused_count": refused_count,
             "warned": warned,
@@ -1787,6 +1789,7 @@ mod tests {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                 new_count: 0,
+                matches_not_recorded_count: 0,
                 drift_count: 0,
                 total_count: 0,
                 refused_count: 1,
@@ -1984,6 +1987,7 @@ mod tests {
             DriftType::TargetChanged => "target_changed",
             DriftType::BothChanged => "both_changed",
             DriftType::NotTracked => "not_tracked",
+            DriftType::MatchesNotRecorded => "matches_not_recorded",
             DriftType::New => "new",
         };
         for drift in DriftType::iter() {
@@ -2993,6 +2997,7 @@ mod tests {
                 operation_info: test_op_info(),
                 new_targets: vec![],
                 drifted_targets: vec![],
+                matches_not_recorded_count: 0,
                 total_deployed: 3,
                 refused_count: 0,
                 warned: 1,
@@ -3022,6 +3027,7 @@ mod tests {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                 new_count: 0,
+                matches_not_recorded_count: 0,
                 drift_count: 0,
                 total_count: 1,
                 refused_count: 0,
@@ -3047,6 +3053,7 @@ mod tests {
                 operation_info: test_op_info(),
                 new_targets: vec![],
                 drifted_targets: vec![],
+                matches_not_recorded_count: 0,
                 total_deployed: 1,
                 refused_count: 0,
                 warned: 0,
@@ -3080,6 +3087,7 @@ mod tests {
                 drift_type: Some(DriftType::RepoChanged),
                 mode: None,
             }],
+            matches_not_recorded_count: 1,
             total_deployed: 5,
             refused_count: 0,
             warned: 0,
@@ -3098,6 +3106,7 @@ mod tests {
             serde_json::json!(["/home/u/.a", "/home/u/.b"])
         );
         assert_eq!(row["drifted_targets"], serde_json::json!(["/home/u/.c"]));
+        assert_eq!(row["matches_not_recorded_count"], 1);
         assert_eq!(row["total_deployed"], 5);
     }
 
@@ -3111,6 +3120,7 @@ mod tests {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                 new_count: 0,
+                matches_not_recorded_count: 0,
                 drift_count: 1,
                 total_count: 1,
                 refused_count: 0,
@@ -3231,6 +3241,7 @@ mod tests {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                 new_count: 0,
+                matches_not_recorded_count: 0,
                 drift_count: 0,
                 total_count: 1,
                 refused_count: 0,

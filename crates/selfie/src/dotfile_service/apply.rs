@@ -301,21 +301,15 @@ where
     let mut ledger =
         match load_deploy_state(filesystem, config.state_directory().map(PathBuf::as_path)) {
             StateLoad::Usable(loaded) => {
-                if let Some(warning) = loaded.directory_warning() {
-                    sender.send_composed_warning(warning.clone()).await;
+                let warning = if options.dry_run {
+                    loaded.reader_warning()
+                } else {
+                    loaded.directory_warning().cloned()
+                };
+                if let Some(warning) = warning {
+                    sender.send_composed_warning(warning).await;
                 }
                 if options.dry_run {
-                    // A missing directory's warning already says why it cannot be
-                    // created, so only an existing one is warned about here.
-                    if loaded.directory_warning().is_none()
-                        && let Some(failure) = loaded.creation_refusal()
-                    {
-                        sender
-                            .send_composed_warning(DeployStateWarning::DryRunWouldStop(
-                                failure.clone(),
-                            ))
-                            .await;
-                    }
                     Ledger::Preview(Some(*loaded))
                 } else {
                     Ledger::Record(Recorder::new(*loaded))
@@ -677,8 +671,7 @@ where
                 let recorded = state
                     .get(&target_key)
                     .is_some_and(|entry| entry.checksum() == source_checksum);
-                let decision =
-                    deploy_decision(drift.as_ref(), &source_checksum, target_checksum.as_deref());
+                let decision = deploy_decision(drift.as_ref(), target_checksum.is_some());
 
                 // Every arm that writes names what the target held when it decided, and
                 // the one write below carries it out, so the two ways to reach a write

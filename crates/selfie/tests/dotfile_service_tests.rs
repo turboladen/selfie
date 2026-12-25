@@ -4327,8 +4327,8 @@ async fn test_check_drift_with_no_prior_deploys() {
         &[("myapp/config.toml", target_file.to_str().unwrap())],
     );
 
-    // Create target manually (not via selfie) so there's no deploy state
-    std::fs::write(&target_file, "key = \"value\"").unwrap();
+    // The user's own file, which differs from the repository's and has no deploy state.
+    std::fs::write(&target_file, "key = \"mine\"").unwrap();
 
     let service = dirs.service();
     let stream = service.check_drift().await;
@@ -4339,7 +4339,7 @@ async fn test_check_drift_with_no_prior_deploys() {
         .any(|e| matches!(e, PackageEvent::DotfileDriftDetected { .. }));
     assert!(
         has_drift,
-        "Should detect drift when target exists but wasn't tracked"
+        "Should detect drift when an untracked target differs"
     );
 
     let result = get_operation_result(&events).expect("Should have a Completed event");
@@ -21197,7 +21197,7 @@ mod a_state_directory_that_refuses_new_files {
             warning_messages(&events)
                 .iter()
                 .any(|w| w.contains("deploy state cannot be written")
-                    && w.contains("A real run stops before its first write")),
+                    && w.contains("A real apply stops before its first write")),
             "{events:?}"
         );
         assert!(!target.exists());
@@ -21497,15 +21497,22 @@ mod drift_reports_its_type {
         }
     }
 
-    // `(new_count, drift_count, total_count)` of a drift check's completion.
-    fn counts(events: &[PackageEvent]) -> (usize, usize, usize) {
+    // `(new_count, matches_not_recorded_count, drift_count, total_count)` of a drift
+    // check's completion.
+    fn counts(events: &[PackageEvent]) -> (usize, usize, usize, usize) {
         match get_operation_result(events) {
             Some(OperationResult::Success(OperationSuccess::DotfileDriftChecked {
                 new_count,
+                matches_not_recorded_count,
                 drift_count,
                 total_count,
                 ..
-            })) => (*new_count, *drift_count, *total_count),
+            })) => (
+                *new_count,
+                *matches_not_recorded_count,
+                *drift_count,
+                *total_count,
+            ),
             other => panic!("expected a drift completion, got: {other:?}"),
         }
     }
@@ -21530,10 +21537,10 @@ mod drift_reports_its_type {
     const MIXED: [(&str, Option<&str>); 3] =
         [("a", None), ("b", Some("repo")), ("c", Some("mine"))];
 
-    // With no record of any of them, only the one with nothing at its target is
-    // new. The other two are not tracked, whether or not the content matches.
+    // With no record of any of them, what is at each target decides: nothing, the
+    // source's content, or something else. Only the last is drift.
     #[tokio::test]
-    async fn only_an_unrecorded_absent_target_is_new() {
+    async fn an_unrecorded_target_is_named_by_what_is_there() {
         let dirs = TestDirs::new();
         undeployed(&dirs, MIXED);
 
@@ -21543,10 +21550,14 @@ mod drift_reports_its_type {
         found.sort_by_key(ToString::to_string);
         assert_eq!(
             found,
-            [DriftType::New, DriftType::NotTracked, DriftType::NotTracked],
+            [
+                DriftType::MatchesNotRecorded,
+                DriftType::New,
+                DriftType::NotTracked
+            ],
             "{events:#?}"
         );
-        assert_eq!(counts(&events), (1, 2, 3), "{events:#?}");
+        assert_eq!(counts(&events), (1, 1, 1, 3), "{events:#?}");
     }
 
     // A deployed target the user removed is drift: selfie's record says it was there.
@@ -21560,12 +21571,13 @@ mod drift_reports_its_type {
         let events = collect_events(dirs.service().check_drift().await).await;
 
         assert_eq!(drift_of(&events), [DriftType::TargetChanged], "{events:#?}");
-        assert_eq!(counts(&events), (0, 1, 3), "{events:#?}");
+        assert_eq!(counts(&events), (0, 0, 1, 3), "{events:#?}");
     }
 
-    // Without its records selfie cannot say that an entry was never deployed.
+    // Without its records selfie cannot say that an entry was never deployed, nor that
+    // a matching one has no record.
     #[tokio::test]
-    async fn no_entry_is_new_when_the_records_cannot_be_read() {
+    async fn every_entry_is_not_tracked_when_the_records_cannot_be_read() {
         let dirs = TestDirs::new();
         undeployed(&dirs, MIXED);
         std::fs::create_dir_all(&dirs.state_dir).unwrap();
@@ -21578,7 +21590,44 @@ mod drift_reports_its_type {
             vec![DriftType::NotTracked; 3],
             "{events:#?}"
         );
-        assert_eq!(counts(&events), (0, 3, 3), "{events:#?}");
+        assert_eq!(counts(&events), (0, 0, 3, 3), "{events:#?}");
+    }
+
+    // An apply cannot record anything in a state directory it may not write or
+    // create, so drift names no entry as one an apply would settle, and says why.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn every_unrecorded_entry_is_not_tracked_when_the_records_cannot_be_written() {
+        for absent in [true, false] {
+            let dirs = TestDirs::new();
+            undeployed(&dirs, MIXED);
+            std::fs::create_dir_all(&dirs.state_dir).unwrap();
+            let shut = if absent {
+                std::fs::remove_dir(&dirs.state_dir).unwrap();
+                dirs.state_dir.parent().unwrap()
+            } else {
+                &dirs.state_dir
+            };
+            let Some(_restore) = made_unwritable(shut) else {
+                eprintln!("SKIP: mode bits ignored");
+                return;
+            };
+
+            let events = collect_events(dirs.service().check_drift().await).await;
+
+            assert_eq!(
+                drift_of(&events),
+                vec![DriftType::NotTracked; 3],
+                "absent {absent}: {events:#?}"
+            );
+            assert_eq!(counts(&events), (0, 0, 3, 3), "absent {absent}");
+            let warnings = warning_messages(&events);
+            assert_eq!(warnings.len(), 1, "absent {absent}: {warnings:?}");
+            assert!(
+                warnings[0].contains("deploy state cannot be written"),
+                "absent {absent}: {warnings:?}"
+            );
+        }
     }
 }
 

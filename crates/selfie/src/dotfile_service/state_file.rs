@@ -63,6 +63,17 @@ impl LoadedState {
         self.directory_warning.as_ref()
     }
 
+    /// What a command that writes nothing tells the user about this state, or
+    /// `None`: the directory's warning, or why an apply could not write the state.
+    pub(super) fn reader_warning(&self) -> Option<DeployStateWarning> {
+        // A missing directory's warning already says why it cannot be created.
+        self.directory_warning.clone().or_else(|| {
+            self.creation_refusal
+                .clone()
+                .map(DeployStateWarning::ApplyWouldStop)
+        })
+    }
+
     /// Where a deploy keeps a copy of a target it is about to overwrite.
     pub(super) fn backups_root(&self) -> PathBuf {
         // Derived from the loaded path, not resolved again: `state_file_path`
@@ -502,8 +513,8 @@ pub enum DeployStateWarning {
     /// A command that only reads the state could not use it, and goes on as
     /// though nothing had been deployed.
     ReadingPast(StateLoadFailure),
-    /// A dry run found a state a real run could not write.
-    DryRunWouldStop(StateLoadFailure),
+    /// A command that writes nothing found a state an apply could not write.
+    ApplyWouldStop(StateLoadFailure),
     /// A target was deployed or found in sync, and the state recording it could
     /// not be written.
     NotRecorded {
@@ -540,8 +551,8 @@ impl Composed for DeployStateWarning {
             Self::ReadingPast(failure) => parts
                 .append(failure.parts())
                 .text("; continuing as though nothing had been deployed"),
-            Self::DryRunWouldStop(failure) => parts.append(failure.parts()).text(
-                ". A real run stops before its first write, including recording a file already \
+            Self::ApplyWouldStop(failure) => parts.append(failure.parts()).text(
+                ". A real apply stops before its first write, including recording a file already \
                  in place",
             ),
             // `error` already names the state file, so the sentence does not repeat it.

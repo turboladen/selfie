@@ -827,6 +827,36 @@ async fn a_canceled_command_leaves_its_targets_mode() {
     assert_eq!(fixture.holds(), ("mine\n".to_string(), 0o644));
 }
 
+// A target selfie has no record of matches only when its mode does too. Content that
+// matches under another mode is drift, since an apply would change the file.
+#[tokio::test]
+async fn an_unrecorded_target_matches_only_in_the_mode_its_entry_names() {
+    for (mode, found, expected) in [
+        (
+            Some("0600"),
+            0o600,
+            ["drifted: matches, not recorded, -", "0 of 1, 0 unverified"],
+        ),
+        (
+            None,
+            0o600,
+            ["drifted: matches, not recorded, -", "0 of 1, 0 unverified"],
+        ),
+        (
+            Some("0600"),
+            0o644,
+            [
+                "drifted: not tracked, 0644 not 0600",
+                "1 of 1, 0 unverified",
+            ],
+        ),
+    ] {
+        let fixture = Fixture::copying(mode);
+        fixture.at_target("repo\n", found);
+        assert_eq!(fixture.drift().await, expected, "{mode:?} {found:o}");
+    }
+}
+
 // An entry drifts once, however many ways it differs.
 #[tokio::test]
 async fn drift_reports_a_mode_that_differs() {
