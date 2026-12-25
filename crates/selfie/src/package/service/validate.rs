@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::{
     config::SelfieConfig,
-    fs::{RepositoryPlace, TargetRejection, deploy_target},
+    fs::{ExecuteBits, RepositoryPlace, TargetRejection, deploy_target},
     package::{
         Package,
         collect::{
@@ -21,7 +21,8 @@ use crate::{
         service::{ProgressTracker, info::RepoHome},
         validate::{
             CrossSpecCollision, asked_environments, cross_spec_collisions,
-            execute_disagreement_issue, unreadable_template_issue, validate_template_vars,
+            execute_disagreement_issue, exposed_target_issue, unreadable_template_issue,
+            validate_template_vars,
         },
     },
     parts::{Composed as _, Message, Parts},
@@ -50,13 +51,10 @@ where
         .collect()
 }
 
-/// The issue with each entry whose `mode` and repository file disagree about whether the
-/// target is executable.
-fn validate_execute_bits<PR>(
-    package: &Package,
-    repo: &PR,
-    current_env: &str,
-) -> Vec<ValidationIssue>
+/// The issue with each entry whose `mode`, or lack of one, does not go with the mode of
+/// its repository file: the two disagree about whether the target is executable, or the
+/// file is owner-only and nothing keeps its target so.
+fn validate_file_modes<PR>(package: &Package, repo: &PR, current_env: &str) -> Vec<ValidationIssue>
 where
     PR: PackageRepository,
 {
@@ -68,9 +66,17 @@ where
             if entry.runs_commands() {
                 return None;
             }
-            let (source, mode) = (entry.source()?, entry.mode()?);
-            let found = repo.referenced_execute_bits(package.path(), source)?;
-            execute_disagreement_issue(&scoped, current_env, source, found, mode)
+            let source = entry.source()?;
+            let found = repo.referenced_mode(package.path(), source)?;
+            match entry.mode() {
+                Some(mode) => {
+                    let found = ExecuteBits::of_mode(found.bits());
+                    execute_disagreement_issue(&scoped, current_env, source, found, mode)
+                }
+                None => exposed_target_issue(&scoped, current_env, source, found, || {
+                    repo.new_files_are_owner_only()
+                }),
+            }
         })
         .collect()
 }
@@ -169,7 +175,7 @@ where
         .to_vec();
     issues.extend(validate_package_templates(package, repo));
     issues.extend(secrets_in_repository(package, repo, config));
-    issues.extend(validate_execute_bits(package, repo, config.environment()));
+    issues.extend(validate_file_modes(package, repo, config.environment()));
     issues.into()
 }
 

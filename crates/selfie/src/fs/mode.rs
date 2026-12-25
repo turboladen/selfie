@@ -2,7 +2,10 @@
 
 use std::{path::Path, str::FromStr};
 
-use super::filesystem::{ExecuteBits, OwnerExecute};
+use super::{
+    filesystem::{ExecuteBits, FileSystem, OwnerExecute},
+    target::repository_path,
+};
 use crate::parts::{Composed, Message, Parts, display_from_parts};
 
 const PERMISSION_BITS: u32 = 0o777;
@@ -54,6 +57,32 @@ impl FileMode {
     pub fn is_executable(self) -> bool {
         self.0 & OWNER_EXECUTE != 0
     }
+}
+
+/// The mode of the regular file `path` in the repository resolves to, or `None` when it
+/// resolves to none or cannot be looked at.
+// A repository may hold a file as a link. `target_mode` refuses one, so the path is
+// resolved first.
+pub(crate) fn repository_file_mode<F: FileSystem + ?Sized>(
+    filesystem: &F,
+    path: &Path,
+) -> Option<FileMode> {
+    filesystem.execute_bits(path)?;
+    let resolved = filesystem.canonicalize(path).ok()?;
+    filesystem.target_mode(&repository_path(&resolved)).ok()
+}
+
+/// Whether the process's umask leaves the group and others nothing of a new file. `false`
+/// when that cannot be told.
+// Asked in the temporary directory, since it has nothing to do with where a target goes,
+// and a check or a dry run must leave the user's own directories alone. `new_file_mode`
+// would create a directory that is missing.
+pub(crate) fn new_files_are_owner_only<F: FileSystem + ?Sized>(filesystem: &F) -> bool {
+    let directory = std::env::temp_dir();
+    filesystem.path_exists(&directory)
+        && filesystem
+            .new_file_mode(&repository_path(&directory.join("file")))
+            .is_ok_and(FileMode::is_private)
 }
 
 /// What to say of an entry whose `mode` makes the target of the repository file `file`

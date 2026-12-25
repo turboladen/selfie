@@ -881,24 +881,32 @@ fn conflicts(events: &[PackageEvent]) -> Vec<&ConflictReport> {
         .collect()
 }
 
-// The spec alone says whether a conflict's content is shown. Each file is at the mode
-// that would answer the other way, had it been asked.
+// A mode in the spec says whether a conflict's content is shown, whatever the files' are.
+// Without one either file hides it, since the diff holds lines of both.
 #[tokio::test]
-async fn a_conflicts_diff_is_hidden_by_the_mode_in_the_spec_and_not_on_disk() {
-    for (mode, on_disk, hidden) in [
-        (None, 0o600, false),
-        (Some("0644"), 0o600, false),
-        (Some("0640"), 0o600, false),
-        (Some("0604"), 0o600, false),
-        (Some("0600"), 0o644, true),
-        (Some("0700"), 0o644, true),
-        (Some("0400"), 0o644, true),
+async fn a_conflicts_diff_is_hidden_by_the_mode_in_the_spec_or_else_by_either_file() {
+    let in_spec = Some(selfie::package::PrivateBecause::OwnerOnlyMode);
+    let by_file = Some(selfie::package::PrivateBecause::OwnerOnlyOnDisk);
+    for (mode, in_repository, on_target, hidden) in [
+        (None, 0o644, 0o644, None),
+        (None, 0o640, 0o604, None),
+        (None, 0o644, 0o600, by_file.clone()),
+        (None, 0o644, 0o700, by_file.clone()),
+        (None, 0o600, 0o644, by_file.clone()),
+        (None, 0o700, 0o644, by_file.clone()),
+        (None, 0o600, 0o600, by_file),
+        (Some("0644"), 0o600, 0o600, None),
+        (Some("0640"), 0o600, 0o600, None),
+        (Some("0604"), 0o600, 0o600, None),
+        (Some("0600"), 0o644, 0o644, in_spec.clone()),
+        (Some("0700"), 0o644, 0o644, in_spec.clone()),
+        (Some("0400"), 0o644, 0o644, in_spec),
     ] {
         for dry_run in [false, true] {
             let fixture = Fixture::copying(mode);
             let source = fixture.root.join("packages/app/config");
-            write(&source, "repo\n", on_disk);
-            fixture.at_target(&format!("one\n{FIXTURE_TOKEN}\n"), on_disk);
+            write(&source, "repo\n", in_repository);
+            fixture.at_target(&format!("one\n{FIXTURE_TOKEN}\n"), on_target);
             let options = ApplyOptions {
                 dry_run,
                 ..Default::default()
@@ -911,12 +919,13 @@ async fn a_conflicts_diff_is_hidden_by_the_mode_in_the_spec_and_not_on_disk() {
                 panic!("{mode:?}: {reports:?}");
             };
             let diff = match report {
-                ConflictReport::Diff(diff) if !hidden => diff.as_str(),
+                ConflictReport::Diff(diff) if hidden.is_none() => diff.as_str(),
                 ConflictReport::Private {
+                    because,
                     diff,
                     resolved_lines: 1,
                     current_lines: 2,
-                } if hidden => {
+                } if hidden.as_ref() == Some(because) => {
                     // Rendered, or in a `Debug` a log could carry, it holds nothing.
                     assert_secret_free(&report.to_string(), FIXTURE_TOKEN, "the report");
                     assert_secret_free(&format!("{events:?}"), FIXTURE_TOKEN, "the events");
@@ -933,15 +942,33 @@ async fn a_conflicts_diff_is_hidden_by_the_mode_in_the_spec_and_not_on_disk() {
 // conflict, and only a resolver can accept it.
 #[tokio::test]
 async fn auto_accept_leaves_the_conflict_of_a_private_entry() {
-    for (mode, on_disk, resolver, overwritten) in [
-        (Some("0600"), 0o644, None, false),
-        (Some("0600"), 0o644, Some(ConflictResolution::Skip), false),
-        (Some("0600"), 0o644, Some(ConflictResolution::Accept), true),
-        (Some("0644"), 0o600, None, true),
-        (None, 0o600, None, true),
+    for (mode, in_repository, on_target, resolver, overwritten) in [
+        (Some("0600"), 0o644, 0o644, None, false),
+        (
+            Some("0600"),
+            0o644,
+            0o644,
+            Some(ConflictResolution::Skip),
+            false,
+        ),
+        (
+            Some("0600"),
+            0o644,
+            0o644,
+            Some(ConflictResolution::Accept),
+            true,
+        ),
+        (Some("0644"), 0o600, 0o600, None, true),
+        (None, 0o644, 0o644, None, true),
+        (None, 0o644, 0o600, None, false),
+        (None, 0o600, 0o644, None, false),
+        (None, 0o644, 0o600, Some(ConflictResolution::Accept), true),
+        (None, 0o600, 0o644, Some(ConflictResolution::Accept), true),
     ] {
         let fixture = Fixture::copying(mode);
-        fixture.at_target("mine\n", on_disk);
+        let source = fixture.root.join("packages/app/config");
+        write(&source, "repo\n", in_repository);
+        fixture.at_target("mine\n", on_target);
         let options = ApplyOptions {
             auto_accept: true,
             conflict_resolver: resolver.map(|answer| Arc::new(Answers(answer)) as _),
@@ -956,18 +983,33 @@ async fn auto_accept_leaves_the_conflict_of_a_private_entry() {
     }
 }
 
-// The second read's report hides the content as the first one's does.
+// The second read's report hides the content as the first one's does, by the mode of the
+// file that is there now or the repository's.
 #[tokio::test]
-async fn a_file_that_appears_at_a_private_target_is_reported_without_its_content() {
-    let fixture = Fixture::copying(Some("0600"));
-    let fs = PlantsBeforeWrite::new(&fixture.target, Plant::File("theirs\n", 0o644));
+async fn a_file_that_appears_at_a_target_is_reported_without_its_content_when_private() {
+    for (mode, in_repository, on_target, hidden) in [
+        (Some("0600"), 0o644, 0o644, true),
+        (None, 0o644, 0o600, true),
+        (None, 0o600, 0o644, true),
+        (None, 0o644, 0o644, false),
+    ] {
+        let fixture = Fixture::copying(mode);
+        let source = fixture.root.join("packages/app/config");
+        write(&source, "repo\n", in_repository);
+        let fs = PlantsBeforeWrite::new(&fixture.target, Plant::File("theirs\n", on_target));
 
-    let events = fixture.events(fs, ApplyOptions::default()).await;
+        let events = fixture.events(fs, ApplyOptions::default()).await;
 
-    assert!(
-        matches!(conflicts(&events)[..], [ConflictReport::Private { .. }]),
-        "{events:?}"
-    );
+        let reports = conflicts(&events);
+        let [report] = reports[..] else {
+            panic!("{mode:?}, {in_repository:o}, {on_target:o}: {events:?}");
+        };
+        assert_eq!(
+            matches!(report, ConflictReport::Private { .. }),
+            hidden,
+            "{mode:?}, {in_repository:o}, {on_target:o}"
+        );
+    }
 }
 
 // Without a `mode`, a source only its owner can read makes an ordinary target, as the
@@ -1050,6 +1092,63 @@ async fn a_mode_that_disagrees_with_the_files_execute_bit_wins_with_a_warning() 
         }
         if let Some(mode) = mode {
             assert_eq!(format!("{:04o}", fixture.holds().1), mode);
+        }
+    }
+}
+
+// The write is the usual one, and a warning says what it leaves open. The mode to give is
+// the repository file's own.
+#[tokio::test]
+async fn an_owner_only_file_deployed_without_a_mode_warns_while_others_can_access_the_target() {
+    for (mode, in_repository, on_target, says) in [
+        (
+            None,
+            0o600,
+            None,
+            Some("your umask decides whether others can access a new target"),
+        ),
+        (None, 0o600, Some(0o644), Some("stays at mode 0644")),
+        (
+            None,
+            0o700,
+            Some(0o644),
+            Some("give the entry mode: \"0700\""),
+        ),
+        (None, 0o600, Some(0o600), None),
+        (None, 0o644, None, None),
+        (Some("0600"), 0o600, None, None),
+        (Some("0644"), 0o600, None, None),
+    ] {
+        for dry_run in [true, false] {
+            let fixture = Fixture::copying(mode);
+            let source = fixture.root.join("packages/app/config");
+            write(&source, "repo\n", in_repository);
+            if let Some(on_target) = on_target {
+                fixture.at_target("repo\n", on_target);
+            }
+            let options = ApplyOptions {
+                dry_run,
+                ..Default::default()
+            };
+
+            let events = fixture.events(RealFileSystem, options).await;
+
+            let case = format!("{mode:?}, {in_repository:o}, {on_target:?}, {dry_run}");
+            let about: Vec<String> = warnings(&events)
+                .into_iter()
+                .filter(|warning| warning.contains("Only you can access the repository file"))
+                .collect();
+            assert_eq!(
+                about.len(),
+                usize::from(says.is_some()),
+                "{case}: {about:?}"
+            );
+            if let Some(says) = says {
+                assert!(about[0].contains(says), "{case}: {about:?}");
+            }
+            if let Some(on_target) = on_target {
+                assert_eq!(mode_of(&fixture.target), on_target, "{case}");
+            }
         }
     }
 }

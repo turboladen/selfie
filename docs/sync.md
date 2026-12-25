@@ -319,14 +319,17 @@ and neither `sync status` nor push counts them.
 **Files of private entries.** An entry's `mode` protects the file on your machines and not in the
 repository, so the file of a [private entry](package-files.md#private-entries) goes to the remote
 like any other. Before it proposes commits, push prints a warning naming every such file it would
-commit, whichever environment the entry is for. A file whose entry has no `mode` is not named. The
-file of an entry `selfie apply` refuses, for a misspelled key or an invalid `mode` for example, is
-named too, with the reason, since the entry may have meant to be private. Another warning names each
-spec that does not load, or that has an unknown key outside its dotfile entries, when a changed file
-below its directory could be its. When a file holds a secret, press Ctrl+C at any of the message
-prompts: nothing is committed or pushed until you have answered them all. The prompt edits the
-message and asks nothing else, so an `n` typed there becomes part of it and the commit is made. Once
-you have stopped the push, deploy that file with a
+commit, whichever environment the entry is for. A file whose entry has no `mode` is named, in a
+warning of its own, when only you can access the file or the target it is deployed to in this
+environment. Git keeps no more of a file's permissions than the execute bit, so on your other
+machines neither may be owner-only and push then says nothing: the `mode` key is the only thing that
+travels. The file of an entry `selfie apply` refuses, for a misspelled key or an invalid `mode` for
+example, is named too, with the reason, since the entry may have meant to be private. Another
+warning names each spec that does not load, or that has an unknown key outside its dotfile entries,
+when a changed file below its directory could be its. When a file holds a secret, press Ctrl+C at
+any of the message prompts: nothing is committed or pushed until you have answered them all. The
+prompt edits the message and asks nothing else, so an `n` typed there becomes part of it and the
+commit is made. Once you have stopped the push, deploy that file with a
 [`command` or `vars` entry](package-files.md#provider-sourced-and-templated-dotfiles) instead. `-y`
 prints the warning and pushes.
 

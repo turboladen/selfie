@@ -8,7 +8,8 @@ use std::{
 };
 
 use common::{
-    CLEAN, FAILED, FOUND, SELFIE_ENV, run_sandboxed, setup_default_test_config, shown, valid_spec,
+    CLEAN, FAILED, FOUND, SELFIE_ENV, run_sandboxed, run_sandboxed_under_umask,
+    setup_default_test_config, shown, valid_spec,
 };
 
 // Validates a package whose one entry is `entry`, with `app/run` in the repository at
@@ -131,5 +132,106 @@ fn a_mode_selfie_cannot_use_fails_the_spec() {
         let run = validated(&format!("{entry}{mode}\n"), 0o644);
         let expected = if valid { CLEAN } else { FAILED };
         assert_eq!(run.code, Some(expected), "{entry}{mode}: {}", shown(&run));
+    }
+}
+
+// Without a mode, nothing keeps the target of an owner-only file from others.
+#[test]
+fn an_owner_only_file_without_a_mode_is_a_warning() {
+    let entry = "  - source: app/run\n    target: ~/run\n";
+    for (entry, in_repository, advised) in [
+        (entry.to_string(), 0o600, Some("0600")),
+        (entry.to_string(), 0o700, Some("0700")),
+        (entry.to_string(), 0o644, None),
+        (format!("{entry}    mode: \"0600\"\n"), 0o600, None),
+        (format!("{entry}    mode: \"0644\"\n"), 0o600, None),
+    ] {
+        let run = validated(&entry, in_repository);
+
+        let output = shown(&run);
+        let words: Vec<&str> = output
+            .split_whitespace()
+            .filter(|word| !word.contains('│'))
+            .collect();
+        let text = words.join(" ");
+        let case = format!("{entry}{in_repository:o}: {output}");
+        let code = if advised.is_some() { FOUND } else { CLEAN };
+        assert_eq!(run.code, Some(code), "{case}");
+        assert_eq!(
+            text.contains("Only you can access the repository file 'app/run'"),
+            advised.is_some(),
+            "{case}"
+        );
+        if let Some(mode) = advised {
+            assert!(
+                text.contains(&format!("give the entry mode: \"{mode}\"")),
+                "{case}"
+            );
+        }
+    }
+}
+
+// The level follows the environment, as a doubtful mode's does. Every environment deploys
+// a shared entry.
+#[test]
+fn an_owner_only_file_of_another_environment_is_a_notice() {
+    for (environment, code) in [(SELFIE_ENV, FOUND), ("elsewhere", CLEAN)] {
+        let temp = setup_default_test_config();
+        let packages = temp.path().join("packages");
+        fs::create_dir(packages.join("app")).unwrap();
+        fs::write(packages.join("app/run"), "x\n").unwrap();
+        fs::set_permissions(packages.join("app/run"), Permissions::from_mode(0o600)).unwrap();
+        let spec = format!(
+            "name: app\nenvironments:\n  {environment}:\n    install: \"true\"\n    dotfiles:\n      \
+             - source: app/run\n        target: ~/run\n"
+        );
+        fs::write(packages.join("app.yml"), spec).unwrap();
+
+        let run = run_sandboxed(&temp, &["spec", "validate", "app"]);
+
+        let output = shown(&run);
+        assert_eq!(run.code, Some(code), "{environment}: {output}");
+        assert!(output.contains("Only you"), "{environment}: {output}");
+    }
+}
+
+// Under a umask that closes every new file to others, the target cannot come out open, so
+// validation only notes it and apply says nothing. A target that is there already and open
+// still draws apply's warning.
+#[test]
+fn a_umask_that_keeps_others_out_turns_the_warning_into_a_notice() {
+    for (umask, code, on_target, warned) in [
+        ("022", FOUND, None, true),
+        ("027", FOUND, None, true),
+        ("077", CLEAN, None, false),
+        ("077", CLEAN, Some(0o644), true),
+    ] {
+        let temp = setup_default_test_config();
+        let packages = temp.path().join("packages");
+        fs::create_dir(packages.join("app")).unwrap();
+        fs::write(packages.join("app/run"), "x\n").unwrap();
+        fs::set_permissions(packages.join("app/run"), Permissions::from_mode(0o600)).unwrap();
+        let entry = "dotfiles:\n  - source: app/run\n    target: ~/run\n";
+        let spec = format!("{}{entry}", valid_spec("app"));
+        fs::write(packages.join("app.yml"), spec).unwrap();
+        if let Some(on_target) = on_target {
+            fs::write(temp.path().join("run"), "x\n").unwrap();
+            fs::set_permissions(temp.path().join("run"), Permissions::from_mode(on_target))
+                .unwrap();
+        }
+
+        let validated = run_sandboxed_under_umask(&temp, umask, &["spec", "validate", "app"]);
+        let applied = run_sandboxed_under_umask(&temp, umask, &["apply"]);
+
+        let output = shown(&validated);
+        assert_eq!(validated.code, Some(code), "{umask}: {output}");
+        assert!(output.contains("Only you can access"), "{umask}: {output}");
+        let output = shown(&applied);
+        assert_eq!(applied.code, Some(CLEAN), "{umask}: {output}");
+        assert_eq!(
+            output.contains("Only you can access"),
+            warned,
+            "{umask}, {on_target:?}: {output}"
+        );
     }
 }

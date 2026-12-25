@@ -288,6 +288,7 @@ use futures::Stream;
 
 use crate::commands::runner::TimedOut;
 use crate::fs::FileMode;
+use crate::package::PrivateBecause;
 use crate::parts::{Composed, Message, Parts};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -4920,6 +4921,8 @@ pub enum ConflictReport {
     /// may be a credential. A consumer whose output goes beyond the user's own
     /// terminal should show the counts and not the diff.
     Private {
+        /// What makes it private.
+        because: PrivateBecause,
         /// The diff [`Diff`](Self::Diff) would hold.
         diff: PrivateDiff,
         /// Lines in the repository file.
@@ -5001,6 +5004,7 @@ impl fmt::Display for ConflictReport {
         match self {
             Self::Diff(diff) => fmt::Display::fmt(diff, f),
             Self::Private {
+                because,
                 diff: _,
                 resolved_lines,
                 current_lines,
@@ -5008,9 +5012,10 @@ impl fmt::Display for ConflictReport {
                 f,
                 "  target exists and differs from the repository file\n\n  \
                  repository file : {}\n  current target  : {}\n  \
-                 (content hidden, since the entry's mode makes it private)",
+                 (content hidden, since {})",
                 count(*resolved_lines),
                 count(*current_lines),
+                because.clause(),
             ),
             // Says that nothing is kept, because every other overwrite selfie
             // performs does keep a copy. A user who has seen that line elsewhere

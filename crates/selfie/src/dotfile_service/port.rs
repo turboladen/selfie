@@ -158,7 +158,7 @@ pub struct ApplyOptions {
     ///
     /// For an ordinary repository-file conflict this is ignored when
     /// `auto_accept` is true. For a
-    /// [private](crate::package::DotfileEntry::is_private) entry it is the **only**
+    /// [private](crate::package::DotfileEntry::private_because) entry it is the **only**
     /// way to accept an overwrite: `auto_accept` is not consulted there at all, so
     /// a caller that supplies no resolver always gets the conflict reported and
     /// skipped.

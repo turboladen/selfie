@@ -50,7 +50,9 @@ use instead of replacing them.
   `selfie dotfiles drift` reports a target with another mode. A conflicting target can lose
   permissions to it and gains none until you resolve the conflict. An owner-only `mode` makes the
   entry private: selfie hides its diff unless you ask for it, `--yes` never overwrites its target,
-  and `sync push` warns when it commits its file. An entry with no `mode` is never private.
+  and `sync push` warns when it commits its file. An entry with no `mode` is private while its
+  target or its repository file is owner-only. `apply` and `spec validate` warn when the repository
+  file is owner-only and the target can be open to others.
 - A dotfile can be shared by every environment, overridden in one, or present in only one.
 - A dotfile's content can come from a command, or from a template whose named values come from
   commands, so a credential can stay in your password manager. These files are readable only by you,

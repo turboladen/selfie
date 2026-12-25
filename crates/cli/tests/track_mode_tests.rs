@@ -55,8 +55,8 @@ fn written_mode(spec: &Path) -> Option<String> {
     })
 }
 
-// Asserts that `run` tracked the file with `mode`, and said so.
-fn assert_wrote(run: &RunOutput, spec: &Path, mode: Option<&str>, case: &str) {
+// Asserts that `run` tracked the file, at `on_disk`, with `mode`, and said so.
+fn assert_wrote(run: &RunOutput, spec: &Path, on_disk: u32, mode: Option<&str>, case: &str) {
     assert_eq!(run.code, Some(CLEAN), "{case}: {}", shown(run));
     assert_eq!(written_mode(spec).as_deref(), mode, "{case}");
     let said = run
@@ -71,8 +71,9 @@ fn assert_wrote(run: &RunOutput, spec: &Path, mode: Option<&str>, case: &str) {
         ),
         None => assert!(!said.contains("mode"), "{case}: {said}"),
     }
-    // Only a private entry's copy is warned about.
-    let private = mode.is_some_and(|mode| mode.ends_with("00"));
+    // Only a private entry's copy is warned about. An entry with no mode is private when
+    // the file, whose copy then has the same mode, is.
+    let private = mode.map_or(on_disk & 0o077 == 0, |mode| mode.ends_with("00"));
     assert_eq!(
         run.stderr.contains("is private"),
         private,
@@ -103,7 +104,7 @@ fn track_writes_the_mode_a_new_file_would_not_get() {
 
             let run = run_sandboxed_under_umask(&temp, umask, command);
 
-            assert_wrote(&run, &temp.path().join(spec), written, &case);
+            assert_wrote(&run, &temp.path().join(spec), on_disk, written, &case);
             let copied = mode_of(&temp.path().join(copy));
             assert_eq!(copied & 0o100, on_disk & 0o100, "{case}");
             if on_disk & 0o077 == 0 {
@@ -126,7 +127,7 @@ fn track_needs_no_temporary_directory() {
             let run = run_sandboxed_with_env(&temp, command, &env);
 
             let case = format!("{on_disk:o}, {command:?}");
-            assert_wrote(&run, &temp.path().join(spec), Some(written), &case);
+            assert_wrote(&run, &temp.path().join(spec), on_disk, Some(written), &case);
             let beside = temp.path().join(copy);
             let beside = fs::read_dir(beside.parent().unwrap()).unwrap();
             let names: Vec<_> = beside.map(|entry| entry.unwrap().file_name()).collect();
@@ -166,7 +167,7 @@ fn the_flags_override_the_detected_mode() {
         (0o600, &["--mode", "0644"], Some("0644"), 0o644),
         (0o644, &["--mode", "0755"], Some("0755"), 0o755),
         (0o755, &["--mode", "0644"], Some("0644"), 0o644),
-        (0o600, &["--no-mode"], None, 0o644),
+        (0o600, &["--no-mode"], None, 0o600),
         (0o640, &["--no-mode"], None, 0o644),
     ] {
         for (command, spec, copy) in COMMANDS {
@@ -175,7 +176,7 @@ fn the_flags_override_the_detected_mode() {
 
             let run = run_sandboxed_under_umask(&temp, "022", &[command, flags].concat());
 
-            assert_wrote(&run, &temp.path().join(spec), written, &case);
+            assert_wrote(&run, &temp.path().join(spec), on_disk, written, &case);
             assert_eq!(mode_of(&temp.path().join(copy)), copied, "{case}");
             // Track leaves the file itself alone.
             assert_eq!(mode_of(&temp.path().join("rc")), on_disk, "{case}");

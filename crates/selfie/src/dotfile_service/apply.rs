@@ -19,16 +19,20 @@ use crate::{
         port::{Asked, ConflictDetail, ConflictResolution, put_to_resolver},
         state::DeployState,
     },
-    fs::{filesystem::FileSystem, mode::execute_disagreement},
+    fs::{
+        filesystem::FileSystem,
+        mode::{execute_disagreement, new_files_are_owner_only, repository_file_mode},
+    },
     package::{
         Package,
         event::{
             Condition, ConflictReport, DryRunCounts, EventSender, Location, OperationFailure,
             OperationResult, OperationSuccess, Refusal, Settle, StepCount,
         },
+        protect_target_advice,
         refusal::refuse_up_front,
     },
-    parts::{Composed, Parts},
+    parts::{Composed, Message, Parts},
 };
 
 use super::classify::{
@@ -626,6 +630,18 @@ where
                 {
                     sender.send_composed_warning(warning).await;
                 }
+                let source_mode = repository_file_mode(filesystem, &repo.source_path);
+                if let Some(found) = source_mode
+                    && let Some(warning) = entry.exposed_target(
+                        &repo.source_path,
+                        found,
+                        current.as_ref().map(|current| current.mode),
+                    )
+                    && (current.is_some() || !new_files_are_owner_only(filesystem))
+                {
+                    let advised = warning.parts().text(" ").text(protect_target_advice(found));
+                    sender.send_composed_warning(Message::from(advised)).await;
+                }
                 let RepoFile {
                     source,
                     event_source,
@@ -648,6 +664,7 @@ where
                     source_content: &source_content,
                     source_checksum: &source_checksum,
                     source_execute,
+                    source_mode,
                     source,
                     package: package_name.as_deref(),
                     package_name: package.name(),
@@ -740,7 +757,8 @@ where
                         //
                         // An absent target decides `Deploy`, so a conflict always has
                         // bytes; the default is never reached.
-                        let render = || conflict_report(bytes.unwrap_or_default(), &unit);
+                        let mode = current.as_ref().map(|current| current.mode);
+                        let render = || conflict_report(bytes.unwrap_or_default(), mode, &unit);
                         // Rendered at most once. A declined conflict reaches the
                         // resolver branch and then the reported-conflict branch, and
                         // both read the report.
@@ -760,7 +778,7 @@ where
                         let mut declined = false;
                         let accept = if options.dry_run {
                             false
-                        } else if options.auto_accept && !entry.is_private() {
+                        } else if options.auto_accept && unit.private_because(mode).is_none() {
                             // A conflict whose content is hidden is not accepted unseen:
                             // whoever asked for this may never have been told what the
                             // target holds, so only the resolver can accept it.
@@ -781,9 +799,7 @@ where
                             let src = event_source.clone();
                             let tgt = target_path.display().to_string();
                             let report = rendered.get_or_insert_with(&render).clone();
-                            let mode = current
-                                .as_ref()
-                                .and_then(|now| target_mode::difference(entry, now.mode));
+                            let mode = mode.and_then(|found| target_mode::difference(entry, found));
                             let answer = put_to_resolver(resolver, settle, token, move |r| {
                                 r.resolve(
                                     &tgt,

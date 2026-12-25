@@ -4207,6 +4207,7 @@ mod tests {
 
         let detail = if private {
             ConflictReport::Private {
+                because: selfie::package::PrivateBecause::OwnerOnlyMode,
                 diff: PrivateDiff::new(diff.to_string()),
                 resolved_lines: 1,
                 current_lines: 2,

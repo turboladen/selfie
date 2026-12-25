@@ -158,7 +158,7 @@ fn an_up_to_date_dotfile_names_its_target() {
 }
 
 // Neither a run nor a preview prints a private entry's file, on either stream. The
-// flag shows it, and any other entry needs no flag, whatever its target's mode. The run has
+// flag shows it, and any other entry needs no flag. The run has
 // no terminal, so its conflict comes from the prompt's side and the preview's from
 // the event.
 #[test]
@@ -182,24 +182,33 @@ fn the_diff_of_a_private_entry_needs_the_flag() {
     };
 
     for preview in [&[][..], &["--dry-run"]] {
-        let hidden = run(Some("0600"), 0o644, preview);
-        assert_secret_free(&hidden, FIXTURE_TOKEN, "the run's output");
-        assert!(
-            hidden.contains("current target  : 1 line")
-                && hidden.contains("pass --show-private-diffs to show the diff"),
-            "{hidden}"
-        );
+        for (mode, on_disk, why) in [
+            (Some("0600"), 0o644, "the entry's mode makes it private"),
+            (
+                None,
+                0o600,
+                "only you can access the target or the repository file, and the entry has no mode",
+            ),
+        ] {
+            let hidden = run(mode, on_disk, preview);
+            assert_secret_free(&hidden, FIXTURE_TOKEN, "the run's output");
+            assert!(
+                hidden.contains("current target  : 1 line")
+                    && hidden.contains(&format!("(content hidden, since {why})"))
+                    && hidden.contains("pass --show-private-diffs to show the diff"),
+                "{hidden}"
+            );
 
-        let flagged = run(
-            Some("0600"),
-            0o644,
-            &[preview, &["--show-private-diffs"]].concat(),
-        );
-        assert!(flagged.contains(FIXTURE_TOKEN), "{flagged}");
+            let flags = [preview, &["--show-private-diffs"]].concat();
+            let flagged = run(mode, on_disk, &flags);
+            assert!(flagged.contains(FIXTURE_TOKEN), "{flagged}");
+        }
 
-        let shared = run(None, 0o600, preview);
-        assert!(shared.contains(FIXTURE_TOKEN), "{shared}");
-        assert!(!shared.contains("--show-private-diffs"), "{shared}");
+        for (mode, on_disk) in [(None, 0o644), (Some("0644"), 0o600)] {
+            let shared = run(mode, on_disk, preview);
+            assert!(shared.contains(FIXTURE_TOKEN), "{shared}");
+            assert!(!shared.contains("--show-private-diffs"), "{shared}");
+        }
     }
 }
 
@@ -307,22 +316,24 @@ fn a_conflict_left_in_place_tightens_its_mode_or_says_it_waits() {
 // settle it, which is not `--yes`.
 #[test]
 fn yes_leaves_the_conflict_of_a_private_entry() {
-    let (temp, target) = one_dotfile("from-repo\n", Some("mine\n"));
-    with_modes(&temp, &target, Some("0600"), 0o644);
+    for (mode, on_disk) in [(Some("0600"), 0o644), (None, 0o600)] {
+        let (temp, target) = one_dotfile("from-repo\n", Some("mine\n"));
+        with_modes(&temp, &target, mode, on_disk);
 
-    let output = sandboxed_command(&temp)
-        .args(["apply", "--yes"])
-        .assert()
-        .code(CLEAN);
-    let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
+        let output = sandboxed_command(&temp)
+            .args(["apply", "--yes"])
+            .assert()
+            .code(CLEAN);
+        let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
 
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine\n");
-    assert!(
-        stderr.contains(
-            "1 conflict involves a private file and was left with no terminal to ask on. Only a \
-             terminal can accept one; --yes does not."
-        ),
-        "{stderr}"
-    );
-    assert!(!stderr.contains("Pass --yes"), "{stderr}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine\n");
+        assert!(
+            stderr.contains(
+                "1 conflict involves a private file and was left with no terminal to ask on. Only \
+                 a terminal can accept one; --yes does not."
+            ),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("Pass --yes"), "{stderr}");
+    }
 }

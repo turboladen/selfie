@@ -142,8 +142,9 @@ field the update wrote or one the save would refuse; nothing is written then. Se
 
 `selfie_apply_dotfiles` writes to the home directory. Its `dry_run` parameter previews the run.
 `auto_accept` overwrites a target that conflicts, and keeps a copy of what was there. It never
-overwrites a target whose content comes from a command, or one whose entry has an owner-only `mode`:
-a person has to answer that conflict in a terminal.
+overwrites a target whose content comes from a command, one whose entry has an owner-only `mode`, or
+one whose entry has no `mode` while only you can access it or its repository file: a person has to
+answer that conflict in a terminal.
 
 ### Sync tools
 
