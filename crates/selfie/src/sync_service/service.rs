@@ -596,11 +596,11 @@ where
 
                 // The commit is handed the same files it staged, so it records
                 // those and nothing else the index holds, or it is not made.
-                let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
                 if let Err(e) = blocking_git("stage", {
                     let git = git.clone();
                     let root = repo_info.root.clone();
-                    move || git.stage_files(&root, &paths)
+                    let files = files.clone();
+                    move || git.stage_files(&root, &files)
                 })
                 .await
                 {
@@ -3277,7 +3277,7 @@ mod tests {
             Ok(crate::git::PushDestination::upstream())
         }
 
-        fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
+        fn stage_files(&self, _: &Path, _: &[PathChange]) -> Result<(), GitSyncError> {
             unreachable!("status() does not stage files")
         }
 
@@ -4575,7 +4575,7 @@ mod credential_egress_tests {
             Ok(crate::git::PushDestination::upstream())
         }
 
-        fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
+        fn stage_files(&self, _: &Path, _: &[PathChange]) -> Result<(), GitSyncError> {
             Ok(())
         }
 
@@ -4850,8 +4850,8 @@ mod credential_egress_tests {
         }
 
         impl RecordingGit {
-            fn record(&self, call: &str, files: &[PathBuf]) {
-                let files: Vec<_> = files.iter().map(|f| f.display().to_string()).collect();
+            fn record(&self, call: &str, files: &[PathChange]) {
+                let files: Vec<_> = files.iter().map(|f| f.path.display().to_string()).collect();
                 self.calls
                     .lock()
                     .unwrap()
@@ -4887,7 +4887,7 @@ mod credential_egress_tests {
                 Ok(crate::git::PushDestination::upstream())
             }
 
-            fn stage_files(&self, _: &Path, files: &[PathBuf]) -> Result<(), GitSyncError> {
+            fn stage_files(&self, _: &Path, files: &[PathChange]) -> Result<(), GitSyncError> {
                 self.record("stage", files);
                 Ok(())
             }
@@ -4898,10 +4898,10 @@ mod credential_egress_tests {
                 files: &[PathChange],
                 _: &str,
             ) -> Result<CommitId, GitSyncError> {
-                let files: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
-                self.record("commit", &files);
+                self.record("commit", files);
                 if let Some(refused) = self.refused
-                    && files == [PathBuf::from(refused)]
+                    && let [file] = files
+                    && file.path == Path::new(refused)
                 {
                     return Err(GitSyncError::NotAsListed {
                         path: refused.into(),
@@ -5122,7 +5122,7 @@ mod credential_egress_tests {
                 unreachable!("a refused run reads no push destination")
             }
 
-            fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
+            fn stage_files(&self, _: &Path, _: &[PathChange]) -> Result<(), GitSyncError> {
                 unreachable!("{NEVER}")
             }
             fn commit(
@@ -5358,7 +5358,7 @@ mod name_collision_tests {
     use crate::git::{
         CommitId, FastForwardResult, GitSyncError, GitSyncProvider, RepoInfo, RepoStatus,
     };
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     // The repo is discovered by walking up from the package directory, so a
     // package directory below the repo root leaves the two distinct. Nothing
@@ -5394,7 +5394,7 @@ mod name_collision_tests {
             Ok(crate::git::PushDestination::upstream())
         }
 
-        fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
+        fn stage_files(&self, _: &Path, _: &[PathChange]) -> Result<(), GitSyncError> {
             unreachable!("preparing a push stages nothing")
         }
 
@@ -6784,7 +6784,7 @@ mod git_failure_words {
             Ok(crate::git::PushDestination::upstream())
         }
 
-        fn stage_files(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitSyncError> {
+        fn stage_files(&self, _: &Path, _: &[PathChange]) -> Result<(), GitSyncError> {
             Ok(())
         }
 
