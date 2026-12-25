@@ -14,8 +14,11 @@ on:
     - cron: "17 6 * * 1"
   workflow_dispatch:
 
+# A new commit on a pull request cancels the run it replaces. Every other run is
+# a group of its own, so that a merge cancels neither the previous merge's run
+# nor the weekly one.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
