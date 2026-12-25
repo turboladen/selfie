@@ -54,7 +54,11 @@ other value is refused. A refusal covers the entry and not the whole spec, as an
 ### 2. Without the key, selfie sets no mode
 
 The operating system and the umask decide the mode of a new target, plus the repository file's
-execute bits, and an existing target keeps the mode it has.
+execute bits, and an existing target keeps the mode it has. That holds for a repository file that is
+owner-only on disk too: its target can end up open to others. `apply` and `spec validate` warn about
+it and name the mode to give. When the target cannot come out open, because it is owner-only already
+or the umask closes every new file, `apply` says nothing, and `spec validate`, which looks at the
+umask and not at targets, gives a note.
 
 ### 3. The key decides privacy, and without it the file on disk does
 
@@ -185,8 +189,8 @@ the run nor stops a push.
   neither it nor its target is owner-only on disk: its diff is shown to an MCP client, `--yes`
   overwrites it, and nothing warns before a push. The user documentation says to give such an entry
   the key.
-- Under a umask of `077` every entry without the key is private. A shared `mode` on the entry
-  answers that, and also opens its target to others.
+- Under a umask of `077` every entry without the key is private, and `spec validate` gives a note
+  about each one. A shared `mode` on the entry answers that, and also opens its target to others.
 - An entry written by a track command protects its file on the first machine and on every other.
 - The key says nothing about the repository's own copy, whose content anyone who can read the remote
   can read. The push warning is all that stands there, and it names only private entries.

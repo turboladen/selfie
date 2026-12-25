@@ -1095,3 +1095,60 @@ async fn a_mode_that_disagrees_with_the_files_execute_bit_wins_with_a_warning() 
         }
     }
 }
+
+// The write is the usual one, and a warning says what it leaves open. The mode to give is
+// the repository file's own.
+#[tokio::test]
+async fn an_owner_only_file_deployed_without_a_mode_warns_while_others_can_access_the_target() {
+    for (mode, in_repository, on_target, says) in [
+        (
+            None,
+            0o600,
+            None,
+            Some("your umask decides whether others can access a new target"),
+        ),
+        (None, 0o600, Some(0o644), Some("stays at mode 0644")),
+        (
+            None,
+            0o700,
+            Some(0o644),
+            Some("give the entry mode: \"0700\""),
+        ),
+        (None, 0o600, Some(0o600), None),
+        (None, 0o644, None, None),
+        (Some("0600"), 0o600, None, None),
+        (Some("0644"), 0o600, None, None),
+    ] {
+        for dry_run in [true, false] {
+            let fixture = Fixture::copying(mode);
+            let source = fixture.root.join("packages/app/config");
+            write(&source, "repo\n", in_repository);
+            if let Some(on_target) = on_target {
+                fixture.at_target("repo\n", on_target);
+            }
+            let options = ApplyOptions {
+                dry_run,
+                ..Default::default()
+            };
+
+            let events = fixture.events(RealFileSystem, options).await;
+
+            let case = format!("{mode:?}, {in_repository:o}, {on_target:?}, {dry_run}");
+            let about: Vec<String> = warnings(&events)
+                .into_iter()
+                .filter(|warning| warning.contains("Only you can access the repository file"))
+                .collect();
+            assert_eq!(
+                about.len(),
+                usize::from(says.is_some()),
+                "{case}: {about:?}"
+            );
+            if let Some(says) = says {
+                assert!(about[0].contains(says), "{case}: {about:?}");
+            }
+            if let Some(on_target) = on_target {
+                assert_eq!(mode_of(&fixture.target), on_target, "{case}");
+            }
+        }
+    }
+}

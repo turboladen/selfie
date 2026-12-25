@@ -72,6 +72,19 @@ pub(crate) fn repository_file_mode<F: FileSystem + ?Sized>(
     filesystem.target_mode(&repository_path(&resolved)).ok()
 }
 
+/// Whether the process's umask leaves the group and others nothing of a new file. `false`
+/// when that cannot be told.
+// Asked in the temporary directory, since it has nothing to do with where a target goes,
+// and a check or a dry run must leave the user's own directories alone. `new_file_mode`
+// would create a directory that is missing.
+pub(crate) fn new_files_are_owner_only<F: FileSystem + ?Sized>(filesystem: &F) -> bool {
+    let directory = std::env::temp_dir();
+    filesystem.path_exists(&directory)
+        && filesystem
+            .new_file_mode(&repository_path(&directory.join("file")))
+            .is_ok_and(FileMode::is_private)
+}
+
 /// What to say of an entry whose `mode` makes the target of the repository file `file`
 /// executable when the file is not, or the other way round. `None` when they agree.
 pub(crate) fn execute_disagreement(

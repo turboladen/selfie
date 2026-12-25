@@ -21,7 +21,7 @@ use crate::{
     },
     fs::{
         filesystem::FileSystem,
-        mode::{execute_disagreement, repository_file_mode},
+        mode::{execute_disagreement, new_files_are_owner_only, repository_file_mode},
     },
     package::{
         Package,
@@ -29,9 +29,10 @@ use crate::{
             Condition, ConflictReport, DryRunCounts, EventSender, Location, OperationFailure,
             OperationResult, OperationSuccess, Refusal, Settle, StepCount,
         },
+        protect_target_advice,
         refusal::refuse_up_front,
     },
-    parts::{Composed, Parts},
+    parts::{Composed, Message, Parts},
 };
 
 use super::classify::{
@@ -630,6 +631,17 @@ where
                     sender.send_composed_warning(warning).await;
                 }
                 let source_mode = repository_file_mode(filesystem, &repo.source_path);
+                if let Some(found) = source_mode
+                    && let Some(warning) = entry.exposed_target(
+                        &repo.source_path,
+                        found,
+                        current.as_ref().map(|current| current.mode),
+                    )
+                    && (current.is_some() || !new_files_are_owner_only(filesystem))
+                {
+                    let advised = warning.parts().text(" ").text(protect_target_advice(found));
+                    sender.send_composed_warning(Message::from(advised)).await;
+                }
                 let RepoFile {
                     source,
                     event_source,

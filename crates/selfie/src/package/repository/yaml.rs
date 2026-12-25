@@ -6,10 +6,11 @@ use std::{
 
 use crate::{
     fs::{
-        DirectoryState, ExecuteBits, FileSystem,
+        DirectoryState, FileMode, FileSystem,
         filesystem::{
             FileSystemError, IfPresent, IoFailure, Placed, Removal, repository_read_refusal,
         },
+        mode::{new_files_are_owner_only, repository_file_mode},
         target::repository_path,
     },
     package::{
@@ -499,15 +500,15 @@ impl<F: FileSystem> PackageRepository for YamlPackageRepository<F> {
         crate::fs::target::HomeDir::home(&self.fs)
     }
 
-    fn referenced_execute_bits(
-        &self,
-        package_path: &Path,
-        relative_path: &str,
-    ) -> Option<ExecuteBits> {
+    fn new_files_are_owner_only(&self) -> bool {
+        new_files_are_owner_only(&self.fs)
+    }
+
+    fn referenced_mode(&self, package_path: &Path, relative_path: &str) -> Option<FileMode> {
         let base_dir = package_path.parent().unwrap_or_else(|| Path::new("."));
         let resolved = base_dir.join(relative_path);
         crate::paths::is_within(&resolved, base_dir)
-            .then(|| self.fs.execute_bits(&resolved))
+            .then(|| repository_file_mode(&self.fs, &resolved))
             .flatten()
     }
 

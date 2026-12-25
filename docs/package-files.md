@@ -1298,6 +1298,16 @@ The repository file 'bin/backup' is executable, but its entry's mode 0600 makes 
 selfie reads the bit from the file in your working copy. To settle it, change the mode or `chmod`
 the repository file.
 
+An entry without a `mode` whose repository file only you can access gets a warning from
+`selfie spec validate`, since selfie does not carry that protection to the target. `selfie apply`
+gives it too, except when the target is owner-only itself, or when your umask closes a new one to
+others. `spec validate` gives a note instead when your umask does that, and for an entry that only
+another environment has:
+
+```
+Only you can access the repository file 'netrc/netrc', but its entry has no mode, so your umask decides whether others can access a new target. To keep others out of the target, give the entry mode: "0600".
+```
+
 An entry without a `mode` is written as described [above](#how-targets-are-written): apply does not
 look after its mode, and drift compares its content only.
 

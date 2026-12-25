@@ -9,7 +9,7 @@ use crate::validation::{IssueMessage, ValidationErrorCategory, ValidationIssue, 
 use super::{
     DotfileEntry, DotfileField, EnvironmentField, KnownFields, Package, PackageField,
     RefusalReason, ScopedEntry, TargetCollision, TopLevelKeys, UnknownEntryKey, UnknownKey,
-    dotfile_field, environment_field,
+    dotfile_field, environment_field, protect_target_advice,
 };
 use super::{Override, overrides, seen_in};
 
@@ -392,6 +392,36 @@ pub(crate) fn execute_disagreement_issue(
             "Change the mode, or the file's execute bit in the repository.",
         )
     })
+}
+
+/// The issue with an entry that has no `mode` and copies `source`, a repository file at
+/// `found` that is owner-only. Located at the source, since there is no mode to point at.
+/// A notice when `new_files_are_owner_only` says that a new target is closed to others
+/// anyway.
+pub(crate) fn exposed_target_issue(
+    scoped: &ScopedEntry<'_>,
+    current_env: &str,
+    source: &str,
+    found: FileMode,
+    new_files_are_owner_only: impl FnOnce() -> bool,
+) -> Option<ValidationIssue> {
+    // Validation does not look at targets.
+    let message = scoped
+        .entry
+        .exposed_target(Path::new(source), found, None)?;
+    let make = if new_files_are_owner_only() {
+        ValidationIssue::info
+    } else {
+        level_in(scoped.environment.unwrap_or(current_env), current_env)
+    };
+    let issue = make(
+        ValidationErrorCategory::InvalidValue,
+        &format!("{}.source", scoped.field()),
+        message.into(),
+        Some(&protect_target_advice(found)),
+    );
+    let location = scoped.entry.source_location();
+    Some(issue.at(location.and_then(SourceLocation::from_location)))
 }
 
 /// The issue with an entry whose `mode` does not let the owner read the target.

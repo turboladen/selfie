@@ -27,7 +27,7 @@ pub use self::service::{InstallOptions, PackageService, SpecService};
 // Core package entity and related types
 use std::{
     collections::{BTreeMap, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
@@ -35,7 +35,7 @@ use serde_saphyr::{Location, Spanned};
 
 use crate::fs::mode::{FileMode, InvalidMode};
 use crate::fs::target::{HomeDir, TargetPath, expand_target_path};
-use crate::parts::Message;
+use crate::parts::{Message, Parts};
 
 /// Package data for editing operations
 ///
@@ -886,6 +886,12 @@ pub struct ModesOnDisk {
     pub repository: Option<FileMode>,
 }
 
+/// The advice that goes with [`DotfileEntry::exposed_target`], for a repository file at
+/// `found`.
+pub(crate) fn protect_target_advice(found: FileMode) -> String {
+    format!("To keep others out of the target, give the entry mode: \"{found}\".")
+}
+
 impl PrivateBecause {
     /// The reason as a clause that follows "since".
     #[must_use]
@@ -1380,6 +1386,44 @@ impl DotfileEntry {
             .flatten()
             .any(FileMode::is_private)
             .then_some(PrivateBecause::OwnerOnlyOnDisk)
+    }
+
+    /// What to say when the entry copies an owner-only file, has no `mode`, and so leaves
+    /// others able to access its target. `None` when there is nothing to say.
+    ///
+    /// `file` is the repository file and `found` its mode. `target` is the mode of the
+    /// target, or `None` when no file is there or the target was not looked at.
+    // The mode of an entry with no key is never set, so a warning is all it gets. A target
+    // that is owner-only keeps its mode when it is written, so it exposes nothing. That
+    // also keeps apply quiet under a umask of 077 once the target is there.
+    pub(crate) fn exposed_target(
+        &self,
+        file: &Path,
+        found: FileMode,
+        target: Option<FileMode>,
+    ) -> Option<Message> {
+        let only_on_disk = matches!(
+            self.private_because(ModesOnDisk {
+                target: None,
+                repository: Some(found),
+            }),
+            Some(PrivateBecause::OwnerOnlyOnDisk)
+        );
+        if !only_on_disk || target.is_some_and(FileMode::is_private) {
+            return None;
+        }
+        let becomes = match target {
+            Some(mode) => format!("the target stays at mode {mode}, which gives others access."),
+            None => "your umask decides whether others can access a new target.".to_string(),
+        };
+        Some(
+            Parts::new()
+                .text("Only you can access the repository file '")
+                .path(file)
+                .text("', but its entry has no mode, so ")
+                .text(becomes)
+                .into(),
+        )
     }
 
     /// The repository file the entry copies, as the entry spells it, or may copy when
@@ -3172,6 +3216,39 @@ environments:
                     );
                 }
             }
+        }
+    }
+
+    // A target that exists is judged by its own mode, and one that does not by nothing.
+    #[test]
+    fn an_owner_only_file_without_a_mode_warns_unless_its_target_is_owner_only_too() {
+        let new = "Only you can access the repository file 'a', but its entry has no mode, so \
+                   your umask decides whether others can access a new target.";
+        let stays = "Only you can access the repository file 'a', but its entry has no mode, so \
+                     the target stays at mode 0644, which gives others access.";
+        for (yaml, found, target, says) in [
+            ("source: a", 0o600, None, Some(new)),
+            ("source: a", 0o600, Some(0o644), Some(stays)),
+            ("source: a", 0o600, Some(0o600), None),
+            ("source: a", 0o600, Some(0o400), None),
+            ("source: a", 0o644, None, None),
+            ("source: a", 0o644, Some(0o644), None),
+            ("source: a\nmode: \"0600\"", 0o600, None, None),
+            ("source: a\nmode: \"0644\"", 0o600, Some(0o644), None),
+            ("source: a\nmod: \"0600\"", 0o600, None, None),
+            ("source: a\nvars:\n  k: op read x", 0o600, None, None),
+        ] {
+            let entry = entry_from_yaml(&format!("target: ~/.a\n{yaml}\n"));
+            let said = entry.exposed_target(
+                Path::new("a"),
+                FileMode::of_bits(found),
+                target.map(FileMode::of_bits),
+            );
+            assert_eq!(
+                said.map(|message| message.to_string()).as_deref(),
+                says,
+                "{yaml}, {found:o}, {target:?}"
+            );
         }
     }
 

@@ -12,8 +12,8 @@ use std::{
 
 use crate::{
     fs::{
-        DirectoryState, ExecuteBits, FileSystem, RepositoryDirectories, RepositoryPlace,
-        TargetPath, filesystem::FileSystemError,
+        DirectoryState, FileMode, FileSystem, RepositoryDirectories, RepositoryPlace, TargetPath,
+        filesystem::FileSystemError,
     },
     package::{GetPackage, Package},
     parts::{Composed, Message, Parts},
@@ -43,15 +43,15 @@ pub trait PackageRepository: Send + Sync {
     /// have to agree about what is stored.
     fn path_is_occupied(&self, path: &Path) -> bool;
 
-    /// The execute bits of a file a package refers to, whose `relative_path`
+    /// The mode of a file a package refers to, whose `relative_path`
     /// resolves as [`read_referenced_file`](Self::read_referenced_file) resolves it.
     ///
     /// `None` when that is not a regular file, or is outside the package directory.
-    fn referenced_execute_bits(
-        &self,
-        package_path: &Path,
-        relative_path: &str,
-    ) -> Option<ExecuteBits>;
+    fn referenced_mode(&self, package_path: &Path, relative_path: &str) -> Option<FileMode>;
+
+    /// Whether a file a program creates on this machine is closed to the group and others
+    /// unless the program says otherwise. `false` when that cannot be told.
+    fn new_files_are_owner_only(&self) -> bool;
 
     /// Read a file a package refers to but does not contain, such as a dotfile
     /// template whose contents validation inspects.
@@ -211,12 +211,14 @@ impl MockPackageRepository {
         repo.with_targets_outside()
     }
 
-    // Answers where a target lands, for a run that validates a spec with entries.
+    // Answers where a target lands, and that no repository file is there, for a run that
+    // validates a spec with entries.
     pub(crate) fn with_targets_outside(mut self) -> Self {
         self.expect_home_directory()
             .returning(|| Ok(PathBuf::from("/home/u")));
         self.expect_locate_in_repository()
             .returning(|_, _| RepositoryPlace::Outside);
+        self.expect_referenced_mode().returning(|_, _| None);
         self
     }
 }
