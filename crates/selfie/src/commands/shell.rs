@@ -8,8 +8,13 @@ use std::{
     ffi::OsString,
     future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     process::{Output, Stdio},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Context, Poll},
     time::{Duration, Instant},
 };
 
@@ -261,15 +266,16 @@ impl ShellCommandRunner {
         // buffer (~64KB): a read that only started once `wait()` returned would
         // never get there, because the child cannot exit until something drains
         // the pipe it is blocked writing to.
-        let stdout = read_stream(child.stdout.take());
-        let stderr = read_stream(child.stderr.take());
+        let pace = Pace::default();
+        let stdout = read_stream(child.stdout.take().map(|pipe| pace.pipe(pipe)));
+        let stderr = read_stream(child.stderr.take().map(|pipe| pace.pipe(pipe)));
 
         let outcome = tokio::select! {
             // Biased for the same reason as `execute_streaming`: a command that
             // finished inside its budget should be reported as finished, and an
             // unbiased `select!` picks at random when both arms are ready at once.
             biased;
-            result = collect(child.wait(), stdout, stderr, reported, &working_directory) => result,
+            result = pace.run(collect(child.wait(), stdout, stderr, reported, &working_directory)) => result,
             () = budget.expired() => Err(CommandError::Timeout {
                 command: reported.to_string(),
                 timeout,
@@ -433,9 +439,10 @@ impl CommandRunner for ShellCommandRunner {
         // The frames are tapped here, ahead of the relay in `drain_and_wait`: a
         // frame restarts the budget when it is read, whether or not a receiver is
         // still there to take it.
+        let pace = Pace::default();
         let frames = futures::stream::select(
-            tagged_frames(stdout, OutputStream::Stdout),
-            tagged_frames(stderr, OutputStream::Stderr),
+            tagged_frames(pace.pipe(stdout), OutputStream::Stdout),
+            tagged_frames(pace.pipe(stderr), OutputStream::Stderr),
         )
         .inspect(|_| budget.restart());
 
@@ -447,7 +454,7 @@ impl CommandRunner for ShellCommandRunner {
             // time. The old shape could not do that: its cancellation arm was
             // guarded `if !process_done`, so a completed command always won.
             biased;
-            result = drain_and_wait(
+            result = pace.run(drain_and_wait(
                 &mut child,
                 frames,
                 &mut stdout_windows,
@@ -458,7 +465,7 @@ impl CommandRunner for ShellCommandRunner {
                 },
                 command,
                 &working_directory,
-            ) => result,
+            )) => result,
             // The silence limit runs beside the drain rather than inside it, so
             // it also covers a child that closed its pipes and keeps running,
             // and one whose grandchild holds a pipe open after the child exits.
@@ -665,6 +672,79 @@ fn is_unenterable(dir: &Path) -> bool {
             !metadata.is_dir() || nix::unistd::access(dir, nix::unistd::AccessFlags::X_OK).is_err()
         }
         Err(_) => true,
+    }
+}
+
+/// Shares a task out while one command's pipes are read, so that a command that
+/// never stops writing leaves time for its timeout, for its terminal's questions,
+/// and for the other commands run on the same task.
+///
+/// Read the pipes through [`pipe`](Self::pipe), inside [`run`](Self::run).
+// tokio gives a task 128 operations each time it is polled, and once they are
+// spent every timer and read in the task waits for the next poll. The runners
+// poll the pipes first, so a pipe that always has more to read would spend them
+// all, every time. These reads spend none, and `READS` bounds them instead.
+//
+// The count starts again with each poll of the whole read, not when a pipe
+// pauses. Merged pipes are ready while either one is, so a pipe that paused and
+// then read on would hide its pause behind the other.
+#[derive(Default)]
+struct Pace {
+    turn: AtomicUsize,
+}
+
+impl Pace {
+    /// How many reads of each pipe may complete in one poll of the command.
+    const READS: u8 = 16;
+
+    fn pipe<R>(&self, reader: R) -> Paced<'_, R> {
+        Paced {
+            pace: self,
+            turn: 0,
+            reads: 0,
+            reader,
+        }
+    }
+
+    /// Run `reading`, which reads the pipes this paces.
+    async fn run<F: Future>(&self, reading: F) -> F::Output {
+        let mut reading = std::pin::pin!(reading);
+        std::future::poll_fn(|cx| {
+            self.turn.fetch_add(1, Ordering::Relaxed);
+            reading.as_mut().poll(cx)
+        })
+        .await
+    }
+}
+
+/// One of a command's pipes, from [`Pace::pipe`].
+struct Paced<'a, R> {
+    pace: &'a Pace,
+    // The poll `reads` were counted in.
+    turn: usize,
+    reads: u8,
+    reader: R,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Paced<'_, R> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let turn = this.pace.turn.load(Ordering::Relaxed);
+        if this.turn != turn {
+            (this.turn, this.reads) = (turn, 0);
+        }
+        if this.reads == Pace::READS {
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        let read = std::future::poll_fn(|cx| Pin::new(&mut this.reader).poll_read(cx, buf));
+        let read = std::pin::pin!(tokio::task::coop::unconstrained(read)).poll(cx);
+        this.reads += u8::from(read.is_ready());
+        read
     }
 }
 
@@ -1043,6 +1123,157 @@ mod tests {
         let bytes = read_stream(Option::<FailingReader>::None).await.unwrap();
 
         assert!(bytes.is_empty());
+    }
+
+    // Whether a timer beside `reading`, polled after it as the runners poll their
+    // timeout, ends it. One thread, so that nothing but a yield can let it.
+    fn a_timer_ends<Fut>(reading: impl FnOnce() -> Fut + Send + 'static) -> bool
+    where
+        Fut: Future,
+    {
+        let ended = test_common::within_deadline(Duration::from_secs(10), || {
+            let mut runtime = tokio::runtime::Builder::new_current_thread();
+            let ended = runtime.enable_all().build().unwrap().block_on(async {
+                tokio::select! {
+                    biased;
+                    _ = reading() => false,
+                    () = tokio::time::sleep(Duration::from_millis(50)) => true,
+                }
+            });
+            std::future::ready(ended)
+        });
+        ended.unwrap_or(false)
+    }
+
+    // The twelve pipes of six commands run on one task, as a status runs its checks.
+    // tokio charges each read of `repeat` to the task.
+    #[test]
+    fn pipes_that_never_run_dry_leave_time_for_a_timer() {
+        async fn drain() {
+            let pace = Pace::default();
+            let mut pipe = pace.pipe(tokio::io::repeat(b'y'));
+            pace.run(async { while pipe.read(&mut [0; 8]).await.unwrap() > 0 {} })
+                .await;
+        }
+
+        assert!(a_timer_ends(|| futures::future::join_all(
+            (0..12).map(|_| drain())
+        )));
+    }
+
+    // Nothing but the pipe itself is there to wake the task again after it pauses.
+    #[test]
+    fn a_paused_pipe_is_read_to_its_end() {
+        let read = test_common::within_deadline(Duration::from_secs(10), || async {
+            let pace = Pace::default();
+            let mut pipe = pace.pipe(tokio::io::repeat(b'y').take(1000));
+            pace.run(async {
+                let mut read = 0;
+                loop {
+                    match pipe.read(&mut [0; 8]).await.unwrap() {
+                        0 => return read,
+                        n => read += n,
+                    }
+                }
+            })
+            .await
+        });
+
+        assert_eq!(read, Some(1000));
+    }
+
+    // A pipe that always has another byte, and that tokio does not charge for, so
+    // only its pace can stop it.
+    struct NeverDry;
+
+    impl tokio::io::AsyncRead for NeverDry {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            buf.put_slice(b"y");
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    // Two pipes, the first of them five reads ahead, so that the two do not use up
+    // their reads at the same moment.
+    async fn out_of_step(pace: &Pace) -> [Paced<'_, NeverDry>; 2] {
+        let mut ahead = pace.pipe(NeverDry);
+        for _ in 0..5 {
+            ahead.read_u8().await.unwrap();
+        }
+        [ahead, pace.pipe(NeverDry)]
+    }
+
+    // Nobody receives the output, so the relay never waits.
+    #[test]
+    fn a_streaming_commands_pipes_out_of_step_leave_time_for_a_timer() {
+        assert!(a_timer_ends(|| async {
+            let mut child = Command::new("sleep")
+                .arg("30")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let (sender, _) = tokio::sync::mpsc::channel(1);
+            let relay = Relay {
+                sender: &sender,
+                budget: &Budget::new(Duration::from_secs(30)),
+            };
+            let (mut out, mut err) = (TailWindows::new(), TailWindows::new());
+            let pace = Pace::default();
+            pace.run(async {
+                let [stdout, stderr] = out_of_step(&pace).await;
+                let frames = futures::stream::select(
+                    tagged_frames(stdout, OutputStream::Stdout),
+                    tagged_frames(stderr, OutputStream::Stderr),
+                );
+                let dir = Path::new("/");
+                drain_and_wait(&mut child, frames, &mut out, &mut err, relay, "c", dir).await
+            })
+            .await
+        }));
+    }
+
+    #[test]
+    fn a_buffered_commands_pipes_out_of_step_leave_time_for_a_timer() {
+        assert!(a_timer_ends(|| async {
+            let pace = Pace::default();
+            pace.run(async {
+                let [stdout, stderr] = out_of_step(&pace).await;
+                let (stdout, stderr) = (read_stream(Some(stdout)), read_stream(Some(stderr)));
+                collect(std::future::pending(), stdout, stderr, "c", Path::new("/")).await
+            })
+            .await
+        }));
+    }
+
+    // Runs a command that never stops writing to either pipe under a one second
+    // limit, and returns its error, or `None` when nothing ended it.
+    fn endless_writer<F, Fut>(run: F) -> Option<CommandError>
+    where
+        F: FnOnce(ShellCommandRunner, &'static str) -> Fut + Send + 'static,
+        Fut: Future<Output = CommandError>,
+    {
+        test_common::within_deadline(Duration::from_secs(20), || async {
+            let limit = Duration::from_secs(1);
+            let runner = ShellCommandRunner::new(ShellCommandRunner::default_shell(), limit);
+            run(runner, "yes & yes >&2").await
+        })
+    }
+
+    #[test]
+    fn a_buffered_command_that_never_stops_writing_times_out() {
+        let error = endless_writer(|runner, command| async move {
+            let run = runner.execute(command, Path::new("."), &token()).await;
+            run.unwrap_err()
+        });
+
+        assert!(
+            matches!(error, Some(CommandError::Timeout { .. })),
+            "{error:?}"
+        );
     }
 
     // ---- Deciding whether a command's output is trustworthy ------------------
