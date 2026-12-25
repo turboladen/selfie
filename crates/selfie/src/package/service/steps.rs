@@ -90,12 +90,7 @@ pub(super) fn missing_environment(
     PackageError::EnvironmentNotFound {
         package_name: package_name.to_string(),
         environment: current_env.to_string(),
-        available_environments: package_blob
-            .package
-            .environments()
-            .keys()
-            .cloned()
-            .collect(),
+        available_environments: package_blob.package.environment_names_listed(current_env),
         package_file: package_blob.package.path().clone(),
         required_by: None,
     }

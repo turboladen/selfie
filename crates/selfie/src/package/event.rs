@@ -4715,6 +4715,8 @@ pub struct SpecListData {
 /// runs.
 #[derive(Debug, Clone)]
 pub struct DotfileListData {
+    /// The environment this machine is configured as, which a listing names first.
+    pub current_environment: String,
     /// Packages declaring at least one dotfile entry.
     pub packages: Vec<crate::package::Package>,
     /// Packages whose file selfie will not read at the top level.

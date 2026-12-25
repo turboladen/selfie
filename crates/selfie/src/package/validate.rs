@@ -49,7 +49,8 @@ pub(crate) fn cross_spec_issues(
     environment: &str,
 ) -> BTreeMap<PathBuf, Vec<ValidationIssue>> {
     let mut issues: BTreeMap<PathBuf, Vec<ValidationIssue>> = BTreeMap::new();
-    for collision in cross_spec_collisions(packages, &asked_environments(packages, environment)) {
+    let asked = asked_environments(packages, environment);
+    for collision in cross_spec_collisions(packages, &asked, environment) {
         let mut paths: Vec<&PathBuf> = Vec::new();
         for (path, _, _) in &collision.members {
             if !paths.contains(&path) {
@@ -151,11 +152,13 @@ impl CrossSpecCollision {
 }
 
 /// Returns every cross-spec collision among `packages` in `environments`, one per set of
-/// entries meeting at a target, in the order first found.
+/// entries meeting at a target, in the order first found. Each names the
+/// environments it meets in with `current` first and the rest by name.
 #[must_use]
 pub(crate) fn cross_spec_collisions(
     packages: &[Package],
     environments: &BTreeSet<&str>,
+    current: &str,
 ) -> Vec<CrossSpecCollision> {
     use crate::package::collect::CrossSpecCollisions;
 
@@ -184,9 +187,12 @@ pub(crate) fn cross_spec_collisions(
     // through a map keyed by the entries: that would reorder them.
     seen_in(keyed, |(entries, _)| entries.clone())
         .into_iter()
-        .map(|((entries, group), environments)| CrossSpecCollision {
+        .map(|((entries, group), mut environments)| CrossSpecCollision {
             entries,
-            environments: environments.iter().map(ToString::to_string).collect(),
+            environments: {
+                environments.sort_by_key(|name| super::listing_key(name, current));
+                environments.iter().map(ToString::to_string).collect()
+            },
             clause: group.describe().into(),
             members: group
                 .members()
@@ -3762,7 +3768,7 @@ environments:
         };
         let specs = [spec("a"), spec("s")];
         let environments = BTreeSet::from(["w\u{200B}k"]);
-        for collision in cross_spec_collisions(&specs, &environments) {
+        for collision in cross_spec_collisions(&specs, &environments, "") {
             issues.extend(collision.into_issues_at(Path::new("/p\u{200B}k/a.yml")));
         }
         issues

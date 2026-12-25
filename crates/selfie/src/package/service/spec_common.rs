@@ -146,7 +146,7 @@ where
         let item = SpecListItem {
             name: package.name().to_string(),
             description: package.description().map(String::from),
-            environments: package.environments().keys().cloned().collect(),
+            environments: package.environment_names_listed(environment),
             git_status: file_git_status,
         };
         sender.send_spec_list_item(item.clone()).await;

@@ -1522,8 +1522,8 @@ environments:
         [
             (None, "~/.a"),
             (None, "~/.b"),
-            (Some("other"), "~/.c"),
             (Some("test"), "~/.b"),
+            (Some("other"), "~/.c"),
         ],
         "every entry in every scope is reported"
     );
@@ -2740,7 +2740,7 @@ mod validate_all_covers_standalone_specs {
             let found = reported(&events, "alpha");
             assert_eq!(found.len(), 1, "{found:?}");
             assert!(
-                found[0].1.contains("in environment 'prod', 'test',"),
+                found[0].1.contains("in environment 'test', 'prod',"),
                 "{found:?}"
             );
         }

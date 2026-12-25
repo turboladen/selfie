@@ -159,11 +159,11 @@ async fn handle_missing_check_command(
     // Find other environments that do have check commands
     let other_envs_with_check: Vec<String> = package_blob
         .package
-        .environments()
-        .iter()
+        .environments_listed(current_env)
+        .into_iter()
         .filter_map(|(env_name, env_config)| {
             if env_config.check().is_some() {
-                Some(env_name.clone())
+                Some(env_name.to_string())
             } else {
                 None
             }

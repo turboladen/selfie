@@ -362,7 +362,7 @@ where
     // an environment only the candidate declares, and is not taken for a new one.
     let environments = asked_environments(&after.packages, config.environment());
     let involving = |set: &[Package]| -> Vec<CrossSpecCollision> {
-        cross_spec_collisions(set, &environments)
+        cross_spec_collisions(set, &environments, config.environment())
             .into_iter()
             .filter(|collision| collision.involves(path))
             .collect()

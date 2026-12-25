@@ -3570,4 +3570,82 @@ mod tests {
             "got: {list}"
         );
     }
+
+    // The environments are written in neither name order nor current-first
+    // order, and `test` is the environment the server is configured as.
+    #[tokio::test]
+    async fn every_listing_tool_names_the_current_environment_first_then_the_rest_by_name() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let packages = temp.path().join("packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        let environment = |name: &str| {
+            format!(
+                "  {name}:\n    install: \"true\"\n    dotfiles:\n      \
+                 - source: {name}\n        target: ~/{name}\n"
+            )
+        };
+        std::fs::write(
+            packages.join("tool.yml"),
+            format!(
+                "name: tool\nenvironments:\n{}{}{}",
+                environment("zed"),
+                environment("test"),
+                environment("arch")
+            ),
+        )
+        .unwrap();
+        let server = server_over(&packages, None);
+        let expected = serde_json::json!(["test", "arch", "zed"]);
+        let row = |json: &serde_json::Value, kind: &str| {
+            json["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["type"] == kind)
+                .unwrap_or_else(|| panic!("no {kind} row in {json}"))
+                .clone()
+        };
+        let environments = |json: &serde_json::Value| {
+            json["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|row| row.get("environments").cloned())
+                .collect::<Vec<_>>()
+        };
+
+        let specs = tool_json(&server.spec_list(no_params()).await.unwrap());
+        assert_eq!(
+            environments(&specs),
+            std::slice::from_ref(&expected),
+            "{specs}"
+        );
+
+        let params: ListParam =
+            serde_json::from_value(serde_json::json!({ "all_environments": true })).unwrap();
+        let listed = tool_json(&server.package_list(Parameters(params)).await.unwrap());
+        assert_eq!(
+            environments(&listed),
+            std::slice::from_ref(&expected),
+            "{listed}"
+        );
+
+        let params: PackageNameParam =
+            serde_json::from_value(serde_json::json!({ "package": "tool" })).unwrap();
+        let info = tool_json(&server.spec_info(Parameters(params)).await.unwrap());
+        assert_eq!(
+            environments(&info),
+            std::slice::from_ref(&expected),
+            "{info}"
+        );
+
+        let dotfiles = tool_json(&server.selfie_dotfiles_list(no_params()).await.unwrap());
+        let scopes: Vec<_> = row(&dotfiles, "dotfile_list")["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["environment"].clone())
+            .collect();
+        assert_eq!(serde_json::json!(scopes), expected, "{dotfiles}");
+    }
 }

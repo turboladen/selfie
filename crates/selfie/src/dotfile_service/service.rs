@@ -482,6 +482,7 @@ where
 
                     sender
                         .send_dotfile_list(crate::package::event::DotfileListData {
+                            current_environment: config.environment().to_string(),
                             packages,
                             refused,
                             package_directory: config.package_directory().display().to_string(),
