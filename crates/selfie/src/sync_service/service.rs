@@ -1061,7 +1061,7 @@ fn validate_changes_against<F: crate::fs::FileSystem + ?Sized>(
             }
         };
 
-        let result = package.validate(environment);
+        let result = package.validate_on(fs, environment);
         let issues: Vec<PackageValidationIssue> = result
             .issues()
             .all_issues()
