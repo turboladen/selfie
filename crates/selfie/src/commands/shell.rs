@@ -2872,7 +2872,7 @@ mod content_tests {
 
     #[tokio::test]
     async fn execute_in_dir_is_left_unfenced() {
-        // Install, check and audit parse a command's output and show it. They
+        // Install, check and sources parse a command's output and show it. They
         // must not start finding selfie's markers in it because a later refactor
         // routed them through the content path.
         let dir = tempfile::tempdir().unwrap();

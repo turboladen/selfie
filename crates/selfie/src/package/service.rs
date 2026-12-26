@@ -5,13 +5,12 @@
 //!
 //! - [`SpecService`] — file/definition operations (create, validate, update, remove, spec_info)
 //!   that work with package YAML files but never execute commands.
-//! - [`PackageService`] — runtime operations (check, audit, install, list, status) that may
+//! - [`PackageService`] — runtime operations (check, sources, install, list, status) that may
 //!   execute system commands via [`CommandRunner`].
 //!
 //! Both traits are implemented by [`PackageServiceImpl`], which coordinates between the package
 //! repository, command runner, and event streaming.
 
-mod audit;
 mod check;
 mod create;
 mod deps;
@@ -19,6 +18,7 @@ mod info;
 mod install;
 mod list;
 mod remove;
+mod sources;
 pub use remove::RemovalPlan;
 mod spec_common;
 mod spec_list;
@@ -286,18 +286,18 @@ pub trait SpecService: Send + Sync {
 /// Port for runtime package operations (Hexagonal Architecture)
 ///
 /// This trait defines the interface for operations that interact with the system
-/// at runtime: checking installation status, installing packages, auditing, and
+/// at runtime: checking installation status, installing packages, reporting their sources, and
 /// listing. These operations may execute commands.
 #[cfg_attr(any(test, feature = "with_mocks"), mockall::automock)]
 pub trait PackageService: Send + Sync {
     /// Check if a package is already installed
     fn check(&self, package_name: &str) -> impl Future<Output = EventStream> + Send;
 
-    /// Audit a package's installation sources and detect conflicts
-    fn audit(&self, package_name: &str) -> impl Future<Output = EventStream> + Send;
+    /// Report where a package was installed from and flag conflicting sources
+    fn sources(&self, package_name: &str) -> impl Future<Output = EventStream> + Send;
 
-    /// Audit all packages' installation sources and detect conflicts
-    fn audit_all(&self) -> impl Future<Output = EventStream> + Send;
+    /// Report where every package was installed from and flag conflicting sources
+    fn sources_all(&self) -> impl Future<Output = EventStream> + Send;
 
     /// Install a package using its configured installation method
     fn install(
@@ -720,15 +720,15 @@ where
     }
 
     #[instrument]
-    async fn audit(&self, package_name: &str) -> EventStream {
+    async fn sources(&self, package_name: &str) -> EventStream {
         let package_name_owned = package_name.to_string();
         self.execute_operation_with_deps(
-            OperationType::PackageAudit,
+            OperationType::PackageSources,
             package_name,
             OperationContext::default(),
-            3, // Load package + check environment + run audit command
+            3, // Load package + check environment + run sources command
             move |repo, command_runner, config, sender, mut progress, token| async move {
-                audit::handle_audit(
+                sources::handle_sources(
                     &package_name_owned,
                     &repo,
                     &config,
@@ -743,14 +743,14 @@ where
     }
 
     #[instrument]
-    async fn audit_all(&self) -> EventStream {
+    async fn sources_all(&self) -> EventStream {
         self.execute_operation_with_deps(
-            OperationType::PackageAudit,
+            OperationType::PackageSources,
             "",
             OperationContext::default(),
             1,
             move |repo, command_runner, config, sender, mut progress, token| async move {
-                audit::handle_audit_all(
+                sources::handle_sources_all(
                     &repo,
                     &config,
                     &command_runner,

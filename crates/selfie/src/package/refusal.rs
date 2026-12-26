@@ -544,7 +544,7 @@ mod tests {
         let clause = |key: &str| {
             format!(
                 "in environment 'work': unknown field '{key}'; expected one of: install, check, \
-                 audit, dependencies, recommends, dotfiles"
+                 sources, dependencies, recommends, dotfiles"
             )
         };
         assert_eq!(
@@ -986,7 +986,7 @@ environments: {}
             .as_deref(),
             Some(
                 "in environment 'work': unknown field 'chk'; expected one of: install, check, \
-                 audit, dependencies, recommends, dotfiles"
+                 sources, dependencies, recommends, dotfiles"
             )
         );
         for yaml in [

@@ -132,7 +132,7 @@ pub fn create_test_operation_info(
 ) -> OperationInfo {
     let op_type = match operation_type {
         "config_validate" => OperationType::ConfigValidate,
-        "package_audit" => OperationType::PackageAudit,
+        "package_sources" => OperationType::PackageSources,
         "package_check" => OperationType::PackageCheck,
         "package_create" => OperationType::PackageCreate,
         "spec_info" => OperationType::SpecInfo,

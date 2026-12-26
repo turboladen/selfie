@@ -88,8 +88,8 @@ instructions.
 The MCP server handles two common issues with GUI-launched processes:
 
 - **PATH**: Uses a login shell (`$SHELL -l -c`, or `--login` for nu) to source your profile, so
-  tools in `~/.cargo/bin`, homebrew paths, fnm, etc. are available for check/install/audit commands.
-  A `SHELL` that is unset, empty, csh or tcsh runs commands with `/bin/sh -l -c` instead;
+  tools in `~/.cargo/bin`, homebrew paths, fnm, etc. are available for check/install/sources
+  commands. A `SHELL` that is unset, empty, csh or tcsh runs commands with `/bin/sh -l -c` instead;
   `docs/package-files.md` says which commands nu hands to `/bin/sh`. The server logs one warning
   when it replaces the shell, and `selfie_config_get` reports it as `shell_fallback`.
 - **HOME**: Recovers the home directory from the system password database if `HOME` isn't set, so
@@ -121,14 +121,14 @@ field the update wrote or one the save would refuse; nothing is written then. Se
 
 ### Package tools (runtime operations)
 
-| Tool                       | Description                            |
-| -------------------------- | -------------------------------------- |
-| `selfie_package_check`     | Check if a package is installed        |
-| `selfie_package_status`    | Check runtime installation status      |
-| `selfie_package_list`      | List packages with installation status |
-| `selfie_package_install`   | Install a package                      |
-| `selfie_package_audit`     | Audit a package's installation sources |
-| `selfie_package_audit_all` | Audit all packages for conflicts       |
+| Tool                         | Description                                   |
+| ---------------------------- | --------------------------------------------- |
+| `selfie_package_check`       | Check if a package is installed               |
+| `selfie_package_status`      | Check runtime installation status             |
+| `selfie_package_list`        | List packages with installation status        |
+| `selfie_package_install`     | Install a package                             |
+| `selfie_package_sources`     | Report where a package was installed from     |
+| `selfie_package_sources_all` | Report where every package was installed from |
 
 ### Dotfile tools
 
@@ -175,7 +175,7 @@ schema sets `additionalProperties` to `false`.
 
 With these tools, an AI assistant can:
 
-- **Environment health check** -- audit all packages, analyze conflicts, recommend fixes
+- **Environment health check** -- check every package's sources, analyze conflicts, recommend fixes
 - **New computer setup** -- list packages, install them sequentially, verify results
 - **Package optimization** -- review definitions, suggest better package manager choices
 - **Migration assistance** -- compare environments, identify gaps, update package files
@@ -186,7 +186,7 @@ With these tools, an AI assistant can:
 ## Canceling a call
 
 A client that cancels a tool call (`notifications/cancelled`), or disconnects during one, stops the
-commands that call started: install, check, audit and dotfile provider commands. MCP gives a
+commands that call started: install, check, sources and dotfile provider commands. MCP gives a
 canceled call no result, so the client receives none. `selfie_sync_push` and `selfie_sync_pull` stop
 their dotfile checks the same way, but not a git operation already under way. After a disconnect the
 server lets a running call finish for up to five seconds before it stops the call's commands.

@@ -106,19 +106,19 @@ pub(crate) fn format_status_error() -> Shown {
     format_status_indicator(lit!("✗"), lit!("Error"), |s| s.red())
 }
 
-/// Format a "clean" audit status indicator
-pub(crate) fn format_audit_clean() -> Shown {
+/// Format a "clean" sources status indicator
+pub(crate) fn format_sources_clean() -> Shown {
     format_status_indicator(lit!("✓"), lit!("Clean"), |s| s.green())
 }
 
-/// Format a "conflicts detected" audit status indicator
-pub(crate) fn format_audit_conflicts() -> Shown {
+/// Format a "conflicts detected" sources status indicator
+pub(crate) fn format_sources_conflicts() -> Shown {
     format_status_indicator(lit!("⚠"), lit!("Conflicts Detected"), |s| s.yellow())
 }
 
-/// Format a "no audit command" status indicator
-pub(crate) fn format_no_audit() -> Shown {
-    format_status_indicator(lit!("⚠"), lit!("No audit command"), |s| s.yellow())
+/// Format a "no sources command" status indicator
+pub(crate) fn format_no_sources_command() -> Shown {
+    format_status_indicator(lit!("⚠"), lit!("No sources command"), |s| s.yellow())
 }
 
 /// The status cell of a `package list` row: a few words, styled, with no
@@ -243,23 +243,23 @@ mod tests {
     }
 
     #[test]
-    fn test_format_audit_clean() {
-        let result = format_audit_clean();
+    fn test_format_sources_clean() {
+        let result = format_sources_clean();
         assert!(result.contains("Clean"));
         assert!(result.contains("✓"));
     }
 
     #[test]
-    fn test_format_audit_conflicts() {
-        let result = format_audit_conflicts();
+    fn test_format_sources_conflicts() {
+        let result = format_sources_conflicts();
         assert!(result.contains("Conflicts Detected"));
         assert!(result.contains("⚠"));
     }
 
     #[test]
-    fn test_format_no_audit() {
-        let result = format_no_audit();
-        assert!(result.contains("No audit command"));
+    fn test_format_no_sources_command() {
+        let result = format_no_sources_command();
+        assert!(result.contains("No sources command"));
         assert!(result.contains("⚠"));
     }
 
@@ -275,9 +275,9 @@ mod tests {
             format_not_installed(None),
             format_not_installed(Some(127)),
             format_status_error(),
-            format_audit_clean(),
-            format_audit_conflicts(),
-            format_no_audit(),
+            format_sources_clean(),
+            format_sources_conflicts(),
+            format_no_sources_command(),
             format_list_status(&EnvironmentStatus::Installed),
             format_list_status(&EnvironmentStatus::NotInstalled { exit_code: None }),
             format_list_status(&EnvironmentStatus::Unknown(UnknownStatus::NoCheckCommand)),

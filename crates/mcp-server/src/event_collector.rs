@@ -3,9 +3,9 @@ use selfie::git::{PushTarget, Upstream, Waiting};
 use selfie::package::PrivateBecause;
 use selfie::package::SpecOrigin;
 use selfie::package::event::{
-    AuditResult, CheckFailure, CommandFailure, ConflictReport, Coverage, DotfileSource,
-    EnvironmentStatus, EventStream, Gap, LinkAtTarget, NoSuchPackageReason, OperationFailure,
-    OperationInfo, OperationResult, Outcome, PackageEvent, SkipReason,
+    CheckFailure, CommandFailure, ConflictReport, Coverage, DotfileSource, EnvironmentStatus,
+    EventStream, Gap, LinkAtTarget, NoSuchPackageReason, OperationFailure, OperationInfo,
+    OperationResult, Outcome, PackageEvent, SkipReason, SourcesResult,
 };
 use selfie::parts::SuggestedCommand;
 use selfie::validation::ValidationErrorCategory;
@@ -284,7 +284,7 @@ pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
                     "message": format!("{s}"),
                 }),
             ),
-            // A result that ran and could not answer, such as an audit whose
+            // A result that ran and could not answer, such as a sources check whose
             // command failed.
             Outcome::Failed => (
                 false,
@@ -573,17 +573,17 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
                 check_failure_fields(&status),
             ))
         }
-        PackageEvent::AuditResultCompleted { audit_result, .. } => Some(with_fields(
+        PackageEvent::SourcesResultCompleted { sources_result, .. } => Some(with_fields(
             serde_json::json!({
-                "type": "audit_result",
-                "package": &audit_result.package_name,
-                "environment": &audit_result.environment,
-                "command": &audit_result.audit_command,
-                "status": format!("{}", audit_result.result),
-                "details": audit_details(&audit_result.result),
+                "type": "sources_result",
+                "package": &sources_result.package_name,
+                "environment": &sources_result.environment,
+                "command": &sources_result.sources_command,
+                "status": format!("{}", sources_result.result),
+                "details": sources_details(&sources_result.result),
             }),
-            failure_fields(match &audit_result.result {
-                AuditResult::CouldNotRun(failure) => Some(failure),
+            failure_fields(match &sources_result.result {
+                SourcesResult::CouldNotRun(failure) => Some(failure),
                 _ => None,
             }),
         )),
@@ -1300,7 +1300,7 @@ fn exit_code_json(status: &EnvironmentStatus) -> Value {
     }
 }
 
-/// Renders why a check or audit command gave no answer as `kind`, `reason`,
+/// Renders why a check or sources command gave no answer as `kind`, `reason`,
 /// `working_directory`, and for a timeout `timeout_seconds` and `limit`, each
 /// null where it does not apply.
 fn failure_fields(
@@ -1424,16 +1424,16 @@ fn status_fields(status: &EnvironmentStatus) -> serde_json::Map<String, Value> {
     fields
 }
 
-fn audit_details(result: &AuditResult) -> Value {
+fn sources_details(result: &SourcesResult) -> Value {
     match result {
-        AuditResult::Clean { sources } => serde_json::json!({ "sources": sources }),
-        AuditResult::Conflicts { sources, expected } => {
+        SourcesResult::Clean { sources } => serde_json::json!({ "sources": sources }),
+        SourcesResult::Conflicts { sources, expected } => {
             serde_json::json!({ "sources": sources, "expected": expected })
         }
-        AuditResult::NotInstalled | AuditResult::NoAuditCommand => Value::Null,
-        AuditResult::Error(e) => serde_json::json!({ "error": e }),
-        AuditResult::CouldNotRun(failure) => serde_json::json!({ "error": failure.to_string() }),
-        AuditResult::Unconfigured(message) => serde_json::json!({ "error": message.to_string() }),
+        SourcesResult::NotInstalled | SourcesResult::NoSourcesCommand => Value::Null,
+        SourcesResult::Error(e) => serde_json::json!({ "error": e }),
+        SourcesResult::CouldNotRun(failure) => serde_json::json!({ "error": failure.to_string() }),
+        SourcesResult::Unconfigured(message) => serde_json::json!({ "error": message.to_string() }),
     }
 }
 
@@ -1443,8 +1443,8 @@ mod tests {
     use crate::test_samples::{ambiguous, directory_unreadable, not_found, unloadable};
     use futures::stream;
     use selfie::package::event::{
-        AuditResultData, CheckResult, CheckResultData, DriftType, OperationContext,
-        OperationFailure, OperationInfo, OperationSuccess, RefusalKind, RepoPath, StepCount,
+        CheckResult, CheckResultData, DriftType, OperationContext, OperationFailure, OperationInfo,
+        OperationSuccess, RefusalKind, RepoPath, SourcesResultData, StepCount,
         metadata::OperationType,
     };
     use selfie::package::event::{ConflictDiff, PrivateDiff};
@@ -2688,9 +2688,9 @@ mod tests {
     // that came with no operation, name no command.
     #[test]
     fn an_operation_without_a_command_of_its_own_names_none() {
-        let audit_all = operation(OperationType::PackageAudit, "");
+        let sources_all = operation(OperationType::PackageSources, "");
 
-        for operation in [Some(&audit_all), None] {
+        for operation in [Some(&sources_all), None] {
             let payload = failure_json(&asked_for_input(), operation);
 
             assert_eq!(payload["kind"], "input_required");
@@ -3139,25 +3139,25 @@ mod tests {
         assert_eq!(result.data["result"]["outcome"], "found");
     }
 
-    // An audit whose command failed, and one that could not run, are each a
+    // A sources check whose command failed, and one that could not run, are each a
     // success value that cannot answer the question and refused nothing: an
     // error result, with a status of its own.
     #[tokio::test]
-    async fn an_audit_that_could_not_run_is_an_error_result_with_a_failed_status() {
+    async fn a_sources_check_that_could_not_run_is_an_error_result_with_a_failed_status() {
         use selfie::package::event::{CheckFailure, OperationSuccess, StepCount};
 
-        for audit_result in [
-            AuditResult::Error("Audit command failed (exit code 1): ".to_string()),
-            AuditResult::CouldNotRun(CheckFailure::CouldNotStart {
+        for sources_result in [
+            SourcesResult::Error("Sources command failed (exit code 1): ".to_string()),
+            SourcesResult::CouldNotRun(CheckFailure::CouldNotStart {
                 message: test_common::message("spawn failed"),
             }),
         ] {
             let events = vec![PackageEvent::Completed {
                 operation_info: test_op_info(),
-                result: OperationResult::Success(OperationSuccess::PackageAudited {
+                result: OperationResult::Success(OperationSuccess::PackageSourcesChecked {
                     package_name: "p".to_string(),
                     environment: "test".to_string(),
-                    audit_result,
+                    sources_result,
                     steps_completed: StepCount::new(1, 1),
                 }),
             }];
@@ -3170,27 +3170,27 @@ mod tests {
         }
     }
 
-    // An audit that gave no answer keeps its published status and says why
+    // A sources check that gave no answer keeps its published status and says why
     // with the fields a check row carries.
     #[tokio::test]
-    async fn an_audit_that_gave_no_answer_says_why_as_a_check_does() {
+    async fn a_sources_check_that_gave_no_answer_says_why_as_a_check_does() {
         use selfie::commands::runner::{CommandError, UnusableDirectory};
-        use selfie::package::event::{AuditResultData, CheckFailure};
+        use selfie::package::event::{CheckFailure, SourcesResultData};
 
         let failure = CheckFailure::from(&CommandError::WorkingDirectoryUnusable(
             UnusableDirectory::new(
-                "audit-p",
+                "sources-p",
                 "/gone",
                 std::sync::Arc::new(std::io::Error::other("missing")),
             ),
         ));
-        let events = vec![PackageEvent::AuditResultCompleted {
+        let events = vec![PackageEvent::SourcesResultCompleted {
             operation_info: test_op_info(),
-            audit_result: AuditResultData {
+            sources_result: SourcesResultData {
                 package_name: "p".to_string(),
                 environment: "test".to_string(),
-                audit_command: Some("audit-p".to_string()),
-                result: AuditResult::CouldNotRun(failure.clone()),
+                sources_command: Some("sources-p".to_string()),
+                result: SourcesResult::CouldNotRun(failure.clone()),
             },
         }];
 
@@ -4849,15 +4849,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_collect_audit_result() {
+    async fn test_collect_sources_result() {
         let events = vec![
-            PackageEvent::AuditResultCompleted {
+            PackageEvent::SourcesResultCompleted {
                 operation_info: test_op_info(),
-                audit_result: AuditResultData {
+                sources_result: SourcesResultData {
                     package_name: "prettier".to_string(),
                     environment: "macos".to_string(),
-                    audit_command: Some("audit-cmd".to_string()),
-                    result: AuditResult::Conflicts {
+                    sources_command: Some("sources-cmd".to_string()),
+                    result: SourcesResult::Conflicts {
                         sources: ["bun", "npm"]
                             .map(selfie::commands::RedactedText::new)
                             .to_vec(),
@@ -4875,7 +4875,7 @@ mod tests {
         let result = collect_events(stream).await;
 
         assert!(result.success);
-        assert_eq!(result.data["data"][0]["type"], "audit_result");
+        assert_eq!(result.data["data"][0]["type"], "sources_result");
         assert_eq!(result.data["data"][0]["status"], "with conflicts");
         assert_eq!(result.data["data"][0]["details"]["sources"][0], "bun");
         assert_eq!(result.data["data"][0]["details"]["sources"][1], "npm");

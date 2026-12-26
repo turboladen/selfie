@@ -297,7 +297,7 @@ sandbox-run *ARGS:
 
     echo "sandbox HOME: $home"
     echo "NOTE: this sandboxes config and filesystem reads only. install, check and"
-    echo "      audit commands, and any 'command:' dotfile source, still run for real"
+    echo "      sources commands, and any 'command:' dotfile source, still run for real"
     echo "      on this machine. Use inert commands such as 'true' in fixtures."
 
     run() {

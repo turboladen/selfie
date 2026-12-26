@@ -622,7 +622,7 @@ async fn test_service_install_no_post_install_note_when_already_installed() {
     );
 }
 
-// `install`, `check` and `audit` load a spec and then look up the environment's
+// `install`, `check` and `sources` load a spec and then look up the environment's
 // command in it. A key shadowing `environments:` makes that lookup miss, so the
 // command they run is not the one the file's author wrote -- the install-side
 // version of the harm apply was taught to refuse.
@@ -732,12 +732,12 @@ mod a_spec_selfie_cannot_read {
     }
 
     #[tokio::test]
-    async fn audit_refuses_it() {
+    async fn sources_refuses_it() {
         let temp_dir = TempDir::new().unwrap();
         write_shadowed(&temp_dir, "shadowed");
         let service = create_service_test_service(&temp_dir);
 
-        let events = collect_events(service.audit("shadowed").await).await;
+        let events = collect_events(service.sources("shadowed").await).await;
 
         assert_failed_operation(&events);
         assert_refused_over_the_shadowing_key(&events);
@@ -1123,7 +1123,7 @@ mod a_spec_selfie_cannot_read {
         .unwrap();
         let service = create_service_test_service(&temp_dir);
         let reason = "in environment 'test': unknown field 'w\u{200B}k'; expected one of: \
-                      install, check, audit, dependencies, recommends, dotfiles";
+                      install, check, sources, dependencies, recommends, dotfiles";
 
         let events = collect_events(service.check("hostile").await).await;
         let Some(OperationResult::Failure(failure)) = get_operation_result(&events) else {
@@ -1169,12 +1169,12 @@ mod a_spec_selfie_cannot_read {
     }
 
     #[tokio::test]
-    async fn the_same_spec_without_the_key_still_audits() {
+    async fn the_same_spec_without_the_key_still_reports_its_sources() {
         let temp_dir = TempDir::new().unwrap();
         create_test_package_file(&temp_dir, "clean", true);
         let service = create_service_test_service(&temp_dir);
 
-        let events = collect_events(service.audit("clean").await).await;
+        let events = collect_events(service.sources("clean").await).await;
 
         assert_successful_operation(&events);
     }
@@ -2492,7 +2492,7 @@ mod validate_all_covers_standalone_specs {
                     name: environment.to_string(),
                     install: "true".to_string(),
                     check: None,
-                    audit: None,
+                    sources: None,
                     dependencies: Vec::new(),
                     recommends: Vec::new(),
                 }),
@@ -2977,10 +2977,10 @@ async fn a_failed_command_warning_names_the_command() {
     );
 }
 
-// `audit --all` reports the packages it leaves out once per reason, naming
+// `sources --all` reports the packages it leaves out once per reason, naming
 // each, and counts every one as a refusal.
 #[tokio::test]
-async fn an_audit_of_every_package_groups_the_packages_it_refuses() {
+async fn a_sources_check_of_every_package_groups_the_packages_it_refuses() {
     let temp_dir = TempDir::new().unwrap();
     for (name, key) in [("a", "version"), ("b", "audt"), ("c", "version")] {
         std::fs::write(
@@ -2991,7 +2991,7 @@ async fn an_audit_of_every_package_groups_the_packages_it_refuses() {
     }
     let service = create_service_test_service(&temp_dir);
 
-    let events = collect_events(service.audit_all().await).await;
+    let events = collect_events(service.sources_all().await).await;
 
     let refused: Vec<(String, Vec<String>)> = events
         .iter()
@@ -3011,9 +3011,12 @@ async fn an_audit_of_every_package_groups_the_packages_it_refuses() {
     assert_eq!(refused[1].1, ["b"]);
     match get_operation_result(&events) {
         Some(OperationResult::Success(
-            selfie::package::event::OperationSuccess::PackagesAudited { refused_count, .. },
+            selfie::package::event::OperationSuccess::AllPackageSourcesChecked {
+                refused_count,
+                ..
+            },
         )) => assert_eq!(*refused_count, 3, "{events:#?}"),
-        other => panic!("expected an audit result, got {other:?}"),
+        other => panic!("expected a sources result, got {other:?}"),
     }
 }
 
@@ -3292,14 +3295,14 @@ async fn a_recommend_whose_command_failed_under_a_cancel_is_reported_failed() {
 }
 
 // A blank command is one with no words once whitespace and comments are set
-// aside. It runs nothing, so install, check and audit treat it as no command
+// aside. It runs nothing, so install, check and sources treat it as no command
 // rather than running it and reporting what an empty shell returns.
 mod blank_commands {
     use selfie::{
         fs::RealFileSystem,
         package::{
             Package,
-            event::{AuditResult, OperationSuccess},
+            event::{OperationSuccess, SourcesResult},
             git_adapter::GixGitStatusProvider,
             port::PackageError,
             repository::YamlPackageRepository,
@@ -3690,20 +3693,22 @@ mod blank_commands {
     }
 
     #[tokio::test]
-    async fn a_blank_audit_is_no_audit_command() {
+    async fn a_blank_sources_command_is_no_sources_command() {
         let dir = TempDir::new().unwrap();
-        spec(&dir, "app", "    install: \"true\"\n    audit: \"\"\n");
+        spec(&dir, "app", "    install: \"true\"\n    sources: \"\"\n");
         let runner = FakeCommandRunner::new();
 
-        let events = collect_events(service(&dir, &runner).audit("app").await).await;
+        let events = collect_events(service(&dir, &runner).sources("app").await).await;
 
         assert!(
             matches!(
                 get_operation_result(&events),
-                Some(OperationResult::Success(OperationSuccess::PackageAudited {
-                    audit_result: AuditResult::NoAuditCommand,
-                    ..
-                }))
+                Some(OperationResult::Success(
+                    OperationSuccess::PackageSourcesChecked {
+                        sources_result: SourcesResult::NoSourcesCommand,
+                        ..
+                    }
+                ))
             ),
             "{events:?}"
         );

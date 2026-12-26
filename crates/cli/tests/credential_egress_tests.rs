@@ -8,7 +8,7 @@ use common::{CLEAN, FAILED, FOUND, SELFIE_ENV, run_sandboxed, setup_default_test
 use tempfile::TempDir;
 use test_common::{FIXTURE_TOKEN, LEAKY_TEXT_REDACTED, assert_secret_free, leaky_text};
 
-// A sandbox whose package `p` runs `command` as its install, check, audit and
+// A sandbox whose package `p` runs `command` as its install, check, sources and
 // dotfile provider. The leaky text is in a file, so no command names the token.
 fn sandbox(command: &str) -> TempDir {
     let temp = setup_default_test_config();
@@ -19,7 +19,7 @@ fn sandbox(command: &str) -> TempDir {
         packages.join("p.yaml"),
         format!(
             "name: p\nenvironments:\n  {SELFIE_ENV}:\n    install: \"{command}\"\n    \
-             check: \"{command}\"\n    audit: \"{command}\"\ndotfiles:\n  \
+             check: \"{command}\"\n    sources: \"{command}\"\ndotfiles:\n  \
              - command: \"{command}\"\n    target: \"~/deployed\"\n"
         ),
     )
@@ -41,7 +41,7 @@ fn a_failing_command_reports_its_stderr_with_no_url_credential() {
     let temp = sandbox("cat leaky.txt >&2; exit 3");
     for (args, exit) in [
         (["package", "check", "p"].as_slice(), FOUND),
-        (["package", "audit", "p"].as_slice(), FAILED),
+        (["package", "sources", "p"].as_slice(), FAILED),
         (["apply", "--yes"].as_slice(), FAILED),
     ] {
         let output = run_sandboxed(&temp, args);
@@ -75,14 +75,14 @@ fn an_install_shows_its_output_with_no_url_credential() {
     }
 }
 
-// A successful audit's stdout is its sources, which selfie prints.
+// A successful sources check's stdout is its sources, which selfie prints.
 #[test]
-fn a_successful_audit_shows_its_sources_with_no_url_credential() {
+fn a_successful_sources_check_shows_its_sources_with_no_url_credential() {
     let temp = sandbox("cat leaky.txt");
 
     for args in [
-        ["package", "audit", "p"].as_slice(),
-        &["package", "audit", "--all"],
+        ["package", "sources", "p"].as_slice(),
+        &["package", "sources", "--all"],
     ] {
         let output = run_sandboxed(&temp, args);
 

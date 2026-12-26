@@ -144,7 +144,7 @@ impl<F: FileSystem> YamlPackageRepository<F> {
     /// the same package directory failing the same way could leave two machines
     /// in different states. For a tool whose purpose is making machines
     /// converge, that is the wrong property to have. It also makes `spec list`,
-    /// `validate --all`, and `audit --all` report in a stable order, and makes
+    /// `validate --all`, and `sources --all` report in a stable order, and makes
     /// the "multiple files match this name" error name them predictably.
     fn list_yaml_files(&self, dir: &Path) -> Result<Vec<PathBuf>, PackageListError> {
         let entries = list_spec_directory(&self.fs, dir)?;
@@ -340,7 +340,7 @@ impl<F: FileSystem> YamlPackageRepository<F> {
         }
 
         // The same refusal above the entries. `_dotfiles:` takes every entry under
-        // it, `audt:` takes the user's command text, and a top level selfie could
+        // it, `surces:` takes the user's command text, and a top level selfie could
         // not read back may hide either (selfie-ebvx).
         //
         // Asked of `untrusted_keys_refusal`, so a writer and apply cannot reach
@@ -2962,7 +2962,7 @@ environments:
     #[test]
     fn save_package_names_every_environment_carrying_an_unrecognized_key() {
         let package = loaded(
-            "name: creds\nenvironments:\n  work:\n    install: \"echo i\"\n    audt: \"x\"\n  \
+            "name: creds\nenvironments:\n  work:\n    install: \"echo i\"\n    surces: \"x\"\n  \
              home:\n    install: \"echo i\"\n    chk: \"x\"\n",
         );
         let (repo, package_path) = refusing_repo();
@@ -2974,7 +2974,7 @@ environments:
         let rendered = err.to_string();
         assert!(
             rendered.contains("environments.home.chk")
-                && rendered.contains("environments.work.audt"),
+                && rendered.contains("environments.work.surces"),
             "got: {rendered}"
         );
     }
@@ -2983,16 +2983,16 @@ environments:
     // `set_source` the top-level check has nothing to read and goes quiet, which
     // hid the guard ordering below entirely.
     //
-    // selfie-nr4b, the same laundering one level up. `audt:` is not modeled, so
-    // serializing from the struct drops the user's audit command with no message.
+    // selfie-nr4b, the same laundering one level up. `surces:` is not modeled, so
+    // serializing from the struct drops the user's sources command with no message.
     //
     // `times(0)` is again the assertion that matters: refusing after the write
     // would already have destroyed the text.
     #[test]
     fn save_package_refuses_an_environment_carrying_an_unrecognized_key() {
         let package = loaded(
-            "name: creds\nenvironments:\n  work:\n    install: \"echo i\"\n    audt: \"brew \
-             audit myapp\"\n",
+            "name: creds\nenvironments:\n  work:\n    install: \"echo i\"\n    surces: \"brew \
+             list myapp\"\n",
         );
         let (repo, package_path) = refusing_repo();
 
@@ -3013,7 +3013,7 @@ environments:
         // Names the environment, not just the key: a package may define several
         // and only one carries it.
         assert!(
-            err.to_string().contains("environments.work.audt"),
+            err.to_string().contains("environments.work.surces"),
             "the diagnostic must name the environment and the key, got: {err}"
         );
     }
@@ -3041,7 +3041,7 @@ environments:
     }
 
     // The walk covers every environment rather than stopping at the first, so a
-    // truncated walk rewrites the file and destroys the audit command. `alpha` is
+    // truncated walk rewrites the file and destroys the sources command. `alpha` is
     // clean, so only a walk reaching `work` refuses.
     //
     // Name order is pinned separately, by
@@ -3051,7 +3051,7 @@ environments:
     fn save_package_refuses_a_key_in_an_environment_that_does_not_sort_first() {
         let package = loaded(
             "name: creds\nenvironments:\n  alpha:\n    install: \"echo i\"\n  work:\n    \
-             install: \"echo i\"\n    audt: \"brew audit myapp\"\n",
+             install: \"echo i\"\n    surces: \"brew list myapp\"\n",
         );
         let (repo, package_path) = refusing_repo();
 
@@ -3060,20 +3060,20 @@ environments:
             .expect_err("a key in any environment must refuse the rewrite");
 
         assert!(
-            err.to_string().contains("environments.work.audt"),
+            err.to_string().contains("environments.work.surces"),
             "the diagnostic must name the environment carrying the key, got: {err}"
         );
     }
 
     // A file that is both unreadable at the top level and carrying an
-    // environment's own key reports both, the key first: renaming `audt:` is a
+    // environment's own key reports both, the key first: renaming `surces:` is a
     // change a reader can make at once, and the unread top level's parse failure
     // has to end the message.
     #[test]
     fn save_package_reports_an_environment_key_ahead_of_an_unread_top_level() {
         let package = loaded(
             "name: creds\ndescription: !!timestamp zz\nenvironments:\n  work:\n    install: \"echo \
-             i\"\n    audt: \"brew audit myapp\"\n",
+             i\"\n    surces: \"brew list myapp\"\n",
         );
         let (repo, package_path) = refusing_repo();
 
@@ -3092,7 +3092,7 @@ environments:
             "both levels, the environment's own key first, got: {err:?}"
         );
         assert!(
-            err.to_string().contains("environments.work.audt"),
+            err.to_string().contains("environments.work.surces"),
             "the diagnostic must name the key to fix, got: {err}"
         );
     }
@@ -3103,7 +3103,7 @@ environments:
     fn save_package_names_every_level_carrying_an_unknown_key() {
         let package = loaded(
             "name: creds\nconfigs: []\nenvironments:\n  work:\n    install: \"echo i\"\n    \
-             audt: \"brew audit myapp\"\ndotfiles:\n  - source: a.tpl\n    target: ~/.a\n    \
+             surces: \"brew list myapp\"\ndotfiles:\n  - source: a.tpl\n    target: ~/.a\n    \
              var:\n      k: v\n",
         );
         let (repo, package_path) = refusing_repo();
@@ -3131,7 +3131,7 @@ environments:
                 "silently make the entry deployable",
                 ". Unrecognized configs",
                 "everything under it",
-                ". Unrecognized environments.work.audt",
+                ". Unrecognized environments.work.surces",
                 "whatever it was set to",
             ],
         );
@@ -3249,7 +3249,7 @@ environments:
         let (repo, package_path) = refusing_repo();
         let package = loaded(
             "name: creds\nconfigs: []\nextras: []\nenvironments:\n  work:\n    install: \"echo \
-             i\"\n    audt: x\n    chk: y\ndotfiles:\n  - source: a\n    target: ~/.a\n    var: \
+             i\"\n    surces: x\n    chk: y\ndotfiles:\n  - source: a\n    target: ~/.a\n    var: \
              x\n  - source: b\n    target: ~/.b\n    var: y\n",
         );
 
@@ -3265,7 +3265,7 @@ environments:
                  silently make the entries deployable",
                 "Unrecognized configs, extras. Saving would delete the keys and everything under \
                  them",
-                "Unrecognized environments.work.audt, environments.work.chk. Saving would delete \
+                "Unrecognized environments.work.surces, environments.work.chk. Saving would delete \
                  the keys and whatever they were set to",
             ],
         );
@@ -3310,9 +3310,9 @@ environments:
                 ),
             ),
             (
-                format!("name: creds\n{env}    audt: x\n"),
+                format!("name: creds\n{env}    surces: x\n"),
                 format!(
-                    "refusing to rewrite {path}: unrecognized environments.work.audt. Saving \
+                    "refusing to rewrite {path}: unrecognized environments.work.surces. Saving \
                      would delete the key and whatever it was set to. Edit {path} directly to \
                      correct or remove the key."
                 ),
@@ -3958,7 +3958,7 @@ environments:
                 ambiguity.clone(),
                 ambiguity,
                 "selfie will not use the package file: in environment 'w\u{200B}k': unknown field \
-                 'bo\u{200B}gus'; expected one of: install, check, audit, dependencies, recommends, \
+                 'bo\u{200B}gus'; expected one of: install, check, sources, dependencies, recommends, \
                  dotfiles"
                     .to_string(),
             ]

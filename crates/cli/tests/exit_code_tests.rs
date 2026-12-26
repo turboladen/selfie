@@ -45,12 +45,12 @@ fn write_refused_package(temp: &tempfile::TempDir) {
     );
 }
 
-fn write_audited_package(temp: &tempfile::TempDir, name: &str, audit: &str) {
+fn write_package_with_sources(temp: &tempfile::TempDir, name: &str, command: &str) {
     write_spec(
         temp,
         name,
         &format!(
-            "name: {name}\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n    audit: \"{audit}\"\n"
+            "name: {name}\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n    sources: \"{command}\"\n"
         ),
     );
 }
@@ -411,90 +411,90 @@ fn apply_exits_one_without_deploying_when_the_state_directory_refuses_writes() {
     assert!(!temp.path().join(".apprc").exists(), "{output}");
 }
 
-// ── package audit ───────────────────────────────────────────────────────────
+// ── package sources ───────────────────────────────────────────────────────────
 
 #[test]
-fn audit_exits_clean_when_the_only_source_is_the_package() {
+fn sources_exits_clean_when_the_only_source_is_the_package() {
     let temp = sandbox();
-    write_audited_package(&temp, "tool", "echo tool");
+    write_package_with_sources(&temp, "tool", "echo tool");
 
-    let (code, output) = run(&temp, &["package", "audit", "tool"]);
+    let (code, output) = run(&temp, &["package", "sources", "tool"]);
     assert_eq!(code, Some(CLEAN), "{output}");
 }
 
 #[test]
-fn audit_exits_three_on_a_conflict() {
+fn sources_exits_three_on_a_conflict() {
     let temp = sandbox();
-    write_audited_package(&temp, "tool", "echo other-manager");
+    write_package_with_sources(&temp, "tool", "echo other-manager");
 
-    let (code, output) = run(&temp, &["package", "audit", "tool"]);
+    let (code, output) = run(&temp, &["package", "sources", "tool"]);
     assert_eq!(code, Some(FOUND), "{output}");
 }
 
 #[test]
-fn audit_exits_three_when_nothing_provides_the_package() {
+fn sources_exits_three_when_nothing_provides_the_package() {
     let temp = sandbox();
-    write_audited_package(&temp, "tool", "true");
+    write_package_with_sources(&temp, "tool", "true");
 
-    let (code, output) = run(&temp, &["package", "audit", "tool"]);
+    let (code, output) = run(&temp, &["package", "sources", "tool"]);
     assert_eq!(code, Some(FOUND), "{output}");
 }
 
 #[test]
-fn audit_exits_one_when_its_command_fails() {
+fn sources_exits_one_when_its_command_fails() {
     let temp = sandbox();
-    write_audited_package(&temp, "tool", "false");
+    write_package_with_sources(&temp, "tool", "false");
 
-    let (code, output) = run(&temp, &["package", "audit", "tool"]);
+    let (code, output) = run(&temp, &["package", "sources", "tool"]);
     assert_eq!(code, Some(FAILED), "{output}");
 }
 
 #[test]
-fn audit_all_exits_clean_when_every_audit_is_clean() {
+fn sources_all_exits_clean_when_every_package_is_clean() {
     let temp = sandbox();
-    write_audited_package(&temp, "tool", "echo tool");
-    // No audit command: ordinary across many packages, so it counts for nothing.
+    write_package_with_sources(&temp, "tool", "echo tool");
+    // No sources command: ordinary across many packages, so it counts for nothing.
     write_spec(
         &temp,
         "quiet",
         &format!("name: quiet\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n"),
     );
 
-    let (code, output) = run(&temp, &["package", "audit", "--all"]);
+    let (code, output) = run(&temp, &["package", "sources", "--all"]);
     assert_eq!(code, Some(CLEAN), "{output}");
 }
 
 #[test]
-fn audit_all_exits_three_when_one_package_has_a_conflict() {
+fn sources_all_exits_three_when_one_package_has_a_conflict() {
     let temp = sandbox();
-    write_audited_package(&temp, "tool", "echo tool");
-    write_audited_package(&temp, "other", "echo other-manager");
+    write_package_with_sources(&temp, "tool", "echo tool");
+    write_package_with_sources(&temp, "other", "echo other-manager");
 
-    let (code, output) = run(&temp, &["package", "audit", "--all"]);
+    let (code, output) = run(&temp, &["package", "sources", "--all"]);
     assert_eq!(code, Some(FOUND), "{output}");
     // The run says what it concluded, not only the per-package lines.
     assert!(output.contains("1 with conflicts"), "{output}");
 }
 
-// A spec it could not load is a package it could not audit, so the answer has a
+// A spec it could not load is a package it could not check, so the answer has a
 // hole in it even though the rest found a conflict.
 #[test]
-fn audit_all_exits_one_over_a_spec_it_could_not_load() {
+fn sources_all_exits_one_over_a_spec_it_could_not_load() {
     let temp = sandbox();
-    write_audited_package(&temp, "other", "echo other-manager");
+    write_package_with_sources(&temp, "other", "echo other-manager");
     write_spec(&temp, "broken", "name: broken\nenvironments: [\n");
 
-    let (code, output) = run(&temp, &["package", "audit", "--all"]);
+    let (code, output) = run(&temp, &["package", "sources", "--all"]);
     assert_eq!(code, Some(FAILED), "{output}");
 }
 
-// Two files claiming one name are a package it could not audit, whether or not
+// Two files claiming one name are a package it could not check, whether or not
 // they deploy a dotfile, and when a misspelled key hides the environments of both.
 #[test]
-fn audit_all_exits_one_over_an_ambiguous_name() {
+fn sources_all_exits_one_over_an_ambiguous_name() {
     for hidden in [false, true] {
         let temp = sandbox();
-        write_audited_package(&temp, "tool", "echo tool");
+        write_package_with_sources(&temp, "tool", "echo tool");
         let packages = temp.path().join("packages");
         if hidden {
             let spec = std::fs::read_to_string(packages.join("tool.yaml")).unwrap();
@@ -503,7 +503,7 @@ fn audit_all_exits_one_over_an_ambiguous_name() {
         }
         std::fs::copy(packages.join("tool.yaml"), packages.join("tool.yml")).unwrap();
 
-        let (code, output) = run(&temp, &["package", "audit", "--all"]);
+        let (code, output) = run(&temp, &["package", "sources", "--all"]);
         assert_eq!(code, Some(FAILED), "{output}");
         assert!(output.contains("1 spec(s) left out"), "{output}");
         assert!(output.contains("Skipping package 'tool'"), "{output}");
@@ -512,7 +512,7 @@ fn audit_all_exits_one_over_an_ambiguous_name() {
 
 // Like `package check` with no check command: nothing can answer the question.
 #[test]
-fn audit_exits_one_without_an_audit_command() {
+fn sources_exits_one_without_a_sources_command() {
     let temp = sandbox();
     write_spec(
         &temp,
@@ -520,24 +520,69 @@ fn audit_exits_one_without_an_audit_command() {
         &format!("name: tool\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n"),
     );
 
-    let (code, output) = run(&temp, &["package", "audit", "tool"]);
+    let (code, output) = run(&temp, &["package", "sources", "tool"]);
     assert_eq!(code, Some(FAILED), "{output}");
 }
 
-// A package with no entry for this environment. The audit and check handlers
+// A package with no entry for this environment. The sources and check handlers
 // render this failure themselves, so it reaches the exit code only because the
 // verdict is taken before any handler sees the event.
 #[test]
-fn audit_exits_one_for_a_package_not_declared_here() {
+fn sources_exits_one_for_a_package_not_declared_here() {
     let temp = sandbox();
     write_spec(
         &temp,
         "elsewhere",
-        "name: elsewhere\nenvironments:\n  other-env:\n    install: \"true\"\n    audit: \"echo elsewhere\"\n",
+        "name: elsewhere\nenvironments:\n  other-env:\n    install: \"true\"\n    sources: \"echo elsewhere\"\n",
     );
 
-    let (code, output) = run(&temp, &["package", "audit", "elsewhere"]);
+    let (code, output) = run(&temp, &["package", "sources", "elsewhere"]);
     assert_eq!(code, Some(FAILED), "{output}");
+}
+
+// `audit` is not a key selfie knows, so a spec carrying it is refused like one
+// with any other unknown key. The refusal names the key and lists `sources`, the
+// key to write instead, and nothing in the spec runs.
+#[test]
+fn a_spec_with_an_audit_key_is_refused_and_told_which_keys_exist() {
+    let temp = sandbox();
+    let ran = temp.path().join("ran");
+    let touch = format!("touch '{}'", ran.display());
+    write_spec(
+        &temp,
+        "tool",
+        &format!(
+            "name: tool\nenvironments:\n  {SELFIE_ENV}:\n    install: \"{touch}\"\n    audit: \"{touch}\"\n"
+        ),
+    );
+
+    let told = "unknown field 'audit'; expected one of: install, check, sources, dependencies, \
+                recommends, dotfiles";
+    for args in [
+        &["package", "sources", "tool"][..],
+        &["package", "sources", "--all"],
+        &["package", "install", "tool"],
+        &["spec", "validate", "tool"],
+    ] {
+        let (code, output) = run(&temp, args);
+        assert_eq!(code, Some(FAILED), "{args:?}: {output}");
+        assert!(output.contains(told), "{args:?}: {output}");
+    }
+    assert!(!ran.exists(), "a command of the refused spec ran");
+}
+
+// The subcommand has one name. `audit` is a usage error, not an alias.
+#[test]
+fn package_audit_is_not_a_command() {
+    let temp = sandbox();
+    write_package_with_sources(&temp, "tool", "echo tool");
+
+    let (code, output) = run(&temp, &["package", "audit", "tool"]);
+    assert_eq!(code, Some(USAGE), "{output}");
+    assert!(
+        output.contains("unrecognized subcommand 'audit'"),
+        "{output}"
+    );
 }
 
 // ── package install ─────────────────────────────────────────────────────────

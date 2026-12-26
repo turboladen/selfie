@@ -32,11 +32,11 @@ const TOOLS: [&str; 23] = [
     "selfie_dotfiles_drift",
     "selfie_dotfiles_list",
     "selfie_dotfiles_track",
-    "selfie_package_audit",
-    "selfie_package_audit_all",
     "selfie_package_check",
     "selfie_package_install",
     "selfie_package_list",
+    "selfie_package_sources",
+    "selfie_package_sources_all",
     "selfie_package_status",
     "selfie_package_track_dotfile",
     "selfie_spec_create",
@@ -416,7 +416,7 @@ fn a_failing_command_sends_the_client_no_url_credential() {
         packages.join("leaky.yaml"),
         format!(
             "name: leaky\nenvironments:\n  sandbox:\n    install: \"{command}\"\n    \
-             audit: \"{command}\"\ndotfiles:\n  - command: \"{command}\"\n    \
+             sources: \"{command}\"\ndotfiles:\n  - command: \"{command}\"\n    \
              target: \"~/deployed\"\n"
         ),
     )
@@ -428,7 +428,7 @@ fn a_failing_command_sends_the_client_no_url_credential() {
     for (tool, arguments, copies) in [
         // Both pipes of an install are forwarded.
         ("selfie_package_install", &named, 2),
-        ("selfie_package_audit", &named, 1),
+        ("selfie_package_sources", &named, 1),
         ("selfie_apply_dotfiles", &json!({}), 1),
     ] {
         let (body, failed) = server.call_with(tool, arguments);
@@ -448,14 +448,14 @@ fn a_failing_command_sends_the_client_no_url_credential() {
     assert_secret_free(&logged, FIXTURE_TOKEN, "the server's log");
 }
 
-// A successful audit's sources reach the client. A name holding an `@` is no
-// credential, so it still matches the package it names.
+// The sources a successful command prints reach the client. A name holding an `@`
+// is no credential, so it still matches the package it names.
 #[test]
-fn a_successful_audit_sends_the_client_no_url_credential() {
+fn a_successful_sources_check_sends_the_client_no_url_credential() {
     let (_temp, home) = sandbox();
     let packages = home.join("packages");
     std::fs::write(packages.join("leaky.txt"), leaky_text()).unwrap();
-    for (name, audit) in [
+    for (name, command) in [
         ("leaky", "cat leaky.txt"),
         ("python@3.14", "echo python@3.14"),
     ] {
@@ -463,7 +463,7 @@ fn a_successful_audit_sends_the_client_no_url_credential() {
             packages.join(format!("{name}.yaml")),
             format!(
                 "name: \"{name}\"\nenvironments:\n  sandbox:\n    install: \"true\"\n    \
-                 audit: \"{audit}\"\n"
+                 sources: \"{command}\"\n"
             ),
         )
         .unwrap();
@@ -471,17 +471,19 @@ fn a_successful_audit_sends_the_client_no_url_credential() {
     let mut server = Server::spawn(&home);
     server.initialize();
 
-    let (body, failed) = server.call_with("selfie_package_audit", &json!({ "package": "leaky" }));
+    let (body, failed) = server.call_with("selfie_package_sources", &json!({ "package": "leaky" }));
     let text = body.to_string();
     assert!(!failed, "{text}");
     assert_eq!(body["result"]["outcome"], "found", "{text}");
-    assert_secret_free(&text, FIXTURE_TOKEN, "the audit's sources");
+    assert_secret_free(&text, FIXTURE_TOKEN, "the sources");
     for line in LEAKY_TEXT_REDACTED {
         assert!(text.contains(line), "no {line:?}: {text}");
     }
 
-    let (body, failed) =
-        server.call_with("selfie_package_audit", &json!({ "package": "python@3.14" }));
+    let (body, failed) = server.call_with(
+        "selfie_package_sources",
+        &json!({ "package": "python@3.14" }),
+    );
     let text = body.to_string();
     assert!(!failed, "{text}");
     assert_eq!(body["result"]["outcome"], "clean", "{text}");

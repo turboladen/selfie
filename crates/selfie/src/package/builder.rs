@@ -107,7 +107,7 @@ impl PackageBuilder {
 pub struct EnvironmentConfigBuilder {
     install: String,
     check: Option<String>,
-    audit: Option<String>,
+    sources: Option<String>,
     dependencies: Vec<String>,
     recommends: Vec<String>,
     dotfiles: Vec<DotfileEntry>,
@@ -133,14 +133,14 @@ impl EnvironmentConfigBuilder {
     }
 
     #[must_use]
-    pub fn audit<T: AsRef<str>>(mut self, audit: Option<T>) -> Self {
-        self.audit = audit.map(|a| a.as_ref().to_string());
+    pub fn sources<T: AsRef<str>>(mut self, sources: Option<T>) -> Self {
+        self.sources = sources.map(|a| a.as_ref().to_string());
         self
     }
 
     #[must_use]
-    pub fn audit_some<T: AsRef<str>>(mut self, audit: T) -> Self {
-        self.audit = Some(audit.as_ref().to_string());
+    pub fn sources_some<T: AsRef<str>>(mut self, sources: T) -> Self {
+        self.sources = Some(sources.as_ref().to_string());
         self
     }
 
@@ -177,7 +177,7 @@ impl EnvironmentConfigBuilder {
         EnvironmentConfig {
             install: self.install,
             check: self.check,
-            audit: self.audit,
+            sources: self.sources,
             dependencies: self.dependencies,
             recommends: self.recommends,
             dotfiles: self.dotfiles,

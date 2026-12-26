@@ -26,7 +26,7 @@ fn sandbox() -> tempfile::TempDir {
         format!(
             "name: bat\ndotfiles:\n  - source: bat/config\n    target: ~/.config/bat/config\n\
              environments:\n  {SELFIE_ENV}:\n    install: \"true\"\n    check: \"true\"\n    \
-             audit: \"echo brew\"\n"
+             sources: \"echo brew\"\n"
         ),
     )
     .unwrap();
@@ -34,7 +34,7 @@ fn sandbox() -> tempfile::TempDir {
         packages.join("fd.yaml"),
         format!(
             "name: fd\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n    \
-             audit: \"echo brew\"\n"
+             sources: \"echo brew\"\n"
         ),
     )
     .unwrap();
@@ -57,8 +57,8 @@ fn every_command_prints_its_result_on_stdout() {
         &["dotfiles", "list"],
         &["package", "install", "bat"],
         &["package", "check", "bat"],
-        &["package", "audit", "bat"],
-        &["package", "audit", "--all"],
+        &["package", "sources", "bat"],
+        &["package", "sources", "--all"],
         &["package", "list"],
         &["package", "status", "bat"],
         &["spec", "info", "bat"],
