@@ -1556,7 +1556,9 @@ mod tests {
                     Part::Text(_) => "text".to_string(),
                     Part::Path(_) => "path".to_string(),
                     Part::Foreign(text) => format!("foreign {text}"),
-                    Part::Name(_) | Part::Command(_) | Part::SpecCommand(_) => "other".to_string(),
+                    Part::Name(_) | Part::Command(_) | Part::SpecCommand(_) | Part::Output(_) => {
+                        "other".to_string()
+                    }
                 })
                 .collect()
         };

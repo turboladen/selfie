@@ -24813,12 +24813,18 @@ mod entry_sentences {
         else {
             panic!("two failures: {events:?}");
         };
-        // The failed command is a part as well, in the sentence and its error.
+        // The failed command and what it wrote are parts as well, in the
+        // sentence and its error.
         assert_eq!(
             (resolved_message, resolved_error),
             (
-                &vec!["f".to_string(), resolved, "op read a".to_string()],
-                &vec!["op read a".to_string()]
+                &vec![
+                    "f".to_string(),
+                    resolved,
+                    "op read a".to_string(),
+                    "locked\n".to_string()
+                ],
+                &vec!["op read a".to_string(), "locked\n".to_string()]
             )
         );
         assert_eq!(written_error, &vec![written.clone(), refusing.clone()]);

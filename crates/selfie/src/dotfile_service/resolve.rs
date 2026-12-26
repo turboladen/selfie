@@ -164,13 +164,13 @@ pub(crate) enum RunFailure {
 
 crate::parts::display_from_parts!(RunFailure);
 
-// stderr is the command's own sentence, so it enters as text. A runner error
-// keeps its own parts, each of which bounds the value it names, and carries no
-// command output by construction.
+// stderr is what the command printed, so it enters as output. A runner error keeps its own parts, each of which
+// bounds the value it names. Of a command's output it carries only the prompt of
+// one that asked for input, as output too.
 impl Composed for RunFailure {
     fn parts(&self) -> Parts<'_> {
         match self {
-            Self::Exited { stderr } => Parts::new().text(stderr.as_str()),
+            Self::Exited { stderr } => Parts::new().output(stderr),
             Self::Errored(error) => error.parts(),
         }
     }
@@ -1255,14 +1255,14 @@ mod tests {
     }
 
     // A command is a spec command part, a var name a name part, and a target
-    // or template a path part, so a U+200B in one shows escaped; stderr stays
-    // the text the command wrote.
+    // or template a path part, so a U+200B in one shows escaped. The command's
+    // stderr is an output part, never selfie's words.
     #[test]
     fn a_resolve_error_names_its_commands_names_and_paths_as_parts() {
         let name = || "v\u{200B}ar".to_string();
         let command = || "op read\u{200B}x".to_string();
         let exited = || RunFailure::Exited {
-            stderr: BoundedText::bound(b"locked"),
+            stderr: BoundedText::bound("lock\u{200B}ed".as_bytes()),
         };
         let cases = [
             (
@@ -1270,7 +1270,7 @@ mod tests {
                     command: command(),
                     failure: exited(),
                 },
-                vec!["op read\u{200B}x"],
+                vec!["op read\u{200B}x", "lock\u{200B}ed"],
             ),
             (
                 ResolveError::EmptyOutput { command: command() },
@@ -1285,7 +1285,7 @@ mod tests {
                     name: name(),
                     failure: exited(),
                 },
-                vec!["v\u{200B}ar"],
+                vec!["v\u{200B}ar", "lock\u{200B}ed"],
             ),
             (
                 ResolveError::EmptyBinding { name: name() },

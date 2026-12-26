@@ -6280,7 +6280,7 @@ mod tests {
                 Part::SpecCommand(command) => Some(("spec command", command.as_str().into())),
                 Part::Path(path) => Some(("path", path.display().to_string())),
                 Part::Name(name) => Some(("name", name.to_string())),
-                Part::Text(_) | Part::Command(_) | Part::Foreign(_) => None,
+                Part::Text(_) | Part::Command(_) | Part::Foreign(_) | Part::Output(_) => None,
             })
             .collect();
         assert_eq!(
@@ -6591,7 +6591,7 @@ mod tests {
                     Part::SpecCommand(command) => Some(("spec command", command.as_str().into())),
                     Part::Path(path) => Some(("path", path.display().to_string())),
                     Part::Name(name) => Some(("name", name.to_string())),
-                    Part::Text(_) | Part::Command(_) | Part::Foreign(_) => None,
+                    Part::Text(_) | Part::Command(_) | Part::Foreign(_) | Part::Output(_) => None,
                 })
                 .collect()
         };
@@ -8639,6 +8639,7 @@ mod settle_tests {
                     Part::Name(value) => Some(("name", value.to_string())),
                     Part::Path(value) => Some(("path", value.display().to_string())),
                     Part::Foreign(value) => Some(("foreign", value.to_string())),
+                    Part::Output(value) => Some(("output", value.to_string())),
                     Part::SpecCommand(value) => Some(("spec command", value.as_str().to_string())),
                     Part::Text(_) | Part::Command(_) => None,
                 })

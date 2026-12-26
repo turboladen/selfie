@@ -9,7 +9,9 @@ use selfie::package::event::{OperationType, SpecStatus};
 use selfie::parts::{Composed, Part, Parts, Program, Subcommand, SuggestedCommand};
 use selfie::yaml::ParseFailure;
 
-use crate::terminal_text::{Command, DisplayPath, Literal, Name, Prose, Shown, lit, noted, shown};
+use crate::terminal_text::{
+    Command, DisplayPath, Literal, Name, Output, Prose, Shown, lit, noted, shown,
+};
 
 /// A library value whose `Display` is a sentence the CLI shows as [`Prose`].
 ///
@@ -65,8 +67,8 @@ pub(crate) fn composed(value: &impl Composed) -> Shown {
 }
 
 /// `parts` as the CLI shows them: a name as a [`Name`], a path as a
-/// [`DisplayPath`], another program's text one [`Name`] per line, a command
-/// selfie suggests as [`suggested`] shows it, a spec's command on one line with
+/// [`DisplayPath`], another program's text one [`Name`] per line, what a
+/// command printed as [`Output`], a command selfie suggests as [`suggested`] shows it, a spec's command on one line with
 /// its line breaks and tabs escaped, and the words around them as [`Prose`].
 /// Line breaks at the end of a sentence that ends in words are left out, as
 /// [`message`] leaves them out; a name or a path shows its own line breaks
@@ -111,6 +113,18 @@ pub(crate) fn rendered(parts: &Parts) -> Shown {
             Part::Foreign(text) => {
                 let text = text.as_str().trim_end_matches(['\r', '\n']);
                 line.push(Shown::join(text.lines().map(Name::new), lit!("\n")));
+            }
+            // Its first line ends the line that holds a command before it, so that
+            // command's note goes under it.
+            Part::Output(text) => {
+                let mut shown = Output::reason(text).into_iter();
+                line.extend(shown.next().map(Shown::from));
+                let rest: Vec<Output> = shown.collect();
+                if !rest.is_empty() {
+                    let held = noted_line(std::mem::take(&mut line), &mut commands);
+                    line.push(shown!("{}\n", held));
+                    line.push(Shown::join(rest, lit!("\n")));
+                }
             }
             Part::Path(path) => line.push(DisplayPath::of(path).into()),
             Part::Command(command) => {

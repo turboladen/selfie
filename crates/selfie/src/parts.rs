@@ -27,6 +27,12 @@ pub enum Part<'a> {
     /// Text another program or library wrote, such as git's error, which can
     /// quote a path or a name selfie cannot pull out as a part of its own.
     Foreign(ForeignText<'a>),
+    /// What a command a spec runs printed, quoted inside a sentence, such as a
+    /// failed command's stderr. It keeps where its middle was cut.
+    // The bounded text itself, so an adapter can clean the two kept ends apart.
+    // Cleaned as one line, a carriage return after the cut would erase the
+    // marker and the head's last line.
+    Output(Cow<'a, crate::commands::BoundedText>),
     /// A command a spec's author wrote, such as an install or check command.
     SpecCommand(SpecCommandText),
 }
@@ -404,6 +410,22 @@ impl<'a> Parts<'a> {
         self
     }
 
+    // What a command a spec runs printed, which `BoundedText` has already
+    // redacted and bounded. Taking no other type keeps a credential in it from
+    // reaching a part without passing through the redaction.
+    pub(crate) fn output(mut self, text: &'a crate::commands::BoundedText) -> Self {
+        self.0.push(Part::Output(Cow::Borrowed(text)));
+        self
+    }
+
+    // `output` for one of the values a sentence's bound is shared among. It
+    // redacts and bounds `text` itself.
+    pub(crate) fn output_within(mut self, text: &str, share: usize) -> Self {
+        let bounded = crate::commands::BoundedText::text_within(text, share);
+        self.0.push(Part::Output(Cow::Owned(bounded)));
+        self
+    }
+
     // The parts `part` gives for each of `items`, with `separator` between
     // two of them.
     pub(crate) fn joined<T>(
@@ -475,6 +497,7 @@ impl<'a> Parts<'a> {
                     Part::Path(path) => Part::Path(Cow::Owned(path.into_owned())),
                     Part::Command(command) => Part::Command(command),
                     Part::Foreign(text) => Part::Foreign(text.into_owned()),
+                    Part::Output(text) => Part::Output(Cow::Owned(text.into_owned())),
                     Part::SpecCommand(command) => Part::SpecCommand(command),
                 }),
             }
@@ -493,6 +516,7 @@ impl<'a> Parts<'a> {
                     Part::Path(path) => Part::Path(Cow::Borrowed(path)),
                     Part::Command(command) => Part::Command(command.clone()),
                     Part::Foreign(text) => Part::Foreign(text.borrowed()),
+                    Part::Output(text) => Part::Output(Cow::Borrowed(text)),
                     Part::SpecCommand(command) => Part::SpecCommand(command.clone()),
                 })
                 .collect(),
@@ -559,8 +583,8 @@ impl<'p, 'a> IntoIterator for &'p Parts<'a> {
 
 impl fmt::Display for Parts<'_> {
     /// Writes each part as it is, a path through [`Path::display`], a
-    /// command as [`SuggestedCommand`] writes it, and foreign text and a spec's
-    /// command raw.
+    /// command as [`SuggestedCommand`] writes it, and foreign text, a command's
+    /// output and a spec's command raw.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for part in self {
             match part {
@@ -569,6 +593,7 @@ impl fmt::Display for Parts<'_> {
                 Part::Path(path) => write!(f, "{}", path.display())?,
                 Part::Command(command) => write!(f, "{command}")?,
                 Part::Foreign(text) => f.write_str(text.as_str())?,
+                Part::Output(text) => f.write_str(text.as_str())?,
                 Part::SpecCommand(command) => f.write_str(command.as_str())?,
             }
         }
@@ -622,8 +647,8 @@ macro_rules! display_from_parts {
 }
 pub(crate) use display_from_parts;
 
-/// The names, paths, foreign texts and spec commands `message` names, in
-/// order, each as its value's text.
+/// The names, paths, foreign texts, command output and spec commands `message`
+/// names, in order, each as its value's text.
 ///
 /// # Panics
 ///
@@ -646,6 +671,7 @@ pub fn values_of(message: &Message) -> Vec<String> {
             Part::Name(name) => Some(name.to_string()),
             Part::Path(path) => Some(path.display().to_string()),
             Part::Foreign(text) => Some(text.to_string()),
+            Part::Output(text) => Some(text.to_string()),
             Part::SpecCommand(command) => Some(command.as_str().to_string()),
             Part::Command(_) => None,
         })

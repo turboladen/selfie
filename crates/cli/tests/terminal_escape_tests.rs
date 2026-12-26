@@ -2259,6 +2259,95 @@ fn a_status_selfie_could_not_answer_for_is_noted_under_its_line() {
     assert!(!g.contains('\u{200B}'), "{g:?}");
 }
 
+// What a command wrote, quoted in selfie's own sentence, shows as its output
+// does: a bidi override escaped, a CRLF as a line break, and the rest as the
+// command wrote it. One is a dotfile command's stderr, the other the prompt of
+// an install command nothing answered.
+#[test]
+fn a_commands_own_words_in_a_sentence_show_as_output() {
+    let temp = setup_default_test_config();
+    let config = temp.path().join(".config/selfie/config.yaml");
+    let mut settings = fs::read_to_string(&config).unwrap();
+    let state = temp.path().join("state");
+    fs::create_dir_all(&state).unwrap();
+    settings.push_str(&format!("state_directory: {}\n", state.display()));
+    fs::write(&config, settings).unwrap();
+    // No line break at the end, since a prompt waits on its own line.
+    let words = "\u{26A0}\u{FE0F} lock\u{202E}ed\r\n  try\tagain";
+    fs::write(temp.path().join("words"), words).unwrap();
+    let print = format!("cat '{}'", temp.path().join("words").display());
+    fs::write(
+        temp.path().join("packages/creds.yml"),
+        format!(
+            "name: creds\nenvironments:\n  {SELFIE_ENV}:\n    \
+             install: \"{print} > /dev/tty; read -r x < /dev/tty\"\n\
+             dotfiles:\n  - command: \"{print} >&2; exit 3\"\n    target: ~/.creds\n"
+        ),
+    )
+    .unwrap();
+
+    for (args, lead) in [
+        (["apply", "creds"].as_slice(), "failed: "),
+        (&["package", "install", "creds"], "nothing answered it: "),
+    ] {
+        let printed = printed(&temp, args);
+        let lines: Vec<&str> = printed.lines().collect();
+        let first = format!("{lead}\u{26A0}\u{FE0F} lock\\u{{202e}}ed");
+        let at = lines
+            .iter()
+            .position(|line| line.ends_with(&first))
+            .unwrap_or_else(|| panic!("{printed:?}"));
+        assert!(lines[at + 1].ends_with("  try again"), "{printed:?}");
+    }
+}
+
+// A failed dotfile command's stderr keeps its error whatever a carriage return
+// after it would redraw: past the marker for a cut, and past an invisible
+// character.
+#[test]
+fn a_carriage_return_erases_nothing_of_a_failures_reason() {
+    let temp = setup_default_test_config();
+    let config = temp.path().join(".config/selfie/config.yaml");
+    let mut settings = fs::read_to_string(&config).unwrap();
+    let state = temp.path().join("state");
+    fs::create_dir_all(&state).unwrap();
+    settings.push_str(&format!("state_directory: {}\n", state.display()));
+    fs::write(&config, settings).unwrap();
+    let words = temp.path().join("words");
+    fs::write(
+        temp.path().join("packages/creds.yml"),
+        format!(
+            "name: creds\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n\
+             dotfiles:\n  - command: \"cat '{}' >&2; exit 3\"\n    \
+             target: ~/.creds\n",
+            words.display()
+        ),
+    )
+    .unwrap();
+
+    let long = format!(
+        "{}\nError: auth failed for vau{}ownloading 99%\rdone\n{}",
+        "a".repeat(973),
+        "m".repeat(3000),
+        "z".repeat(980)
+    );
+    for (stderr, reason) in [
+        (
+            long.as_str(),
+            "Error: auth failed for vau… (3000 bytes elided) …ownloading 99% | done",
+        ),
+        ("fatal: mismatch\r\u{200B}", "failed: fatal: mismatch"),
+        ("long error text\rok", "failed: long error text | ok"),
+    ] {
+        fs::write(&words, stderr).unwrap();
+        let printed = printed(&temp, &["apply", "creds"]);
+        assert!(
+            printed.lines().any(|line| line.ends_with(reason)),
+            "{printed:?}"
+        );
+    }
+}
+
 // A recommend whose check gives no answer after its install warns with the
 // check's command noted on the line under the warning.
 #[test]

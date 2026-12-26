@@ -846,7 +846,7 @@ impl crate::parts::Composed for CommandError {
                     .text("Command '")
                     .spec_command_within(command, ran)
                     .text("' asked for input on its terminal, and nothing answered it: ")
-                    .cause_within(prompt.as_str(), asked)
+                    .output_within(prompt.as_str(), asked)
             }
             Self::StdoutSpawn { command } => Parts::new()
                 .text("Failed spawning stdout during command: ")
@@ -1100,7 +1100,7 @@ const BOUNDED_END_BYTES: usize = MAX_BOUNDED_BYTES / 2;
 // `<N bytes>` would hide forwarded stderr from that scan. Replacing the derive
 // fails `a_failing_check_still_reports_why_it_failed`. It does not guard that
 // test's neighbor, which carries its own inline positive control.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundedText {
     // Both are boxed, so an error type carrying a bounded text stays small.
     text: Box<str>,
@@ -1110,7 +1110,7 @@ pub struct BoundedText {
 
 // Where `CutText::cut` put the marker in its text: the kept head ends at
 // `head_end` and the kept tail starts at `tail_start`, both byte offsets into it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Cut {
     head_end: usize,
     elided: u64,
@@ -2239,6 +2239,42 @@ mod tests {
         for byte in ["MARK", "195", "c3", "C3", "77, 65"] {
             assert!(!shown.contains(byte), "{byte:?} in {shown}");
         }
+    }
+
+    // The prompt a command wrote is its output, so it is an output part, less
+    // its credentials and within its share of the sentence's bound.
+    #[test]
+    fn an_unanswered_prompt_is_an_output_part() {
+        use crate::parts::{Composed as _, Part};
+
+        let asked = |command: &str, prompt: &str| {
+            let error = CommandError::InputRequired {
+                command: command.to_string(),
+                working_directory: "/w".into(),
+                prompt: BoundedText::bound(prompt.as_bytes()),
+            };
+            let parts = error.parts();
+            let output: Vec<String> = parts
+                .into_iter()
+                .filter_map(|part| match part {
+                    Part::Output(text) => Some(text.as_str().to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(output.len(), 1, "{parts:?}");
+            output.concat()
+        };
+
+        assert_eq!(asked("ask", "Pass\u{200B}word: "), "Pass\u{200B}word: ");
+        assert_eq!(
+            asked("ask", "Go to https://me:hunter2@x.test? "),
+            "Go to https://***@x.test? "
+        );
+        let long = format!("start{}end", "a".repeat(10 * MAX_BOUNDED_BYTES));
+        // A command as long takes half of the sentence's bound.
+        let kept = asked(&long, &long);
+        assert!(kept.len() < MAX_BOUNDED_BYTES / 2 + 100, "{}", kept.len());
+        assert!(kept.starts_with("start") && kept.ends_with("end"), "{kept}");
     }
 
     // However long the pipe and however it is cut, no more is held than the
