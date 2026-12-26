@@ -1190,12 +1190,12 @@ mod recommends_after_the_root_stops_loading {
     };
 
     use selfie::{
-        fs::{FileSystemError, RealFileSystem},
+        fs::RealFileSystem,
         package::{
             GetPackage, Package, SpecOrigin,
             port::{
                 ListPackagesOutput, PackageListError, PackageParseError, PackageRepoError,
-                PackageRepository,
+                PackageRepository, ReferencedFileError,
             },
             repository::YamlPackageRepository,
             service::PackageServiceImpl,
@@ -1268,7 +1268,7 @@ mod recommends_after_the_root_stops_loading {
             &self,
             package_path: &Path,
             relative_path: &str,
-        ) -> Result<String, FileSystemError> {
+        ) -> Result<String, ReferencedFileError> {
             self.inner.read_referenced_file(package_path, relative_path)
         }
 
