@@ -21,7 +21,8 @@ use crate::{
         target::{HomeDir, TargetPath, deploy_target, repository_path},
     },
     package::{
-        ContentSource, DotfileEntry, Package, ScopedEntry, SpecOrigin, TargetCollision,
+        ContentSource, DotfileEntry, Package, ScopedEntry, SpecOrigin, SpelledPath,
+        TargetCollision,
         event::{
             BaseKind, Condition, DotfileSource, Location, PlannedEntry, Refusal, RepoPath,
             SourceBase,
@@ -49,7 +50,7 @@ pub(super) enum Classified<'e> {
 /// A repository-file entry whose target and source have been checked.
 pub(super) struct RepoFile<'e> {
     /// The entry's `source` as the package file spells it.
-    pub(super) source: &'e str,
+    pub(super) source: SpelledPath<'e>,
     /// How events name the source: relative to its base directory.
     pub(super) event_source: DotfileSource,
     /// `source` resolved against the package file's directory, and inside it.
@@ -158,14 +159,14 @@ pub(super) enum PlannedContent<'e> {
     /// A file in the package repository.
     RepoFile {
         /// The entry's `source` as the package file spells it.
-        source: &'e str,
+        source: SpelledPath<'e>,
         /// `source` resolved against the package file's directory, and inside it.
         path: PathBuf,
     },
     /// A template in the package repository, rendered by running commands.
     Template {
         /// The template as the package file spells it.
-        source: &'e str,
+        source: SpelledPath<'e>,
         /// The template resolved against the package file's directory, and
         /// inside it.
         path: PathBuf,
@@ -244,7 +245,7 @@ pub(super) fn plan_entry<'e, H: HomeDir + ?Sized>(
     // The one target rule. A relative target would write relative to CWD, which is
     // surprising and potentially dangerous; a `~user/…` one names a home directory
     // selfie does not resolve.
-    let target = deploy_target(home, entry.target())
+    let target = deploy_target(home, entry.target().as_written())
         .map_err(|rejection| target_refusal(entry.target(), &rejection))?;
 
     let (event_source, content) = match content {
@@ -267,7 +268,7 @@ pub(super) fn plan_entry<'e, H: HomeDir + ?Sized>(
         // resolve.
         ContentSource::Template { source, vars } => {
             let Some(path) = within_package(base_dir, source) else {
-                return Err(escaping_template_refusal(entry.target(), Path::new(source)));
+                return Err(escaping_template_refusal(entry.target(), source.as_path()));
             };
             let event_source = template_source(source_base, &path, vars.keys().cloned().collect());
             (event_source, PlannedContent::Template { source, path })
@@ -343,7 +344,7 @@ pub(super) fn classify_entry<'e, F: FileSystem>(
             // is missing, unreadable or a fifo is refused by a check and a dry run
             // exactly where the deploy would refuse it.
             if let PlannedContent::Template { source, path } = &secret
-                && let Err(e) = read_template(filesystem, source, path)
+                && let Err(e) = read_template(filesystem, *source, path)
             {
                 return Err(e.refusal(entry.target()));
             }
@@ -468,8 +469,8 @@ fn relative_to(base: Option<&SourceBase>, path: &Path) -> (Option<SourceBase>, P
 /// from the package: a repository file's source and a template alike.
 // Lexical: catches a written `..`, not a planted symlink. See
 // `crate::paths::is_within`.
-pub(super) fn within_package(base_dir: &Path, source: &str) -> Option<PathBuf> {
-    let path = resolve_source_path(base_dir, source);
+pub(super) fn within_package(base_dir: &Path, source: SpelledPath<'_>) -> Option<PathBuf> {
+    let path = resolve_source_path(base_dir, source.as_written());
     is_within(&path, base_dir).then_some(path)
 }
 
@@ -477,7 +478,7 @@ pub(super) fn within_package(base_dir: &Path, source: &str) -> Option<PathBuf> {
 /// refusal for a target no write could land on.
 fn deployable_secret_target<F: FileSystem>(
     filesystem: &F,
-    source: &str,
+    source: SpelledPath<'_>,
     target: &TargetPath,
 ) -> Result<Option<Link>, Refusal> {
     // Both questions, before any command runs: what a link or a fifo at the target
@@ -512,7 +513,7 @@ fn deployable_secret_target<F: FileSystem>(
 // differs, being unverified here rather than refused.
 fn checkable_secret_target<F: FileSystem>(
     filesystem: &F,
-    source: &str,
+    source: SpelledPath<'_>,
     target: &TargetPath,
 ) -> Result<Option<Link>, Refusal> {
     match link_at(filesystem, target) {
@@ -540,7 +541,7 @@ fn checkable_secret_target<F: FileSystem>(
 /// as the package file spells it.
 pub(super) fn secret_target_link<F: FileSystem>(
     filesystem: &F,
-    source: &str,
+    source: SpelledPath<'_>,
     path: &TargetPath,
 ) -> Result<Option<Link>, Refusal> {
     match guard_target(filesystem, path) {
@@ -572,7 +573,7 @@ pub(super) fn secret_target_link<F: FileSystem>(
 // raises, runs for it. The read after the command refuses one that changed meanwhile.
 fn pre_command_refusal<F: FileSystem>(
     filesystem: &F,
-    source: &str,
+    source: SpelledPath<'_>,
     path: &TargetPath,
     purpose: Purpose,
 ) -> Option<Refusal> {
@@ -617,7 +618,7 @@ pub(super) fn read_repo_file<F: FileSystem>(
     if let Some(refusal) = filesystem.irregular_target_refusal(&repository_path(source_path)) {
         return Err(Refusal::found(
             located(guarded(&refusal), Location::Source),
-            skipping(source)
+            skipping(*source)
                 .append(repository_read_refusal(&refusal))
                 .text(". Replace it with a regular file."),
         ));
@@ -639,7 +640,7 @@ pub(super) fn read_repo_file<F: FileSystem>(
     // `auto_accept`, under an interactive resolver, and in a dry run. The bytes
     // read here are also what the conflict diff shows, so the checksum and the diff
     // cannot disagree about the target.
-    let current = readable_target(filesystem, source, target)?;
+    let current = readable_target(filesystem, *source, target)?;
 
     Ok(RepoRead {
         source_content,

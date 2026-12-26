@@ -19,7 +19,7 @@ use crate::{
         PathChange, PushTarget, Upstream, Waiting,
     },
     package::{
-        PrivateBecause,
+        PrivateBecause, SpelledPath,
         event::{
             DriftCheck, DriftType, DriftedTarget, EventSender, EventStream, OperationContext,
             OperationFailure, OperationResult, OperationSuccess, Outcome, PackageEvent, StepCount,
@@ -255,7 +255,7 @@ where
                         refusal,
                     } => {
                         sender
-                            .send_dotfile_refused(&package, &spec_target, refusal)
+                            .send_dotfile_refused(&package, SpelledPath::new(&spec_target), refusal)
                             .await;
                     }
                 }
@@ -1567,13 +1567,13 @@ impl SpecListing {
                         let Some(source) = scoped.entry.copied_file() else {
                             continue;
                         };
-                        let Ok(path) = fs.canonicalize(&directory.join(source)) else {
+                        let Ok(path) = fs.canonicalize(&directory.join(source.as_path())) else {
                             continue;
                         };
                         let target = concerning
                             .iter()
                             .any(|entry| entry.is(&scoped))
-                            .then(|| deploy_target(fs, scoped.entry.target()).ok())
+                            .then(|| deploy_target(fs, scoped.entry.target().as_written()).ok())
                             .flatten();
                         let on_disk = ModesOnDisk {
                             target: target.and_then(|target| fs.target_mode(&target).ok()),

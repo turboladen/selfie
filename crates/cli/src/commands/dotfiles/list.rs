@@ -102,7 +102,7 @@ fn render_listing(data: &DotfileListData, config: &CliConfig, display: &DisplayM
                 Cell::from(Name::new(pkg.name())),
                 scope.map_or_else(|| lit!("(shared)").into(), |scope| Name::new(scope).into()),
                 source_cell(entry).into(),
-                shorten_path(entry.target()).into(),
+                shorten_path(entry.target().as_written()).into(),
                 entry
                     .mode()
                     .map_or_else(Shown::default, |mode| Name::new(&mode.to_string()).into())

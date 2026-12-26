@@ -1515,7 +1515,7 @@ environments:
     let rows: Vec<(Option<&str>, &str)> = info
         .dotfiles
         .iter()
-        .map(|d| (d.environment.as_deref(), d.entry.target()))
+        .map(|d| (d.environment.as_deref(), d.entry.target().as_written()))
         .collect();
     assert_eq!(
         rows,

@@ -22,7 +22,7 @@ use crate::{
         ConflictDiff, ConflictReport, DotfileSource, EntryOperation, EventSender, FailedOperation,
         ModeDifference, PendingUntil, PrivateDiff, Refusal, RepoPath, SkipReason,
     },
-    package::{DotfileEntry, ModesOnDisk, PrivateBecause},
+    package::{DotfileEntry, ModesOnDisk, PrivateBecause, SpelledPath},
     parts::Composed as _,
 };
 
@@ -51,7 +51,7 @@ pub(super) struct DeployUnit<'a> {
     /// The source file's mode, or `None` when it could not be read.
     pub(super) source_mode: Option<FileMode>,
     /// The entry's `source` as the spec names it, recorded beside the checksum.
-    pub(super) source: &'a str,
+    pub(super) source: SpelledPath<'a>,
     /// The spec name of the package the entry belongs to, recorded beside the
     /// checksum. `None` for a package with no spec file behind it.
     pub(super) package: Option<&'a str>,
@@ -773,7 +773,9 @@ pub(super) async fn record_and_save<F: FileSystem>(
         DotfileSource::File(RepoPath { base: None, .. })
         | DotfileSource::Template { .. }
         | DotfileSource::Command(_)
-        | DotfileSource::Recorded(_) => (std::borrow::Cow::Borrowed(unit.source), None),
+        | DotfileSource::Recorded(_) => {
+            (std::borrow::Cow::Borrowed(unit.source.as_written()), None)
+        }
     };
     loaded.state_mut().record_deployment(
         unit.target_key,
@@ -834,7 +836,7 @@ mod tests {
             source_checksum: "checksum",
             source_execute: crate::fs::ExecuteBits::NONE,
             source_mode: None,
-            source: "app.toml",
+            source: SpelledPath::new("app.toml"),
             package: None,
             package_name: "app",
             entry: &DotfileEntry::new("app.toml", "~/.config/app.toml"),

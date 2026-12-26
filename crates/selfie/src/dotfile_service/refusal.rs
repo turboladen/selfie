@@ -20,6 +20,7 @@ use crate::{
         mode::FileMode,
         target::{TargetPath, TargetRejection},
     },
+    package::SpelledPath,
     package::event::{Condition, Location, Refusal},
     parts::{Composed, Message, Parts},
 };
@@ -283,7 +284,7 @@ fn in_the_way(state: &DirectoryState) -> Option<InTheWay<'_>> {
 /// above the target that is not a directory, or a directory at the target.
 /// Anything else is a failure of the write.
 pub(super) fn classify_write(
-    source: &str,
+    source: SpelledPath<'_>,
     target: &TargetPath,
     error: &FileSystemError,
 ) -> Option<Refusal> {
@@ -321,7 +322,7 @@ pub(super) struct TargetContent {
 /// A link or fifo the read found is worded as the guard words one, since the
 /// user's remedy is the same whichever check found it.
 pub(super) fn readable_or_refusal(
-    source: &str,
+    source: SpelledPath<'_>,
     target: &TargetPath,
     state: TargetState,
 ) -> Result<Option<TargetContent>, Refusal> {
@@ -376,25 +377,22 @@ pub(super) fn directory_at_target(target: &TargetPath) -> Parts<'_> {
 
 // The head of every refusal of an entry: "Skipping '<source>': ". `source` is how
 // the refusal names the entry, which is a path as the package file spells it.
-pub(super) fn skipping(source: &str) -> Parts<'_> {
-    Parts::new()
-        .text("Skipping '")
-        .path(Path::new(source))
-        .text("': ")
+pub(super) fn skipping(source: SpelledPath<'_>) -> Parts<'_> {
+    Parts::new().text("Skipping '").path(source).text("': ")
 }
 
 // The head of a refusal that names where the entry is, such as "Skipping
 // '<source>' in package 'bat': ".
-pub(super) fn skipping_in<'a>(source: &'a str, place: Parts<'a>) -> Parts<'a> {
+pub(super) fn skipping_in<'a>(source: SpelledPath<'a>, place: Parts<'a>) -> Parts<'a> {
     Parts::new()
         .text("Skipping '")
-        .path(Path::new(source))
+        .path(source)
         .text("' in ")
         .append(place)
         .text(": ")
 }
 
-fn directory_message<'a>(source: &'a str, target: &'a TargetPath) -> Parts<'a> {
+fn directory_message<'a>(source: SpelledPath<'a>, target: &'a TargetPath) -> Parts<'a> {
     skipping(source).append(directory_at_target(target))
 }
 
@@ -409,7 +407,7 @@ fn the_target(target: &TargetPath) -> Parts<'_> {
 // The refusal of a target below a component that is not a directory, from a read or
 // a write that met one. Names the component when the port found it.
 fn below_non_directory_refusal(
-    source: &str,
+    source: SpelledPath<'_>,
     target: &TargetPath,
     parent: Option<&Path>,
 ) -> Refusal {
@@ -462,7 +460,12 @@ impl Unrun {
 
 // The refusal for what stands in the way of a file at `target`. The condition comes
 // from `found`, the one mapping every path shares; only the sentence is built here.
-fn path_refusal(source: &str, target: &TargetPath, found: &InTheWay<'_>, extra: Unrun) -> Refusal {
+fn path_refusal(
+    source: SpelledPath<'_>,
+    target: &TargetPath,
+    found: &InTheWay<'_>,
+    extra: Unrun,
+) -> Refusal {
     let Unrun { unwritten, unrun } = extra;
     let message: Message = match found {
         InTheWay::Directory => directory_message(source, target).text(unrun).into(),
@@ -490,7 +493,7 @@ fn path_refusal(source: &str, target: &TargetPath, found: &InTheWay<'_>, extra: 
 /// The refusal for what `directory_state` reports at `target`, worded with
 /// `extra`, or `None` when nothing there bars a file.
 pub(super) fn path_state_refusal(
-    source: &str,
+    source: SpelledPath<'_>,
     target: &TargetPath,
     state: &DirectoryState,
     extra: Unrun,
@@ -501,19 +504,23 @@ pub(super) fn path_state_refusal(
 // Every site that words a refused deploy shares this, so apply, drift and the
 // writer cannot describe the same refusal differently. `a_refused_write_is_worded_whole`
 // pins it at the write site.
-fn refusal_message<'a>(source: &'a str, refusal: &'a FileSystemError) -> Parts<'a> {
+fn refusal_message<'a>(source: SpelledPath<'a>, refusal: &'a FileSystemError) -> Parts<'a> {
     skipping(source).append(refusal.parts())
 }
 
 /// The refusal of the entry `source` for what a guard found at its target.
-pub(super) fn refusal_for(source: &str, refusal: &FileSystemError) -> Refusal {
+pub(super) fn refusal_for(source: SpelledPath<'_>, refusal: &FileSystemError) -> Refusal {
     Refusal::found(
         located(guarded(refusal), Location::Target),
         refusal_message(source, refusal),
     )
 }
 
-fn unreadable_message<'a>(source: &'a str, target: &'a TargetPath, error: Parts<'a>) -> Parts<'a> {
+fn unreadable_message<'a>(
+    source: SpelledPath<'a>,
+    target: &'a TargetPath,
+    error: Parts<'a>,
+) -> Parts<'a> {
     skipping(source)
         .text("target '")
         .path(target.path())
@@ -525,7 +532,7 @@ fn unreadable_message<'a>(source: &'a str, target: &'a TargetPath, error: Parts<
 // and drift, with `unrun` after it. The error ends the sentence without a stop, so
 // the sentence gets one only when `unrun` follows it.
 pub(super) fn unreadable_target_refusal(
-    source: &str,
+    source: SpelledPath<'_>,
     target: &TargetPath,
     refusal: &OpenRefusal,
     unrun: &'static str,
@@ -547,7 +554,7 @@ pub(super) fn unreadable_target_refusal(
 /// The refusal of the secret-bearing entry `source` for where a write to `target`
 /// would land, saying `extra`, or `None` when that is outside the repository. A place that could not be found out is refused too.
 pub(super) fn repository_place_refusal(
-    source: &str,
+    source: SpelledPath<'_>,
     target: &TargetPath,
     place: &RepositoryPlace,
     extra: Unrun,
@@ -593,7 +600,7 @@ fn then_unrun<'a>(parts: Parts<'a>, unrun: &'static str) -> Parts<'a> {
 // here, so they cannot answer differently about one file.
 pub(super) fn readable_target<F: FileSystem>(
     filesystem: &F,
-    source: &str,
+    source: SpelledPath<'_>,
     target: &TargetPath,
 ) -> Result<Option<TargetContent>, Refusal> {
     readable_or_refusal(source, target, read_target_state(filesystem, target))
@@ -602,7 +609,7 @@ pub(super) fn readable_target<F: FileSystem>(
 // The frame for a target refused by the rule, which `classify_entry` gives for
 // apply and drift alike. `TargetRejection` supplies the words; this supplies the
 // frame.
-pub(super) fn target_refusal(target: &str, rejection: &TargetRejection) -> Refusal {
+pub(super) fn target_refusal(target: SpelledPath<'_>, rejection: &TargetRejection) -> Refusal {
     Refusal::found(
         (Condition::TargetRule, Location::Entry),
         skipping(target).append(rejection.parts()),
@@ -737,7 +744,7 @@ mod tests {
 
     // The source and target every pin below names, with a space and a `~/` so
     // each sentence's quoting is pinned with them.
-    const SOURCE: &str = "app/my creds";
+    const SOURCE: SpelledPath<'_> = SpelledPath::new("app/my creds");
     const TARGET: &str = "/home/u/my app/creds";
 
     fn pinned_target() -> TargetPath {
@@ -957,16 +964,19 @@ mod tests {
              error: permission denied. No command was run."
         );
         assert_eq!(
-            target_refusal("my app/creds", &TargetRejection::Relative)
+            target_refusal(SpelledPath::new("my app/creds"), &TargetRejection::Relative)
                 .message
                 .to_string(),
             "Skipping 'my app/creds': target path is not absolute; it must be absolute or start \
              with '~/'"
         );
         assert_eq!(
-            target_refusal("~other/creds", &TargetRejection::NamedUserHome)
-                .message
-                .to_string(),
+            target_refusal(
+                SpelledPath::new("~other/creds"),
+                &TargetRejection::NamedUserHome
+            )
+            .message
+            .to_string(),
             "Skipping '~other/creds': target uses the '~user' form; selfie does not resolve \
              another user's home directory"
         );
@@ -989,6 +999,7 @@ mod tests {
     #[test]
     fn every_path_in_a_refusal_is_a_path_part() {
         const SRC: &str = "s\u{200B}rc";
+        const SPELLED: SpelledPath<'_> = SpelledPath::new(SRC);
         const T: &str = "/h/t\u{200B}x\ny";
         const PARENT: &str = "/h/p\u{200B}ar\nent";
         const DEST: &str = "/h/d\u{200B}est";
@@ -1003,18 +1014,18 @@ mod tests {
             kind: crate::fs::IrregularKind::Socket,
         };
         let write = |error: FileSystemError| {
-            classify_write(SRC, &target, &error)
+            classify_write(SPELLED, &target, &error)
                 .expect("refused")
                 .message
         };
         let read = |state: TargetState| {
-            readable_or_refusal(SRC, &target, state)
+            readable_or_refusal(SPELLED, &target, state)
                 .err()
                 .expect("refused")
                 .message
         };
         let in_the_way = |state: DirectoryState| {
-            path_state_refusal(SRC, &target, &state, Unrun::UNRUN)
+            path_state_refusal(SPELLED, &target, &state, Unrun::UNRUN)
                 .expect("refused")
                 .message
         };
@@ -1073,7 +1084,7 @@ mod tests {
             ),
             (
                 unreadable_target_refusal(
-                    SRC,
+                    SPELLED,
                     &target,
                     &OpenRefusal::Unreadable(io(io::ErrorKind::PermissionDenied)),
                     Unrun::UNRUN.unrun,
@@ -1082,7 +1093,7 @@ mod tests {
                 vec![SRC, T],
             ),
             (
-                target_refusal(T, &TargetRejection::Relative).message,
+                target_refusal(SpelledPath::new(T), &TargetRejection::Relative).message,
                 vec![T],
             ),
         ];

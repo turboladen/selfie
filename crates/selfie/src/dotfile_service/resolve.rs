@@ -19,7 +19,7 @@ use crate::commands::{BoundedText, CommandError, CommandRunner};
 use crate::fs::filesystem::{FileSystem, OwnerExecute, repository_read_refusal};
 use crate::fs::target::repository_path;
 use crate::package::{
-    ContentSource, DotfileEntry, InvalidEntry,
+    ContentSource, DotfileEntry, InvalidEntry, SpelledPath,
     event::{Condition, Location, Refusal},
 };
 use crate::parts::{Composed, Message, Parts};
@@ -210,7 +210,7 @@ impl ResolveError {
     /// entry's files: a template that escapes the package or cannot be read.
     /// `None` for a failure of the resolve itself. `entry_target` is the target
     /// as the package file spells it.
-    pub(crate) fn as_refusal(&self, entry_target: &str) -> Option<Refusal> {
+    pub(crate) fn as_refusal(&self, entry_target: SpelledPath<'_>) -> Option<Refusal> {
         match self {
             Self::TemplateUnreadable(unreadable) => Some(unreadable.refusal(entry_target)),
             Self::TemplateEscapesPackage { template } => {
@@ -232,7 +232,7 @@ impl ResolveError {
 /// for a `template` that escapes the package directory.
 // The classifier and a resolve that finds the same template both refuse through
 // here, so the refusal has one condition, one location and one wording.
-pub(crate) fn escaping_template_refusal(entry_target: &str, template: &Path) -> Refusal {
+pub(crate) fn escaping_template_refusal(entry_target: SpelledPath<'_>, template: &Path) -> Refusal {
     Refusal::found(
         (Condition::Escapes, Location::Template),
         skipping(entry_target).append(escapes_parts(template)),
@@ -263,7 +263,7 @@ pub(crate) struct UnreadableTemplate {
 impl UnreadableTemplate {
     /// The refusal of the entry whose target the package file spells
     /// `entry_target`.
-    pub(crate) fn refusal(&self, entry_target: &str) -> Refusal {
+    pub(crate) fn refusal(&self, entry_target: SpelledPath<'_>) -> Refusal {
         Refusal::found(
             (self.condition, self.at),
             skipping(entry_target).append(self.parts()),
@@ -297,10 +297,10 @@ impl Composed for UnreadableTemplate {
 /// reaches its target. That is not the security boundary here — a package that
 /// can plant a symlink can also just run an arbitrary `command:` — but the limit
 /// is worth stating rather than implying the check is stronger than it is.
-fn template_path(source: &str, base_dir: &Path) -> Result<PathBuf, ResolveError> {
+fn template_path(source: SpelledPath<'_>, base_dir: &Path) -> Result<PathBuf, ResolveError> {
     super::classify::within_package(base_dir, source).ok_or_else(|| {
         ResolveError::TemplateEscapesPackage {
-            template: PathBuf::from(source),
+            template: source.as_path().to_path_buf(),
         }
     })
 }
@@ -314,7 +314,7 @@ fn template_path(source: &str, base_dir: &Path) -> Result<PathBuf, ResolveError>
 /// [`UnreadableTemplate`] for a file that is not regular or could not be read.
 pub(crate) fn read_template<F: FileSystem>(
     filesystem: &F,
-    source: &str,
+    source: SpelledPath<'_>,
     path: &Path,
 ) -> Result<String, UnreadableTemplate> {
     // Before the read, which would block on a fifo. Nothing secret exists in scope:
@@ -322,7 +322,7 @@ pub(crate) fn read_template<F: FileSystem>(
     if let Some(refusal) = filesystem.irregular_target_refusal(&repository_path(path)) {
         let (condition, at) = located(guarded(&refusal), Location::Template);
         return Err(UnreadableTemplate {
-            template: PathBuf::from(source),
+            template: source.as_path().to_path_buf(),
             message: repository_read_refusal(&refusal)
                 .text(". Replace it with a regular file.")
                 .into(),
@@ -333,7 +333,7 @@ pub(crate) fn read_template<F: FileSystem>(
     filesystem
         .read_repository_file(path)
         .map_err(|e| UnreadableTemplate {
-            template: PathBuf::from(source),
+            template: source.as_path().to_path_buf(),
             // The read's error names no path, so its own words enter as one text.
             message: Parts::new().text(e.to_string()).into(),
             condition: repository_condition(&e),
@@ -370,7 +370,7 @@ where
             | InvalidEntry::Mode(_)
             | InvalidEntry::SharedSecret(_),
         ) => Err(ResolveError::NotSecretBearing {
-            target: PathBuf::from(entry.target()),
+            target: entry.target().as_path().to_path_buf(),
         }),
 
         Ok(ContentSource::Provider(command)) => {
@@ -1233,19 +1233,22 @@ mod tests {
                 kind: crate::fs::IrregularKind::Socket,
             })
         });
-        let irregular =
-            read_template(&fs, "my.tpl", Path::new("/pkg/my.tpl")).expect_err("refused");
+        let irregular = read_template(&fs, SpelledPath::new("my.tpl"), Path::new("/pkg/my.tpl"))
+            .expect_err("refused");
 
         assert_eq!(
             escapes
-                .as_refusal("~/my rc")
+                .as_refusal(SpelledPath::new("~/my rc"))
                 .expect("a refusal")
                 .message
                 .to_string(),
             "Skipping '~/my rc': dotfile template '../my.tpl' escapes the package directory"
         );
         assert_eq!(
-            irregular.refusal("~/my rc").message.to_string(),
+            irregular
+                .refusal(SpelledPath::new("~/my rc"))
+                .message
+                .to_string(),
             "Skipping '~/my rc': dotfile template 'my.tpl' cannot be read: the repository file \
              is a socket and selfie will not read it. Replace it with a regular file."
         );

@@ -288,7 +288,7 @@ use futures::Stream;
 
 use crate::commands::runner::TimedOut;
 use crate::fs::FileMode;
-use crate::package::PrivateBecause;
+use crate::package::{PrivateBecause, SpelledPath};
 use crate::parts::{Composed, Message, Parts};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -1053,7 +1053,7 @@ impl EventSender {
     pub(crate) async fn send_dotfile_refused(
         &self,
         package: &str,
-        spec_target: &str,
+        spec_target: SpelledPath<'_>,
         refusal: Refusal,
     ) {
         let operation_info = self.touch_operation_info();
@@ -1061,7 +1061,7 @@ impl EventSender {
             operation_type = operation_info.operation_type.to_string(),
             environment = &operation_info.environment,
             package,
-            spec_target,
+            spec_target = spec_target.as_written(),
             condition = ?refusal.condition,
             at = ?refusal.at,
             message = %refusal.message,
@@ -1069,7 +1069,7 @@ impl EventSender {
         self.send(PackageEvent::DotfileRefused {
             operation_info,
             package: package.to_string(),
-            spec_target: spec_target.to_string(),
+            spec_target: spec_target.as_written().to_string(),
             refusal,
         })
         .await;
@@ -1080,7 +1080,7 @@ impl EventSender {
     pub(crate) async fn send_dotfile_failed(
         &self,
         package: &str,
-        spec_target: &str,
+        spec_target: SpelledPath<'_>,
         failed: FailedOperation,
     ) {
         let failure = failed.of_entry(package, spec_target);
@@ -1089,14 +1089,14 @@ impl EventSender {
             operation_type = operation_info.operation_type.to_string(),
             environment = &operation_info.environment,
             package,
-            spec_target,
+            spec_target = spec_target.as_written(),
             operation = ?failure.operation,
             message = %failure.message,
         );
         self.send(PackageEvent::DotfileFailed {
             operation_info,
             package: package.to_string(),
-            spec_target: spec_target.to_string(),
+            spec_target: spec_target.as_written().to_string(),
             failure,
         })
         .await;
@@ -5295,14 +5295,14 @@ impl FailedOperation {
 
     /// The failure of the entry of `package` whose target the package file
     /// spells `spec_target`.
-    pub(crate) fn of_entry(self, package: &str, spec_target: &str) -> Failure {
+    pub(crate) fn of_entry(self, package: &str, spec_target: SpelledPath<'_>) -> Failure {
         // Named even where the error names the same path, so that a target reads
         // the same way however the package file spells it.
         let sentence = Parts::new()
             .text("'")
             .name(package)
             .text("' dotfile '")
-            .path(std::path::Path::new(spec_target))
+            .path(spec_target)
             .text("'")
             .text(": ")
             .text(match self.operation {

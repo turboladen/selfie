@@ -529,7 +529,7 @@ where
             // is on.
             let failed = || {
                 Stop::Refused(ApplyStop::Entry {
-                    target: entry.target().into(),
+                    target: entry.target().as_path().into(),
                 })
             };
 

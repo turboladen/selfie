@@ -43,12 +43,12 @@ where
     package
         .template_dotfiles()
         .iter()
-        .flat_map(
-            |reference| match repo.read_referenced_file(package.path(), reference.source) {
+        .flat_map(|reference| {
+            match repo.read_referenced_file(package.path(), reference.source.as_written()) {
                 Ok(template) => validate_template_vars(&template, reference),
                 Err(e) => vec![unreadable_template_issue(reference, &e)],
-            },
-        )
+            }
+        })
         .collect()
 }
 
@@ -69,7 +69,7 @@ where
                 return None;
             }
             let source = entry.source()?;
-            let found = repo.referenced_mode(package.path(), source)?;
+            let found = repo.referenced_mode(package.path(), source.as_written())?;
             let concerns = concerning.iter().any(|other| other.is(&scoped));
             match entry.mode() {
                 Some(mode) => {
@@ -134,10 +134,10 @@ where
                 )
             };
             let spelled = scoped.entry.target();
-            let target = match deploy_target(&home, spelled) {
+            let target = match deploy_target(&home, spelled.as_written()) {
                 Ok(target) => target,
                 Err(rejection @ TargetRejection::NoHome(_)) => {
-                    return Some(unplaced(Path::new(spelled), rejection.parts()));
+                    return Some(unplaced(spelled.as_path(), rejection.parts()));
                 }
                 // Refused for its text alone, which has an error of its own.
                 Err(TargetRejection::NamedUserHome | TargetRejection::Relative) => return None,

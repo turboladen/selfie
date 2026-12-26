@@ -409,7 +409,7 @@ pub(crate) fn dotfile_entry_json(
     let mut value = serde_json::json!({
         "package": package,
         "environment": scope,
-        "target": entry.target(),
+        "target": entry.target().as_written(),
         "mode": entry.mode().map(|mode| mode.to_string()),
     });
     let map = value.as_object_mut().expect("constructed as an object");
@@ -417,11 +417,11 @@ pub(crate) fn dotfile_entry_json(
     match entry.content_source() {
         Ok(ContentSource::RepoFile(source)) => {
             map.insert("kind".into(), "file".into());
-            map.insert("source".into(), source.into());
+            map.insert("source".into(), source.as_written().into());
         }
         Ok(ContentSource::Template { source, vars }) => {
             map.insert("kind".into(), "template".into());
-            map.insert("source".into(), source.into());
+            map.insert("source".into(), source.as_written().into());
             map.insert(
                 "vars".into(),
                 vars.keys().map(String::as_str).collect::<Vec<_>>().into(),

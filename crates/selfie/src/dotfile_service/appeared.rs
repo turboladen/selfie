@@ -141,11 +141,12 @@ mod tests {
 
     use super::*;
     use crate::fs::target::repository_path;
+    use crate::package::SpelledPath;
 
     // What appeared and left again fails the write in these words, whole.
     #[test]
     fn a_target_gone_again_is_worded_whole() {
-        let failure = gone_again(During::Write).of_entry("bat", "~/my rc");
+        let failure = gone_again(During::Write).of_entry("bat", SpelledPath::new("~/my rc"));
 
         assert_eq!(
             failure.message.to_string(),
@@ -163,7 +164,7 @@ mod tests {
     // these words, whole: nothing appeared there.
     #[test]
     fn a_rewritten_target_gone_is_worded_whole() {
-        let failure = gone_again(During::Rewrite).of_entry("bat", "~/my rc");
+        let failure = gone_again(During::Rewrite).of_entry("bat", SpelledPath::new("~/my rc"));
 
         assert_eq!(
             failure.message.to_string(),

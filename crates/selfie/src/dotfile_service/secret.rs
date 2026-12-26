@@ -20,7 +20,7 @@ use crate::{
         target::TargetPath,
     },
     package::{
-        DotfileEntry,
+        DotfileEntry, SpelledPath,
         event::{
             ConflictReport, EntryOperation, EventSender, FailedOperation, LinkAtTarget,
             ModeDifference, PendingUntil, Refusal, Settle, SkipReason, StepEnding,
@@ -404,7 +404,7 @@ where
 
     /// Report `refusal` of the entry whose target the package file spells
     /// `entry_target`, and return the outcome it is.
-    async fn refuse(&self, entry_target: &str, refusal: Refusal) -> SecretOutcome {
+    async fn refuse(&self, entry_target: SpelledPath<'_>, refusal: Refusal) -> SecretOutcome {
         self.sender
             .send_dotfile_refused(self.package, entry_target, refusal)
             .await;
@@ -492,7 +492,7 @@ where
             .sender
             .send_waiting(format!(
                 "Running the commands that produce {}",
-                target.entry.target()
+                target.entry.target().as_written()
             ))
             .await;
         let resolved = resolve_content(

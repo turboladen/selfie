@@ -4,7 +4,7 @@
 use crate::{
     fs::{FileMode, FileSystem, FileSystemError, ModeSet, TargetPath},
     package::{
-        DotfileEntry,
+        DotfileEntry, SpelledPath,
         event::{
             DotfileSource, EntryOperation, EventSender, FailedOperation, ModeDifference, ModeSteps,
             PendingUntil, Refusal, SkipReason,
@@ -35,7 +35,7 @@ pub(super) enum NotSet {
 /// that were compared. `named` is how a refusal names the entry.
 pub(super) fn set<F: FileSystem>(
     filesystem: &F,
-    named: &str,
+    named: SpelledPath<'_>,
     target: &TargetPath,
     content: &[u8],
     difference: ModeDifference,
@@ -49,7 +49,7 @@ pub(super) fn set<F: FileSystem>(
 /// the removal is what was taken, and the addition is what waits.
 pub(super) fn restrict<F: FileSystem>(
     filesystem: &F,
-    named: &str,
+    named: SpelledPath<'_>,
     target: &TargetPath,
     wanted: FileMode,
 ) -> Result<ModeSteps, NotSet> {
@@ -59,7 +59,7 @@ pub(super) fn restrict<F: FileSystem>(
         .map_err(|error| not_set(named, target, &error))
 }
 
-fn not_set(named: &str, target: &TargetPath, error: &FileSystemError) -> NotSet {
+fn not_set(named: SpelledPath<'_>, target: &TargetPath, error: &FileSystemError) -> NotSet {
     match classify_write(named, target, error) {
         Some(refusal) => NotSet::Refused(refusal),
         None => NotSet::Failed(FailedOperation::new(
@@ -133,7 +133,14 @@ mod tests {
             wanted: FileMode::of_bits(0o600),
         };
         let target = repository_path(Path::new("/home/me/.npmrc"));
-        set(&fs, "npm/npmrc", &target, b"x", difference).expect_err("the port failed")
+        set(
+            &fs,
+            SpelledPath::new("npm/npmrc"),
+            &target,
+            b"x",
+            difference,
+        )
+        .expect_err("the port failed")
     }
 
     // A link put there since the read is a refusal, as it is for a write. A mode that

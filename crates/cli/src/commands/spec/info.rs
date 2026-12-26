@@ -118,7 +118,7 @@ fn print_dotfiles(package_info: &PackageInfoData, info: &received::Info, display
             }
             .into(),
             Cell::from(crate::commands::dotfiles::list::source_cell(&dotfile.entry)),
-            shorten_path(dotfile.entry.target()).into(),
+            shorten_path(dotfile.entry.target().as_written()).into(),
         ]);
     }
     display.println(shown!("\n{}", table));
