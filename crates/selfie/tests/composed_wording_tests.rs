@@ -12,12 +12,12 @@ use selfie::fs::{AbsentReason, IoFailure};
 // "sources check completed" as they are, and one whose words do.
 #[test]
 fn a_sources_result_is_worded_whole() {
-    use selfie::package::event::{OperationSuccess, SourcesResult, StepCount};
+    use selfie::package::event::{OperationSuccess, SourcesError, SourcesResult, StepCount};
 
     let shown = [
         SourcesResult::NotInstalled,
         SourcesResult::NoSourcesCommand,
-        SourcesResult::Error("e".to_string()),
+        SourcesResult::Error(SourcesError::PackageNotLoaded),
     ]
     .map(|result| {
         OperationSuccess::package_sources_checked(

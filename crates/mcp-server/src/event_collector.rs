@@ -1458,7 +1458,7 @@ fn sources_details(result: &SourcesResult) -> Value {
             serde_json::json!({ "sources": sources, "expected": expected })
         }
         SourcesResult::NotInstalled | SourcesResult::NoSourcesCommand => Value::Null,
-        SourcesResult::Error(e) => serde_json::json!({ "error": e }),
+        SourcesResult::Error(error) => serde_json::json!({ "error": error.to_string() }),
         SourcesResult::CouldNotRun(failure) => serde_json::json!({ "error": failure.to_string() }),
         SourcesResult::Unconfigured(message) => serde_json::json!({ "error": message.to_string() }),
     }
@@ -3170,10 +3170,13 @@ mod tests {
     // error result, with a status of its own.
     #[tokio::test]
     async fn a_sources_check_that_could_not_run_is_an_error_result_with_a_failed_status() {
-        use selfie::package::event::{CheckFailure, OperationSuccess, StepCount};
+        use selfie::package::event::{CheckFailure, OperationSuccess, SourcesError, StepCount};
 
         for sources_result in [
-            SourcesResult::Error("Sources command failed (exit code 1): ".to_string()),
+            SourcesResult::Error(SourcesError::CommandFailed {
+                exit_code: Some(1),
+                stderr: selfie::commands::BoundedText::bound(b""),
+            }),
             SourcesResult::CouldNotRun(CheckFailure::CouldNotStart {
                 message: test_common::message("spawn failed"),
             }),

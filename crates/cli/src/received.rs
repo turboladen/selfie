@@ -166,7 +166,7 @@ impl From<&SourcesResultData> for InstallSources {
             },
             SourcesResult::NotInstalled => SourcesFinding::NotInstalled,
             SourcesResult::NoSourcesCommand => SourcesFinding::NoSourcesCommand,
-            SourcesResult::Error(error) => SourcesFinding::Error(Output::new(error).into()),
+            SourcesResult::Error(error) => SourcesFinding::Error(composed(error)),
             SourcesResult::Unconfigured(message) => SourcesFinding::Error(composed(message)),
             // selfie's sentence naming the command, so prose: a carriage return
             // or an escape sequence in the command shows as an escape, where a

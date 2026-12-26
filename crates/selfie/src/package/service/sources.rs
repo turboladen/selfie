@@ -8,7 +8,7 @@ use crate::{
         GetPackage,
         event::{
             CheckFailure, EventSender, OperationFailure, OperationResult, OperationSuccess,
-            SourcesResult, SourcesResultData, StepEnding,
+            SourcesError, SourcesResult, SourcesResultData, StepEnding,
         },
         port::PackageRepository,
         service::ProgressTracker,
@@ -296,7 +296,7 @@ where
                     package_name: package_name.to_string(),
                     environment: config.environment().to_string(),
                     sources_command: None,
-                    result: SourcesResult::Error("Failed to load package".to_string()),
+                    result: SourcesResult::Error(SourcesError::PackageNotLoaded),
                 };
                 let result = sources_result.result.clone();
                 sender.send_sources_result(sources_result).await;
@@ -487,27 +487,14 @@ where
                     }
                 }
             } else {
-                // Non-zero exit code = Error.
-                //
-                // Bounded because this message reaches the event stream and is
-                // serialized straight into the MCP JSON an assistant reads
-                // (`event_collector::sources_details`), so an unbounded stderr here
-                // is unbounded egress. `SourcesResult::Error` is a rendered
-                // sentence rather than a stderr field, so it stays a `String` and
-                // the bound is applied at this construction site. A
-                // `CheckFailure` bounds its own sentence where it renders.
-                let stderr = crate::commands::BoundedText::bound(output.stderr());
-                // A shell ended by a signal has no exit code to name.
-                let exit_note = output
-                    .code()
-                    .map_or_else(String::new, |code| format!(" (exit code {code})"));
                 SourcesResultData {
                     package_name: package_name.to_string(),
                     environment: environment.to_string(),
                     sources_command: Some(cmd.to_string()),
-                    result: SourcesResult::Error(format!(
-                        "Sources command failed{exit_note}: {stderr}"
-                    )),
+                    result: SourcesResult::Error(SourcesError::CommandFailed {
+                        exit_code: output.code(),
+                        stderr: crate::commands::BoundedText::bound(output.stderr()),
+                    }),
                 }
             }
         }
@@ -899,18 +886,76 @@ mod tests {
             )
             .await;
             match data.result {
-                SourcesResult::Error(message) => messages.push(message),
+                SourcesResult::Error(error) => messages.push(error.to_string()),
                 other => panic!("Expected SourcesResult::Error, got: {other:?}"),
             }
         }
 
-        assert!(!messages[0].contains("exit code"), "{}", messages[0]);
-        assert!(messages[1].contains("(exit code 3)"), "{}", messages[1]);
+        assert_eq!(
+            messages,
+            [
+                "Sources command failed",
+                "Sources command failed (exit code 3)"
+            ]
+        );
+    }
+
+    // What a failing sources command wrote is a part of its own, apart from
+    // selfie's words, so a carriage return in it cannot act on them. A credential
+    // in it is gone before the text is cut, so one longer than the bound leaves no
+    // piece of itself.
+    #[tokio::test]
+    async fn a_failing_sources_commands_stderr_is_an_output_part() {
+        use crate::parts::{Composed as _, Part};
+
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let (sender, _rx) = test_sender();
+        let mut mock_runner = MockCommandRunner::new();
+        mock_runner.expect_execute().returning(|_, _, _| {
+            Box::pin(async {
+                Ok(CommandOutput {
+                    output: Output {
+                        status: std::process::ExitStatus::from_raw(3 << 8),
+                        stdout: Vec::new(),
+                        stderr: format!("10%\rno https://u:{}@h/x", "hunter2".repeat(500))
+                            .into_bytes(),
+                    },
+                    duration: std::time::Duration::from_millis(10),
+                })
+            })
+        });
+
+        let data = execute_sources_command(
+            "test-pkg",
+            "test",
+            Some("a"),
+            &[],
+            temp_dir.path(),
+            &mock_runner,
+            &sender,
+            &mut ProgressTracker::new(3),
+            &CancellationToken::new(),
+        )
+        .await;
+
+        let SourcesResult::Error(error) = data.result else {
+            panic!("expected an error, got: {:?}", data.result);
+        };
+        let (mut words, mut output) = (String::new(), Vec::new());
+        for part in &error.parts() {
+            match part {
+                Part::Text(text) => words.push_str(text),
+                Part::Output(text) => output.push(text.to_string()),
+                other => panic!("unexpected part: {other:?}"),
+            }
+        }
+        assert_eq!(words, "Sources command failed (exit code 3): ");
+        assert_eq!(output, ["10%\rno https://***@h/x"]);
     }
 
     #[tokio::test]
     async fn a_failing_sources_commands_stderr_is_bounded() {
-        // `SourcesResult::Error` is serialized straight into the MCP JSON, so an
+        // The error's sentence is serialized straight into the MCP JSON, so an
         // unbounded stderr here is unbounded egress to an assistant.
         //
         // Counts surviving bytes rather than checking for the marker: an
@@ -979,7 +1024,8 @@ mod tests {
                 sources_result,
                 ..
             }) => match sources_result {
-                SourcesResult::Error(message) => {
+                SourcesResult::Error(error) => {
+                    let message = error.to_string();
                     assert!(
                         message.contains("bytes elided"),
                         "not marked as elided: {message}"
