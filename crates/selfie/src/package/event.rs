@@ -692,13 +692,19 @@ impl EventSender {
         .await;
     }
 
-    /// Report a package file that could not be parsed.
+    /// Report a package file that could not be parsed, at the level
+    /// [`SpecSkipped`](PackageEvent::SpecSkipped) gives such a file.
     ///
     /// The failure travels whole; nothing here renders a sentence.
-    pub(crate) async fn send_spec_skipped(&self, error: crate::package::port::PackageParseError) {
+    pub(crate) async fn send_spec_skipped(
+        &self,
+        level: crate::validation::ValidationLevel,
+        error: crate::package::port::PackageParseError,
+    ) {
         let operation_info = self.touch_operation_info();
         self.send(PackageEvent::SpecSkipped {
             operation_info,
+            level,
             error,
         })
         .await;
@@ -4010,6 +4016,11 @@ pub enum PackageEvent {
     // failures, so typing it would reach far past this problem.
     SpecSkipped {
         operation_info: OperationInfo,
+        /// `Warning` for a dotfiles spec whose name a package spec claims,
+        /// which selfie would not have used even if it had parsed, and `Error`
+        /// for any other file. It describes the file, not the operation: a
+        /// listing or a removal carries on past an `Error`.
+        level: crate::validation::ValidationLevel,
         error: crate::package::port::PackageParseError,
     },
 

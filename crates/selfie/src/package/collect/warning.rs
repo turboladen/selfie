@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use crate::package::event::OperationFailure;
 use crate::parts::{Composed, Message};
+use crate::validation::ValidationLevel;
 
 /// Something collecting packages found, in the order it found it.
 // One list for both kinds, so the events leave in the order the findings were
@@ -92,7 +93,11 @@ impl ApplyWarning {
         // A skipped spec travels typed so each adapter renders it; everything else
         // is already worded.
         match self {
-            Self::SkippedSpec(error) => sender.send_spec_skipped(error.clone()).await,
+            Self::SkippedSpec(error) => {
+                sender
+                    .send_spec_skipped(ValidationLevel::Warning, error.clone())
+                    .await;
+            }
             Self::AbsentDotfilesDirectory { path, reason } => {
                 sender
                     .send_composed_warning(super::directory::DotfilesDirectoryWarning::Absent {
@@ -213,7 +218,11 @@ impl CollectionRefusal {
                     }])
                     .await;
             }
-            Self::UnloadableSpec { error, .. } => sender.send_spec_skipped(error.clone()).await,
+            Self::UnloadableSpec { error, .. } => {
+                sender
+                    .send_spec_skipped(ValidationLevel::Error, error.clone())
+                    .await;
+            }
         }
     }
 }

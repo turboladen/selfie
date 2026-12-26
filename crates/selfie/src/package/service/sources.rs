@@ -112,7 +112,9 @@ where
         .map(crate::package::port::PackageParseError::package_path)
         .collect();
     for invalid in packages.invalid_packages() {
-        sender.send_spec_skipped(invalid.clone()).await;
+        sender
+            .send_spec_skipped(crate::validation::ValidationLevel::Error, invalid.clone())
+            .await;
         refused_count += 1;
     }
 
@@ -1475,7 +1477,8 @@ mod tests {
             match event {
                 // The typed event, not a `Warning`: the service reports the
                 // failure and the adapter decides how to say it.
-                crate::package::event::PackageEvent::SpecSkipped { error, .. } => {
+                crate::package::event::PackageEvent::SpecSkipped { level, error, .. } => {
+                    assert_eq!(level, crate::validation::ValidationLevel::Error);
                     warnings
                         .push(crate::package::service::skipped_spec_warning(&error).to_string());
                 }

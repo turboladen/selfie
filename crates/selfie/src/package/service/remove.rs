@@ -154,7 +154,9 @@ where
     // and a structured consumer wants the kind and the location as fields, and
     // a sentence composed here gives the second one nothing to branch on.
     for invalid in &plan.unreadable {
-        sender.send_spec_skipped(invalid.clone()).await;
+        sender
+            .send_spec_skipped(crate::validation::ValidationLevel::Error, invalid.clone())
+            .await;
     }
     remove_planned(plan, repo, config, sender, progress).await
 }
@@ -347,7 +349,8 @@ mod tests {
         drop(sender);
         let mut skipped = Vec::new();
         while let Some(event) = rx.recv().await {
-            if let crate::package::event::PackageEvent::SpecSkipped { error, .. } = event {
+            if let crate::package::event::PackageEvent::SpecSkipped { level, error, .. } = event {
+                assert_eq!(level, crate::validation::ValidationLevel::Error);
                 skipped.push(error);
             }
         }

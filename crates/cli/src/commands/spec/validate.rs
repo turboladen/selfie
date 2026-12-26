@@ -630,6 +630,7 @@ mod tests {
         let mut events = vec![
             PackageEvent::SpecSkipped {
                 operation_info: info(),
+                level: selfie::validation::ValidationLevel::Error,
                 error: PackageParseError::new(
                     "/p/creds.yml",
                     PackageParseKind::Unreadable(
