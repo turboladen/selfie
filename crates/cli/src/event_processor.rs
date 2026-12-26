@@ -11,13 +11,13 @@ use futures::StreamExt;
 use selfie::commands::{LONGEST_WORD, LineCut};
 use selfie::package::{
     event::{
-        ComposedWarning, ConflictReport, ConsoleOutput, DotfileSource, DriftType, EventStream,
-        OperationInfo, OperationResult, OperationType, Outcome, PackageEvent, RefusedPackage,
-        Settled, SkipReason, StepId, StepKind,
+        CollectionRefusal, ComposedWarning, ConflictReport, ConsoleOutput, DotfileSource,
+        DriftType, EventStream, OperationInfo, OperationResult, OperationType, Outcome,
+        PackageEvent, RefusedPackage, Settled, SkipReason, StepId, StepKind,
     },
     port::{PackageError, PackageParseKind},
 };
-use selfie::parts::{Message, SuggestedCommand};
+use selfie::parts::{Composed, Message, SuggestedCommand};
 
 use crate::display_manager::Channel;
 use crate::display_manager::{Diff, DisplayManager, ErrorDetail, StderrCopy};
@@ -347,6 +347,10 @@ impl EventProcessor {
                 for line in refused_packages_lines(&reason, &packages, self.display.is_verbose()) {
                     self.display.print_warning(line);
                 }
+            }
+
+            PackageEvent::Unvalidated { refusal, .. } => {
+                self.display.print_warning(unvalidated_line(&refusal));
             }
 
             PackageEvent::Warning { message, .. } => {
@@ -1083,14 +1087,7 @@ pub(crate) fn refused_packages_lines(
     packages: &[RefusedPackage],
     verbose: bool,
 ) -> Vec<Shown> {
-    let reason = received::composed(reason);
-    let one = |package: &RefusedPackage| {
-        shown!(
-            "Skipping package '{}': {}",
-            Name::new(&package.name),
-            reason
-        )
-    };
+    let one = |package: &RefusedPackage| refused_package_line(&package.name, reason);
     match packages {
         [] => Vec::new(),
         [package] => vec![one(package)],
@@ -1099,8 +1096,27 @@ pub(crate) fn refused_packages_lines(
             "Skipping {} packages ({}): {}",
             packages.len(),
             crate::formatters::comma_joined(packages.iter().map(|p| Name::new(&p.name))),
-            reason
+            received::composed(reason)
         )],
+    }
+}
+
+/// The warning line for the one package `name`, refused for `reason`.
+fn refused_package_line(name: &str, reason: &impl Composed) -> Shown {
+    shown!(
+        "Skipping package '{}': {}",
+        Name::new(name),
+        received::composed(reason)
+    )
+}
+
+/// The warning line for something a validation of every spec could not validate,
+/// for a run whose result does not list it.
+pub(crate) fn unvalidated_line(refusal: &CollectionRefusal) -> Shown {
+    match refusal {
+        CollectionRefusal::UnloadableSpec { error, .. } => received::skipped_spec(error),
+        CollectionRefusal::AmbiguousName { name, .. } => refused_package_line(name, refusal),
+        CollectionRefusal::UnreadableDotfilesDirectory(_) => received::composed(refusal),
     }
 }
 

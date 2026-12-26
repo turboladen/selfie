@@ -451,6 +451,23 @@ fn log_warning(operation_info: &OperationInfo, message: &str) {
     );
 }
 
+/// Log that the packages `names` were refused whole for `reason`.
+fn log_refused(
+    operation_info: &OperationInfo,
+    kind: RefusalKind,
+    names: &[&str],
+    reason: &impl std::fmt::Display,
+) {
+    tracing::warn!(
+        operation_type = operation_info.operation_type.to_string(),
+        environment = &operation_info.environment,
+        kind = ?kind,
+        packages = ?names,
+        reason = %reason,
+        "packages refused",
+    );
+}
+
 impl EventSender {
     /// Create an event sender that stamps every event with this operation's
     /// context.
@@ -732,19 +749,36 @@ impl EventSender {
     ) {
         let operation_info = self.touch_operation_info();
         let names: Vec<&str> = packages.iter().map(|p| p.name.as_str()).collect();
-        tracing::warn!(
-            operation_type = operation_info.operation_type.to_string(),
-            environment = &operation_info.environment,
-            kind = ?kind,
-            packages = ?names,
-            reason = %reason,
-            "packages refused",
-        );
+        log_refused(&operation_info, kind, &names, &reason);
         self.send(PackageEvent::PackagesRefused {
             operation_info,
             kind,
             reason,
             packages,
+        })
+        .await;
+    }
+
+    /// Report something a validation of every spec could not validate, which its
+    /// result lists too, with the log record any other operation makes of it.
+    pub(crate) async fn send_unvalidated(&self, refusal: CollectionRefusal) {
+        let operation_info = self.touch_operation_info();
+        match &refusal {
+            CollectionRefusal::UnreadableDotfilesDirectory(_) => {
+                log_warning(&operation_info, &refusal.to_string());
+            }
+            CollectionRefusal::AmbiguousName { name, .. } => log_refused(
+                &operation_info,
+                RefusalKind::AmbiguousName,
+                &[name],
+                &refusal,
+            ),
+            // Reported by its event alone, as a skipped spec is everywhere.
+            CollectionRefusal::UnloadableSpec { .. } => {}
+        }
+        self.send(PackageEvent::Unvalidated {
+            operation_info,
+            refusal,
         })
         .await;
     }
@@ -4049,6 +4083,17 @@ pub enum PackageEvent {
         reason: Message,
         /// Every package refused for this reason, in the order they were met.
         packages: Vec<RefusedPackage>,
+    },
+
+    /// A file, name or directory a validation of every spec could not validate.
+    ///
+    /// The run's [`SpecsValidated`](OperationSuccess::SpecsValidated) result lists
+    /// the same refusal in `unvalidated`, so a consumer that shows the result does
+    /// not need this event. A run that ends without that result, such as a canceled
+    /// one, reports the refusal here only.
+    Unvalidated {
+        operation_info: OperationInfo,
+        refusal: CollectionRefusal,
     },
 
     /// Recommended packages a cancel kept from being tried, in the order the

@@ -76,10 +76,17 @@ where
     // this run never saw. An ambiguity collection let through, because no file of
     // it deploys here, is still one install refuses.
     for finding in findings.into_iter().chain(unrefused) {
-        finding.send(sender).await;
         match finding {
-            Finding::Warning(_) => collection_warnings += 1,
-            Finding::Refusal(refusal) => unvalidated.push(refusal),
+            Finding::Warning(warning) => {
+                warning.send(sender).await;
+                collection_warnings += 1;
+            }
+            // Sent as the kind that says the result lists it, so a consumer
+            // showing the result knows this event repeats it.
+            Finding::Refusal(refusal) => {
+                sender.send_unvalidated(refusal.clone()).await;
+                unvalidated.push(refusal);
+            }
         }
     }
 
@@ -232,7 +239,7 @@ mod tests {
 
         let mut skipped = 0;
         while let Ok(event) = rx.try_recv() {
-            if matches!(event, PackageEvent::SpecSkipped { .. }) {
+            if matches!(event, PackageEvent::Unvalidated { .. }) {
                 skipped += 1;
             }
             test_common::assert_secret_free(&format!("{event:?}"), SECRET, "an event");

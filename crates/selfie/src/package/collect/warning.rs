@@ -89,7 +89,8 @@ pub(crate) enum ApplyWarning {
 }
 
 impl ApplyWarning {
-    async fn send(&self, sender: &crate::package::event::EventSender) {
+    /// Emit this warning on the event stream, as the event its kind calls for.
+    pub(crate) async fn send(&self, sender: &crate::package::event::EventSender) {
         // A skipped spec travels typed so each adapter renders it; everything else
         // is already worded.
         match self {
