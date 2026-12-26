@@ -55,6 +55,16 @@ fn shorten_path_under(path: &str, home: &str) -> String {
 /// result cards, list suggestions, and other indented fields).
 pub(crate) const INDENT: Literal = lit!("   ");
 
+/// Give back a terminal a prompt holds raw, with its cursor shown, for a process
+/// about to end without unwinding. Does nothing when no prompt holds one.
+///
+/// Call it last, right before the process ends: what is typed after it echoes.
+pub(crate) fn release_terminal() {
+    crate::typed_line::release_terminal(|| {
+        let _ = console::Term::stderr().show_cursor();
+    });
+}
+
 /// A terminal prompt [`DisplayManager::prompt`] can ask.
 ///
 /// Implemented for each dialoguer prompt the CLI uses, and for the CLI's own
@@ -445,24 +455,27 @@ mod prompts {
             .any(|form| question.contains(form))
     }
 
+    // dialoguer reads each key in a raw mode of its own, which console sets and
+    // puts back around the key. So the terminal echoes what arrives between two
+    // keys unless it is held raw for the whole prompt.
     impl Prompt for dialoguer::Confirm<'_> {
         type Answer = bool;
         fn ask(self) -> dialoguer::Result<bool> {
-            self.interact()
+            crate::typed_line::with_raw_input(|| self.interact())
         }
     }
 
     impl Prompt for dialoguer::Select<'_> {
         type Answer = usize;
         fn ask(self) -> dialoguer::Result<usize> {
-            self.interact()
+            crate::typed_line::with_raw_input(|| self.interact())
         }
     }
 
     impl Prompt for dialoguer::MultiSelect<'_> {
         type Answer = Vec<usize>;
         fn ask(self) -> dialoguer::Result<Vec<usize>> {
-            self.interact()
+            crate::typed_line::with_raw_input(|| self.interact())
         }
     }
 

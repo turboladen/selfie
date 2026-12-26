@@ -290,7 +290,9 @@ when it is pasted.
    stderr gets colors, `SimpleTheme` when it does not. The methods choose it, and callers do not.
 4. `crates/cli/clippy.toml` bans the constructors (`new` and `with_theme`) of `Confirm`, `Select`,
    `FuzzySelect`, `MultiSelect`, `Input`, `Sort` and `Password`, beside its existing bans on their
-   `interact` methods. The prompt module in `display_manager.rs` holds the one `#[expect]`.
+   `interact` methods. The prompt module in `display_manager.rs` holds the one `#[expect]`. That
+   module holds the terminal's input raw while dialoguer asks, because dialoguer sets raw mode only
+   around each key and the terminal echoes what arrives between two.
 5. A text answer is read by the CLI's own line reader (`typed_line.rs`), not dialoguer's `Input`,
    whose key loop inserts every character that is not an ASCII control and so echoes a C1 control, a
    bidi control, a line separator or a tag character raw as it is typed or pasted. The reader keeps
