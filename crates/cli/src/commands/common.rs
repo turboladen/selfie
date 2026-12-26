@@ -276,21 +276,21 @@ pub(crate) fn name_check_message(
         Invalid::Conflict(conflict) => match conflict.remedy() {
             Remedy::ChooseAnotherName => shown!(
                 "{} Choose a different name.",
-                crate::received::sentence(conflict)
+                crate::received::composed(conflict)
             ),
             Remedy::RemoveTheDotfileSpec => shown!(
                 "{} Remove it first or choose a different name.",
-                crate::received::sentence(conflict)
+                crate::received::composed(conflict)
             ),
             Remedy::FixOrRemoveTheFile => shown!(
                 "{} Fix or remove that file, or choose a different name.",
-                crate::received::sentence(conflict)
+                crate::received::composed(conflict)
             ),
             Remedy::UseThePackage => crate::terminal_text::then_command(
                 shown!(
                     "{} To track a file for that package, use `selfie package track-dotfile`, or \
                      choose a different name.",
-                    crate::received::sentence(conflict)
+                    crate::received::composed(conflict)
                 ),
                 crate::formatters::selfie_command(
                     &[lit!("package"), lit!("track-dotfile")],
