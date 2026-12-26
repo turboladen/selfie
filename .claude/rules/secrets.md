@@ -117,15 +117,16 @@ Test egress at the **boundary**, not by listing known paths:
     through the public trait does not produce forwardable output either; the `compile_fail` doctests
     on `StreamedOutput` hold that. Neither the runner nor the relay holds more than the two ends of
     each pipe: each keeps them in a `TailWindows`, which holds at most about 12 KB per pipe however
-    long the command runs. The redaction runs ahead of the windows, on the bytes as they arrive,
-    because a window's edge can fall inside a URL and drop its `@`. The runner's windows take the
-    command's bytes before any decoding, so `ExecutionFailed`'s bound counts those bytes as the
-    redaction leaves them. Three gaps remain: `StreamedOutput::from_output` is `pub` but compiled
-    only under `with_mocks`, which `just build` keeps out of the binaries; `StreamedOutput::new` and
-    `StreamedTail::new` are `pub(crate)`, so a second caller inside `selfie` could wrap other
-    output, and the variants are struct literals that any crate can write, since
-    `BoundedText::bound` is `pub`. The `BoundedText` fields still redact and bound whatever any gap
-    lets in.
+    long the command runs. `execute_bounded`, which runs the check commands, keeps the same windows
+    and returns a `BoundedOutput`, which no failure constructor takes. The redaction runs ahead of
+    the windows, on the bytes as they arrive, because a window's edge can fall inside a URL and drop
+    its `@`. The runner's windows take the command's bytes before any decoding, so
+    `ExecutionFailed`'s bound counts those bytes as the redaction leaves them. Three gaps remain:
+    `StreamedOutput::from_output` is `pub` but compiled only under `with_mocks`, which `just build`
+    keeps out of the binaries; `StreamedOutput::new` and `StreamedTail::new` are `pub(crate)`, so a
+    second caller inside `selfie` could wrap other output, and the variants are struct literals that
+    any crate can write, since `BoundedText::bound` is `pub`. The `BoundedText` fields still redact
+    and bound whatever any gap lets in.
 
   Render a `CommandError` with `to_string()`, never `{:?}`: `Display` writes the sentence its
   `Composed::parts` curates, while `Debug` prints whatever fields a future variant adds. Still
