@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use selfie::commands::BoundedText;
 use selfie::dotfile_service::{
     DeployStateFailure, DeployStateWarning, Recorded, StateLoadFailure, StateSaveError,
 };
@@ -140,8 +141,9 @@ fn cause_shape(cause: &FileSystemError) -> usize {
         FileSystemError::BelowNonDirectory { .. } => 6,
         FileSystemError::DirectoryTarget { .. } => 7,
         FileSystemError::NotAbsolute { .. } => 8,
+        FileSystemError::Git { .. } => 9,
         // Last, since a directory's refusal is never this one.
-        FileSystemError::CannotCreateIn { .. } => 9,
+        FileSystemError::CannotCreateIn { .. } => 10,
     }
 }
 
@@ -157,7 +159,7 @@ fn shape_in(block: &str, start: usize, size: usize, k: usize) -> usize {
 }
 
 // Each block's size, and where it starts: right after the block before it.
-const CAUSE_SHAPES: usize = 10;
+const CAUSE_SHAPES: usize = 11;
 const SAVE_SHAPES: usize = 3 + CAUSE_SHAPES;
 const LOAD_SHAPES: usize = 12;
 const FILE_SHAPES: usize = 4;
@@ -211,6 +213,10 @@ pub fn every_cause(at: &dyn Fn(&str) -> PathBuf) -> Vec<FileSystemError> {
         FileSystemError::NotAbsolute {
             of: selfie::fs::EnvironmentDirectory::Home,
             path: at("home"),
+        },
+        FileSystemError::Git {
+            path: at("repo"),
+            error: BoundedText::of(&"the configuration could not be read"),
         },
     ]
 }

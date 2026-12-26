@@ -625,7 +625,8 @@ where
                 FileSystemError::IoError(_)
                 | FileSystemError::HomeDirNotFound
                 | FileSystemError::NotAbsolute { .. }
-                | FileSystemError::CannotCreateIn { .. },
+                | FileSystemError::CannotCreateIn { .. }
+                | FileSystemError::Git { .. },
             ) => {
                 self.sender
                     .send_dotfile_skipped(&target.source, target.path.display(), SkipReason::InSync)

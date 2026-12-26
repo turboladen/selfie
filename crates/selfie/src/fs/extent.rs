@@ -418,6 +418,7 @@ mod tests {
     use crate::{
         fs::{MockFileSystem, RealFileSystem, target::repository_path},
         git::{GitSyncProvider as _, GixGitAdapter},
+        parts::Part,
     };
 
     // A home and a repository beside it, with the package directory inside.
@@ -948,7 +949,20 @@ mod tests {
         fixture.git_init("repo");
         fs::write(fixture.path("repo/.git/config"), "[core\n").unwrap();
         let place = fixture.locate("home/.config/token");
-        assert!(matches!(place, RepositoryPlace::Unknown(_)), "{place:?}");
+        let RepositoryPlace::Unknown(why) = place else {
+            panic!("{place:?}");
+        };
+        // What git said about it is git's text in the sentence, not selfie's words.
+        let parts = why.parts();
+        let foreign: Vec<_> = parts
+            .into_iter()
+            .filter_map(|part| match part {
+                Part::Foreign(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(foreign.len(), 1, "{parts:?}");
+        assert!(foreign[0].contains("configuration"), "{foreign:?}");
     }
 
     // The dotfiles directory is missing, so it has no identity to compare. A

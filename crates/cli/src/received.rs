@@ -1205,6 +1205,20 @@ mod tests {
         assert_renders_as_its_display(&tracks);
     }
 
+    // Git's text is not selfie's words, so a character in it that shows as
+    // nothing, or as a plain space, shows as an escape, on each of its lines.
+    #[test]
+    fn gits_words_in_a_filesystem_error_are_escaped_on_each_line() {
+        let error = FileSystemError::Git {
+            path: "/s/repo".into(),
+            error: selfie::commands::BoundedText::of(&"no\u{200B}pe:\n  at\u{A0}/x"),
+        };
+        assert_eq!(
+            composed(&error).as_str(),
+            "IO error: /s/repo: no\\u{200b}pe:\n  at\\u{a0}/x"
+        );
+    }
+
     // Every path in a deploy-state sentence is a path: a line break and U+200B
     // in it show as escapes, each path the library names is named once escaped,
     // and the sentence stays one line.

@@ -1801,6 +1801,13 @@ pub enum UnreadableSpecFile {
         /// Why it refused.
         cause: Arc<std::io::Error>,
     },
+    /// Git could not answer a question about `path`.
+    Git {
+        /// What the question was about.
+        path: PathBuf,
+        /// Git's own text.
+        error: crate::commands::BoundedText,
+    },
 }
 
 crate::parts::display_from_parts!(UnreadableSpecFile);
@@ -1813,6 +1820,7 @@ impl Composed for UnreadableSpecFile {
             Self::CannotCreateIn { directory, cause } => {
                 Parts::new().path(directory).text(": ").cause(&**cause)
             }
+            Self::Git { path, error } => Parts::new().path(path).text(": ").git(error),
         }
     }
 }
@@ -2456,6 +2464,13 @@ mod conflicting_path_tests {
                     cause: Arc::new(std::io::Error::other("the cause")),
                 }),
                 vec!["/p\u{200B}k"],
+            ),
+            (
+                PackageParseKind::Unreadable(UnreadableSpecFile::Git {
+                    path: directory.clone(),
+                    error: crate::commands::BoundedText::of(&"git's words"),
+                }),
+                vec!["/p\u{200B}k", "git's words"],
             ),
             (
                 PackageParseKind::Io {

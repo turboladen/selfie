@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+use crate::commands::BoundedText;
 use crate::fs::{mode::FileMode, target::TargetPath};
 use crate::parts::{Composed, Parts};
 
@@ -1185,6 +1186,9 @@ pub enum FileSystemError {
         cause: Arc<io::Error>,
     },
 
+    /// Git could not answer a question about `path`. `error` is git's own text.
+    Git { path: PathBuf, error: BoundedText },
+
     /// A write could not create the target because a component above it is not a
     /// directory. `parent` is the first such component, when it could be found.
     BelowNonDirectory {
@@ -1232,6 +1236,11 @@ impl Composed for FileSystemError {
             Self::CannotCreateIn { path, cause } => {
                 Parts::new().path(path).text(": ").cause(&**cause)
             }
+            Self::Git { path, error } => Parts::new()
+                .text("IO error: ")
+                .path(path)
+                .text(": ")
+                .git(error),
             // The message names the component that is not a directory, and the
             // directory the write could not create when that was not found.
             Self::BelowNonDirectory {
