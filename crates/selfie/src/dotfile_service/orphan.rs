@@ -276,7 +276,7 @@ pub(super) async fn check<F: FileSystem>(
         // for, a short survey changes no answer.
         if !unproduced.is_empty() {
             sender
-                .send_composed_warning(shortfall_warning(shortfall, unproduced.len()))
+                .send_warning(shortfall_warning(shortfall, unproduced.len()))
                 .await;
         }
         // With nothing deployable in this environment there is nothing the check

@@ -696,7 +696,7 @@ async fn a_file_that_changes_again_while_it_is_settled_is_given_no_permission() 
         assert_eq!(lines(&events), [says, "0/0/1"]);
         let warned = events
             .iter()
-            .filter(|event| matches!(event, PackageEvent::ComposedWarning { .. }))
+            .filter(|event| matches!(event, PackageEvent::Warning { .. }))
             .count();
         assert_eq!(warned, 1, "{events:?}");
         assert_eq!(fixture.holds(), ("token\n".to_string(), 0o600));
@@ -1065,7 +1065,7 @@ fn warnings(events: &[PackageEvent]) -> Vec<String> {
     events
         .iter()
         .filter_map(|event| match event {
-            PackageEvent::ComposedWarning { warning, .. } => Some(warning.to_string()),
+            PackageEvent::Warning { warning, .. } => Some(warning.to_string()),
             _ => None,
         })
         .collect()

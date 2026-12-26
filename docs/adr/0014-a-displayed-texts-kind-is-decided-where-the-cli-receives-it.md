@@ -454,20 +454,20 @@ writer escapes every escape sequence (§1.8).
    `TrackDirectoryRefusal` a standalone track gives over a directory it could not use; the
    `ApplyStop` an apply with `stop_on_error` gives for a stop other than the deploy state's; the
    `Message` a dotfile entry's `Refusal` carries as its sentence and its `Failure` as its sentence
-   and its error, and the `Message` a track's `OperationFailure::Track` carries; the
-   `ComposedWarning` a `PackageEvent::ComposedWarning` carries; a package's `PackageError`; a
-   repository's `PackageRepoError`, with the `UnwritableReason` it carries, and the `LookupFailure`
-   that holds one; a `DependencyFailure`, with the `Message` an unreadable dependency's reason is; a
-   spec file's read failure, `PackageParseError`, and the `PackageParseKind` it holds, with the
-   `RefusedSpecFile`, `UnreadableSpecFile` and `SymlinkReason` that kind carries; the `Message` a
-   not-found failure appends to name a spec file declaring the name; the `CollectionRefusal` a
-   collection gives; the `UnplacedWrite` a spec write refused as unplaced carries; the `SyncError` a
-   sync gives, with the `NotARepository` it refuses a directory outside any git repository with; a
-   git sync's `GitSyncError`, a git status's `GitStatusError`, and the `GitFailure` a sync step
-   fails with; a command's `TimedOut` and `UnusableDirectory`, and the `CommandFailure` an operation
-   fails with when a command did; the `CommandError` a check's command fails with, the
-   `CheckFailure` a check gives no answer with, with the `Message` its cause is, and the
-   `UnknownStatus` a dependency's status is when selfie could not answer for it; the
+   and its error, and the `Message` a track's `OperationFailure::Track` carries; the `Warning` a
+   `PackageEvent::Warning` carries; the `Cancellation` a `PackageEvent::Canceled` carries; a
+   package's `PackageError`; a repository's `PackageRepoError`, with the `UnwritableReason` it
+   carries, and the `LookupFailure` that holds one; a `DependencyFailure`, with the `Message` an
+   unreadable dependency's reason is; a spec file's read failure, `PackageParseError`, and the
+   `PackageParseKind` it holds, with the `RefusedSpecFile`, `UnreadableSpecFile` and `SymlinkReason`
+   that kind carries; the `Message` a not-found failure appends to name a spec file declaring the
+   name; the `CollectionRefusal` a collection gives; the `UnplacedWrite` a spec write refused as
+   unplaced carries; the `SyncError` a sync gives, with the `NotARepository` it refuses a directory
+   outside any git repository with; a git sync's `GitSyncError`, a git status's `GitStatusError`,
+   and the `GitFailure` a sync step fails with; a command's `TimedOut` and `UnusableDirectory`, and
+   the `CommandFailure` an operation fails with when a command did; the `CommandError` a check's
+   command fails with, the `CheckFailure` a check gives no answer with, with the `Message` its cause
+   is, and the `UnknownStatus` a dependency's status is when selfie could not answer for it; the
    `OperationFailure` an operation fails with, with `Uncreatable`'s refusal; the `SourcesError` a
    sources check fails with, and its `Message` for an environment not configured; the `Message` that
    words an unknown key, naming it as a `Name`; and a validation issue's message, `IssueMessage`,
@@ -482,17 +482,13 @@ writer escapes every escape sequence (§1.8).
    link destination as a path.
 8. A new library sentence that names a value the CLI shows elsewhere as a `Name` or a `DisplayPath`
    is `Composed`. The CLI does not compose a new one from the value's fields. A refusal, a failure
-   or a warning an event carries is a `Message`, not a `String`. An event that still carries one as
-   a `String`, such as a warning, moves to a `Message` when it is next changed, and until then
-   `message` shows it as `Prose`. An event may carry an `OperationFailure` itself, as a failed
-   recommend does, when the CLI shows it through `received::failure`. A new or changed warning that
-   names a path, a file or a name is worded from parts and sent through `send_composed_warning`. A
-   warning worded from parts travels as `PackageEvent::ComposedWarning`. Its `ComposedWarning` has a
-   variant of its own only for a kind an adapter tells apart, the deploy state's or the dotfiles
-   directory's, and is otherwise a `Message`. It is named for the mechanism while the `Warning`
-   event still carries Strings, and becomes `Warning` once that event is gone. A step's progress
-   text is a `Message`, whose values are names and paths, so it stays on one line. These stay plain
-   strings: a suggestion, and a sentence the CLI words itself.
+   or a warning an event carries is a `Message` or another `Composed` type, not a `String`. An event
+   may carry an `OperationFailure` itself, as a failed recommend does, when the CLI shows it through
+   `received::failure`. Every warning travels as a `PackageEvent::Warning`, sent through
+   `send_warning`. Its `Warning` has a variant of its own only for a kind an adapter tells apart,
+   the deploy state's, the dotfiles directory's or the one for lost output, and is otherwise a
+   `Message`. A step's progress text is a `Message`, whose values are names and paths, so it stays
+   on one line. These stay plain strings: a suggestion, and a sentence the CLI words itself.
 
 ## Consequences
 

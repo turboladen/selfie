@@ -760,7 +760,7 @@ where
         // deploy. With matching content drift answers `None` and has no line to
         // carry a reason either, so both commands were silent about it.
         if let Some(warning) = already_tracked_refusal(filesystem, &expanded_target) {
-            sender.send_composed_warning(warning).await;
+            sender.send_warning(warning).await;
         }
 
         // A success would say the mode asked for is there.
@@ -791,7 +791,7 @@ where
     // helps nobody, and apply still refuses a collision it would make.
     for unchecked in &others.unchecked {
         sender
-            .send_composed_warning(unchecked.sentence(Checking::Track))
+            .send_warning(unchecked.sentence(Checking::Track))
             .await;
     }
     // The spec this track writes is not another spec: an existing one answered
@@ -899,7 +899,7 @@ where
         match load_deploy_state(filesystem, config.state_directory().map(PathBuf::as_path)) {
             StateLoad::Usable(loaded) => {
                 if let Some(warning) = loaded.directory_warning() {
-                    sender.send_composed_warning(warning.clone()).await;
+                    sender.send_warning(warning.clone()).await;
                 }
                 Recorder::new(*loaded)
             }
@@ -1082,7 +1082,7 @@ where
             };
             if private && !matches!(removal, CopyRemoval::Removed) {
                 sender
-                    .send_composed_warning(surviving_copy_warning(&expanded_target, &source_path))
+                    .send_warning(surviving_copy_warning(&expanded_target, &source_path))
                     .await;
             }
             return track_failed(spec_save_failure(&e, &source_path, &removal));
@@ -1093,7 +1093,7 @@ where
     // leaves the copy in place.
     if private {
         sender
-            .send_composed_warning(private_copy_warning(&expanded_target, &source_path))
+            .send_warning(private_copy_warning(&expanded_target, &source_path))
             .await;
     }
 

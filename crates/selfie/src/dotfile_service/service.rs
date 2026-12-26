@@ -24,7 +24,7 @@ use crate::{
     privilege::{Privilege, SudoPolicy, SudoRefusal, WriteScope},
 };
 
-use super::apply::{APPLY_CANCELED, ApplyContext, Scope, handle_apply};
+use super::apply::{ApplyContext, Scope, handle_apply};
 use super::drift::handle_check_drift;
 use super::orphan::Catalog;
 use super::port::{ApplyOptions, DotfileService, TrackMode};
@@ -287,7 +287,11 @@ where
             // handler says whether the run itself was canceled, as drift's does.
             match result {
                 Some(result) => sender.send_completed(result).await,
-                None => sender.send_canceled(APPLY_CANCELED).await,
+                None => {
+                    sender
+                        .send_canceled(crate::package::event::Cancellation::Apply)
+                        .await
+                }
             }
         })
     }
@@ -361,7 +365,11 @@ where
             // the token stands.
             match outcome {
                 Some(result) => sender.send_completed(result).await,
-                None => sender.send_canceled("Drift check canceled").await,
+                None => {
+                    sender
+                        .send_canceled(crate::package::event::Cancellation::DriftCheck)
+                        .await
+                }
             }
         })
     }

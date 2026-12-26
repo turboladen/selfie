@@ -101,13 +101,13 @@ impl ApplyWarning {
             }
             Self::AbsentDotfilesDirectory { path, reason } => {
                 sender
-                    .send_composed_warning(super::directory::DotfilesDirectoryWarning::Absent {
+                    .send_warning(super::directory::DotfilesDirectoryWarning::Absent {
                         path: path.clone(),
                         reason: reason.clone(),
                     })
                     .await;
             }
-            Self::Named { message, .. } => sender.send_composed_warning(message.clone()).await,
+            Self::Named { message, .. } => sender.send_warning(message.clone()).await,
         }
     }
 }
@@ -202,7 +202,7 @@ impl CollectionRefusal {
         match self {
             Self::UnreadableDotfilesDirectory(unreadable) => {
                 sender
-                    .send_composed_warning(super::directory::DotfilesDirectoryWarning::Unreadable(
+                    .send_warning(super::directory::DotfilesDirectoryWarning::Unreadable(
                         unreadable.clone(),
                     ))
                     .await;

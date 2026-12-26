@@ -541,7 +541,7 @@ where
 
     if !install_output.is_success() {
         sender
-            .send_composed_warning(Message::from(
+            .send_warning(Message::from(
                 Parts::new()
                     .text("Package '")
                     .name(context.package_name)
@@ -943,7 +943,7 @@ where
             // Only a check that ran after the install leaves a gap here. Its
             // failure's parts name the check command and its directory.
             sender
-                .send_composed_warning(Message::from(
+                .send_warning(Message::from(
                     whose
                         .text(" installed, but its check gave no answer: ")
                         .append(crate::parts::Composed::parts(gap.reason())),
