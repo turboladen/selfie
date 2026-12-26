@@ -802,7 +802,7 @@ mod tests {
         let display = DisplayManager::new(false);
         let event = PackageEvent::Warning {
             operation_info: make_operation_info(),
-            message: "test".to_string(),
+            warning: "test".into(),
         };
         assert!(!handle_status_event(&event, &display, false));
     }

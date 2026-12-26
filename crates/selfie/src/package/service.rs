@@ -434,7 +434,7 @@ where
             // Check for cancellation before starting
             if token.is_cancelled() {
                 sender
-                    .send_canceled("Operation canceled before start")
+                    .send_canceled(crate::package::event::Cancellation::BeforeStart)
                     .await;
                 return;
             }
@@ -457,7 +457,9 @@ where
 
             // If canceled during execution, emit Canceled instead of Completed
             if token.is_cancelled() {
-                sender.send_canceled("Operation canceled").await;
+                sender
+                    .send_canceled(crate::package::event::Cancellation::Operation)
+                    .await;
             } else {
                 sender.send_completed(result).await;
             }

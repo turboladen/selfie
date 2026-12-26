@@ -634,14 +634,6 @@ impl EventSender {
                 })
                 .await;
             }
-            LogLevel::Warning => {
-                log_warning(&operation_info, &message);
-                self.send(PackageEvent::Warning {
-                    operation_info,
-                    message,
-                })
-                .await;
-            }
         }
     }
 
@@ -679,12 +671,6 @@ impl EventSender {
         self.send_log(LogLevel::Debug, message).await;
     }
 
-    // A String, never an `impl Display`: a value worded from parts has a Display
-    // too, and must go through `send_composed_warning` instead.
-    pub(crate) async fn send_warning(&self, message: impl Into<String>) {
-        self.send_log(LogLevel::Warning, message.into()).await;
-    }
-
     /// Report what the run could not use, and so could not check for a shared
     /// target.
     pub(crate) async fn send_collisions_unchecked(&self, sources: Vec<UncheckedSource>) {
@@ -698,11 +684,11 @@ impl EventSender {
 
     /// Report something the command goes on past, worded from parts, as a
     /// warning-level log record and the event.
-    pub(crate) async fn send_composed_warning(&self, warning: impl Into<ComposedWarning>) {
+    pub(crate) async fn send_warning(&self, warning: impl Into<Warning>) {
         let warning = warning.into();
         let operation_info = self.touch_operation_info();
         log_warning(&operation_info, &warning.to_string());
-        self.send(PackageEvent::ComposedWarning {
+        self.send(PackageEvent::Warning {
             operation_info,
             warning,
         })
@@ -794,11 +780,11 @@ impl EventSender {
     }
 
     /// Send a cancellation event
-    pub(crate) async fn send_canceled(&self, reason: impl fmt::Display) {
+    pub(crate) async fn send_canceled(&self, reason: Cancellation) {
         let operation_info = self.touch_operation_info();
         self.send(PackageEvent::Canceled {
             operation_info,
-            reason: reason.to_string(),
+            reason,
         })
         .await;
     }
@@ -3902,11 +3888,11 @@ pub enum Settled {
     Unconfirmed,
 }
 
-/// A warning whose sentence is built from parts.
+/// Something a command goes on past, as its sentence.
 // A kind has a variant of its own only when an adapter tells it apart from the
 // others; every other warning is its `Message`.
 #[derive(Debug, Clone)]
-pub enum ComposedWarning {
+pub enum Warning {
     /// About the deploy state.
     DeployState(crate::dotfile_service::DeployStateWarning),
     /// About a standalone dotfiles directory the command could not use.
@@ -3919,9 +3905,9 @@ pub enum ComposedWarning {
     Message(crate::parts::Message),
 }
 
-crate::parts::display_from_parts!(ComposedWarning);
+crate::parts::display_from_parts!(Warning);
 
-impl Composed for ComposedWarning {
+impl Composed for Warning {
     fn parts(&self) -> Parts<'_> {
         match self {
             Self::DeployState(warning) => warning.parts(),
@@ -3931,27 +3917,59 @@ impl Composed for ComposedWarning {
     }
 }
 
-impl From<crate::dotfile_service::DeployStateWarning> for ComposedWarning {
+impl From<crate::dotfile_service::DeployStateWarning> for Warning {
     fn from(warning: crate::dotfile_service::DeployStateWarning) -> Self {
         Self::DeployState(warning)
     }
 }
 
-impl From<DotfilesDirectoryWarning> for ComposedWarning {
+impl From<DotfilesDirectoryWarning> for Warning {
     fn from(warning: DotfilesDirectoryWarning) -> Self {
         Self::DotfilesDirectory(warning)
     }
 }
 
-impl From<crate::parts::Message> for ComposedWarning {
+impl From<crate::parts::Message> for Warning {
     fn from(message: crate::parts::Message) -> Self {
         Self::Message(message)
     }
 }
 
-impl From<Parts<'_>> for ComposedWarning {
+impl From<&'static str> for Warning {
+    fn from(text: &'static str) -> Self {
+        Self::Message(text.into())
+    }
+}
+
+impl From<Parts<'_>> for Warning {
     fn from(parts: Parts<'_>) -> Self {
         Self::Message(parts.into())
+    }
+}
+
+/// What a cancellation stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cancellation {
+    /// An operation, before it did anything.
+    BeforeStart,
+    /// An operation under way, other than those below.
+    Operation,
+    /// An apply.
+    Apply,
+    /// A drift check.
+    DriftCheck,
+}
+
+crate::parts::display_from_parts!(Cancellation);
+
+impl Composed for Cancellation {
+    fn parts(&self) -> Parts<'_> {
+        Parts::new().text(match self {
+            Self::BeforeStart => "Operation canceled before start",
+            Self::Operation => "Operation canceled",
+            Self::Apply => "Apply canceled",
+            Self::DriftCheck => "Drift check canceled",
+        })
     }
 }
 
@@ -3990,7 +4008,7 @@ pub enum PackageEvent {
     /// Operation was canceled
     Canceled {
         operation_info: OperationInfo,
-        reason: String,
+        reason: Cancellation,
     },
 
     /// Trace-level message
@@ -4013,16 +4031,10 @@ pub enum PackageEvent {
         output: ConsoleOutput,
     },
 
-    /// Warning message
+    /// Something the command went on past.
     Warning {
         operation_info: OperationInfo,
-        message: String,
-    },
-
-    /// A warning worded from parts, whose `Display` is its sentence.
-    ComposedWarning {
-        operation_info: OperationInfo,
-        warning: ComposedWarning,
+        warning: Warning,
     },
 
     /// Package information loaded
@@ -5918,7 +5930,6 @@ impl From<&crate::validation::ValidationIssue> for ValidationIssueData {
 pub enum LogLevel {
     Trace,
     Debug,
-    Warning,
 }
 
 /// A piece of a command's output, tagged with the pipe it came from.
@@ -5986,22 +5997,16 @@ pub struct AddEnvironment {
 #[cfg(test)]
 pub(crate) fn warning_text(event: &PackageEvent) -> Option<String> {
     match event {
-        PackageEvent::Warning { message, .. } => Some(message.clone()),
-        PackageEvent::ComposedWarning { warning, .. } => Some(warning.to_string()),
+        PackageEvent::Warning { warning, .. } => Some(warning.to_string()),
         _ => None,
     }
 }
 
 // The values a warning event names as parts, or `None` for any other event.
-// Panics on a warning sent as finished text. Its twin for integration tests is
-// `warning_values` in tests/unanswered_check_tests.rs, which skips text warnings
-// instead; keep the two in step.
 #[cfg(test)]
-#[track_caller]
 pub(crate) fn warning_values(event: &PackageEvent) -> Option<Vec<String>> {
     match event {
-        PackageEvent::Warning { message, .. } => panic!("sent as text: {message}"),
-        PackageEvent::ComposedWarning { warning, .. } => Some(crate::parts::values_of(
+        PackageEvent::Warning { warning, .. } => Some(crate::parts::values_of(
             &crate::parts::Message::from(warning.parts()),
         )),
         _ => None,
@@ -8051,6 +8056,19 @@ mod tests {
                 expected,
                 "{name}, through OperationResult"
             );
+        }
+    }
+
+    // A canceled run names what it stopped, in the words both adapters show.
+    #[test]
+    fn a_cancellation_names_what_it_stopped() {
+        for (cancellation, sentence) in [
+            (Cancellation::BeforeStart, "Operation canceled before start"),
+            (Cancellation::Operation, "Operation canceled"),
+            (Cancellation::Apply, "Apply canceled"),
+            (Cancellation::DriftCheck, "Drift check canceled"),
+        ] {
+            assert_eq!(cancellation.to_string(), sentence);
         }
     }
 

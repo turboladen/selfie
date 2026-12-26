@@ -61,7 +61,7 @@ where
     if repo.path_is_occupied(package.path()) {
         let path = package.path().to_path_buf();
         sender
-            .send_composed_warning(Message::from(
+            .send_warning(Message::from(
                 refusing_to_create(&package_name).path(&path).text(
                     " is already taken by something selfie did not find under that name; selfie \
                      will not write over it.",

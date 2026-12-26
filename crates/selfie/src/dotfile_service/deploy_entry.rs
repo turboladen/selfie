@@ -433,7 +433,7 @@ impl<F: FileSystem> appeared::Appeared for RepoAppeared<'_, '_, F> {
                         return outcome;
                     }
                     let warning = appeared::warning(target, self.during);
-                    self.sender.send_composed_warning(warning).await;
+                    self.sender.send_warning(warning).await;
                     return EntryOutcome::Conflicted;
                 }
                 Err(not_set) => return mode_not_set(self.sender, self.unit, not_set).await,
@@ -597,7 +597,7 @@ async fn perform_deploy<F: FileSystem>(
     if let Some(kept) = kept
         && let Some(stale) = kept.prune_earlier(filesystem)
     {
-        sender.send_composed_warning(stale).await;
+        sender.send_warning(stale).await;
     }
 
     sender
@@ -789,7 +789,7 @@ pub(super) async fn record_and_save<F: FileSystem>(
     };
     let target = unit.target_path.path().to_path_buf();
     sender
-        .send_composed_warning(DeployStateWarning::NotRecorded {
+        .send_warning(DeployStateWarning::NotRecorded {
             recorded,
             target: target.clone(),
             error: e,

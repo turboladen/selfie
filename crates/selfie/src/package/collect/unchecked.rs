@@ -200,9 +200,7 @@ pub(crate) async fn send_unchecked_warnings(
             continue;
         }
         named.extend(files.into_iter().cloned());
-        sender
-            .send_composed_warning(unchecked.sentence(checking))
-            .await;
+        sender.send_warning(unchecked.sentence(checking)).await;
     }
 }
 

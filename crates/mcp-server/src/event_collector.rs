@@ -252,7 +252,7 @@ pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
                 final_result = Some(result.clone());
                 operation = Some(operation_info.clone());
             }
-            PackageEvent::Canceled { reason, .. } => canceled = Some(reason.clone()),
+            PackageEvent::Canceled { reason, .. } => canceled = Some(*reason),
             _ => {}
         }
 
@@ -295,7 +295,7 @@ pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
         None => match canceled {
             Some(reason) => (
                 false,
-                serde_json::json!({ "status": "canceled", "reason": reason, "outcome": "canceled" }),
+                serde_json::json!({ "status": "canceled", "reason": reason.to_string(), "outcome": "canceled" }),
             ),
             // An operation that reported nothing did not do what was asked.
             None => (
@@ -817,11 +817,7 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
             "type": "recommends_untried",
             "packages": names,
         })),
-        PackageEvent::Warning { message, .. } => Some(serde_json::json!({
-            "type": "warning",
-            "message": message,
-        })),
-        PackageEvent::ComposedWarning { warning, .. } => Some(serde_json::json!({
+        PackageEvent::Warning { warning, .. } => Some(serde_json::json!({
             "type": "warning",
             "message": warning.to_string(),
         })),
@@ -3293,7 +3289,7 @@ mod tests {
     async fn a_canceled_operation_is_reported_as_canceled() {
         let events = vec![PackageEvent::Canceled {
             operation_info: test_op_info(),
-            reason: "Apply canceled".to_string(),
+            reason: selfie::package::event::Cancellation::Apply,
         }];
 
         let result = collect_events(Box::pin(stream::iter(events))).await;
@@ -3370,7 +3366,7 @@ mod tests {
             info(ConsoleOutput::Stderr(format!("TOKEN={SECRET}"))),
             PackageEvent::Warning {
                 operation_info: test_op_info(),
-                message: "still here".to_string(),
+                warning: "still here".into(),
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
@@ -3932,7 +3928,7 @@ mod tests {
         }]);
         events.push(PackageEvent::Canceled {
             operation_info: test_op_info(),
-            reason: "Operation canceled".to_string(),
+            reason: selfie::package::event::Cancellation::Operation,
         });
 
         let result = collect_events(Box::pin(stream::iter(events))).await;
@@ -4780,7 +4776,7 @@ mod tests {
         let warning = DeployStateWarning::ReadingPast(failure());
         let stopped = DeployStateFailure::StoppedBeforeWriting(failure());
         let typed = vec![
-            PackageEvent::ComposedWarning {
+            PackageEvent::Warning {
                 operation_info: test_op_info(),
                 warning: warning.clone().into(),
             },
@@ -4792,7 +4788,7 @@ mod tests {
         let worded = vec![
             PackageEvent::Warning {
                 operation_info: test_op_info(),
-                message: warning.to_string(),
+                warning: test_common::message(&warning.to_string()).into(),
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
@@ -4834,7 +4830,7 @@ mod tests {
             DirectoryState::Absent(AbsentReason::Empty),
         ));
         let typed = vec![
-            PackageEvent::ComposedWarning {
+            PackageEvent::Warning {
                 operation_info: test_op_info(),
                 warning: warning.clone().into(),
             },
@@ -4848,7 +4844,7 @@ mod tests {
         let worded = vec![
             PackageEvent::Warning {
                 operation_info: test_op_info(),
-                message: warning.to_string(),
+                warning: test_common::message(&warning.to_string()).into(),
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),

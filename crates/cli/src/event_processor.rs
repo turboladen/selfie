@@ -11,9 +11,9 @@ use futures::StreamExt;
 use selfie::commands::{LONGEST_WORD, LineCut};
 use selfie::package::{
     event::{
-        CollectionRefusal, ComposedWarning, ConflictReport, ConsoleOutput, DotfileSource,
-        DriftType, EventStream, OperationInfo, OperationResult, OperationType, Outcome,
-        PackageEvent, RefusedPackage, Settled, SkipReason, StepId, StepKind,
+        CollectionRefusal, ConflictReport, ConsoleOutput, DotfileSource, DriftType, EventStream,
+        OperationInfo, OperationResult, OperationType, Outcome, PackageEvent, RefusedPackage,
+        Settled, SkipReason, StepId, StepKind, Warning,
     },
     port::{PackageError, PackageParseKind},
 };
@@ -215,8 +215,8 @@ impl EventProcessor {
                 }
                 // Noted before the custom handler too, which may claim a warning:
                 // the failure that follows depends on it.
-                PackageEvent::ComposedWarning {
-                    warning: ComposedWarning::OutputLost(_),
+                PackageEvent::Warning {
+                    warning: Warning::OutputLost(_),
                     ..
                 } => {
                     self.display.output_lost();
@@ -354,11 +354,8 @@ impl EventProcessor {
                 self.display.print_warning(unvalidated_line(&refusal));
             }
 
-            PackageEvent::Warning { message, .. } => {
-                self.display.print_warning(received::message(message));
-                // Warnings don't set failure exit code by default
-            }
-            PackageEvent::ComposedWarning { warning, .. } => {
+            // A warning leaves the exit code to the run's result.
+            PackageEvent::Warning { warning, .. } => {
                 self.display.print_warning(received::composed(&warning));
             }
 
@@ -576,8 +573,10 @@ impl EventProcessor {
             },
 
             PackageEvent::Canceled { reason, .. } => {
-                self.display
-                    .print_warning(shown!("Operation canceled: {}", received::message(reason)));
+                self.display.print_warning(shown!(
+                    "Operation canceled: {}",
+                    received::composed(&reason)
+                ));
             }
 
             // The recommended package's install command is its own waiting step,
@@ -1237,7 +1236,7 @@ mod tests {
         let events = vec![
             PackageEvent::Canceled {
                 operation_info: make_operation_info("canceled"),
-                reason: "Ctrl+C".to_string(),
+                reason: selfie::package::event::Cancellation::Operation,
             },
             drift_checked(0, 0),
         ];
@@ -2636,9 +2635,9 @@ mod tests {
 
     // Builds the warning the library sends when its relay did not finish.
     fn output_lost() -> PackageEvent {
-        PackageEvent::ComposedWarning {
+        PackageEvent::Warning {
             operation_info: make_operation_info("bat"),
-            warning: ComposedWarning::OutputLost(
+            warning: Warning::OutputLost(
                 std::iter::once(selfie::parts::Part::Text("some output was lost".into()))
                     .collect::<selfie::parts::Parts>()
                     .into(),
@@ -2705,7 +2704,7 @@ mod tests {
                 info(1, out("frag")),
                 PackageEvent::Canceled {
                     operation_info: make_operation_info("bat"),
-                    reason: "Ctrl+C".to_string(),
+                    reason: selfie::package::event::Cancellation::Operation,
                 },
             ],
         )
@@ -3549,7 +3548,7 @@ mod tests {
             ended(1, StepEnding::Failed),
             PackageEvent::Warning {
                 operation_info: make_operation_info("bat"),
-                message: "Failed to resolve '~/.creds': no session".to_string(),
+                warning: "Failed to resolve '~/.creds': no session".into(),
             },
             PackageEvent::Completed {
                 operation_info: make_operation_info("bat"),
@@ -3890,7 +3889,7 @@ mod tests {
             },
             PackageEvent::Canceled {
                 operation_info: op.clone(),
-                reason: "User pressed Ctrl+C".to_string(),
+                reason: selfie::package::event::Cancellation::Operation,
             },
             PackageEvent::Completed {
                 operation_info: op,

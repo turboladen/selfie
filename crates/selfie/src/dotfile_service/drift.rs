@@ -62,14 +62,14 @@ where
     ) {
         StateLoad::Usable(loaded) => {
             if let Some(warning) = loaded.reader_warning() {
-                sender.send_composed_warning(warning).await;
+                sender.send_warning(warning).await;
             }
             let recordable = loaded.creation_refusal().is_none();
             (loaded.into_state(), recordable)
         }
         StateLoad::Unusable(failure) => {
             sender
-                .send_composed_warning(DeployStateWarning::ReadingPast(failure))
+                .send_warning(DeployStateWarning::ReadingPast(failure))
                 .await;
             (DeployState::empty(), false)
         }
