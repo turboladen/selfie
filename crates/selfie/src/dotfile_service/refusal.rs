@@ -217,7 +217,8 @@ pub(super) fn guarded(error: &FileSystemError) -> Condition {
         FileSystemError::IoError(_)
         | FileSystemError::HomeDirNotFound
         | FileSystemError::NotAbsolute { .. }
-        | FileSystemError::CannotCreateIn { .. } => Condition::Undetermined,
+        | FileSystemError::CannotCreateIn { .. }
+        | FileSystemError::Git { .. } => Condition::Undetermined,
     }
 }
 
@@ -304,7 +305,8 @@ pub(super) fn classify_write(
         FileSystemError::IoError(_)
         | FileSystemError::HomeDirNotFound
         | FileSystemError::NotAbsolute { .. }
-        | FileSystemError::CannotCreateIn { .. } => None,
+        | FileSystemError::CannotCreateIn { .. }
+        | FileSystemError::Git { .. } => None,
     }
 }
 

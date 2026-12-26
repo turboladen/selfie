@@ -144,8 +144,7 @@ const IO_ERRORS: &[(&str, &str, usize)] = &[
         "preserving_kind",
         2,
     ),
-    // git's or the pseudo-terminal library's words for its own failure.
-    ("selfie/src/fs/real.rs", "git_failure", 1),
+    // The pseudo-terminal library's words for its own failure.
     ("selfie/src/commands/shell.rs", "start", 1),
     // A formatter's error, which holds nothing.
     ("cli/src/display_manager.rs", "format_failure", 1),

@@ -476,6 +476,10 @@ fn spec_read_failure(path: &Path, failure: FileSystemError) -> PackageParseError
                 cause,
             })
         }
+        // Not reachable either: reading a spec asks git nothing.
+        FileSystemError::Git { path, error } => {
+            PackageParseKind::Unreadable(UnreadableSpecFile::Git { path, error })
+        }
     };
 
     PackageParseError::new(path, kind)
