@@ -53,6 +53,9 @@ impl Kinds {
                 Part::Foreign(text) => {
                     panic!("a success names no foreign text: {text:?} in {value:?}")
                 }
+                Part::Output(text) => {
+                    panic!("a success quotes no command's output: {text:?} in {value:?}")
+                }
                 Part::SpecCommand(command) => {
                     panic!("a success names no spec command: {command:?} in {value:?}")
                 }

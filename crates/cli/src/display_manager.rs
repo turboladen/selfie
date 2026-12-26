@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
-use selfie::commands::{BoundedText, Elision, Ends};
+use selfie::commands::{BoundedText, Ends};
 use selfie::dotfile_service::diff::{DiffLine, diff_lines};
 use selfie::package::event::{BaseKind, PlannedEntry, StepEnding, StepId};
 use tokio_util::sync::CancellationToken;
@@ -19,8 +19,8 @@ use crate::event_processor::Exit;
 use crate::source_paths::relative_text;
 pub(crate) use crate::terminal_text::DisplayPath;
 use crate::terminal_text::{
-    Command, Content, ESCAPED, Literal, Name, Output, Paint, Prose, Shown, guard, last_line, lit,
-    shown, spaces, width,
+    Command, Content, ESCAPED, Literal, Name, Output, Paint, Prose, Shown, bound_lines,
+    bound_lines_until, guard, last_line, lit, shown, spaces, width,
 };
 use selfie_escape::{LogEvent, LogFields};
 
@@ -763,33 +763,16 @@ impl FailedStep {
     // stream was not all seen, or the record is another step's, and then all of
     // it prints: it may repeat a line but never hides one.
     fn unshown(&self, stderr: &BoundedText, copy: StderrCopy) -> Vec<Output> {
-        fn cut_at(text: &str, at: u64) -> Option<&str> {
-            text.get(..usize::try_from(at).ok()?)
-        }
         let ends = stderr.ends();
         let other_bytes = self.streamed.lossy && copy == StderrCopy::Captured;
         if stderr.is_altered() || (other_bytes && matches!(ends, Ends::Cut { .. })) {
             return self.unshown_as_text(stderr);
         }
-        let (total, positions) = match ends {
-            Ends::Whole(text) => (
-                text.len() as u64,
-                cut_at(text, self.shown_from).map(|kept| lines_of(kept, None, "")),
-            ),
-            Ends::Cut { head, elided, tail } => {
-                let kept = head.len() as u64;
-                let lines = if self.shown_from <= kept {
-                    cut_at(head, self.shown_from).map(|head| lines_of(head, None, ""))
-                } else if self.shown_from <= kept + elided {
-                    Some(lines_of(head, Some(self.shown_from - kept), ""))
-                } else {
-                    cut_at(tail, self.shown_from - kept - elided)
-                        .map(|rest| lines_of(head, Some(elided), rest))
-                };
-                (kept + elided + tail.len() as u64, lines)
-            }
+        let total = match ends {
+            Ends::Whole(text) => text.len() as u64,
+            Ends::Cut { head, elided, tail } => head.len() as u64 + elided + tail.len() as u64,
         };
-        match positions {
+        match bound_lines_until(stderr, self.shown_from) {
             Some(lines) if total == self.streamed.bytes => lines,
             _ => bound_lines(stderr),
         }
@@ -816,35 +799,6 @@ impl FailedStep {
         }
         lines
     }
-}
-
-/// Returns every line of `stderr`, a bounded text, as it prints.
-fn bound_lines(stderr: &BoundedText) -> Vec<Output> {
-    match stderr.ends() {
-        Ends::Whole(text) => lines_of(text, None, ""),
-        Ends::Cut { head, elided, tail } => lines_of(head, Some(elided), tail),
-    }
-}
-
-/// Returns `head`, then a marker for `elided` bytes when there is one, then
-/// `tail`, as lines. The line the marker joins is cleaned in its parts, so a
-/// carriage return in the kept tail cannot erase the marker or the head's end.
-fn lines_of(head: &str, elided: Option<u64>, tail: &str) -> Vec<Output> {
-    let Some(elided) = elided else {
-        return head.lines().map(Output::line).collect();
-    };
-    let (before, head_end) = head.rsplit_once('\n').unwrap_or(("", head));
-    let (tail_start, after) = tail.split_once('\n').unwrap_or((tail, ""));
-    let joined = format!(
-        "{}{}{}",
-        Output::line(head_end).as_str(),
-        Elision(elided),
-        Output::line(tail_start).as_str()
-    );
-    let mut lines: Vec<Output> = before.lines().map(Output::line).collect();
-    lines.push(Output::line(&joined));
-    lines.extend(after.lines().map(Output::line));
-    lines
 }
 
 impl WaitingLine {

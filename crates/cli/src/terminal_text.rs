@@ -21,7 +21,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use selfie::commands::{RedactedText, open_word_start};
+use selfie::commands::{BoundedText, Elision, Ends, RedactedText, open_word_start};
 use selfie::parts::SuggestedCommand;
 use selfie_escape::{Sgr, escape_with, in_base_set, in_guard_set, in_strict_set, shows_nothing};
 
@@ -74,20 +74,101 @@ pub(crate) fn last_line(text: &str) -> &str {
 // text after its last carriage return kept, tabs and line breaks as spaces, and
 // what could still reorder the text written as an escape.
 //
-// It takes the library's type, and no other function here reads a command's
-// output, so what is shown has been cleaned by the parser that the redaction
-// relies on. A second parser would leave text of a sequence it does not know in
-// the middle of a URL, where the redaction no longer finds it.
-fn on_screen(line: &RedactedText) -> String {
+// Give it, as `every_state`, only text of a `RedactedText` or a `BoundedText`: it
+// neither redacts nor removes an escape sequence. The library does both with one
+// parser. A second parser would leave text of a sequence it does not know in the
+// middle of a URL, where the redaction no longer finds it.
+fn on_screen(line: &str) -> String {
     // A carriage return redraws the line in place, so only the text after the
-    // last one is still on screen: a progress meter shows its final state.
-    let shown = line
-        .as_ref()
-        .rsplit('\r')
-        .find(|part| !part.trim().is_empty())
+    // last one is still on screen: a progress meter shows its final state. A
+    // part of invisible characters covers nothing, so it is passed over for one
+    // that shows, and is kept only on a line where no part does.
+    let states = || line.rsplit('\r');
+    let shown = states()
+        .find(|part| !shows_nothing(part))
+        .or_else(|| states().find(|part| !part.trim().is_empty()))
         .unwrap_or_default()
         .replace(['\t', '\n'], " ");
     escape_with(&shown, in_guard_set, Sgr::Escape).into_owned()
+}
+
+// `line`, one line of a command's output, with the text each carriage return
+// would redraw kept: its parts that show, in order, with ` | ` between two.
+fn every_state(line: &str) -> String {
+    let mut states = line.split('\r').filter(|part| !shows_nothing(part));
+    let Some(first) = states.next() else {
+        return on_screen(line);
+    };
+    // The blanks between two parts padded one to cover the other.
+    let shown = states
+        .fold(first.to_string(), |shown, state| {
+            format!("{} | {}", shown.trim_end(), state.trim_start())
+        })
+        .replace(['\t', '\n'], " ");
+    escape_with(&shown, in_guard_set, Sgr::Escape).into_owned()
+}
+
+/// Returns every line of `text`, each as [`Output::line`] shows one.
+pub(crate) fn bound_lines(text: &BoundedText) -> Vec<Output> {
+    lines_of(text.ends(), on_screen)
+}
+
+/// Returns the lines of what `text` holds of the first `at` bytes of its input,
+/// or `None` when `at` is past its end or inside a character. The marker counts
+/// only the elided bytes among those `at`.
+///
+/// Positions in the input are only known for a `text` whose
+/// [`BoundedText::is_altered`] is false.
+pub(crate) fn bound_lines_until(text: &BoundedText, at: u64) -> Option<Vec<Output>> {
+    fn cut(text: &str, at: u64) -> Option<&str> {
+        text.get(..usize::try_from(at).ok()?)
+    }
+    let ends = match text.ends() {
+        Ends::Whole(text) => Ends::Whole(cut(text, at)?),
+        Ends::Cut { head, elided, tail } => match at.checked_sub(head.len() as u64) {
+            None | Some(0) => Ends::Whole(cut(head, at)?),
+            Some(past) if past <= elided => Ends::Cut {
+                head,
+                elided: past,
+                tail: "",
+            },
+            Some(past) => Ends::Cut {
+                head,
+                elided,
+                tail: cut(tail, past - elided)?,
+            },
+        },
+    };
+    Some(lines_of(ends, on_screen))
+}
+
+// Returns the lines of `ends`, a `BoundedText`'s, each cleaned by `clean`, with a
+// marker for the bytes cut from between them. The line the marker joins is
+// cleaned in its parts, so a carriage return in the kept tail cannot erase the
+// marker or the head's end.
+//
+// Nothing here redacts. The ends were redacted as one text, before the cut, and a
+// second pass over one of them reads it without what stood beside it: the
+// `user@host:path` of a path cut after a slash would show as a credential.
+fn lines_of(ends: Ends, clean: fn(&str) -> String) -> Vec<Output> {
+    let cleaned =
+        |text: &str| -> Vec<Output> { text.lines().map(|line| Output(clean(line))).collect() };
+    let (head, elided, tail) = match ends {
+        Ends::Whole(text) => return cleaned(text),
+        Ends::Cut { head, elided, tail } => (head, elided, tail),
+    };
+    // `before` keeps its last line break, so a blank line that ends it counts.
+    let (before, head_end) = head.split_at(head.rfind('\n').map_or(0, |at| at + 1));
+    let (tail_start, after) = tail.split_once('\n').unwrap_or((tail, ""));
+    let mut lines = cleaned(before);
+    lines.push(Output(format!(
+        "{}{}{}",
+        clean(head_end),
+        Elision(elided),
+        clean(tail_start)
+    )));
+    lines.extend(cleaned(after));
+    lines
 }
 
 /// `block`, text a printer is about to write, as the stream gets it. Every
@@ -422,8 +503,8 @@ kinds! {
     /// such as U+00A0 shows as written.
     Content;
     /// Holds what a tool printed, as a terminal would leave it: its colors are
-    /// removed, a line redrawn by carriage returns shows its final state, tabs
-    /// become spaces, no control character is left but the line breaks between
+    /// removed, a line redrawn by carriage returns shows its final state, or in
+    /// [`Output::reason`] each of its states, tabs become spaces, no control character is left but the line breaks between
     /// its lines, what could reorder the text is escaped, and a URL's user name
     /// and password show as `***`.
     Output;
@@ -516,7 +597,7 @@ impl Output {
         Self(
             text.trim()
                 .lines()
-                .map(|line| on_screen(&RedactedText::new(line)))
+                .map(|line| on_screen(RedactedText::new(line).as_ref()))
                 .collect::<Vec<_>>()
                 .join("\n"),
         )
@@ -525,13 +606,33 @@ impl Output {
     /// Cleans `line`, one line of a tool's output as it streams, without
     /// trimming it. A line break inside it shows as a space.
     pub(crate) fn line(line: &str) -> Self {
-        Self(on_screen(&RedactedText::new(line)))
+        Self(on_screen(RedactedText::new(line).as_ref()))
+    }
+
+    /// Cleans `text`, the output a sentence gives as the reason for a failure,
+    /// into its lines, without the blank space around them. Each text a carriage
+    /// return would redraw is kept, with ` | ` between two.
+    // A redraw usually shows progress, and a terminal keeps only its last state.
+    // In a reason, dropping the others could drop the error: `fatal: ...\rok`
+    // would read `ok`.
+    pub(crate) fn reason(text: &BoundedText) -> Vec<Self> {
+        let mut lines = lines_of(text.ends(), every_state);
+        let shows = |line: &Self| !line.0.trim().is_empty();
+        lines.truncate(lines.iter().rposition(shows).map_or(0, |last| last + 1));
+        lines.drain(..lines.iter().position(shows).unwrap_or(0));
+        if let Some(first) = lines.first_mut() {
+            first.0 = first.0.trim_start().to_string();
+        }
+        if let Some(last) = lines.last_mut() {
+            last.0 = last.0.trim_end().to_string();
+        }
+        lines
     }
 
     /// Cleans `line`, a line that is still arriving, as [`Output::line`] does,
     /// less a last word that may hold a credential whose `@` has yet to arrive.
     pub(crate) fn unfinished(line: &str) -> Self {
-        let mut text = on_screen(&RedactedText::new(line));
+        let mut text = on_screen(RedactedText::new(line).as_ref());
         text.truncate(open_word_start(&text).unwrap_or(text.len()));
         Self(text)
     }
@@ -1223,6 +1324,99 @@ mod tests {
     fn a_redrawn_line_shows_its_last_state() {
         assert_eq!(Output::line("10%\r50%\r100%\r").to_string(), "100%");
         assert_eq!(Output::line("old\rnew").to_string(), "new");
+        for invisible in ["\u{200B}", "\u{FEFF}", " \u{2060}\u{202E}"] {
+            assert_eq!(Output::line(&format!("50%\r{invisible}")).as_str(), "50%");
+        }
+        // With nothing else on the line, what is there stays as written.
+        assert_eq!(Output::line("\u{200B}\r").as_str(), "\u{200B}");
+        assert_eq!(Output::line("\u{202E}").as_str(), "\\u{202e}");
+    }
+
+    // A reason keeps every text a carriage return would redraw, so what follows
+    // the error on its line cannot replace it.
+    #[test]
+    fn a_reason_keeps_every_state_of_a_redrawn_line() {
+        for (text, shown) in [
+            ("fatal: mismatch\r\u{200B}", "fatal: mismatch"),
+            ("long error text\rok", "long error text | ok"),
+            ("  10%  \r \r\t50%\rdone\r\n", "10% | 50% | done"),
+            ("a\n  b \rc\r\n\n d", "a\n  b | c\n\n d"),
+            ("\n\n one\n \n", "one"),
+            ("e\u{202E}\rf\tg", "e\\u{202e} | f g"),
+            ("\u{202E}", "\\u{202e}"),
+            ("", ""),
+        ] {
+            let lines = Output::reason(&BoundedText::bound(text.as_bytes()));
+            let lines: Vec<&str> = lines.iter().map(Output::as_str).collect();
+            assert_eq!(lines.join("\n"), shown, "{text:?}");
+        }
+    }
+
+    // The marker for a cut stays between the two ends, as does the line it cuts.
+    #[test]
+    fn a_reasons_cut_shows_between_its_ends() {
+        let head = format!("{}\nError: auth failed for vau", "a".repeat(973));
+        let tail = format!("ownloading 99%\rdone\n{}", "z".repeat(980));
+        assert_eq!((head.len(), tail.len()), (1000, 1000));
+        let text = format!("{head}{}{tail}", "m".repeat(3000));
+
+        let lines = Output::reason(&BoundedText::bound(text.as_bytes()));
+
+        assert_eq!(
+            lines[1].as_str(),
+            "Error: auth failed for vau… (3000 bytes elided) …ownloading 99% | done"
+        );
+        assert_eq!(lines.len(), 3);
+    }
+
+    // The ends of a cut text were redacted as one text, so neither is redacted
+    // again: a path cut after a slash is not a credential, and the marker stays
+    // whole beside a word holding an `@`. A credential shows on neither side.
+    #[test]
+    fn a_cut_text_is_not_redacted_again() {
+        let filler = |text: &str, len: usize| text.repeat(len);
+        let head = format!("{} https://hunter2@host/r /srv/", filler("a", 974));
+        let tail = format!("name@host:path from hunter2@host:r {}", filler("z", 969));
+        let text = format!("{head}{}{tail}", filler("m", 2999) + "/");
+
+        let bounded = BoundedText::bound(text.as_bytes());
+        let Ends::Cut { tail, .. } = bounded.ends() else {
+            panic!("the text is cut");
+        };
+        assert!(tail.starts_with("name@host"), "{tail}");
+
+        for lines in [bound_lines(&bounded), Output::reason(&bounded)] {
+            let [line] = lines.as_slice() else {
+                panic!("one line, got {lines:?}");
+            };
+            let shown = line.as_str();
+            assert!(shown.contains(" bytes elided) …"), "{shown}");
+            assert!(shown.contains("name@host:path from ***@host:r"), "{shown}");
+            assert!(shown.contains("https://***@host/r /srv/"), "{shown}");
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
+    }
+
+    // Blank lines beside the cut are lines of the text, on either side of it.
+    #[test]
+    fn a_blank_line_beside_a_cut_shows() {
+        let text = format!(
+            "{}\n\n{}\n\n{}",
+            "a".repeat(998),
+            "m".repeat(3000),
+            "z".repeat(998)
+        );
+        let bounded = BoundedText::bound(text.as_bytes());
+
+        for lines in [bound_lines(&bounded), Output::reason(&bounded)] {
+            let lines: Vec<&str> = lines.iter().map(Output::as_str).collect();
+            assert_eq!(
+                lines[1..4],
+                ["", "… (3000 bytes elided) …", ""],
+                "{lines:?}"
+            );
+            assert_eq!(lines.len(), 5);
+        }
     }
 
     // The printer's guard keeps selfie's own styling only when the stream has

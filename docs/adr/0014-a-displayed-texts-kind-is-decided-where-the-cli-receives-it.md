@@ -119,11 +119,13 @@ Options considered:
      only for names and paths, where two values that read alike are two different things. In file
      content U+00A0 and U+3000 are ordinary French and CJK text, so `Content` takes the base set.
 5. `Output` is cleaned line by line before it is escaped: every ANSI escape sequence is removed;
-   only the text after a line's last carriage return is kept, unless that text is blank, in which
-   case the last non-blank part is kept, so a progress meter ending in a bare carriage return shows
-   its final state; a tab becomes a space; and every other control character is dropped. The whole
-   output is trimmed of blank space around it. No control character survives cleaning, so `Output`
-   then needs only the guard set.
+   only the text after a line's last carriage return is kept, unless that text shows nothing, in
+   which case the last part that shows is kept, so a progress meter ending in a bare carriage return
+   shows its final state; a tab becomes a space; and every other control character is dropped. The
+   whole output is trimmed of blank space around it. An `Output` part (§9.1) is a failure's reason,
+   where losing the error is worse than showing progress, so it keeps each part of a redrawn line
+   that shows, with `|` between two; and it is cleaned on each side of the marker for a cut, which
+   always shows. No control character survives cleaning, so `Output` then needs only the guard set.
 6. A `Shown` is a line assembled by `shown!` from values that are `Trusted`. `Trusted` is
    implemented for the kinds, `Literal` included, `Shown`, `SafeTable`, the integer and float types,
    and a reference to any of them, which `shown!` needs because it checks each argument by
@@ -372,6 +374,7 @@ writer escapes every escape sequence (§1.8).
    |                   | subcommand or `mkdir -p --`, and one or two operands                         |
    | `Foreign(..)`     | text another program or library wrote that can quote a value selfie cannot   |
    |                   | pull out as a part of its own, such as git's error                           |
+   | `Output(..)`      | what a command a spec runs printed, quoted inside a sentence                 |
    | `SpecCommand(..)` | a command a spec's author wrote, without the line breaks at its end, bounded |
    |                   | to the length a diagnostic keeps, both ends kept                             |
 
@@ -388,11 +391,12 @@ writer escapes every escape sequence (§1.8).
    - `Output` is what a command the user wrote printed, relayed as that command's output. An audit
      command's stderr stays `Output` inside the audit's failure sentence, because the cleaning §1.5
      gives a tool's output is what makes it readable; the strict escape would show a colored tool's
-     escape sequences as escapes.
+     escape sequences as escapes. A failed dotfile command's stderr, and the prompt of a command
+     nothing answered, enter their sentences as an `Output` part, built only from a `BoundedText`.
 
    A library added later is sorted by the same test.
 2. A `Composed` type's sentence is its `parts`, and its `Display` writes those parts and nothing
-   else: a `Text`, a `Name`, a `Foreign` or a `SpecCommand` as it is, a `Path` through
+   else: a `Text`, a `Name`, a `Foreign`, an `Output` or a `SpecCommand` as it is, a `Path` through
    `Path::display`, and a `Command` as its program's words followed by the operands' shell words
    (§9.5), `selfie <subcommand> <words>` or `mkdir -p -- <word>`. A `Composed` type has no other
    source for its sentence: it takes its `Display` from the one shared implementation that writes
@@ -407,15 +411,15 @@ writer escapes every escape sequence (§1.8).
    rendering its parts: `Text` as `Prose`, `Name` as `Name`, `Path` as `DisplayPath`, `SpecCommand`
    as a written `Command` on one line (§5.4), without the line breaks at its end, which its part
    leaves out (§9.1), `Foreign` as one `Name` for each of its lines, so its line breaks stay and the
-   rest of each line takes the strict set, and `Command` as a `Command` of selfie's `Literal` words
-   and the part's shell word, with the program's words from an exhaustive match. A command that has
-   a note (§5.5) is followed by it under the line that holds it, which ends at the first line break
-   after the command or at the end of the sentence. A value whose parts can hold a command therefore
-   ends the line it is shown on. A sentence that ends in a `Text` leaves out the line breaks at its
-   end, as `message` does, before escaping. The match has no catch-all, so a new part fails to
-   compile until the CLI says how to show it. A `Composed` type is not a `Sentence` (§2.2), so
-   `sentence()` refuses it at compile time, and a source rule (§7.4) keeps every `Composed` type off
-   the list of `Sentence`s.
+   rest of each line takes the strict set, `Output` as `Output` (§1.5), and `Command` as a `Command`
+   of selfie's `Literal` words and the part's shell word, with the program's words from an
+   exhaustive match. A command that has a note (§5.5) is followed by it under the line that holds
+   it, which ends at the first line break after the command or at the end of the sentence. A value
+   whose parts can hold a command therefore ends the line it is shown on. A sentence that ends in a
+   `Text` leaves out the line breaks at its end, as `message` does, before escaping. The match has
+   no catch-all, so a new part fails to compile until the CLI says how to show it. A `Composed` type
+   is not a `Sentence` (§2.2), so `sentence()` refuses it at compile time, and a source rule (§7.4)
+   keeps every `Composed` type off the list of `Sentence`s.
 5. A `Command` part is a `SuggestedCommand`, built only by its three constructors.
    `SuggestedCommand::apply` quotes a name as one shell word, after `--` when it starts with a dash,
    through `selfie::fs::shell_operand`; `make_directory` quotes a path through

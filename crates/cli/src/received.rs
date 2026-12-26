@@ -1861,6 +1861,52 @@ mod tests {
         );
     }
 
+    // What a command printed, quoted in a sentence, shows as its output does on
+    // its own: its indents and the characters that shape an emoji stay. A redrawn
+    // line keeps each of its states.
+    #[test]
+    fn output_in_a_sentence_shows_as_a_commands_output() {
+        use selfie::commands::BoundedText;
+        use selfie::parts::{Message, Part, Parts, SpecCommandText};
+
+        let sentence = |command: &str, output: &str| {
+            let message: Message = [
+                Part::Text("'".into()),
+                Part::SpecCommand(SpecCommandText::for_tests(command)),
+                Part::Text("' failed: ".into()),
+                Part::Output(std::borrow::Cow::Owned(BoundedText::bound(
+                    output.as_bytes(),
+                ))),
+                Part::Text(". Then more.".into()),
+            ]
+            .into_iter()
+            .collect::<Parts>()
+            .into();
+            composed(&message).into_string()
+        };
+
+        for (output, shown) in [
+            ("one\r\n\n  two\r\n\n", "one\n\n  two"),
+            ("10%\rdone\ta\u{202E}b", "10% | done a\\u{202e}b"),
+            (
+                "\u{26A0}\u{FE0F} erreur\u{A0}: x",
+                "\u{26A0}\u{FE0F} erreur\u{A0}: x",
+            ),
+            ("", ""),
+        ] {
+            assert_eq!(
+                sentence("run", output),
+                format!("'run' failed: {shown}. Then more.")
+            );
+        }
+        // A command's note goes under the line that holds it, ahead of the
+        // rest of what the command printed.
+        assert_eq!(
+            sentence("r\u{200B}n", "one\n  two"),
+            "'r\u{200B}n' failed: one\nEscaped: r\\u{200b}n\n  two. Then more."
+        );
+    }
+
     // Two package errors that no command renders itself are shown with their
     // environment and file escaped, one through `failure` and one as a
     // repository error.
