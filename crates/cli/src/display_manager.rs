@@ -22,6 +22,7 @@ use crate::terminal_text::{
     Command, Content, ESCAPED, Literal, Name, Output, Paint, Prose, Shown, bound_lines,
     bound_lines_until, guard, last_line, lit, shown, spaces, width,
 };
+use crate::typed_line::picker::TooSmall;
 use selfie_escape::{LogEvent, LogFields};
 
 /// A path as the terminal shows it: the home directory replaced with `~`, and
@@ -68,7 +69,7 @@ pub(crate) fn release_terminal() {
 /// A terminal prompt [`DisplayManager::prompt`] can ask.
 ///
 /// Implemented for each dialoguer prompt the CLI uses, and for the CLI's own
-/// text reader. The call that reads the answer happens inside `prompt`, so
+/// text reader and picker. The call that reads the answer happens inside `prompt`, so
 /// nothing else can draw on the terminal while the user answers.
 // Private, with `prompt`, so a widget built anywhere else cannot be asked.
 trait Prompt {
@@ -186,7 +187,7 @@ mod prompts {
     use selfie::package::is_blank_command;
     use zeroize::Zeroizing;
 
-    use crate::typed_line::Echo;
+    use crate::typed_line::{Echo, picker};
 
     use super::{
         Blank, Choice, DisplayManager, Name, Offer, Prompt, PromptFailure, PromptTheme, Shown,
@@ -245,13 +246,12 @@ mod prompts {
             choices: &[Choice<T>],
         ) -> Result<Option<T>, PromptFailure> {
             let theme = self.theme();
-            let picked = self.prompt(
-                dialoguer::FuzzySelect::with_theme(theme.as_ref())
-                    .with_prompt(self.prompt_text(text))
-                    .items(self.labels(choices))
-                    .highlight_matches(self.fuzzy_highlights())
-                    .default(0),
-            )?;
+            let picked = self.prompt(FilteredMenu {
+                text: self.prompt_text(text),
+                labels: self.labels(choices),
+                highlight: self.fuzzy_highlights(),
+                theme: theme.as_ref(),
+            })?;
             Ok(picked.map(|picked| choices[picked].value.clone()))
         }
 
@@ -479,11 +479,45 @@ mod prompts {
         }
     }
 
-    // `interact_opt`: escape cancels rather than erroring.
-    impl Prompt for dialoguer::FuzzySelect<'_> {
+    // A menu narrowed by what is typed, drawn as dialoguer's theme draws one.
+    struct FilteredMenu<'a> {
+        text: String,
+        labels: Vec<String>,
+        highlight: bool,
+        theme: &'a dyn Theme,
+    }
+
+    impl Prompt for FilteredMenu<'_> {
         type Answer = Option<usize>;
+
         fn ask(self) -> dialoguer::Result<Option<usize>> {
-            self.interact_opt()
+            let terminal = console::Term::stderr();
+            let picked = {
+                let mut typed =
+                    crate::typed_line::Tty::open(terminal.clone(), Echo::Shown { initial: "" })?;
+                // The theme draws the filter's cursor itself. `ask` on the
+                // display shows the terminal's again after an error.
+                terminal.hide_cursor()?;
+                picker::pick(
+                    &mut typed,
+                    &picker::Menu {
+                        question: &self.text,
+                        labels: &self.labels,
+                        highlight: self.highlight,
+                        theme: self.theme,
+                    },
+                )?
+            };
+            if let Some(picked) = picked {
+                let mut shown = String::new();
+                self.theme
+                    .format_input_prompt_selection(&mut shown, &self.text, &self.labels[picked])
+                    .map_err(format_failure)?;
+                terminal.write_line(&shown)?;
+            }
+            terminal.show_cursor()?;
+            terminal.flush()?;
+            Ok(picked)
         }
     }
 
@@ -547,6 +581,8 @@ mod prompts {
 pub(crate) enum PromptFailure {
     /// stderr is not a terminal, so nothing was asked.
     NoTerminal,
+    /// The terminal has no room to show what an answer would pick.
+    TooSmall,
     /// The user pressed Ctrl+C.
     Interrupted,
     /// The terminal failed while the user answered.
@@ -565,7 +601,7 @@ impl PromptFailure {
     /// How a command that needed the answer ends.
     pub(crate) fn exit(&self) -> Exit {
         match self {
-            Self::NoTerminal => Exit::Usage,
+            Self::NoTerminal | Self::TooSmall => Exit::Usage,
             Self::Interrupted => Exit::Canceled,
             Self::Unreadable(_) => Exit::Failed,
         }
@@ -580,6 +616,7 @@ impl From<dialoguer::Error> for PromptFailure {
         match error.kind() {
             std::io::ErrorKind::NotConnected => Self::NoTerminal,
             std::io::ErrorKind::Interrupted => Self::Interrupted,
+            _ if error.get_ref().is_some_and(|e| e.is::<TooSmall>()) => Self::TooSmall,
             _ => Self::Unreadable(error),
         }
     }
@@ -1775,8 +1812,9 @@ impl DisplayManager {
     // Whether a prompt may be asked now: there is a terminal, and the run is
     // not canceled.
     fn ready(&self) -> Result<(), PromptFailure> {
-        // Checked here and not left to dialoguer: `FuzzySelect` makes no check of
-        // its own, and with no terminal it redraws its menu forever.
+        // Checked here and not left to the prompt: where stderr is no terminal,
+        // console answers every key read at once with a key that nothing acts
+        // on, so the CLI's own readers would wait forever.
         if !self.can_prompt() {
             return Err(PromptFailure::NoTerminal);
         }
@@ -1815,7 +1853,8 @@ impl DisplayManager {
     ///
     /// `needs` names what needed the answer ("Removing a spec") and
     /// `without_terminal` is the way to do it without asking, shown as the
-    /// remedy when there is no terminal. Ctrl+C prints nothing.
+    /// remedy when there is no terminal or it is too small. Ctrl+C prints
+    /// nothing.
     pub(crate) fn refuse_prompt(
         &self,
         failure: &PromptFailure,
@@ -1825,6 +1864,10 @@ impl DisplayManager {
         match failure {
             PromptFailure::NoTerminal => {
                 self.print_error(shown!("{} needs a terminal to ask on.", needs));
+                self.print_suggestion(without_terminal);
+            }
+            PromptFailure::TooSmall => {
+                self.print_error(shown!("{} needs a larger terminal to ask on.", needs));
                 self.print_suggestion(without_terminal);
             }
             PromptFailure::Interrupted => {}
@@ -1852,8 +1895,8 @@ impl DisplayManager {
         };
         answer.inspect_err(|error| {
             let stderr = console::Term::stderr();
-            // dialoguer hides the cursor while it asks and shows it again only
-            // after an answer.
+            // A menu hides the cursor while it asks and shows it again only after
+            // an answer.
             let _ = stderr.show_cursor();
             // Ctrl+C typed at the question leaves the cursor on its line. A
             // signal has already ended that line: main prints "Canceling..."
@@ -3762,8 +3805,8 @@ mod tests {
         assert_eq!(second.exit(), Exit::Failed);
     }
 
-    // No terminal names what needed one and the way round it, both on stderr;
-    // Ctrl+C adds nothing.
+    // No terminal, or one too small, names what needed it and the way round it,
+    // both on stderr; Ctrl+C adds nothing.
     #[test]
     fn refusing_a_prompt_reports_on_stderr_by_kind() {
         let dm = DisplayManager::new(false);
@@ -3773,13 +3816,22 @@ mod tests {
             lit!("Removing a spec"),
             lit!("Pass --yes."),
         );
+        let small = std::io::Error::other(TooSmall);
+        let cramped = dm.refuse_prompt(
+            &dialoguer::Error::from(small).into(),
+            lit!("Choosing"),
+            lit!("Pass --package."),
+        );
         let canceled = dm.refuse_prompt(
             &PromptFailure::Interrupted,
             lit!("Removing a spec"),
             lit!("Pass --yes."),
         );
 
-        assert_eq!((exit, canceled), (Exit::Usage, Exit::Canceled));
+        assert_eq!(
+            (exit, cramped, canceled),
+            (Exit::Usage, Exit::Usage, Exit::Canceled)
+        );
         assert_eq!(
             dm.printed(),
             vec![
@@ -3788,6 +3840,11 @@ mod tests {
                     "Removing a spec needs a terminal to ask on.".to_string()
                 ),
                 (Channel::Stderr, "Pass --yes.".to_string()),
+                (
+                    Channel::Stderr,
+                    "Choosing needs a larger terminal to ask on.".to_string()
+                ),
+                (Channel::Stderr, "Pass --package.".to_string()),
             ]
         );
     }

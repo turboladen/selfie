@@ -5,6 +5,8 @@
 //! and inserts every character that is not an ASCII control; this reader drops
 //! the ones that would act on the terminal instead.
 
+pub(crate) mod picker;
+
 use std::{
     fs::File,
     io::{self, IsTerminal},
@@ -22,7 +24,7 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::terminal_text::in_line_set;
 
-/// A key the reader acts on.
+/// A key a line or a menu acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Key {
     Enter,
@@ -37,6 +39,14 @@ pub(crate) enum Key {
     WordLeft,
     /// Alt-f.
     WordRight,
+    /// Up or Shift-Tab, which move in a menu.
+    Up,
+    /// Down or Tab, which move in a menu.
+    Down,
+    /// Delete, which edits a menu's filter.
+    Delete,
+    /// Esc, which leaves a menu.
+    Escape,
     /// A character typed with no modifier but Shift.
     Char(char),
 }
@@ -67,7 +77,7 @@ pub(crate) trait Terminal {
     /// Write `text` where the cursor is.
     fn write_str(&mut self, text: &str) -> io::Result<()>;
 
-    /// Wait for the next key the reader acts on, skipping any other. Ctrl+C
+    /// Wait for the next key a [`Key`] names, skipping any other. Ctrl+C
     /// and a signal are reported as [`io::ErrorKind::Interrupted`].
     fn read_key(&mut self) -> io::Result<Key>;
 
@@ -182,6 +192,10 @@ fn key(key: console::Key) -> io::Result<Option<Key>> {
         Console::Backspace => Some(Key::Backspace),
         Console::ArrowLeft => Some(Key::Left),
         Console::ArrowRight => Some(Key::Right),
+        Console::ArrowUp | Console::BackTab => Some(Key::Up),
+        Console::ArrowDown | Console::Tab => Some(Key::Down),
+        Console::Del => Some(Key::Delete),
+        Console::Escape => Some(Key::Escape),
         // console names no key for these two and passes the control through.
         Console::Char('\u{15}') => Some(Key::EraseToStart),
         Console::Char('\u{17}') => Some(Key::EraseWord),
@@ -372,17 +386,7 @@ pub(crate) fn read(
                 terminal.flush()?;
                 return Ok(line.text());
             }
-            Key::Char(c) => edit(terminal, prompt, &mut line, |line| line.insert(c))?,
-            Key::Backspace => edit(terminal, prompt, &mut line, Line::backspace)?,
-            Key::EraseToStart => edit(terminal, prompt, &mut line, Line::erase_to_start)?,
-            Key::EraseWord => edit(terminal, prompt, &mut line, Line::erase_word)?,
-            // Nothing shows where the cursor of a hidden line is, so a key that
-            // moved it would misplace the characters typed after it.
-            _ if line.hidden => {}
-            Key::Left => edit(terminal, prompt, &mut line, Line::left)?,
-            Key::Right => edit(terminal, prompt, &mut line, Line::right)?,
-            Key::WordLeft => edit(terminal, prompt, &mut line, Line::word_left)?,
-            Key::WordRight => edit(terminal, prompt, &mut line, Line::word_right)?,
+            key => edit(terminal, prompt, &mut line, |line| line.press(key))?,
         }
     }
 }
@@ -605,6 +609,25 @@ impl Line {
         }
     }
 
+    /// Edit the line as `key` says. Returns whether that changed the line or
+    /// moved its cursor; a key that does not edit a line changes nothing.
+    fn press(&mut self, key: Key) -> bool {
+        match key {
+            Key::Char(c) => self.insert(c),
+            Key::Backspace => self.backspace(),
+            Key::EraseToStart => self.erase_to_start(),
+            Key::EraseWord => self.erase_word(),
+            // Nothing shows where the cursor of a hidden line is, so a key that
+            // moved it would misplace the characters typed after it.
+            _ if self.hidden => false,
+            Key::Left => self.left(),
+            Key::Right => self.right(),
+            Key::WordLeft => self.word_left(),
+            Key::WordRight => self.word_right(),
+            Key::Enter | Key::Up | Key::Down | Key::Delete | Key::Escape => false,
+        }
+    }
+
     /// Put `c` at the cursor, if it belongs on one line. Returns whether it did.
     fn insert(&mut self, c: char) -> bool {
         // A character that acts on the terminal is dropped without a redraw.
@@ -636,6 +659,15 @@ impl Line {
         self.position -= 1;
         self.chars.remove(self.position);
         true
+    }
+
+    /// Remove the character after the cursor. Returns whether it did.
+    fn delete(&mut self) -> bool {
+        let changed = self.position < self.chars.len();
+        if changed {
+            self.chars.remove(self.position);
+        }
+        changed
     }
 
     // Ctrl-U: remove what is before the cursor, which is all of a hidden line.
@@ -738,35 +770,67 @@ mod tests {
     // A cursor move is sent as the escape sequence console writes for it, and
     // a line feed as the carriage return and line feed a tty's output
     // processing turns it into.
-    struct Fake {
+    pub(super) struct Fake {
         keys: VecDeque<io::Result<Key>>,
         writes: String,
-        cols: u16,
+        size: (u16, u16),
         screen: vt100::Parser,
+        drawn_as: Option<(&'static str, &'static str)>,
+        last_size: Option<(u16, u16)>,
     }
 
     const ROWS: u16 = 24;
 
     impl Fake {
-        fn new(keys: impl IntoIterator<Item = Key>) -> Self {
+        pub(super) fn new(keys: impl IntoIterator<Item = Key>) -> Self {
             Self {
                 keys: keys.into_iter().map(Ok).collect(),
                 writes: String::new(),
-                cols: 80,
-                screen: screen(80),
+                size: (ROWS, 80),
+                screen: screen(ROWS, 80),
+                drawn_as: None,
+                last_size: None,
             }
         }
 
         // The same terminal, `cols` wide.
-        fn wide(mut self, cols: u16) -> Self {
-            self.cols = cols;
-            self.screen = screen(cols);
+        pub(super) fn wide(mut self, cols: u16) -> Self {
+            self.size.1 = cols;
+            self.screen = screen(self.size.0, cols);
+            self
+        }
+
+        // The same terminal, `rows` tall.
+        pub(super) fn tall(mut self, rows: u16) -> Self {
+            self.size.0 = rows;
+            self.screen = screen(rows, self.size.1);
+            self
+        }
+
+        // The same terminal, which draws `text` as wide as it draws `cells`.
+        // vt100 measures each character alone, and terminals disagree with it
+        // about some sequences and characters.
+        pub(super) fn drawing(mut self, text: &'static str, cells: &'static str) -> Self {
+            self.drawn_as = Some((text, cells));
+            self
+        }
+
+        // The same terminal, resized to `rows` by `cols` just before the last key
+        // of its script is typed.
+        pub(super) fn resized_before_the_last_key(mut self, rows: u16, cols: u16) -> Self {
+            self.last_size = Some((rows, cols));
+            self
+        }
+
+        // The same terminal, whose key read is interrupted after its script.
+        pub(super) fn interrupted(mut self) -> Self {
+            self.keys.push_back(Err(io::ErrorKind::Interrupted.into()));
             self
         }
 
         // The same terminal with `text` on the row above `row`, and the
         // cursor at the start of `row`.
-        fn at_row_under(mut self, row: u16, text: &str) -> Self {
+        pub(super) fn at_row_under(mut self, row: u16, text: &str) -> Self {
             self.play(&format!("\x1b[{row};1H{text}\x1b[{};1H", row + 1));
             self
         }
@@ -777,45 +841,57 @@ mod tests {
 
         // Everything the reader wrote, joined: the prompt and the line, but
         // not the cursor moves or the erasures.
-        fn shown(&self) -> &str {
+        pub(super) fn shown(&self) -> &str {
             &self.writes
         }
 
-        fn cursor(&self) -> (u16, u16) {
+        pub(super) fn cursor(&self) -> (u16, u16) {
             self.screen.screen().cursor_position()
         }
 
         // The text on screen row `row`.
-        fn row(&self, row: u16) -> String {
+        pub(super) fn row(&self, row: u16) -> String {
             self.screen
                 .screen()
-                .rows(0, self.cols)
+                .rows(0, self.size.1)
                 .nth(usize::from(row))
                 .unwrap_or_default()
         }
     }
 
-    fn screen(cols: u16) -> vt100::Parser {
-        vt100::Parser::new(ROWS.try_into().unwrap(), cols.try_into().unwrap(), 0)
+    fn screen(rows: u16, cols: u16) -> vt100::Parser {
+        vt100::Parser::new(rows.try_into().unwrap(), cols.try_into().unwrap(), 0)
     }
 
     impl Terminal for Fake {
         fn write_str(&mut self, text: &str) -> io::Result<()> {
             self.writes.push_str(text);
-            self.play(&text.replace('\n', "\r\n"));
+            let text = text.replace('\n', "\r\n");
+            self.play(&match self.drawn_as {
+                Some((from, to)) => text.replace(from, to),
+                None => text,
+            });
             Ok(())
         }
 
         // An empty script ends the read with an error that is not an
         // interrupt, so a test can stop mid-line and read the screen.
         fn read_key(&mut self) -> io::Result<Key> {
+            if self.keys.len() == 1
+                && let Some((rows, cols)) = self.last_size.take()
+            {
+                self.size = (rows, cols);
+                self.screen
+                    .screen_mut()
+                    .set_size(rows.try_into().unwrap(), cols.try_into().unwrap());
+            }
             self.keys
                 .pop_front()
                 .unwrap_or_else(|| Err(io::Error::other("the script ran out")))
         }
 
         fn size(&self) -> (u16, u16) {
-            (ROWS, self.cols)
+            self.size
         }
 
         fn move_cursor_up(&mut self, rows: usize) -> io::Result<()> {
@@ -1136,10 +1212,7 @@ mod tests {
     // a canceled run.
     #[test]
     fn an_interrupt_ends_the_read() {
-        let mut terminal = Fake::new([] as [Key; 0]);
-        terminal
-            .keys
-            .push_back(Err(io::Error::from(io::ErrorKind::Interrupted)));
+        let mut terminal = Fake::new([]).interrupted();
 
         let error = read(&mut terminal, "Name: ", SHOWN).unwrap_err();
 
@@ -1481,7 +1554,29 @@ mod tests {
         assert_eq!(mapped(Console::Char('\u{9b}')), Some(Key::Char('\u{9b}')));
         assert_eq!(mapped(Console::UnknownEscSeq(vec!['['])), None);
         assert_eq!(mapped(Console::Home), None);
-        assert_eq!(mapped(Console::Tab), None);
+        for (key, moves) in [
+            (Console::ArrowUp, Key::Up),
+            (Console::BackTab, Key::Up),
+            (Console::ArrowDown, Key::Down),
+            (Console::Tab, Key::Down),
+            (Console::Del, Key::Delete),
+            (Console::Escape, Key::Escape),
+        ] {
+            assert_eq!(mapped(key), Some(moves));
+        }
+    }
+
+    // The keys only a menu acts on leave a typed line and its cursor alone.
+    #[test]
+    fn a_menus_keys_do_not_edit_a_line() {
+        let menu_keys = [Key::Up, Key::Down, Key::Delete, Key::Escape];
+        let keys = [Key::Left].into_iter().chain(menu_keys);
+        let mut terminal = Fake::new(keys);
+
+        read(&mut terminal, "Q: ", Echo::Shown { initial: "ab" }).unwrap_err();
+
+        assert_eq!(terminal.row(0), "Q: ab");
+        assert_eq!(terminal.cursor(), (0, 4));
     }
 
     // Word moves follow dialoguer's: past a run of whitespace, to the start of

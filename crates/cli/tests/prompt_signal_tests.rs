@@ -18,13 +18,13 @@ use std::{
 };
 
 use common::{
-    CANCELED, CLEAN, FAILED, SELFIE_ENV, git, git_output, package_repo_with_remote,
+    CANCELED, CLEAN, FAILED, SELFIE_ENV, USAGE, git, git_output, package_repo_with_remote,
     sandboxed_std_command, setup_default_test_config, setup_test_config_with_state_directory,
     valid_spec, write_package,
 };
 use nix::{
     fcntl::{FcntlArg, OFlag, fcntl},
-    pty::openpty,
+    pty::{OpenptyResult, Winsize, openpty},
     sys::{
         signal::{Signal, kill},
         termios::{LocalFlags, tcgetattr},
@@ -58,7 +58,10 @@ struct Finished {
 
 impl PtyRun {
     fn spawn(temp: &TempDir, args: &[&str]) -> Self {
-        let pty = openpty(None, None).unwrap();
+        Self::spawn_on(openpty(None, None).unwrap(), temp, args)
+    }
+
+    fn spawn_on(pty: OpenptyResult, temp: &TempDir, args: &[&str]) -> Self {
         fcntl(&pty.master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
         let child = sandboxed_std_command(temp)
             .args(args)
@@ -996,5 +999,126 @@ fn a_track_that_asks_where_writes_the_mode_its_flags_name() {
                 .map(|mode| mode.trim_matches(['"', '\'']));
             assert_eq!(mode, written, "{flags:?}, {spec}:\n{text}");
         }
+    }
+}
+
+// A sandbox whose one package is `app`, and `selfie track` waiting at its menu
+// for where to put the file `rc`.
+fn track_rc() -> (TempDir, PtyRun) {
+    let (temp, mut run) = track_rc_on(openpty(None, None).unwrap());
+    run.wait_for_text("Where should this file be tracked?");
+    (temp, run)
+}
+
+fn track_rc_on(pty: OpenptyResult) -> (TempDir, PtyRun) {
+    let temp = setup_test_config_with_state_directory();
+    std::fs::write(temp.path().join("packages/app.yml"), valid_spec("app")).unwrap();
+    std::fs::write(temp.path().join("rc"), "content\n").unwrap();
+    let run = PtyRun::spawn_on(pty, &temp, &["track", "~/rc"]);
+    (temp, run)
+}
+
+// `rc` was offered a place and given none.
+fn assert_untracked(temp: &TempDir) {
+    let spec = std::fs::read_to_string(temp.path().join("packages/app.yml")).unwrap();
+    assert_eq!(spec, valid_spec("app"));
+}
+
+// A burst of C1 and bidi controls pasted into a menu's filter reaches the
+// terminal neither from the menu nor as an echo between two keys. The letters in
+// it are the control: they pick `app`.
+#[test]
+fn a_hostile_paste_at_a_menu_is_neither_echoed_nor_shown() {
+    let (temp, mut run) = track_rc();
+    let acting = "\u{9b}\u{202e}\u{85}\u{2028}".repeat(20);
+
+    let echoing = run.type_watching_echo(&format!("a{acting}pp{acting}"));
+    run.type_keys(b"\r");
+    let finished = run.finish();
+
+    assert_eq!(finished.code, Some(CLEAN), "{}", finished.output);
+    assert_eq!(echoing, 0, "the terminal echoed between keys");
+    for c in acting.chars() {
+        assert!(
+            !finished.output.contains(c),
+            "{c:?} reached the terminal: {:?}",
+            finished.output
+        );
+    }
+    finished.assert_terminal_restored();
+    let rows = finished.rows();
+    let asked: Vec<_> = rows.iter().filter(|row| row.contains("Where")).collect();
+    assert_eq!(asked.len(), 1, "{rows:?}");
+    assert!(asked[0].ends_with("app"), "{rows:?}");
+    let spec = std::fs::read_to_string(temp.path().join("packages/app.yml")).unwrap();
+    assert!(spec.contains("~/rc"), "{spec}");
+}
+
+#[test]
+fn esc_at_a_menu_tracks_nothing() {
+    let (temp, mut run) = track_rc();
+
+    run.type_keys(b"\x1b");
+    let finished = run.finish();
+
+    assert_eq!(finished.code, Some(FAILED), "{}", finished.output);
+    finished.assert_terminal_restored();
+    let rows = finished.rows();
+    assert!(
+        !rows.iter().any(|row| row.contains("Where")),
+        "the menu is still drawn: {rows:?}"
+    );
+    assert_untracked(&temp);
+}
+
+// One row has no room for an entry under the question, so nothing is offered and
+// an Enter typed ahead picks nothing.
+#[test]
+fn a_menu_on_a_one_row_terminal_is_refused() {
+    let one_row = Winsize {
+        ws_row: 1,
+        ws_col: 80,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let (temp, mut run) = track_rc_on(openpty(&one_row, None).unwrap());
+
+    // Not `type_keys`: the refusal can end before raw mode is seen.
+    run.master.write_all(b"\r").unwrap();
+    let finished = run.finish();
+
+    assert_eq!(finished.code, Some(USAGE), "{}", finished.output);
+    for text in [
+        "needs a larger terminal to ask on.",
+        "track-dotfile <package>",
+    ] {
+        assert!(finished.output.contains(text), "{}", finished.output);
+    }
+    assert!(!finished.output.contains("Where"), "{}", finished.output);
+    finished.assert_terminal_restored();
+    assert_untracked(&temp);
+}
+
+// Ctrl+C typed at a menu and a signal both cancel the run and give the terminal
+// back.
+#[test]
+fn an_interrupted_menu_ends_track_as_canceled() {
+    let interrupts: [fn(&mut PtyRun); 2] = [
+        |run| run.type_keys(b"\x03"),
+        |run| {
+            run.wait_for_raw_mode();
+            run.signal(Signal::SIGINT);
+        },
+    ];
+    for interrupt in interrupts {
+        let (temp, mut run) = track_rc();
+        run.wait_for_text("Let me type a name");
+
+        interrupt(&mut run);
+        let finished = run.finish();
+
+        assert_eq!(finished.code, Some(CANCELED), "{}", finished.output);
+        finished.assert_terminal_restored();
+        assert_untracked(&temp);
     }
 }
