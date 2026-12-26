@@ -11,7 +11,7 @@ use super::{
     RefusalReason, ScopedEntry, SpelledPath, TargetCollision, TopLevelKeys, UnknownEntryKey,
     UnknownKey, dotfile_field, environment_field, protect_target_advice,
 };
-use super::{Override, overrides, seen_in};
+use super::{Override, overrides, port::ReferencedFileError, seen_in};
 
 // Validation has no file system, so it compares targets through `NoHome`. What it
 // cannot match is `~/x` against the absolute path of the same file, or a pair that
@@ -255,7 +255,7 @@ pub fn validate_template_vars(
 #[must_use]
 pub fn unreadable_template_issue(
     reference: &TemplateReference<'_>,
-    error: &crate::fs::FileSystemError,
+    error: &ReferencedFileError,
 ) -> ValidationIssue {
     ValidationIssue::error(
         ValidationErrorCategory::InvalidValue,
@@ -3766,10 +3766,10 @@ environments:
         issues.extend(validate_template_vars("{{ other }}", &reference));
         issues.push(unreadable_template_issue(
             &reference,
-            &crate::fs::FileSystemError::CannotCreateIn {
+            &ReferencedFileError::Unreadable(crate::fs::FileSystemError::CannotCreateIn {
                 path: "/p\u{200B}k".into(),
                 cause: std::sync::Arc::new(std::io::Error::other("the cause")),
-            },
+            }),
         ));
         let spec = |name: &str| {
             let mut spec = package_from_yaml(&format!(

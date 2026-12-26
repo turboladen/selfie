@@ -7,9 +7,7 @@ use std::{
 use crate::{
     fs::{
         DirectoryState, FileMode, FileSystem,
-        filesystem::{
-            FileSystemError, IfPresent, IoFailure, Placed, Removal, repository_read_refusal,
-        },
+        filesystem::{FileSystemError, IfPresent, IoFailure, Placed, Removal},
         mode::{new_files_are_owner_only, repository_file_mode},
         target::repository_path,
     },
@@ -17,9 +15,9 @@ use crate::{
         GetPackage, Package, SpecOrigin,
         port::{
             Created, ListPackagesOutput, PackageError, PackageListError, PackageParseError,
-            PackageParseKind, PackageRepoError, PackageRepository, RefusedChange, RefusedSpecFile,
-            SharedName, SymlinkReason, UnreadableSpecFile, UntrustedLevel, UntrustedLevels,
-            UnwritableReason,
+            PackageParseKind, PackageRepoError, PackageRepository, ReferencedFileError,
+            RefusedChange, RefusedSpecFile, SharedName, SymlinkReason, UnreadableSpecFile,
+            UntrustedLevel, UntrustedLevels, UnwritableReason,
         },
     },
     parts::Composed,
@@ -516,7 +514,7 @@ impl<F: FileSystem> PackageRepository for YamlPackageRepository<F> {
         &self,
         package_path: &Path,
         relative_path: &str,
-    ) -> Result<String, FileSystemError> {
+    ) -> Result<String, ReferencedFileError> {
         let base_dir = package_path.parent().unwrap_or_else(|| Path::new("."));
         let resolved = base_dir.join(relative_path);
 
@@ -527,13 +525,9 @@ impl<F: FileSystem> PackageRepository for YamlPackageRepository<F> {
         // Lexical, so it rules out a written traversal and not a symlink planted
         // inside the package directory — see `crate::paths::is_within`.
         if !crate::paths::is_within(&resolved, base_dir) {
-            return Err(FileSystemError::IoError(
-                std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!("'{relative_path}' escapes the package directory"),
-                )
-                .into(),
-            ));
+            return Err(ReferencedFileError::OutsidePackage {
+                relative_path: relative_path.into(),
+            });
         }
 
         // `spec validate` reads templates through here, and reading a fifo blocks
@@ -544,16 +538,12 @@ impl<F: FileSystem> PackageRepository for YamlPackageRepository<F> {
             .fs
             .irregular_target_refusal(&repository_path(&resolved))
         {
-            return Err(FileSystemError::IoError(
-                std::io::Error::other(format!(
-                    "{}. Replace it with a regular file.",
-                    repository_read_refusal(&refusal)
-                ))
-                .into(),
-            ));
+            return Err(ReferencedFileError::Irregular(refusal));
         }
 
-        self.fs.read_file(&resolved)
+        self.fs
+            .read_file(&resolved)
+            .map_err(ReferencedFileError::Unreadable)
     }
 
     // A path can be taken by something that answers to no package name at all:
@@ -1651,8 +1641,44 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("reading a fifo template must not block");
         let message = result.expect_err("a fifo template must be refused");
-        assert!(message.contains("named pipe (fifo)"), "got: {message}");
-        assert!(message.contains("repository file"), "got: {message}");
+        assert_eq!(
+            message,
+            "IO error: the repository file is a named pipe (fifo) and selfie will not read it. \
+             Replace it with a regular file."
+        );
+    }
+
+    // A template path is the package author's text, so each place the issue names
+    // it is a path part, which a terminal shows escaped, and its words are fixed.
+    #[test]
+    fn a_template_outside_the_package_is_named_as_a_path() {
+        let source = "../t\u{200B}pl";
+        let repo = YamlPackageRepository::new(
+            MockFileSystem::default(),
+            PathBuf::from("/packages"),
+            SpecOrigin::PackageDirectory,
+        );
+        let error = repo
+            .read_referenced_file(Path::new("/packages/p.yml"), source)
+            .expect_err("a template outside the package must be refused");
+        let vars = std::collections::BTreeMap::new();
+        let reference = crate::package::validate::TemplateReference {
+            field: "dotfiles[0]".to_string(),
+            source: crate::package::SpelledPath::new(source),
+            vars: &vars,
+        };
+
+        let issue = crate::package::validate::unreadable_template_issue(&reference, &error);
+
+        assert_eq!(
+            issue.message(),
+            "Dotfile template '../t\u{200B}pl' cannot be read: IO error: '../t\u{200B}pl' escapes \
+             the package directory"
+        );
+        assert_eq!(
+            crate::parts::values_of(&issue.wording().parts().into()),
+            [source, source]
+        );
     }
 
     // A spec file the enumeration will read, and one it must refuse. Only

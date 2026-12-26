@@ -13,7 +13,7 @@ use std::{
 use crate::{
     fs::{
         DirectoryState, FileMode, FileSystem, RepositoryDirectories, RepositoryPlace, TargetPath,
-        filesystem::FileSystemError,
+        filesystem::{FileSystemError, repository_read_refusal},
     },
     package::{GetPackage, Package},
     parts::{Composed, Message, Parts},
@@ -65,13 +65,15 @@ pub trait PackageRepository: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns [`FileSystemError`] if the file does not exist, cannot be read, is
-    /// not valid UTF-8, or names a path outside the package directory.
+    /// [`ReferencedFileError::OutsidePackage`] if `relative_path` leads out of the
+    /// package directory, [`ReferencedFileError::Irregular`] if the file is a fifo,
+    /// socket or device node, and [`ReferencedFileError::Unreadable`] if it does not
+    /// exist, cannot be read or is not valid UTF-8.
     fn read_referenced_file(
         &self,
         package_path: &Path,
         relative_path: &str,
-    ) -> Result<String, FileSystemError>;
+    ) -> Result<String, ReferencedFileError>;
 
     /// Load every package definition in the configured directory, returning the
     /// ones that parsed **and** the errors from the ones that did not, so a
@@ -756,6 +758,38 @@ impl UnloadableSpec {
     #[must_use]
     pub fn failure(&self) -> &PackageParseError {
         &self.failure
+    }
+}
+
+/// Why a file a package refers to could not be read.
+#[derive(Debug, Clone)]
+pub enum ReferencedFileError {
+    /// The path leads out of the package directory, so nothing was read.
+    OutsidePackage {
+        /// The path, as the package file spells it.
+        relative_path: PathBuf,
+    },
+    /// The file is a fifo, socket or device node, so it was not opened.
+    Irregular(FileSystemError),
+    /// The read failed.
+    Unreadable(FileSystemError),
+}
+
+crate::parts::display_from_parts!(error ReferencedFileError);
+
+impl Composed for ReferencedFileError {
+    fn parts(&self) -> Parts<'_> {
+        match self {
+            Self::OutsidePackage { relative_path } => Parts::new()
+                .text("IO error: '")
+                .path(relative_path)
+                .text("' escapes the package directory"),
+            Self::Irregular(refusal) => Parts::new()
+                .text("IO error: ")
+                .append(repository_read_refusal(refusal))
+                .text(". Replace it with a regular file."),
+            Self::Unreadable(error) => error.parts(),
+        }
     }
 }
 
