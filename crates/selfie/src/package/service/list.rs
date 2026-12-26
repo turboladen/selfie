@@ -13,13 +13,25 @@ use crate::{
     config::SelfieConfig,
     package::{
         event::{
-            EnvironmentStatus, EventSender, Gap, OperationResult, OperationSuccess,
-            PackageListData, PackageListItem, RefusedSpec, StepEnding, UnknownStatus,
+            CheckFailure, CheckFault, EnvironmentStatus, EventSender, Gap, OperationResult,
+            OperationSuccess, PackageListData, PackageListItem, RefusedSpec, StepEnding,
+            UnknownStatus,
         },
         port::PackageRepository,
         service::ProgressTracker,
     },
 };
+
+/// Why a check's task gave no result.
+// A `JoinError`'s `Display` renders the panic payload, which may quote the
+// package or its command. Only `is_cancelled` is read.
+fn fault_of(join_error: &tokio::task::JoinError) -> CheckFault {
+    if join_error.is_cancelled() {
+        CheckFault::TaskCanceled
+    } else {
+        CheckFault::TaskPanicked
+    }
+}
 
 /// A package's identity, kept beside its check task's handle so a task that
 /// panics is still listed under its own name.
@@ -209,7 +221,7 @@ where
     for (i, (metadata, handle)) in check_futures.into_iter().enumerate() {
         match handle.await {
             Ok(result) => results.push(result),
-            Err(e) => {
+            Err(join_error) => {
                 // Named from the metadata that travels with the handle, so the CLI
                 // resolves the right spinner.
                 let package_item = PackageListItem {
@@ -217,9 +229,7 @@ where
                     name: metadata.name,
                     environments: metadata.environments,
                     status: EnvironmentStatus::Unknown(UnknownStatus::CheckFailed(
-                        crate::package::event::CheckFailure::Internal {
-                            message: crate::commands::BoundedText::of(&format!("Task failed: {e}")),
-                        },
+                        CheckFailure::Internal(fault_of(&join_error)),
                     )),
                 };
                 sender.send_package_list_item(package_item.clone()).await;
@@ -323,6 +333,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::mpsc;
 
+    // What a panicked check task says: an escape sequence and a line break, which
+    // a payload quoting a package's own text could hold.
+    const PANIC_WORDS: &str = "\u{1b}[31mthe check task\npanicked";
+
     // A cloneable command runner that tracks peak concurrency.
     #[derive(Clone)]
     struct ConcurrencyTrackingRunner {
@@ -363,7 +377,7 @@ mod tests {
             _working_dir: &std::path::Path,
             token: &CancellationToken,
         ) -> Result<CommandOutput, CommandError> {
-            assert!(!self.panics, "the check task panicked");
+            assert!(!self.panics, "{PANIC_WORDS}");
             if self.cancels {
                 token.cancel();
             }
@@ -442,6 +456,19 @@ mod tests {
         (sender, rx)
     }
 
+    #[tokio::test]
+    async fn a_canceled_check_task_is_told_from_a_panicked_one() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        task.abort();
+        let canceled = task.await.expect_err("an aborted task gives no result");
+        assert_eq!(fault_of(&canceled), CheckFault::TaskCanceled);
+
+        let panicked = tokio::spawn(async { panic!("{PANIC_WORDS}") })
+            .await
+            .expect_err("a panicked task gives no result");
+        assert_eq!(fault_of(&panicked), CheckFault::TaskPanicked);
+    }
+
     // A check task that panics is listed, its item says the fault is selfie's,
     // and the listing fails: a selfie bug never reads as a finding.
     #[tokio::test]
@@ -508,17 +535,19 @@ mod tests {
             }
         }
         let listed = listed.expect("the summary must be sent");
-        assert!(
-            matches!(
-                &listed[..],
-                [item] if matches!(
-                    item.status,
-                    EnvironmentStatus::Unknown(UnknownStatus::CheckFailed(
-                        crate::package::event::CheckFailure::Internal { .. }
-                    ))
-                )
-            ),
-            "{listed:?}"
+        let [item] = &listed[..] else {
+            panic!("one package is listed: {listed:?}");
+        };
+        let EnvironmentStatus::Unknown(UnknownStatus::CheckFailed(failure)) = &item.status else {
+            panic!("the item carries the check's failure: {item:?}");
+        };
+        assert_eq!(failure.kind(), "internal");
+        // The panic's own words may come from the package or the command, so none
+        // of them is shown.
+        assert_eq!(
+            failure.to_string(),
+            "selfie failed while running the check, which is a bug in selfie and not in the \
+             check command: the task running the check panicked"
         );
     }
 

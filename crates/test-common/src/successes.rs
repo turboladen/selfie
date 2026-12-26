@@ -5,7 +5,8 @@ use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
 use selfie::package::event::{
-    DriftCheck, EnvironmentStatus, OperationSuccess, RefusalKind, SourcesResult, UnknownStatus,
+    DriftCheck, EnvironmentStatus, OperationFailure, OperationSuccess, RefusalKind, SourcesResult,
+    UnknownStatus,
 };
 use selfie::package::port::PackageRepoError;
 
@@ -200,7 +201,6 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
         OperationSuccess::SyncStatusReported {
             drift_check: DriftCheck::Refused(NonZeroUsize::MIN),
         },
-        OperationSuccess::Generic("done"),
     ];
     let covered: HashSet<usize> = all.iter().map(variant).collect();
     assert_eq!(
@@ -212,7 +212,7 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
 }
 
 // The number of `OperationSuccess` variants, one for each arm of `variant`.
-const VARIANTS: usize = 23;
+const VARIANTS: usize = 22;
 
 // Which variant `success` is, as a number below `VARIANTS`. No arm is a
 // wildcard, so a variant the library adds fails to compile here until it is
@@ -241,6 +241,21 @@ fn variant(success: &OperationSuccess) -> usize {
         OperationSuccess::SyncPullUpToDate { .. } => 19,
         OperationSuccess::SyncNothingToPush { .. } => 20,
         OperationSuccess::SyncStatusReported { .. } => 21,
-        OperationSuccess::Generic(_) => 22,
     }
+}
+
+/// A success with nothing to report, for a test whose subject is another part
+/// of the stream.
+#[must_use]
+pub fn plain_success() -> OperationSuccess {
+    OperationSuccess::SyncStatusReported {
+        drift_check: DriftCheck::Complete,
+    }
+}
+
+/// A failure worded as `sentence`, for a test whose subject is not which
+/// failure it is.
+#[must_use]
+pub fn worded_failure(sentence: &str) -> OperationFailure {
+    OperationFailure::Track(crate::message(sentence))
 }

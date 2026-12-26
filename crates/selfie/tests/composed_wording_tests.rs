@@ -104,7 +104,6 @@ const SUCCESSES: &[&str] = &[
     "Already up to date with remote",
     "Nothing to push — working tree is clean",
     "Sync status complete, but 1 refusal(s) left dotfiles unchecked",
-    "done",
 ];
 
 const STATE_VALUES: &[&str] = &[

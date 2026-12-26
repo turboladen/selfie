@@ -31,9 +31,9 @@ use crate::{
 };
 
 use super::port::{
-    BLANK_COMMIT_MESSAGE, BeforeAsking, ConfirmedCommit, GitFailure, GitStep, LeftOut,
-    LeftOutReason, NotARepository, PendingCommit, PrepareResult, PrivateFile, PushMode,
-    PushOptions, PushWarning, SyncError, SyncService, UnreadSpecs, is_blank_message,
+    BeforeAsking, ConfirmedCommit, GitFailure, GitStep, LeftOut, LeftOutReason, NotARepository,
+    PendingCommit, PrepareResult, PrivateFile, PushMode, PushOptions, PushWarning, SyncError,
+    SyncService, UnreadSpecs, is_blank_message,
 };
 
 /// Concrete implementation of [`SyncService`].
@@ -542,7 +542,9 @@ where
             // late in the list does not leave the earlier commits made.
             if commits.iter().any(|c| is_blank_message(&c.message)) {
                 sender
-                    .send_completed(OperationResult::Failure(BLANK_COMMIT_MESSAGE.into()))
+                    .send_completed(OperationResult::Failure(
+                        OperationFailure::BlankCommitMessage,
+                    ))
                     .await;
                 return;
             }
@@ -2125,7 +2127,7 @@ mod tests {
     async fn the_drift_summary_carries_the_checks_outcome() {
         let failed = PackageEvent::Completed {
             operation_info: op_info(),
-            result: OperationResult::Failure(OperationFailure::Generic("boom")),
+            result: OperationResult::Failure(OperationFailure::DotfilesUnlisted),
         };
         let cases = [
             (
@@ -2815,7 +2817,7 @@ mod tests {
     async fn collect_drift_summary_surfaces_failure() {
         let events = vec![PackageEvent::Completed {
             operation_info: test_operation_info(),
-            result: OperationResult::Failure(OperationFailure::Generic("permission denied")),
+            result: OperationResult::Failure(OperationFailure::DotfilesUnlisted),
         }];
 
         let summary = collect_drift_summary(events_to_stream(events)).await;
@@ -2824,7 +2826,9 @@ mod tests {
         assert_eq!(summary.total_deployed, 0);
         assert_eq!(
             summary.error.map(|error| error.to_string()).as_deref(),
-            Some("permission denied")
+            Some(
+                "Could not list every dotfile directory, so this listing would be missing entries"
+            )
         );
     }
 
@@ -5240,7 +5244,7 @@ mod credential_egress_tests {
                     .await
                     .expect_err("a blank message must not prepare a push");
                 assert!(matches!(error, SyncError::BlankMessage), "{error:?}");
-                assert_eq!(error.to_string(), BLANK_COMMIT_MESSAGE);
+                assert_eq!(error.to_string(), crate::sync_service::BLANK_COMMIT_MESSAGE);
 
                 let commit = |message: &str| ConfirmedCommit {
                     files: vec![crate::git::PathChange::new(
@@ -5259,9 +5263,7 @@ mod credential_egress_tests {
                     matches!(
                         events.last(),
                         Some(PackageEvent::Completed {
-                            result: OperationResult::Failure(OperationFailure::Generic(
-                                BLANK_COMMIT_MESSAGE
-                            )),
+                            result: OperationResult::Failure(OperationFailure::BlankCommitMessage),
                             ..
                         })
                     ),

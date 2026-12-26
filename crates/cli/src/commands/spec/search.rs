@@ -163,7 +163,7 @@ mod tests {
 
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),
-            result: OperationResult::Failure(selfie::package::event::OperationFailure::Generic(
+            result: OperationResult::Failure(test_common::worded_failure(
                 "package directory not found",
             )),
         }];

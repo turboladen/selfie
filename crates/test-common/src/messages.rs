@@ -28,6 +28,7 @@ pub fn every_message(value: &str) -> Vec<Message> {
         message("plain"),
         message("two\nlines"),
         message("ends\n"),
+        message("ends\r\n"),
         built(vec![
             Part::Text("Skipping '".into()),
             Part::Path(Path::new(value).into()),

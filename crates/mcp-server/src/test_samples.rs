@@ -67,7 +67,6 @@ pub(crate) fn directory_unreadable() -> UnknownStatus {
 // One of each reason that carries a label: every lookup failure, every way a
 // check can give no answer, and each reason labeled by its own name.
 pub(crate) fn every_labeled_reason() -> Vec<UnknownStatus> {
-    let message = || selfie::commands::BoundedText::bound(b"m");
     let checks = [
         CheckFailure::TimedOut(selfie::commands::runner::TimedOut::new(
             "c",
@@ -91,7 +90,7 @@ pub(crate) fn every_labeled_reason() -> Vec<UnknownStatus> {
         CheckFailure::Canceled {
             message: test_common::message("m"),
         },
-        CheckFailure::Internal { message: message() },
+        CheckFailure::Internal(selfie::package::event::CheckFault::TaskPanicked),
     ];
     [
         not_found(),

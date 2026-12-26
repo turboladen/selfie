@@ -794,17 +794,10 @@ mod tests {
         }
     }
 
-    // A success summary of plain values reads as the library words it. The
-    // Generic lines hold a line break inside, which the CLI keeps, and an LF
-    // and a CRLF at the end, which it drops.
+    // A success summary of plain values reads as the library words it.
     #[test]
     fn a_success_summary_of_plain_values_reads_as_the_library_words_it() {
-        let mut successes = test_common::every_success("env", "tool", "/p/tool.yml");
-        successes.push(OperationSuccess::Generic("two\nlines"));
-        successes.push(OperationSuccess::Generic("ends\n"));
-        successes.push(OperationSuccess::Generic("ends\r\n"));
-
-        assert_renders_as_its_display(&successes);
+        assert_renders_as_its_display(&test_common::every_success("env", "tool", "/p/tool.yml"));
     }
 
     // Every name and path in a success summary shows escaped, as the header

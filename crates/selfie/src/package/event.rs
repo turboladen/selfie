@@ -1591,11 +1591,6 @@ pub enum OperationSuccess {
     SyncNothingToPush { steps_completed: StepCount },
     /// Sync status reported the repository and what the drift check said.
     SyncStatusReported { drift_check: DriftCheck },
-    /// A success selfie words without naming any value.
-    // `&'static str`, so a `format!` String does not compile into it. A leaked
-    // String still would, so a sentence naming a value needs an arm of its
-    // own, whose sentence names it as a part.
-    Generic(&'static str),
 }
 
 /// How much of what `sync status` asked the drift check answered. Drift it found
@@ -1641,17 +1636,15 @@ pub enum OperationFailure {
     Repository(RepositoryFailure),
     /// The process holds privilege it must not write dotfiles with.
     ///
-    /// Typed rather than folded into [`Generic`](Self::Generic) so a test can
-    /// assert the refusal happened without matching on its wording, and so an
-    /// adapter can render the two halves of
+    /// Typed so a test can assert the refusal happened without matching on its
+    /// wording, and so an adapter can render the two halves of
     /// [`SudoRefusal`](crate::privilege::SudoRefusal) in its own channels.
     Privilege(crate::privilege::SudoRefusal),
     /// A command was given a spec selfie will not read.
     ///
-    /// Typed rather than folded into [`Generic`](Self::Generic) for the reason
-    /// [`Privilege`](Self::Privilege) is: a test can assert the refusal happened
-    /// without matching on its wording, and an adapter reporting structure
-    /// rather than prose has the package and the reason as separate fields.
+    /// Typed so a test can assert the refusal happened without matching on its
+    /// wording, and so an adapter reporting structure rather than prose has the
+    /// package and the reason as separate fields.
     UnreadableSpec {
         package_name: String,
         reason: Message,
@@ -1679,8 +1672,8 @@ pub enum OperationFailure {
         reason: Uncreatable,
     },
     /// A command named a package it could not find.
-    // Typed rather than folded into `Generic` so an adapter can tell a typo from
-    // a spec that failed to load without parsing the sentence.
+    // Typed so an adapter can tell a typo from a spec that failed to load
+    // without parsing the sentence.
     NoSuchPackage {
         name: String,
         reason: NoSuchPackageReason,
@@ -1739,11 +1732,19 @@ pub enum OperationFailure {
         /// The dependents the removal was not shown, by name.
         added: Vec<String>,
     },
-    /// A failure selfie words without naming any value.
-    // `&'static str`, so a `format!` String does not compile into it. A leaked
-    // String still would, so a sentence naming a value needs an arm of its
-    // own, whose sentence names it as a part.
-    Generic(&'static str),
+    /// The install command a caller gave is blank, as opposed to one a spec
+    /// already holds. Nothing was written.
+    BlankInstallCommand,
+    /// A push was given a blank commit message. Nothing was committed.
+    BlankCommitMessage,
+    /// A dotfile directory could not be listed, so a listing of every entry
+    /// would be missing some.
+    DotfilesUnlisted,
+    /// The run was canceled before it finished.
+    // The operation wrapper reports a canceled run as `PackageEvent::Canceled`
+    // and drops the handler's result, so this fills that result and no adapter
+    // is sent it.
+    Canceled,
 }
 
 /// Why a spec update refuses the environment it names.
@@ -1759,6 +1760,8 @@ pub enum SpecUpdateRefusal {
         environment: String,
         package: String,
     },
+    /// The update sets a field an environment holds, and names no environment.
+    EnvironmentNotNamed,
 }
 
 crate::parts::display_from_parts!(SpecUpdateRefusal);
@@ -1774,6 +1777,12 @@ impl Composed for SpecUpdateRefusal {
                 environment,
                 package,
             } => (environment, package, "' already exists in package '"),
+            Self::EnvironmentNotNamed => {
+                return Parts::new().text(
+                    "Environment-scoped fields (install, check, sources, dependencies, \
+                     recommends) require an environment target",
+                );
+            }
         };
         Parts::new()
             .text("Environment '")
@@ -2040,7 +2049,18 @@ impl Composed for OperationFailure {
                     Parts::new().text("'").name(name).text("'")
                 }))
                 .text(". Run the command again to see them"),
-            OperationFailure::Generic(words) => Parts::new().text(*words),
+            OperationFailure::BlankInstallCommand => Parts::new().text(
+                "The install command given is blank: it is empty, or only whitespace, \
+                 invisible characters or a comment. Give a command that installs the package",
+            ),
+            OperationFailure::BlankCommitMessage => {
+                Parts::new().text(crate::sync_service::port::BLANK_COMMIT_MESSAGE)
+            }
+            OperationFailure::DotfilesUnlisted => Parts::new().text(
+                "Could not list every dotfile directory, so this listing would be missing \
+                 entries",
+            ),
+            OperationFailure::Canceled => Parts::new().text("Operation canceled"),
         }
     }
 }
@@ -2219,13 +2239,6 @@ fn no_such_package_parts<'a>(
         NoSuchPackageReason::Ambiguous { conflicting_paths } => {
             crate::package::port::ambiguous_files_parts(name, conflicting_paths)
         }
-    }
-}
-
-// A literal is a generic failure; a sentence naming a value is not one.
-impl From<&'static str> for OperationFailure {
-    fn from(msg: &'static str) -> Self {
-        OperationFailure::Generic(msg)
     }
 }
 
@@ -2725,7 +2738,6 @@ impl Composed for OperationSuccess {
             } => Parts::new()
                 .text(format!("Listed dotfiles across {package_count} package(s)"))
                 .append(gap_clauses(gaps)),
-            OperationSuccess::Generic(words) => Parts::new().text(*words),
         }
     }
 }
@@ -3045,8 +3057,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
             | OperationSuccess::SyncNothingToPush { .. }
-            | OperationSuccess::SyncStatusReported { .. }
-            | OperationSuccess::Generic(_) => None,
+            | OperationSuccess::SyncStatusReported { .. } => None,
         }
     }
 
@@ -3103,7 +3114,6 @@ impl OperationSuccess {
             | OperationSuccess::SyncPullUpToDate { .. }
             | OperationSuccess::SyncNothingToPush { .. }
             | OperationSuccess::SyncStatusReported { .. }
-            | OperationSuccess::Generic(_)
             | OperationSuccess::PackageListGenerated { .. }
             | OperationSuccess::DotfilesListed { .. }
             | OperationSuccess::SpecListGenerated { .. } => None,
@@ -3152,8 +3162,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPushComplete { .. }
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
-            | OperationSuccess::SyncNothingToPush { .. }
-            | OperationSuccess::Generic(_) => None,
+            | OperationSuccess::SyncNothingToPush { .. } => None,
             // A spec a listing refuses is not work refused: `package list` reports
             // it as a gap, and `spec list` shows it. Counting it here would fail a
             // listing for showing a broken file.
@@ -3194,8 +3203,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
             | OperationSuccess::SyncNothingToPush { .. }
-            | OperationSuccess::SyncStatusReported { .. }
-            | OperationSuccess::Generic(_) => None,
+            | OperationSuccess::SyncStatusReported { .. } => None,
         }
     }
 
@@ -3227,8 +3235,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
             | OperationSuccess::SyncNothingToPush { .. }
-            | OperationSuccess::SyncStatusReported { .. }
-            | OperationSuccess::Generic(_) => None,
+            | OperationSuccess::SyncStatusReported { .. } => None,
         }
     }
 
@@ -3255,8 +3262,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
             | OperationSuccess::SyncNothingToPush { .. }
-            | OperationSuccess::SyncStatusReported { .. }
-            | OperationSuccess::Generic(_) => None,
+            | OperationSuccess::SyncStatusReported { .. } => None,
             OperationSuccess::PackageStatusChecked { gaps, .. }
             | OperationSuccess::PackageListGenerated { gaps, .. }
             | OperationSuccess::DotfilesListed { gaps, .. }
@@ -3377,8 +3383,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPushComplete { .. }
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
-            | OperationSuccess::SyncNothingToPush { .. }
-            | OperationSuccess::Generic(_) => Outcome::Clean,
+            | OperationSuccess::SyncNothingToPush { .. } => Outcome::Clean,
             // Drift is beside what status is asked for, so finding it is an
             // answer, while a check that failed left part of the answer out.
             OperationSuccess::SyncStatusReported { drift_check } => match drift_check {
@@ -3413,8 +3418,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
             | OperationSuccess::SyncNothingToPush { .. }
-            | OperationSuccess::SyncStatusReported { .. }
-            | OperationSuccess::Generic(_) => None,
+            | OperationSuccess::SyncStatusReported { .. } => None,
         }
     }
 
@@ -3483,8 +3487,7 @@ impl OperationSuccess {
                 steps_completed, ..
             } => Some(*steps_completed),
             OperationSuccess::DotfilesListed { .. }
-            | OperationSuccess::SyncStatusReported { .. }
-            | OperationSuccess::Generic(_) => None,
+            | OperationSuccess::SyncStatusReported { .. } => None,
         }
     }
 }
@@ -4687,7 +4690,7 @@ impl UnknownStatus {
                 "its check's result could not be read"
             }
             Self::CheckFailed(CheckFailure::Canceled { .. }) => "canceled",
-            Self::CheckFailed(CheckFailure::Internal { .. }) => "selfie failed running its check",
+            Self::CheckFailed(CheckFailure::Internal(_)) => "selfie failed running its check",
             Self::Error(_) => "an unexpected lookup error",
         }
     }
@@ -4713,7 +4716,7 @@ impl UnknownStatus {
                 // A canceled run ends Canceled through the stream, so this
                 // class never decides an exit.
                 CheckFailure::Canceled { .. } => Coverage::Unanswered,
-                CheckFailure::Internal { .. } => Coverage::Error,
+                CheckFailure::Internal(_) => Coverage::Error,
             },
         }
     }
@@ -5527,12 +5530,32 @@ pub enum CheckFailure {
         /// The error's sentence, naming the command as a part of its own.
         message: Message,
     },
-    /// The task running the check failed, which is a bug in selfie and not in
-    /// the check command.
-    Internal {
-        /// What failed.
-        message: crate::commands::BoundedText,
-    },
+    /// selfie failed while running the check, which is a bug in selfie and not
+    /// in the check command.
+    Internal(CheckFault),
+}
+
+/// What went wrong inside selfie while it ran a check.
+// It holds no text, so a panic's own words, which may quote a package or its
+// command, cannot reach a sentence through it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckFault {
+    /// The task running the check panicked.
+    TaskPanicked,
+    /// The task running the check was canceled before it answered.
+    TaskCanceled,
+    /// A check with no command reached the code that reports a check's result.
+    NoCheckCommand,
+}
+
+impl CheckFault {
+    fn words(self) -> &'static str {
+        match self {
+            Self::TaskPanicked => "the task running the check panicked",
+            Self::TaskCanceled => "the task running the check was canceled",
+            Self::NoCheckCommand => "the package has no check command",
+        }
+    }
 }
 
 impl CheckFailure {
@@ -5554,12 +5577,12 @@ impl Composed for CheckFailure {
             | Self::ResultUnreadable { message } => message.parts(),
             Self::WorkingDirectoryUnusable(unusable) => unusable.parts(),
             Self::TimedOut(timed_out) => timed_out.parts(),
-            Self::Internal { message } => Parts::new()
+            Self::Internal(fault) => Parts::new()
                 .text(
                     "selfie failed while running the check, which is a bug in selfie and not in \
                      the check command: ",
                 )
-                .text(message.as_str()),
+                .text(fault.words()),
         }
     }
 }
@@ -5578,7 +5601,7 @@ impl From<&CheckFailure> for OperationFailure {
             | CheckFailure::InputRequired { .. }
             | CheckFailure::CouldNotStart { .. }
             | CheckFailure::ResultUnreadable { .. }
-            | CheckFailure::Internal { .. } => OperationFailure::Check(failure.clone()),
+            | CheckFailure::Internal(_) => OperationFailure::Check(failure.clone()),
         }
     }
 }
@@ -5851,7 +5874,6 @@ pub(crate) fn warning_values(event: &PackageEvent) -> Option<Vec<String>> {
 // tests that table them.
 #[cfg(test)]
 pub(crate) fn every_check_failure() -> [CheckFailure; 6] {
-    let message = || crate::commands::BoundedText::of(&"m");
     [
         CheckFailure::TimedOut(TimedOut::new(
             "c",
@@ -5872,7 +5894,7 @@ pub(crate) fn every_check_failure() -> [CheckFailure; 6] {
         CheckFailure::Canceled {
             message: crate::parts::Parts::new().text("m").into(),
         },
-        CheckFailure::Internal { message: message() },
+        CheckFailure::Internal(CheckFault::TaskPanicked),
     ]
 }
 
@@ -6211,14 +6233,28 @@ mod tests {
             assert_eq!(failure.message().to_string(), failure_words, "{error:?}");
         }
 
-        let internal = CheckFailure::Internal {
-            message: crate::commands::BoundedText::bound(b"Task failed: boom"),
-        };
-        assert_eq!(
-            internal.to_string(),
-            "selfie failed while running the check, which is a bug in selfie and not in the \
-             check command: Task failed: boom"
-        );
+        for (fault, words) in [
+            (
+                CheckFault::TaskPanicked,
+                "the task running the check panicked",
+            ),
+            (
+                CheckFault::TaskCanceled,
+                "the task running the check was canceled",
+            ),
+            (
+                CheckFault::NoCheckCommand,
+                "the package has no check command",
+            ),
+        ] {
+            assert_eq!(
+                CheckFailure::Internal(fault).to_string(),
+                format!(
+                    "selfie failed while running the check, which is a bug in selfie and not in \
+                     the check command: {words}"
+                )
+            );
+        }
     }
 
     // A check failure names the spec's command as a spec command, and the
@@ -6410,7 +6446,27 @@ mod tests {
                 missing(NoSuchPackageReason::NotLoaded),
                 "Package 'p' could not be loaded, so nothing was applied",
             ),
-            (OperationFailure::Generic("g"), "g"),
+            (
+                OperationFailure::BlankInstallCommand,
+                "The install command given is blank: it is empty, or only whitespace, invisible \
+                 characters or a comment. Give a command that installs the package",
+            ),
+            (
+                OperationFailure::BlankCommitMessage,
+                "The commit message given is blank: it is empty or only whitespace. Give a \
+                 message that says what changed",
+            ),
+            (
+                OperationFailure::DotfilesUnlisted,
+                "Could not list every dotfile directory, so this listing would be missing \
+                 entries",
+            ),
+            (OperationFailure::Canceled, "Operation canceled"),
+            (
+                OperationFailure::SpecUpdate(SpecUpdateRefusal::EnvironmentNotNamed),
+                "Environment-scoped fields (install, check, sources, dependencies, recommends) \
+                 require an environment target",
+            ),
         ];
         for (failure, words) in &cases {
             assert_eq!(failure.to_string(), *words, "{failure:?}");
@@ -7077,7 +7133,6 @@ mod tests {
     // The label set is the MCP contract, so each label is pinned.
     #[test]
     fn every_check_failure_has_its_label() {
-        let message = || crate::commands::BoundedText::bound(b"m");
         let cases = [
             (
                 CheckFailure::Canceled {
@@ -7117,24 +7172,11 @@ mod tests {
                 },
                 "result_unreadable",
             ),
-            (CheckFailure::Internal { message: message() }, "internal"),
+            (CheckFailure::Internal(CheckFault::TaskPanicked), "internal"),
         ];
         for (failure, label) in cases {
             assert_eq!(failure.kind(), label, "{failure:?}");
         }
-    }
-
-    // A panicked check task is reported as selfie's bug, so the user is not sent
-    // to fix a check command that is fine.
-    #[test]
-    fn an_internal_failure_says_it_is_a_selfie_bug() {
-        let sentence = CheckFailure::Internal {
-            message: crate::commands::BoundedText::bound(b"Task failed: panicked"),
-        }
-        .to_string();
-
-        assert!(sentence.contains("a bug in selfie"), "{sentence}");
-        assert!(sentence.ends_with("Task failed: panicked"), "{sentence}");
     }
 
     #[test]
@@ -7863,7 +7905,6 @@ mod tests {
                 sync_status(Outcome::Failed, 0),
                 Outcome::Failed,
             ),
-            ("generic", OperationSuccess::Generic("done"), Outcome::Clean),
         ];
         for (name, success, expected) in cases {
             assert_eq!(success.outcome(), expected, "{name}");
@@ -7877,7 +7918,7 @@ mod tests {
 
     #[test]
     fn every_failure_is_failed() {
-        let failure = OperationResult::Failure(OperationFailure::Generic("no"));
+        let failure = OperationResult::Failure(OperationFailure::Canceled);
         assert_eq!(failure.outcome(), Outcome::Failed);
     }
 
@@ -8116,7 +8157,6 @@ mod tests {
                 },
                 &["a\u{200B}b"],
             ),
-            (OperationFailure::Generic("could not collect packages"), &[]),
         ];
         // A not-found failure, for each reason, with a hint naming a declaring
         // file and its `name:` value.

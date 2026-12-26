@@ -1733,12 +1733,6 @@ pub fn is_blank_command(command: &str) -> bool {
     words.all(|word| !word.is_empty() && selfie_escape::shows_nothing(&word)) && !words.had_error
 }
 
-/// The refusal for a blank install command a caller gave, as opposed to one a
-/// spec already holds.
-pub const BLANK_INSTALL_GIVEN: &str = "The install command given is blank: it is empty, \
-     or only whitespace, invisible characters or a comment. Give a command that installs the \
-     package";
-
 /// Returns `command`, or `None` when it is blank.
 fn runnable(command: &str) -> Option<&str> {
     (!is_blank_command(command)).then_some(command)

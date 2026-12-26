@@ -64,7 +64,7 @@ pub use service::{
     create_service_with_config_and_runner, create_service_with_fs_and_runner, create_test_service,
     create_test_service_for_env, create_test_service_with_config,
 };
-pub use successes::every_success;
+pub use successes::{every_success, plain_success, worded_failure};
 pub use tracing_capture::{CapturedTracing, capture_tracing};
 
 // Re-export commonly used external dependencies for convenience
