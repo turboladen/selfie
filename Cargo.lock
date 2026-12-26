@@ -2560,6 +2560,7 @@ dependencies = [
  "tempfile",
  "test-common",
  "textwrap",
+ "thiserror",
  "tokio",
  "tokio-test",
  "tokio-util",

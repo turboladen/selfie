@@ -315,7 +315,7 @@ fn track_commands_refuse_under_sudo_before_the_service_starts() {
     }
 }
 
-// **stderr** is not a terminal and stdin is left alone. `FuzzySelect` prompts on
+// **stderr** is not a terminal and stdin is left alone. The picker prompts on
 // `Term::stderr`, so `selfie track x 2>log` from a real terminal is the commonest way
 // to hit the spin, and a guard testing stdin lets it through: stdin is a tty there.
 //
@@ -374,10 +374,8 @@ fn track_without_a_terminal_on_stderr_refuses_rather_than_prompting_forever() {
 }
 
 // The companion case, with both streams redirected, which is what a script or a CI
-// job looks like. Without the guard this does not fail, it never returns:
-// `FuzzySelect` re-renders its menu forever with no terminal, flooding the output and
-// pinning a core. A probe against the unguarded binary produced more than 64MB in 25
-// seconds.
+// job looks like. Without the guard the picker can wait forever for a key, because
+// console answers a read from no terminal at once with a key nothing acts on.
 //
 // So the assertion that matters is that the process ends at all, and the deadline is
 // what makes it one. `assert_cmd`'s own runner would hang the suite, which is why

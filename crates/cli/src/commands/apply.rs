@@ -208,8 +208,8 @@ impl InteractiveConflictResolver {
         )
     }
 
-    /// The answer a prompt got, or `None` when it got none. No terminal counts
-    /// the conflict with `unasked`.
+    /// The answer a prompt got, or `None` when it got none. No terminal, or
+    /// one too small, counts the conflict with `unasked`.
     fn answered<T>(
         &self,
         answer: Result<T, PromptFailure>,
@@ -219,7 +219,7 @@ impl InteractiveConflictResolver {
             Ok(answer) => Some(answer),
             // The prompt has already canceled the run.
             Err(PromptFailure::Interrupted) => None,
-            Err(PromptFailure::NoTerminal) => {
+            Err(PromptFailure::NoTerminal | PromptFailure::TooSmall) => {
                 if let Ok(mut count) = self.unasked.lock() {
                     unasked(&mut count);
                 }

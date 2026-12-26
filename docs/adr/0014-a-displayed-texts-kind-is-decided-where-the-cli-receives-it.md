@@ -303,8 +303,9 @@ when it is pasted.
    for the next prompt. A hidden answer, such as the password a command asks for, goes through the
    same reader, which then writes nothing for a key. When a hidden prompt ends, input that has
    arrived and not been read is discarded, because the rest of a paste may be secret too and the
-   next prompt or the shell would show it. A part of the paste that arrives later is not caught. A
-   menu's filter (`FuzzySelect`) still echoes what is typed into it.
+   next prompt or the shell would show it. A part of the paste that arrives later is not caught.
+   `fuzzy_select` filters its menu through the same reader, not dialoguer's `FuzzySelect`, whose
+   filter keeps those same characters and whose terminal echoes what arrives between two keys.
 
 ### 7. The remaining guarantees are checked, not trusted
 
