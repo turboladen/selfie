@@ -2150,8 +2150,6 @@ mod validate_all_covers_standalone_specs {
     // the ambiguity through, and a count that ignored it would pass the run.
     #[tokio::test]
     async fn an_ambiguous_name_fails_the_run_without_validating_either_file() {
-        use selfie::package::event::RefusalKind;
-
         let dirs = dirs();
         write_package(&dirs.packages, "dup.yml", "");
         write_package(&dirs.packages, "dup.yaml", "    audt: x\n");
@@ -2163,12 +2161,13 @@ mod validate_all_covers_standalone_specs {
         assert!(
             events.iter().any(|event| matches!(
                 event,
-                PackageEvent::PackagesRefused { kind: RefusalKind::AmbiguousName, reason, packages, .. }
-                    if reason.to_string().contains("dup.yaml")
-                        && reason.to_string().contains("dup.yml")
-                        && packages.len() == 1
-                        && packages[0].name == "dup"
-                        && packages[0].paths.len() == 2
+                PackageEvent::Unvalidated {
+                    refusal: refusal @ selfie::package::event::CollectionRefusal::AmbiguousName { name, paths, .. },
+                    ..
+                } if refusal.to_string().contains("dup.yaml")
+                    && refusal.to_string().contains("dup.yml")
+                    && name == "dup"
+                    && paths.len() == 2
             )),
             "the failure must name the ambiguous files: {events:#?}"
         );
@@ -2217,12 +2216,62 @@ mod validate_all_covers_standalone_specs {
         assert!(
             events.iter().any(|event| matches!(
                 event,
-                PackageEvent::ComposedWarning {
-                    warning: selfie::package::event::ComposedWarning::DotfilesDirectory(warning),
-                    ..
-                } if warning.to_string().contains("standalone dotfiles")
+                PackageEvent::Unvalidated { refusal, .. }
+                    if refusal.to_string().contains("standalone dotfiles")
             )),
-            "the warning must say which directory could not be read"
+            "the event must say which directory could not be read"
+        );
+    }
+
+    // Every refusal the result lists has an event saying so, and nothing else
+    // does: a warning no result lists keeps the kind every consumer shows.
+    #[tokio::test]
+    async fn exactly_what_the_result_lists_is_sent_as_unvalidated() {
+        let dirs = dirs();
+        write_package(&dirs.packages, "dup.yml", "");
+        write_package(&dirs.packages, "dup.yaml", "");
+        write_package(&dirs.packages, "good.yml", "");
+        std::fs::write(dirs.packages.join("creds.yml"), "name: [unclosed\n").unwrap();
+        // Set aside for a spec that loads, and for one that does not.
+        std::fs::write(dirs.dotfiles.join("good.yml"), "name: [unclosed\n").unwrap();
+        std::fs::write(dirs.dotfiles.join("creds.yml"), "name: creds\n").unwrap();
+
+        let events = collect_events(dirs.service().validate_all().await).await;
+
+        let sent: Vec<String> = events
+            .iter()
+            .filter_map(|event| match event {
+                PackageEvent::Unvalidated { refusal, .. } => Some(format!("{refusal:?}")),
+                _ => None,
+            })
+            .collect();
+        let Some(OperationResult::Success(OperationSuccess::SpecsValidated {
+            unvalidated, ..
+        })) = test_common::get_operation_result(&events)
+        else {
+            panic!("no result: {events:?}");
+        };
+        let listed: Vec<String> = unvalidated.iter().map(|r| format!("{r:?}")).collect();
+        assert_eq!(sent, listed);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+
+        let warnings: Vec<String> = events
+            .iter()
+            .filter_map(test_common::warning_text)
+            .collect();
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.starts_with("Not using 'creds' from dotfiles/")),
+            "{warnings:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, PackageEvent::SpecSkipped { .. }))
+                .count(),
+            1,
+            "the unparsable dotfiles/good.yml: {events:?}"
         );
     }
 

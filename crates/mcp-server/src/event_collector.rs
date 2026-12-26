@@ -3,12 +3,12 @@ use selfie::git::{PushTarget, Upstream, Waiting};
 use selfie::package::PrivateBecause;
 use selfie::package::SpecOrigin;
 use selfie::package::event::{
-    CheckFailure, CommandFailure, ConflictReport, Coverage, DotfileSource, EnvironmentStatus,
-    EventStream, Gap, LinkAtTarget, NoSuchPackageReason, OperationFailure, OperationInfo,
-    OperationResult, Outcome, PackageEvent, SkipReason, SourcesResult,
+    CheckFailure, CollectionRefusal, CommandFailure, ConflictReport, Coverage, DotfileSource,
+    EnvironmentStatus, EventStream, Gap, LinkAtTarget, NoSuchPackageReason, OperationFailure,
+    OperationInfo, OperationResult, Outcome, PackageEvent, RefusalKind, SkipReason, SourcesResult,
 };
 use selfie::parts::SuggestedCommand;
-use selfie::validation::ValidationErrorCategory;
+use selfie::validation::{ValidationErrorCategory, ValidationLevel};
 use serde_json::Value;
 
 pub struct EventCollectorResult {
@@ -536,6 +536,31 @@ fn parse_failure_json(error: &selfie::package::port::PackageParseError) -> Value
     })
 }
 
+/// The row for a spec file that could not be loaded.
+fn skipped_json(level: ValidationLevel, error: &selfie::package::port::PackageParseError) -> Value {
+    let mut row = parse_failure_json(error);
+    let map = row.as_object_mut().expect("constructed as an object");
+    map.insert("type".into(), "spec_skipped".into());
+    map.insert("level".into(), label(level));
+    row
+}
+
+/// The row for the package `name`, refused whole for `reason`.
+fn refused_package_json(
+    name: &str,
+    paths: &[std::path::PathBuf],
+    kind: RefusalKind,
+    reason: &impl std::fmt::Display,
+) -> Value {
+    serde_json::json!({
+        "type": "package_refused",
+        "package": name,
+        "paths": paths_json(paths),
+        "kind": label(kind),
+        "reason": reason.to_string(),
+    })
+}
+
 /// The JSON rows one event contributes: none for an event a tool caller does
 /// not act on, one for most, and one per package for a group of refusals, so a
 /// caller reads each refused package's row as it would any other.
@@ -549,17 +574,22 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
         } => {
             return packages
                 .iter()
-                .map(|package| {
-                    serde_json::json!({
-                        "type": "package_refused",
-                        "package": &package.name,
-                        "paths": paths_json(&package.paths),
-                        "kind": label(*kind),
-                        "reason": reason.to_string(),
-                    })
-                })
+                .map(|package| refused_package_json(&package.name, &package.paths, *kind, reason))
                 .collect();
         }
+        // The row any other tool gives the same refusal.
+        PackageEvent::Unvalidated { refusal, .. } => Some(match refusal {
+            CollectionRefusal::UnloadableSpec { error, .. } => {
+                skipped_json(ValidationLevel::Error, error)
+            }
+            CollectionRefusal::AmbiguousName { name, paths, .. } => {
+                refused_package_json(name, paths, RefusalKind::AmbiguousName, refusal)
+            }
+            CollectionRefusal::UnreadableDotfilesDirectory(_) => serde_json::json!({
+                "type": "warning",
+                "message": refusal.to_string(),
+            }),
+        }),
         PackageEvent::CheckResultCompleted { check_result, .. } => {
             let status = EnvironmentStatus::from(&check_result.result);
             Some(with_fields(
@@ -1121,13 +1151,7 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
         //
         // `level` tells a file selfie would have used from a dotfiles spec a
         // package spec shadows, with the labels a validation issue's `level` has.
-        PackageEvent::SpecSkipped { level, error, .. } => {
-            let mut row = parse_failure_json(error);
-            let map = row.as_object_mut().expect("constructed as an object");
-            map.insert("type".into(), "spec_skipped".into());
-            map.insert("level".into(), label(*level));
-            Some(row)
-        }
+        PackageEvent::SpecSkipped { level, error, .. } => Some(skipped_json(*level, error)),
 
         // Listed rather than matched with `_`, so a variant added later is a
         // compile error here instead of vanishing from every tool's output.
@@ -4371,6 +4395,67 @@ mod tests {
         for event in &events {
             test_common::assert_secret_free(&format!("{event:?}"), SECRET, "an event");
         }
+    }
+
+    // What a validation of every spec could not validate has the row any other tool
+    // gives it: a skipped spec that is an error, a refused package, or a warning.
+    #[test]
+    fn each_unvalidated_refusal_has_the_row_of_its_kind() {
+        use selfie::package::event::{BaseKind, UnreadableDotfilesDirectory};
+        use selfie::package::port::{
+            PackageListError, PackageParseError, PackageParseKind, UnreadableSpecFile,
+        };
+
+        let row = |refusal: CollectionRefusal| {
+            let rows = event_to_json(&PackageEvent::Unvalidated {
+                operation_info: test_op_info(),
+                refusal,
+            });
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            rows.into_iter().next().unwrap()
+        };
+
+        let skipped = row(CollectionRefusal::UnloadableSpec {
+            error: PackageParseError::new(
+                "/p/creds.yml",
+                PackageParseKind::Unreadable(UnreadableSpecFile::CannotCreateIn {
+                    directory: "/p".into(),
+                    cause: test_common::permission_denied(),
+                }),
+            ),
+            base: BaseKind::PackageDirectory,
+        });
+        assert_eq!(skipped["type"], "spec_skipped");
+        assert_eq!(skipped["level"], "error");
+        assert_eq!(skipped["path"], "/p/creds.yml");
+
+        let refused = row(CollectionRefusal::AmbiguousName {
+            name: "dup".to_string(),
+            paths: vec!["/p/dup.yaml".into(), "/p/dup.yml".into()],
+            base: BaseKind::PackageDirectory,
+        });
+        assert_eq!(refused["type"], "package_refused");
+        assert_eq!(refused["package"], "dup");
+        assert_eq!(refused["kind"], "ambiguous_name");
+        assert_eq!(
+            refused["paths"],
+            serde_json::json!(["/p/dup.yaml", "/p/dup.yml"])
+        );
+        let reason = refused["reason"].as_str().unwrap();
+        assert!(reason.starts_with("Multiple packages found"), "{reason}");
+
+        let directory = row(CollectionRefusal::UnreadableDotfilesDirectory(
+            UnreadableDotfilesDirectory::Unlistable(PackageListError::new(
+                "/d".into(),
+                selfie::fs::DirectoryState::Unlistable(test_common::permission_denied()),
+            )),
+        ));
+        assert_eq!(directory["type"], "warning");
+        let message = directory["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("Failed to load standalone dotfiles: /d"),
+            "{message}"
+        );
     }
 
     // The only test of this arm. Without it a regression could drop `refused`, or

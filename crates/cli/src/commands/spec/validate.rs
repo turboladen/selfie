@@ -3,10 +3,9 @@ use crate::received;
 use crate::terminal_text::{DisplayPath, Literal, Name, Shown, lit, shown};
 use selfie::package::{
     event::{
-        CollectionRefusal, ComposedWarning, DotfilesDirectoryWarning, OperationResult,
-        OperationSuccess, Outcome, PackageEvent, RefusedPackage, SpecStatus, ValidationResultData,
+        CollectionRefusal, ComposedWarning, OperationResult, OperationSuccess, Outcome,
+        PackageEvent, SpecStatus, ValidationResultData,
     },
-    port::PackageParseError,
     service::SpecService,
 };
 use selfie::validation::ValidationLevel;
@@ -16,7 +15,7 @@ use crate::{
     commands::presentation::{RowResult, paint_row_text, row_marker},
     commands::validation_display::{ValidationGroup, display_validation_groups, level_counts},
     display_manager::DisplayManager,
-    event_processor::{EventProcessor, Exit, refused_packages_lines},
+    event_processor::{EventProcessor, Exit, unvalidated_line},
     status_style,
     tables::{Cell, SafeTable},
 };
@@ -58,7 +57,7 @@ pub(crate) async fn handle_validate_all(
         .await;
     // A stream that ended without a result, as one does when the task running it
     // panics, still shows what the run found before it stopped.
-    held.flush(&[], display);
+    held.flush(None, display);
     result.exit
 }
 
@@ -71,17 +70,26 @@ struct Held {
 }
 
 impl Held {
-    /// Print and drop everything held: the warnings for whatever `unvalidated`
-    /// does not list, then the results.
-    fn flush(&mut self, unvalidated: &[CollectionRefusal], display: &DisplayManager) {
-        print_unlisted_warnings(&std::mem::take(&mut self.warnings), unvalidated, display);
-        display_results(&std::mem::take(&mut self.results), unvalidated, display);
+    /// Print and drop everything held: the warnings, then the results. With the
+    /// run's `unvalidated` the results name each of those, so its warning is left
+    /// out; without it, as for a run that sent no result, every warning prints.
+    fn flush(&mut self, unvalidated: Option<&[CollectionRefusal]>, display: &DisplayManager) {
+        for warning in std::mem::take(&mut self.warnings) {
+            let listed = matches!(warning, PackageEvent::Unvalidated { .. });
+            if !(listed && unvalidated.is_some()) {
+                print_held_warning(&warning, display);
+            }
+        }
+        display_results(
+            &std::mem::take(&mut self.results),
+            unvalidated.unwrap_or_default(),
+            display,
+        );
     }
 }
 
-// Everything is held until the result says what the run could not validate. A
-// skipped spec, a refused name or an unreadable directory the result lists is
-// named there, so printing its warning as well would name it twice, the first
+// Everything is held until the result arrives. An `Unvalidated` event is named in
+// that result, so printing its warning as well would name it twice, the first
 // time far above the results. Anything else keeps its warning, such as the one
 // saying why a dotfiles spec is not used, which no row says.
 fn handle_validate_all_event(
@@ -98,8 +106,8 @@ fn handle_validate_all_event(
         }
         // A deploy-state warning is not held: it prints in stream order, through
         // the shared handler.
-        PackageEvent::SpecSkipped { .. }
-        | PackageEvent::PackagesRefused { .. }
+        PackageEvent::Unvalidated { .. }
+        | PackageEvent::SpecSkipped { .. }
         | PackageEvent::Warning { .. }
         | PackageEvent::ComposedWarning {
             warning: ComposedWarning::DotfilesDirectory(_) | ComposedWarning::Message(_),
@@ -112,8 +120,8 @@ fn handle_validate_all_event(
             let unvalidated = match result {
                 OperationResult::Success(OperationSuccess::SpecsValidated {
                     unvalidated, ..
-                }) => unvalidated.as_slice(),
-                _ => &[],
+                }) => Some(unvalidated.as_slice()),
+                _ => None,
             };
             held.flush(unvalidated, display);
             // The summary is the shared handler's, and comes last.
@@ -122,76 +130,28 @@ fn handle_validate_all_event(
         // A canceled run sends no result, so nothing it found is listed there, and
         // every warning prints above whatever was validated before the cancel.
         PackageEvent::Canceled { .. } => {
-            held.flush(&[], display);
+            held.flush(None, display);
             false
         }
         _ => false,
     }
 }
 
-/// Print, in order, the warnings for whatever `warnings` reports that
-/// `unvalidated` does not.
-fn print_unlisted_warnings(
-    warnings: &[PackageEvent],
-    unvalidated: &[CollectionRefusal],
-    display: &DisplayManager,
-) {
-    let listed = |named: &dyn Fn(&CollectionRefusal) -> bool| unvalidated.iter().any(named);
-    for warning in warnings {
-        match warning {
-            PackageEvent::SpecSkipped { error, .. } if !listed(&|r| names_file(r, error)) => {
-                display.print_warning(received::skipped_spec(error));
-            }
-            PackageEvent::PackagesRefused {
-                reason, packages, ..
-            } => {
-                let unlisted: Vec<RefusedPackage> = packages
-                    .iter()
-                    .filter(|package| !listed(&|r| names_name(r, package)))
-                    .cloned()
-                    .collect();
-                for line in refused_packages_lines(reason, &unlisted, display.is_verbose()) {
-                    display.print_warning(line);
-                }
-            }
-            // Every kind prints, except a directory warning the table already lists.
-            PackageEvent::ComposedWarning { warning, .. }
-                if !matches!(
-                    warning,
-                    ComposedWarning::DotfilesDirectory(directory)
-                        if listed(&|r| names_directory(r, directory))
-                ) =>
-            {
-                display.print_warning(received::composed(warning));
-            }
-            PackageEvent::Warning { message, .. } => {
-                display.print_warning(received::message(message));
-            }
-            _ => {}
+/// Print a held `event` as its warning.
+fn print_held_warning(event: &PackageEvent, display: &DisplayManager) {
+    match event {
+        PackageEvent::Unvalidated { refusal, .. } => {
+            display.print_warning(unvalidated_line(refusal));
         }
+        PackageEvent::SpecSkipped { error, .. } => {
+            display.print_warning(received::skipped_spec(error));
+        }
+        PackageEvent::ComposedWarning { warning, .. } => {
+            display.print_warning(received::composed(warning));
+        }
+        PackageEvent::Warning { message, .. } => display.print_warning(received::message(message)),
+        _ => {}
     }
-}
-
-/// Whether `refusal` is the spec file `error` reports.
-fn names_file(refusal: &CollectionRefusal, error: &PackageParseError) -> bool {
-    matches!(refusal, CollectionRefusal::UnloadableSpec { error: refused, .. }
-        if refused.package_path() == error.package_path())
-}
-
-/// Whether `refusal` is the unreadable directory `warning` reports.
-fn names_directory(refusal: &CollectionRefusal, warning: &DotfilesDirectoryWarning) -> bool {
-    matches!(
-        (refusal, warning),
-        (
-            CollectionRefusal::UnreadableDotfilesDirectory(refused),
-            DotfilesDirectoryWarning::Unreadable(warned),
-        ) if refused.error().path() == warned.error().path()
-    )
-}
-
-/// Whether `refusal` is the ambiguous name `package` reports.
-fn names_name(refusal: &CollectionRefusal, package: &RefusedPackage) -> bool {
-    matches!(refusal, CollectionRefusal::AmbiguousName { name, .. } if *name == package.name)
 }
 
 /// What a table cell shows when it has nothing to say.
@@ -404,9 +364,10 @@ fn issue_rows(validation_result: &ValidationResultData) -> Vec<received::Issue> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use selfie::package::event::DotfilesDirectoryWarning;
     use selfie::package::event::UnreadableDotfilesDirectory as Unreadable;
     use selfie::package::event::ValidationIssueData;
-    use selfie::package::port::PackageListError;
+    use selfie::package::port::{PackageListError, PackageParseError};
     use selfie::validation::ValidationErrorCategory;
 
     fn printed(display: &DisplayManager) -> String {
@@ -525,64 +486,119 @@ mod tests {
         (exit, printed(&display))
     }
 
-    // A dotfiles directory the run lists as unvalidated is said once, in its
-    // entry, and its warning is not printed beside it. A warning about another
-    // directory, and a warning of another kind, are each still printed once, so
-    // every held warning is matched rather than dropped.
-    #[tokio::test]
-    async fn a_listed_directory_is_said_once() {
-        use selfie::package::event::StepCount;
+    // Everything a run can fail to validate: a file, a name and a directory.
+    fn refusals() -> Vec<CollectionRefusal> {
+        use selfie::package::{event::BaseKind, port::PackageParseKind};
 
         let denied = test_common::permission_denied;
-        let listed = directory("/listed", selfie::fs::DirectoryState::Unlistable(denied()));
-        let other = directory("/other", selfie::fs::DirectoryState::Unlistable(denied()));
-        let events = vec![
-            PackageEvent::ComposedWarning {
-                operation_info: info(),
-                warning: DotfilesDirectoryWarning::Unreadable(Unreadable::Unlistable(
-                    listed.clone(),
-                ))
-                .into(),
+        vec![
+            CollectionRefusal::UnloadableSpec {
+                error: PackageParseError::new(
+                    "/p/creds.yml",
+                    PackageParseKind::Unreadable(
+                        selfie::package::port::UnreadableSpecFile::CannotCreateIn {
+                            directory: "/packages".into(),
+                            cause: denied(),
+                        },
+                    ),
+                ),
+                base: BaseKind::PackageDirectory,
             },
-            PackageEvent::ComposedWarning {
-                operation_info: info(),
-                warning: DotfilesDirectoryWarning::Unreadable(Unreadable::Unlistable(other)).into(),
+            CollectionRefusal::AmbiguousName {
+                name: "dup".to_string(),
+                paths: vec!["/p/dup.yaml".into(), "/p/dup.yml".into()],
+                base: BaseKind::PackageDirectory,
             },
-            PackageEvent::ComposedWarning {
-                operation_info: info(),
-                warning: test_common::message("another kind of warning").into(),
-            },
-            PackageEvent::Completed {
-                operation_info: info(),
-                result: OperationResult::Success(OperationSuccess::SpecsValidated {
-                    validated_count: 0,
-                    error_count: 0,
-                    unvalidated: vec![CollectionRefusal::UnreadableDotfilesDirectory(
-                        Unreadable::Unlistable(listed),
-                    )],
-                    warning_count: 0,
-                    other_warning_count: 1,
-                    environment: "test".to_string(),
-                    steps_completed: StepCount::new(1, 1),
-                }),
-            },
+            CollectionRefusal::UnreadableDotfilesDirectory(Unreadable::Unlistable(directory(
+                "/listed",
+                selfie::fs::DirectoryState::Unlistable(denied()),
+            ))),
+        ]
+    }
+
+    // How the warning for each of `refusals` starts.
+    const REFUSAL_WARNINGS: [&str; 3] = [
+        "Skipping package file /p/creds.yml",
+        "Skipping package 'dup': ",
+        "Failed to load standalone dotfiles: /listed",
+    ];
+
+    fn unvalidated(refusal: CollectionRefusal) -> PackageEvent {
+        PackageEvent::Unvalidated {
+            operation_info: info(),
+            refusal,
+        }
+    }
+
+    // What the run lists as unvalidated is said in the results and has no warning
+    // beside it. Every other warning prints, even one about the listed directory,
+    // so an event is left out for its kind and never for what it says.
+    #[tokio::test]
+    async fn what_the_result_lists_has_no_warning() {
+        use selfie::package::event::StepCount;
+
+        let mut events: Vec<PackageEvent> = refusals().into_iter().map(unvalidated).collect();
+        let warnings: [ComposedWarning; 2] = [
+            DotfilesDirectoryWarning::Unreadable(Unreadable::Unlistable(directory(
+                "/listed",
+                selfie::fs::DirectoryState::Unlistable(test_common::permission_denied()),
+            )))
+            .into(),
+            test_common::message("another kind of warning").into(),
         ];
+        events.extend(
+            warnings
+                .into_iter()
+                .map(|warning| PackageEvent::ComposedWarning {
+                    operation_info: info(),
+                    warning,
+                }),
+        );
+        events.push(PackageEvent::Completed {
+            operation_info: info(),
+            result: OperationResult::Success(OperationSuccess::SpecsValidated {
+                validated_count: 0,
+                error_count: 0,
+                unvalidated: refusals(),
+                warning_count: 0,
+                other_warning_count: 1,
+                environment: "test".to_string(),
+                steps_completed: StepCount::new(1, 1),
+            }),
+        });
 
         let (_, out) = run_over(events).await;
 
-        assert_eq!(
-            out.matches("Failed to load standalone dotfiles: /listed")
-                .count(),
-            1,
-            "{out}"
-        );
-        assert_eq!(
-            out.matches("Failed to load standalone dotfiles: /other")
-                .count(),
-            1,
-            "{out}"
-        );
-        assert_eq!(out.matches("another kind of warning").count(), 1, "{out}");
+        // Everything above the table.
+        let warned: Vec<&str> = out.lines().take_while(|l| !l.starts_with('╭')).collect();
+        assert_eq!(warned.len(), 2, "{out}");
+        assert!(warned[0].starts_with(REFUSAL_WARNINGS[2]), "{out}");
+        assert_eq!(warned[1], "another kind of warning");
+        for spec in ["/p/creds.yml", "dup", "/listed"] {
+            assert!(
+                out.lines()
+                    .any(|line| line.starts_with(&format!("  ✗ {spec}"))),
+                "no entry for {spec}: {out}"
+            );
+        }
+    }
+
+    // A canceled run sends no result to list them, so each is warned about, in the
+    // order the run found them.
+    #[tokio::test]
+    async fn a_canceled_run_warns_about_what_it_could_not_validate() {
+        let mut events: Vec<PackageEvent> = refusals().into_iter().map(unvalidated).collect();
+        events.push(PackageEvent::Canceled {
+            operation_info: info(),
+            reason: "Ctrl+C".to_string(),
+        });
+
+        let (_, out) = run_over(events).await;
+
+        assert!(out.lines().count() > REFUSAL_WARNINGS.len(), "{out}");
+        for (line, start) in out.lines().zip(REFUSAL_WARNINGS) {
+            assert!(line.starts_with(start), "{start}: {out}");
+        }
     }
 
     // A deploy-state warning is not held for the flush: it goes to the shared
@@ -627,24 +643,8 @@ mod tests {
     // `validate --all` over a stream holding a skipped spec, a validated spec,
     // and then `last`, if any: its exit and everything it printed.
     async fn run_ending_with(last: Option<PackageEvent>) -> (Exit, String) {
-        use selfie::package::port::PackageParseKind;
-
         let mut events = vec![
-            PackageEvent::SpecSkipped {
-                operation_info: info(),
-                level: selfie::validation::ValidationLevel::Error,
-                error: PackageParseError::new(
-                    "/p/creds.yml",
-                    PackageParseKind::Unreadable(
-                        selfie::package::port::UnreadableSpecFile::CannotCreateIn {
-                            directory: "/packages".into(),
-                            cause: std::sync::Arc::new(std::io::Error::from(
-                                std::io::ErrorKind::PermissionDenied,
-                            )),
-                        },
-                    ),
-                ),
-            },
+            unvalidated(refusals().remove(0)),
             PackageEvent::ValidationResultCompleted {
                 operation_info: info(),
                 validation_result: result(Vec::new()),
