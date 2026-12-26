@@ -123,8 +123,8 @@ fn render_listing(data: &DotfileListData, config: &CliConfig, display: &DisplayM
 }
 
 /// Where `entry`'s content comes from, as a table cell: var names and command
-/// strings, never a resolved value. A command that reads as another has its
-/// escaped note on the cell's second line.
+/// strings, never a resolved value. A command that has a note has it on the
+/// cell's second line.
 pub(crate) fn source_cell(entry: &selfie::package::DotfileEntry) -> Shown {
     // A refused entry is shown as the reason it was refused rather than omitted:
     // it is in the package file, `selfie apply` will report skipping it, and a
@@ -166,8 +166,8 @@ mod tests {
         selfie::yaml::parse(yaml).expect("an entry")
     }
 
-    // A command source that reads as another has its escaped note on the
-    // cell's second line, and one that reads as written has a single line.
+    // A command source holding an invisible character has its escaped note on
+    // the cell's second line, and a plain one has a single line.
     #[test]
     fn a_command_source_cell_carries_its_note() {
         assert_eq!(

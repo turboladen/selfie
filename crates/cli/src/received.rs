@@ -28,7 +28,7 @@ use selfie::yaml::SourceLocation;
 use crate::display_manager::Suggestion;
 use crate::terminal_text::{Command, DisplayPath, Name, Output, Prose, Shown, lit, shown};
 
-pub(crate) use crate::sentence::{composed, message, noted_suggestion, sentence, suggested};
+pub(crate) use crate::sentence::{composed, message, sentence, suggested};
 
 /// `first`, or `second` when `first` is blank, as a tool's output; `None` when
 /// both are blank.
@@ -866,6 +866,125 @@ mod tests {
         );
     }
 
+    // The note tells two pairs of commands apart in a table row, a one-line
+    // listing and an error sentence. One pair is a heredoc indented with tabs,
+    // which `<<-` strips, and one indented with the spaces a tab is drawn as. The
+    // other is a real line break and a spelled-out `\n`. Only the note differs
+    // where `above` compares them.
+    #[test]
+    fn a_note_tells_a_tab_from_spaces_and_a_line_break_from_a_spelled_out_one() {
+        let row = |command: &str| {
+            let mut table = crate::tables::SafeTable::new().with_width(100);
+            table.add_command_row(lit!("Install"), Command::written(command));
+            console::strip_ansi_codes(&table.to_string()).into_owned()
+        };
+        let listing = |command: &str| {
+            crate::source_paths::command_source(command)
+                .with_note()
+                .into_string()
+        };
+        let sentence = |command: &str| {
+            failure(&OperationFailure::NotInstalledAfterInstall {
+                package_name: "pk".to_string(),
+                check_command: command.to_string(),
+                exit_code: Some(1),
+                required_by: None,
+                stdout: selfie::commands::BoundedText::bound(b""),
+                stderr: selfie::commands::BoundedText::bound(b""),
+            })
+            .into_string()
+        };
+        // The lines above the note, without the table's borders.
+        let above = |shown: &str| -> Vec<String> {
+            shown
+                .lines()
+                .filter(|line| !line.starts_with(['╭', '╰']))
+                .take_while(|line| !line.contains("Escaped"))
+                .map(|line| line.trim_end_matches([' ', '│']).to_string())
+                .collect()
+        };
+
+        let tabs = "cat <<-EOF\n\thi\n\tEOF\necho done";
+        let spaces = "cat <<-EOF\n      hi\n      EOF\necho done";
+        let (real, spelled) = ("true #\necho done", r"true #\necho done");
+        assert_eq!(above(&row(tabs)), above(&row(spaces)));
+        assert_eq!(above(&listing(real)), above(&listing(spelled)));
+        assert_eq!(above(&sentence(real)), above(&sentence(spelled)));
+
+        for (one, other) in [(tabs, spaces), (real, spelled)] {
+            assert_ne!(row(one), row(other));
+            assert_ne!(listing(one), listing(other));
+            assert_ne!(sentence(one), sentence(other));
+        }
+        for noted in [row(tabs), listing(real), sentence(real)] {
+            assert!(noted.contains("Escaped"), "{noted}");
+        }
+        for plain in [row(spaces), listing(spelled), sentence(spelled)] {
+            assert!(!plain.contains("Escaped"), "{plain}");
+        }
+    }
+
+    // This is a known limit: a table pads each line with spaces and the note
+    // leaves a space as it is, so a space at the end of a line in a multi-line
+    // command does not show. `\` before a line break continues the line, `\` before
+    // a space does not, and `EOF ` does not end a heredoc.
+    #[test]
+    fn a_space_at_the_end_of_a_line_does_not_show_in_a_table_row() {
+        let row = |command: &str| {
+            let mut table = crate::tables::SafeTable::new().with_width(100);
+            table.add_command_row(lit!("Install"), Command::written(command));
+            table.to_string()
+        };
+        for (without, with) in [
+            ("echo \\\necho done", "echo \\ \necho done"),
+            (
+                "cat <<EOF\nhi there\nEOF\necho done",
+                "cat <<EOF\nhi there\nEOF \necho done",
+            ),
+        ] {
+            assert_eq!(row(without), row(with));
+            assert!(!row(with).contains("Escaped"), "{}", row(with));
+        }
+    }
+
+    // This is a known limit: a table indents a command's lines after the first,
+    // and the note does not count that indent. A heredoc copied from the row has
+    // an indented `EOF`, which does not end it.
+    #[test]
+    fn a_table_rows_own_indent_gives_no_note() {
+        let mut table = crate::tables::SafeTable::new().with_width(100);
+        table.add_command_row(lit!("Install"), Command::written("cat <<EOF\nhello\nEOF"));
+
+        let rendered = console::strip_ansi_codes(&table.to_string()).into_owned();
+
+        let cells: Vec<&str> = rendered
+            .lines()
+            .filter_map(|line| line.split_once("┆ "))
+            .map(|(_, cell)| cell.trim_end_matches([' ', '│']))
+            .collect();
+        assert_eq!(cells, ["cat <<EOF", "  hello", "  EOF"], "{rendered}");
+    }
+
+    // This is a known limit: a backslash is never escaped, so on one line a
+    // command holding a tab and a spelled-out `\n` reads like one holding a
+    // spelled-out `\t` and a line break. Both have the same note.
+    #[test]
+    fn a_note_does_not_say_which_escape_the_command_spells_out() {
+        let listing = |command: &str| {
+            crate::source_paths::command_source(command)
+                .with_note()
+                .into_string()
+        };
+
+        let shown = listing("echo 'a\tb\\nc'");
+
+        assert_eq!(shown, listing("echo 'a\\tb\nc'"));
+        assert_eq!(
+            shown,
+            "command: echo 'a\\tb\\nc'\nEscaped: echo 'a\\tb\\nc'"
+        );
+    }
+
     // An install whose check still says no names the package, the package that
     // needs it and the check command, each escaped, and a refused spec write
     // names its spec escaped.
@@ -1299,7 +1418,7 @@ mod tests {
             let mkdir =
                 SuggestedCommand::make_directory(std::path::Path::new(path)).expect("no NUL");
             let shown = suggested(&mkdir);
-            noted_suggestion(shown!("Create it with: {}", shown), &mkdir, &shown).into_string()
+            crate::terminal_text::noted(shown!("Create it with: {}", shown), &shown).into_string()
         };
 
         for (path, escaped) in [("/d/a\nb", r"/d/a\nb"), ("/d/a\tb", r"/d/a\tb")] {

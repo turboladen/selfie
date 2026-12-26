@@ -2239,6 +2239,19 @@ fn a_status_selfie_could_not_answer_for_is_noted_under_its_line() {
         "{printed_two}"
     );
     assert!(lines[x + 2].contains("y: "), "{printed_two}");
+    // The note starts two columns inside the entries, so it does not read as a
+    // third one.
+    let column = |line: &str, text: &str| {
+        let at = line.find(text).unwrap_or_else(|| panic!("{printed_two}"));
+        line[..at].chars().count()
+    };
+    let entry = column(lines[x], "x: ");
+    assert_eq!(column(lines[x + 2], "y: "), entry, "{printed_two}");
+    assert_eq!(
+        column(lines[x + 1], "Escaped: "),
+        entry + 2,
+        "{printed_two}"
+    );
 
     let printed_dg = printed(&temp, &["package", "status", "dg"]);
     let g = line_with(&printed_dg, "g: Unknown: is refused:");

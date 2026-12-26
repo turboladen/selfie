@@ -430,9 +430,8 @@ fn dotfiles_absence_warning(config: &CliConfig, error: &PackageListError) -> Opt
             match SuggestedCommand::make_directory(path).filter(|_| reason.creatable()) {
                 Some(mkdir) => {
                     let shown = crate::received::suggested(&mkdir);
-                    crate::received::noted_suggestion(
+                    crate::terminal_text::noted(
                         shown!("{} Create it with: {}", sentence, shown),
-                        &mkdir,
                         &shown,
                     )
                 }

@@ -102,6 +102,19 @@ an error flag. An operation that ran carries an `outcome`:
   past an `error` row, as `spec remove` succeeds past its warning.
 - **`selfie_spec_update_batch`** carries an `outcome` in each entry's `result`, not one for the
   call.
+- **Commands.** The CLI shows a character of a command that would act on the terminal as an escape,
+  such as `\u{1b}`, draws a tab as spaces, and shows a line break or a tab as `\n` or `\t` where the
+  command has to fit one line. An `Escaped:` line under a command marks one changed this way, or one
+  that holds an invisible character such as a zero-width space. It does not mark a space at the end
+  of a line or the indent a table gives a command's later lines, and in a command that also spells
+  out `\n` or `\t` itself, it does not say which is which.
+
+  A tool adds no such line. A field in a row of `data` that holds a command, such as `command`,
+  `install_command` or `check_command`, holds it as the package file has it, in a JSON string. Two
+  places hold a bounded copy instead: the `command` in the `result` of an operation that a command
+  failed, and a command named inside a sentence such as `error`, `message` or `reason`. A bounded
+  copy leaves out the line breaks at the end, and keeps at most 2000 bytes, half from each end, with
+  a marker between them that says how much was left out.
 - **Cancellation.** Ctrl+C ends a CLI run with exit code `130`. A client that cancels a tool call
   gets no result for it, as MCP specifies.
 

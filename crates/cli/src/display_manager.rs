@@ -3014,8 +3014,8 @@ mod tests {
     }
 
     // A failed command keeps its lines in the summary, each continued line
-    // under the command's first character, and a command that reads as another
-    // gets its escaped note the same way, line for line.
+    // under the command's first character, and a command holding an invisible
+    // character gets its escaped note the same way, line for line.
     // A tab in a command is expanded from the command's own start, so a
     // continued line keeps its shape under the value column in the summary and
     // in a card, and no raw tab reaches the terminal to jump to the screen's
