@@ -596,7 +596,9 @@ where
                         i + 1,
                         total_steps,
                         StepKind::Local,
-                        format!("Committing: {message}"),
+                        Parts::new()
+                            .text("Committing: ")
+                            .name(message.trim_end_matches(['\r', '\n'])),
                     )
                     .await;
 
@@ -670,7 +672,9 @@ where
                 .send_waiting_progress(
                     total_steps,
                     total_steps,
-                    format!("Pushing to {}", remote_label(push_remote.as_deref())),
+                    Parts::new()
+                        .text("Pushing to ")
+                        .append(remote_label(push_remote.as_deref())),
                 )
                 .await;
 
@@ -776,10 +780,9 @@ where
                 .send_waiting_progress(
                     1,
                     3,
-                    format!(
-                        "Fetching from {}",
-                        remote_label(repo_info.pulls_from.as_ref().map(|from| &*from.remote))
-                    ),
+                    Parts::new().text("Fetching from ").append(remote_label(
+                        repo_info.pulls_from.as_ref().map(|from| &*from.remote),
+                    )),
                 )
                 .await;
             let fetched = blocking_git(crate::git::adapter::FETCH.label, {
@@ -1811,10 +1814,10 @@ fn git_ending<T, E>(result: &Result<T, E>) -> StepEnding {
 }
 
 // The remote a fetch or push talks to, for its waiting step.
-fn remote_label(name: Option<&str>) -> String {
+fn remote_label(name: Option<&str>) -> Parts<'_> {
     match name {
-        Some(name) => format!("remote '{name}'"),
-        None => "the remote".to_string(),
+        Some(name) => Parts::new().text("remote '").name(name).text("'"),
+        None => Parts::new().text("the remote"),
     }
 }
 
@@ -4814,7 +4817,7 @@ mod credential_egress_tests {
                         StepKind::Waiting(_) => "waiting",
                         StepKind::Local => "local",
                     };
-                    Some((kind, message.clone()))
+                    Some((kind, message.to_string()))
                 }
                 _ => None,
             })
@@ -4848,6 +4851,11 @@ mod credential_egress_tests {
             "{events:?}"
         );
         assert_eq!(endings(&events), vec![StepEnding::Succeeded], "{events:?}");
+        let fetch = events.iter().find_map(|event| match event {
+            PackageEvent::Progress { message, .. } => Some(crate::parts::values_of(message)),
+            _ => None,
+        });
+        assert_eq!(fetch, Some(vec!["origin".to_string()]));
     }
 
     #[tokio::test]
@@ -5079,6 +5087,40 @@ mod credential_egress_tests {
                     }) if failure.step() == GitStep::CheckStatus
                         && failure.error().kind() == "detached_head"
                 ),
+                "{events:?}"
+            );
+        }
+
+        // A commit's step names its message and the push step its remote, each
+        // as a name, so a terminal can escape them. The line break a commit
+        // message ends with is not part of what the step names.
+        #[tokio::test]
+        async fn a_pushs_steps_name_the_commit_message_and_the_remote() {
+            let git = RecordingGit::default();
+            let mut commit = group("a.yml", "a");
+            commit.message = "fix: a\u{200B}b\n\nwhy\n".to_string();
+
+            let events = push(&git, vec![commit]).await;
+
+            let named: Vec<(String, Vec<String>)> = events
+                .iter()
+                .filter_map(|event| match event {
+                    PackageEvent::Progress { message, .. } => {
+                        Some((message.to_string(), crate::parts::values_of(message)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let message = "fix: a\u{200B}b\n\nwhy";
+            assert_eq!(
+                named,
+                [
+                    (format!("Committing: {message}"), vec![message.to_string()]),
+                    (
+                        "Pushing to remote 'origin'".to_string(),
+                        vec!["origin".to_string()]
+                    ),
+                ],
                 "{events:?}"
             );
         }

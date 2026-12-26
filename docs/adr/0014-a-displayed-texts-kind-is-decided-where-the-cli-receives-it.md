@@ -450,8 +450,9 @@ writer escapes every escape sequence (§1.8).
    warning worded from parts travels as `PackageEvent::ComposedWarning`. Its `ComposedWarning` has a
    variant of its own only for a kind an adapter tells apart, the deploy state's or the dotfiles
    directory's, and is otherwise a `Message`. It is named for the mechanism while the `Warning`
-   event still carries Strings, and becomes `Warning` once that event is gone. These stay plain
-   strings: a suggestion, a step's progress text, and a sentence the CLI words itself.
+   event still carries Strings, and becomes `Warning` once that event is gone. A step's progress
+   text is a `Message`, whose values are names and paths, so it stays on one line. These stay plain
+   strings: a suggestion, and a sentence the CLI words itself.
 
 ## Consequences
 

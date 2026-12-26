@@ -308,23 +308,25 @@ where
 
 /// The status step's label: the packages whose checks run, the first few by
 /// name and the rest counted, so the line stays one terminal line long.
-fn checks_label(checked: &[&str]) -> String {
+fn checks_label<'a>(checked: &[&'a str]) -> Parts<'a> {
     const NAMED: usize = 3;
     let commands = if checked.len() == 1 {
         "command"
     } else {
         "commands"
     };
-    let mut names = checked
-        .iter()
-        .take(NAMED)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(", ");
-    if checked.len() > NAMED {
-        names.push_str(&format!(" and {} more", checked.len() - NAMED));
+    let names = Parts::joined(checked.iter().take(NAMED), ", ", |name| {
+        Parts::new().name(*name)
+    });
+    let label = Parts::new()
+        .text("Running the check ")
+        .text(commands)
+        .text(" for ")
+        .append(names);
+    match checked.len().saturating_sub(NAMED) {
+        0 => label,
+        more => label.text(format!(" and {more} more")),
     }
-    format!("Running the check {commands} for {names}")
 }
 
 /// What looking a dependency up found, before any command runs.
@@ -480,13 +482,15 @@ mod tests {
     // stays one line however many dependencies a package has.
     #[test]
     fn the_status_step_names_three_checks_and_counts_the_rest() {
-        assert_eq!(checks_label(&["a"]), "Running the check command for a");
+        let label = |checked: &[&str]| checks_label(checked).to_string();
+
+        assert_eq!(label(&["a"]), "Running the check command for a");
         assert_eq!(
-            checks_label(&["a", "b", "c"]),
+            label(&["a", "b", "c"]),
             "Running the check commands for a, b, c"
         );
         assert_eq!(
-            checks_label(&["a", "b", "c", "d", "e"]),
+            label(&["a", "b", "c", "d", "e"]),
             "Running the check commands for a, b, c and 2 more"
         );
     }

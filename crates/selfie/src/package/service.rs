@@ -140,7 +140,11 @@ impl ProgressTracker {
 
     /// Advance one step that selfie does itself, and emit its progress event,
     /// carrying `message` and the step numbers.
-    pub(crate) async fn next(&mut self, sender: &EventSender, message: impl std::fmt::Display) {
+    pub(crate) async fn next(
+        &mut self,
+        sender: &EventSender,
+        message: impl Into<crate::parts::Message>,
+    ) {
         self.advance(sender, StepKind::Local, message).await;
     }
 
@@ -152,7 +156,7 @@ impl ProgressTracker {
     pub(crate) async fn next_waiting(
         &mut self,
         sender: &EventSender,
-        message: impl std::fmt::Display,
+        message: impl Into<crate::parts::Message>,
     ) -> StepId {
         self.current_step += 1;
         sender
@@ -164,7 +168,7 @@ impl ProgressTracker {
         &mut self,
         sender: &EventSender,
         kind: StepKind,
-        message: impl std::fmt::Display,
+        message: impl Into<crate::parts::Message>,
     ) {
         self.current_step += 1;
         // The numbers travel as the event's fields, not in the message: a display

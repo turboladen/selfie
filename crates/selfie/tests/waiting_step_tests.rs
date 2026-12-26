@@ -4,6 +4,7 @@
 // message names what it waits on. Each site has a control where no command
 // runs, so a site that marks every step `Waiting` fails too.
 
+use selfie::parts::values_of;
 use tempfile::TempDir;
 use test_common::{collect_events, create_service_test_service};
 
@@ -39,7 +40,7 @@ fn waiting(events: &[PackageEvent]) -> Vec<String> {
                 .collect();
             assert_eq!(ends.len(), 1, "{message:?} must end once: {events:#?}");
             assert!(ends[0] > at, "{message:?} ends before it starts");
-            messages.push(message.clone());
+            messages.push(message.to_string());
         }
     }
     messages
@@ -341,4 +342,86 @@ async fn a_step_ends_before_its_answer_is_sent() {
         matches!(e, PackageEvent::EnvironmentStatusChecked { .. })
     });
     assert!(ended < answered, "{events:#?}");
+}
+
+// Every step about a package names it as a name, so a terminal can show an
+// invisible character in it. The steps of selfie's own words name nothing.
+#[tokio::test]
+async fn a_step_names_its_package_as_a_name() {
+    let dir = TempDir::new().unwrap();
+    write_spec(
+        &dir,
+        "bat",
+        "    install: \"true\"\n    check: \"test -e there || { touch there; false; }\"\n    \
+         sources: \"echo brew\"\n",
+    );
+    // With a blank install command, a package's check runs before any install.
+    write_spec(&dir, "fd", "    install: \"\"\n    check: \"true\"\n");
+    write_spec(
+        &dir,
+        "rg",
+        "    install: \"\"\n    check: \"true\"\n    dependencies: [fd]\n",
+    );
+    let service = create_service_test_service(&dir);
+    // Each step that says something about a value, with the values it names.
+    let named = |events: &[PackageEvent]| -> Vec<(String, Vec<String>)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                PackageEvent::Progress { message, .. } => {
+                    let text = message.to_string();
+                    ["bat", "fd", "rg"]
+                        .iter()
+                        .any(|name| text.contains(name))
+                        .then(|| (text, values_of(message)))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let step = |text: &str, names: &[&str]| {
+        let names = names.iter().map(ToString::to_string).collect();
+        (text.to_string(), names)
+    };
+
+    let events = collect_events(service.install("bat", InstallOptions::default()).await).await;
+    assert_eq!(
+        named(&events),
+        [
+            step("Fetching package: bat", &["bat"]),
+            step("Checking whether bat is already installed", &["bat"]),
+            step("Running the install command for bat", &["bat"]),
+            step("Verifying the installation of bat", &["bat"]),
+        ],
+        "{events:#?}"
+    );
+    let events = collect_events(service.check("bat").await).await;
+    assert_eq!(
+        named(&events),
+        [step("Running the check command for bat", &["bat"])]
+    );
+    let events = collect_events(service.sources("bat").await).await;
+    assert_eq!(
+        named(&events),
+        [
+            step("Fetching package: bat", &["bat"]),
+            step("Running the sources command for bat", &["bat"]),
+        ]
+    );
+    let events = collect_events(service.install("rg", InstallOptions::default()).await).await;
+    assert_eq!(
+        named(&events),
+        [
+            step("Checking whether fd is already installed", &["fd"]),
+            step("Checking whether rg is already installed", &["rg"]),
+            step("Fetching package: fd", &["fd"]),
+            step("Fetching package: rg", &["rg"]),
+        ],
+        "{events:#?}"
+    );
+    let events = collect_events(service.status("rg").await).await;
+    assert_eq!(
+        named(&events),
+        [step("Running the check commands for rg, fd", &["rg", "fd"])]
+    );
 }

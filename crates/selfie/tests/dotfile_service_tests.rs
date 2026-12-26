@@ -5572,7 +5572,7 @@ mod secret_bearing {
                         kind: StepKind::Waiting(_),
                         message,
                         ..
-                    } => Some(message.clone()),
+                    } => Some(message.to_string()),
                     _ => None,
                 })
                 .collect()
@@ -5603,6 +5603,46 @@ mod secret_bearing {
             )]
         );
         assert_eq!(endings(&events), vec![StepEnding::Succeeded], "{events:#?}");
+    }
+
+    // The step carries the target as the spec spells it, as a path, so a line
+    // break at its end is the path's own and not the sentence's.
+    #[tokio::test]
+    async fn a_provider_commands_step_carries_its_target_as_a_path() {
+        use selfie::parts::{Composed as _, Part};
+
+        let dirs = TestDirs::new();
+        let target = dirs.target_dir.join("se\u{200B}cret\n");
+        let written = target.to_str().unwrap();
+        provider_package(
+            &dirs.package_dir,
+            &written.replace('\n', "\\n"),
+            "op read x",
+        );
+        let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
+
+        let service = dirs.service_with_runner(runner);
+        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+
+        let step = events
+            .iter()
+            .find_map(|event| match event {
+                PackageEvent::Progress { message, .. }
+                    if message.to_string().starts_with("Running the commands") =>
+                {
+                    Some(message)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{events:#?}"));
+        let parts: Vec<Part> = step.parts().into_iter().cloned().collect();
+        assert_eq!(
+            parts,
+            [
+                Part::Text("Running the commands that produce ".into()),
+                Part::Path(target.as_path().into()),
+            ]
+        );
     }
 
     // How each waiting step ended, in order.

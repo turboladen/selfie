@@ -27,6 +27,15 @@ use super::{
     steps,
 };
 
+/// What the step that asks whether `name` is installed, before installing it,
+/// is doing.
+fn already_installed_step(name: &str) -> Parts<'_> {
+    Parts::new()
+        .text("Checking whether ")
+        .name(name)
+        .text(" is already installed")
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_install<PR, CR>(
     package_name: &str,
@@ -230,7 +239,7 @@ async fn confirm_installable<CR: CommandRunner>(
             command_runner,
             sender,
             progress,
-            &format!("Checking whether {name} is already installed"),
+            already_installed_step(name),
             token,
         )
         .await
@@ -309,7 +318,7 @@ where
             command_runner,
             sender,
             progress,
-            &format!("Checking whether {package_name} is already installed"),
+            already_installed_step(package_name),
             token,
         )
         .await
@@ -654,7 +663,9 @@ where
             command_runner,
             sender,
             progress,
-            &format!("Verifying the installation of {}", context.package_name),
+            Parts::new()
+                .text("Verifying the installation of ")
+                .name(context.package_name),
             token,
         )
         .await?;

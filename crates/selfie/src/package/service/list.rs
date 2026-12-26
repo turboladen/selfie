@@ -20,6 +20,7 @@ use crate::{
         port::PackageRepository,
         service::ProgressTracker,
     },
+    parts::Parts,
 };
 
 /// Why a check's task gave no result.
@@ -131,10 +132,10 @@ where
         let step = progress
             .next_waiting(
                 sender,
-                format!(
+                Parts::new().text(format!(
                     "Checking {with_checks} {}",
                     crate::pluralize(with_checks, "package", "packages")
-                ),
+                )),
             )
             .await;
         Some(step)

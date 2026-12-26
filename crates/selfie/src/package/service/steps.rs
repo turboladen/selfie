@@ -17,6 +17,7 @@ use crate::{
         port::{PackageError, PackageRepoError, PackageRepository},
         service::ProgressTracker,
     },
+    parts::Parts,
 };
 
 /// Step to fetch a package from the repository
@@ -30,7 +31,10 @@ where
     PR: PackageRepository,
 {
     progress
-        .next(sender, format!("Fetching package: {package_name}"))
+        .next(
+            sender,
+            Parts::new().text("Fetching package: ").name(package_name),
+        )
         .await;
 
     match repo.get_package(package_name) {
@@ -99,7 +103,7 @@ pub(super) fn missing_environment(
 /// Step to get a specific command from environment config
 pub async fn get_command<'a>(
     env_config: &'a EnvironmentConfig,
-    command_type: &str,
+    command_type: &'static str,
     command_getter: impl FnOnce(&EnvironmentConfig) -> Option<&str>,
     sender: &EventSender,
     progress: &mut ProgressTracker,
@@ -107,7 +111,10 @@ pub async fn get_command<'a>(
     progress
         .next(
             sender,
-            format!("Checking if package has `{command_type}` command"),
+            Parts::new()
+                .text("Checking if package has `")
+                .text(command_type)
+                .text("` command"),
         )
         .await;
 
@@ -120,7 +127,10 @@ pub async fn get_command<'a>(
         progress
             .next(
                 sender,
-                format!("Package does not have `{command_type}` command"),
+                Parts::new()
+                    .text("Package does not have `")
+                    .text(command_type)
+                    .text("` command"),
             )
             .await;
         Err(format!("No {command_type} command defined").into())
@@ -135,7 +145,7 @@ pub async fn execute_command_streaming<CR>(
     command_runner: &CR,
     package_name: &str,
     cmd: &str,
-    command_type: &str,
+    command_type: &'static str,
     config: &SelfieConfig,
     sender: &EventSender,
     progress: &mut ProgressTracker,
@@ -155,7 +165,11 @@ where
     let step = progress
         .next_waiting(
             sender,
-            format!("Running the {command_type} command for {package_name}"),
+            Parts::new()
+                .text("Running the ")
+                .text(command_type)
+                .text(" command for ")
+                .name(package_name),
         )
         .await;
 

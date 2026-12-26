@@ -516,6 +516,13 @@ impl From<Parts<'_>> for Message {
     }
 }
 
+impl From<&'static str> for Message {
+    /// `text`, a sentence of selfie's own words, as its one part.
+    fn from(text: &'static str) -> Self {
+        Parts::new().text(text).into()
+    }
+}
+
 impl Message {
     /// The sentence `value` words, with its own copy of every value it names.
     #[must_use]

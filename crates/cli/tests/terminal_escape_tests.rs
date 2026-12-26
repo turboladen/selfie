@@ -1415,6 +1415,48 @@ fn a_target_holding_a_visible_blank_shows_it_escaped() {
     assert!(!both.contains(['\u{2800}', '\u{3000}']), "{both:?}");
 }
 
+// The step that runs an entry's command and the entry's row show its target
+// alike: as the spec spells it, with a line break at its end shown escaped.
+#[test]
+fn a_commands_step_shows_its_target_as_the_row_does() {
+    let temp = setup_default_test_config();
+    fs::create_dir_all(temp.path().join("state")).unwrap();
+    let config = temp.path().join(".config/selfie/config.yaml");
+    let mut settings = fs::read_to_string(&config).unwrap();
+    settings.push_str(&format!(
+        "state_directory: {}\n",
+        temp.path().join("state").display()
+    ));
+    fs::write(&config, settings).unwrap();
+    fs::write(
+        temp.path().join("packages/creds.yml"),
+        format!(
+            "name: creds\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n\
+             dotfiles:\n  - command: \"false\"\n    target: \"~/s\\u200Bl\\n\"\n"
+        ),
+    )
+    .unwrap();
+
+    let printed = printed(&temp, &["apply", "creds"]);
+
+    let lines: Vec<&str> = printed
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("~/s"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{printed}");
+    assert!(
+        lines.contains(&r"Running the commands that produce ~/s\u{200b}l\n..."),
+        "{printed}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains(r"dotfile '~/s\u{200b}l\n'")),
+        "{printed}"
+    );
+}
+
 // A `command:` dotfile source is a command, so its blanks show as written in
 // `dotfiles list` and `spec info`, where a name's escape would change what
 // pasting it runs. The blank reads as a space, so the line under the command

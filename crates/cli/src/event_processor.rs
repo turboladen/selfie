@@ -292,9 +292,10 @@ impl EventProcessor {
 
             PackageEvent::Progress { kind, message, .. } => match kind {
                 StepKind::Waiting(step) => {
-                    self.display.start_waiting(step, received::step(&message));
+                    self.display
+                        .start_waiting(step, received::composed(&message));
                 }
-                StepKind::Local => self.display.print_status(received::step(&message)),
+                StepKind::Local => self.display.print_status(received::composed(&message)),
             },
 
             PackageEvent::StepEnded { step, ending, .. } => {
@@ -1298,14 +1299,14 @@ mod tests {
         assert!(!handler_called);
     }
 
-    fn step(kind: StepKind, message: &str) -> PackageEvent {
+    fn step(kind: StepKind, message: impl Into<selfie::parts::Message>) -> PackageEvent {
         PackageEvent::Progress {
             operation_info: make_operation_info("bat"),
             step: 1,
             total_steps: 2,
             percent_complete: 0.5,
             kind,
-            message: message.to_string(),
+            message: message.into(),
         }
     }
 
@@ -1352,40 +1353,63 @@ mod tests {
         );
     }
 
-    // A step's message is escaped as a name, on both routes: a waiting step's
-    // progress line and a local step's status line. One row per kind of
-    // source: a target path, a package name, a count, a remote's name, and the
-    // local install and commit steps.
+    // A name or a path in a step's message shows escaped, on both routes: a
+    // waiting step's progress line and a local step's status line. One row per
+    // kind of source: a target path, a package name, a count, a remote's name,
+    // and the local install and commit steps.
     #[tokio::test]
     async fn a_progress_message_shows_on_one_line_escaped() {
+        use selfie::parts::{Message, Part, Parts};
+
+        let message =
+            |parts: Vec<Part<'static>>| -> Message { parts.into_iter().collect::<Parts>().into() };
+        let text = |text: &'static str| Part::Text(text.into());
+        let name = |name: &'static str| Part::Name(name.into());
+        let target = Part::Path(std::path::Path::new("~/.a\u{A0}b\nc\n").into());
         let rows = [
             (
-                "Running the commands that produce ~/.a\u{A0}b\nc",
-                r"Running the commands that produce ~/.a\u{a0}b\nc",
+                message(vec![text("Running the commands that produce "), target]),
+                r"Running the commands that produce ~/.a\u{a0}b\nc\n",
             ),
             (
-                "Running the install command for z\u{200B}w",
+                message(vec![
+                    text("Running the install command for "),
+                    name("z\u{200B}w"),
+                ]),
                 r"Running the install command for z\u{200b}w",
             ),
-            ("Checking 3 packages", "Checking 3 packages"),
+            ("Checking 3 packages".into(), "Checking 3 packages"),
             (
-                "Pushing to remote 'or\u{2800}igin'",
+                message(vec![
+                    text("Pushing to remote '"),
+                    name("or\u{2800}igin"),
+                    text("'"),
+                ]),
                 r"Pushing to remote 'or\u{2800}igin'",
             ),
             (
-                "Checking whether t\u{200B}x is already installed",
+                message(vec![
+                    text("Checking whether "),
+                    name("t\u{200B}x"),
+                    text(" is already installed"),
+                ]),
                 r"Checking whether t\u{200b}x is already installed",
             ),
-            ("Committing: fix\nbody", r"Committing: fix\nbody"),
-            ("Committing: fix\r\n", "Committing: fix"),
+            (
+                message(vec![text("Committing: "), name("fix\nbody")]),
+                r"Committing: fix\nbody",
+            ),
         ];
         for (message, shown) in rows {
             let waiting = printed_for(
                 verbose(),
-                vec![step(StepKind::Waiting(StepId::from_raw(1)), message)],
+                vec![step(
+                    StepKind::Waiting(StepId::from_raw(1)),
+                    message.clone(),
+                )],
             )
             .await;
-            let local = printed_for(verbose(), vec![step(StepKind::Local, message)]).await;
+            let local = printed_for(verbose(), vec![step(StepKind::Local, message.clone())]).await;
 
             let lines = |printed: &[(crate::display_manager::Channel, String)]| -> Vec<String> {
                 printed
@@ -1771,10 +1795,13 @@ mod tests {
 
     // Returns the waiting step `id`, which runs `package`'s install command.
     fn installing(id: u64, package: &str) -> PackageEvent {
-        step(
-            StepKind::Waiting(StepId::from_raw(id)),
-            &format!("Running the install command for {package}"),
-        )
+        let message: selfie::parts::Parts = [
+            selfie::parts::Part::Text("Running the install command for ".into()),
+            selfie::parts::Part::Name(package.into()),
+        ]
+        .into_iter()
+        .collect();
+        step(StepKind::Waiting(StepId::from_raw(id)), message)
     }
 
     // Returns `line` as `--verbose` prints it without a terminal, labeled with
@@ -3724,7 +3751,7 @@ mod tests {
                 total_steps: 2,
                 percent_complete: 0.5,
                 kind: selfie::package::event::StepKind::Local,
-                message: "Loading package file".to_string(),
+                message: "Loading package file".into(),
             },
             PackageEvent::Completed {
                 operation_info: op,
@@ -3803,7 +3830,7 @@ mod tests {
                 total_steps: 3,
                 percent_complete: 1.0 / 3.0,
                 kind: selfie::package::event::StepKind::Local,
-                message: "Step 1".to_string(),
+                message: "Step 1".into(),
             },
             PackageEvent::Progress {
                 operation_info: op.clone(),
@@ -3811,7 +3838,7 @@ mod tests {
                 total_steps: 3,
                 percent_complete: 2.0 / 3.0,
                 kind: selfie::package::event::StepKind::Local,
-                message: "Step 2".to_string(),
+                message: "Step 2".into(),
             },
             PackageEvent::Completed {
                 operation_info: op,

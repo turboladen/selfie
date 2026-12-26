@@ -490,10 +490,11 @@ where
     async fn resolve(&self, target: &SecretEntry<'_>) -> Phase<ResolvedContent> {
         let step = self
             .sender
-            .send_waiting(format!(
-                "Running the commands that produce {}",
-                target.entry.target().as_written()
-            ))
+            .send_waiting(
+                Parts::new()
+                    .text("Running the commands that produce ")
+                    .path(target.entry.target()),
+            )
             .await;
         let resolved = resolve_content(
             target.entry,

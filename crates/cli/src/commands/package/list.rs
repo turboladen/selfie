@@ -775,7 +775,7 @@ mod tests {
 
         let event = event::PackageEvent::Progress {
             operation_info: test_common::create_test_operation_info("package_list", "", TEST_ENV),
-            message: "Checking packages...".to_string(),
+            message: "Checking packages...".into(),
             step: 1,
             total_steps: 5,
             percent_complete: 0.2,
