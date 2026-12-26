@@ -110,6 +110,60 @@ async fn a_streaming_command_is_answered_the_same_way() {
     assert_eq!(output.bounded_stdout().as_str(), "got:hunter2-correct");
 }
 
+// Asks its question while a job of its own writes to stdout without pause.
+// It waits for the job to end, or the job's last lines could follow the answer.
+const ASKS_WHILE_WRITING: &str = r#"yes & printf 'Password: ' > /dev/tty; IFS= read -r answer < /dev/tty; kill $!; wait $!; printf 'got:%s' "$answer""#;
+
+// The deadline is for a question nobody is asked: the job never goes quiet, so
+// the command's own timeout does not end it.
+#[test]
+fn a_streaming_command_that_never_stops_writing_is_answered() {
+    let stdout = test_common::within_deadline(Duration::from_secs(20), || async {
+        let (sender, mut chunks) = tokio::sync::mpsc::channel(16);
+        tokio::spawn(async move { while chunks.recv().await.is_some() {} });
+        let token = CancellationToken::new();
+        let runner = runner().with_prompt_handler(answering("hunter2-correct").0);
+        let run = runner.execute_streaming(
+            ASKS_WHILE_WRITING,
+            std::path::Path::new("/"),
+            TIMEOUT,
+            sender,
+            &token,
+        );
+        run.await.unwrap().bounded_stdout()
+    });
+
+    let stdout = stdout.expect("the question was never answered");
+    assert!(stdout.as_str().ends_with("got:hunter2-correct"), "{stdout}");
+}
+
+#[tokio::test]
+async fn a_bounded_command_is_answered_the_same_way() {
+    let (handler, _) = answering("hunter2-correct");
+    let dir = dir();
+
+    let output = runner()
+        .with_prompt_handler(handler)
+        .execute_bounded(ASKS, dir.path(), &CancellationToken::new())
+        .await
+        .unwrap();
+
+    assert_eq!(output.into_pipes().0.as_str(), "got:hunter2-correct");
+}
+
+#[test]
+fn a_bounded_command_that_never_stops_writing_is_answered() {
+    let stdout = test_common::within_deadline(Duration::from_secs(20), || async {
+        let token = CancellationToken::new();
+        let runner = runner().with_prompt_handler(answering("hunter2-correct").0);
+        let run = runner.execute_bounded(ASKS_WHILE_WRITING, std::path::Path::new("/"), &token);
+        run.await.unwrap().into_pipes().0
+    });
+
+    let stdout = stdout.expect("the question was never answered");
+    assert!(stdout.as_str().ends_with("got:hunter2-correct"), "{stdout}");
+}
+
 #[tokio::test]
 async fn two_questions_in_one_command_are_both_answered() {
     let (handler, asked) = answering("same");

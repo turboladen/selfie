@@ -2,23 +2,28 @@
 // listing and the status are Found, a selfie error fails them, and a package
 // the spec says needs no check is an answer.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use selfie::{
-    commands::CommandError,
+    commands::{CommandError, ShellCommandRunner},
+    config::SelfieConfigBuilder,
+    fs::real::RealFileSystem,
     package::{
         event::{
             Coverage, OperationFailure, OperationResult, OperationSuccess, Outcome, PackageEvent,
             Settled,
         },
-        service::PackageService,
+        git_adapter::GixGitStatusProvider,
+        repository::YamlPackageRepository,
+        service::{PackageService, PackageServiceImpl},
     },
 };
 use tempfile::TempDir;
 use test_common::{
     FakeCommandRunner, collect_events, create_service_test_service_with_runner as service,
-    get_operation_result,
+    create_service_with_config_and_runner, get_operation_result, within_deadline,
 };
 
 // Writes `<name>.yml` with `fields` added to its `test` environment, which
@@ -711,4 +716,75 @@ async fn a_post_install_check_that_could_not_start_fails_the_install() {
         failure.to_string().contains("check-pkg"),
         "the failure must name the check: {failure}"
     );
+}
+
+type RealService = PackageServiceImpl<
+    YamlPackageRepository<RealFileSystem>,
+    ShellCommandRunner,
+    GixGitStatusProvider,
+>;
+
+// Writes six specs whose checks never stop writing and one, `quiet`, whose check
+// answers after a moment, then runs `run` with a service that stops a check after
+// two seconds and has room to run all of them at once.
+// `quiet` comes last by name and in `pkg`'s dependencies.
+fn beside_endless_checks<Fut>(
+    run: impl FnOnce(RealService) -> Fut + Send + 'static,
+) -> OperationSuccess
+where
+    Fut: Future<Output = Vec<PackageEvent>>,
+{
+    within_deadline(Duration::from_secs(40), move || async move {
+        let temp = TempDir::new().unwrap();
+        let mut dependencies = String::new();
+        for loud in 0..6 {
+            write_spec(
+                temp.path(),
+                &format!("loud{loud}"),
+                "    check: \"yes & yes >&2\"\n",
+            );
+            dependencies += &format!("      - loud{loud}\n");
+        }
+        write_spec(temp.path(), "quiet", "    check: \"sleep 0.3; echo ok\"\n");
+        dependencies += "      - quiet\n";
+        write_spec(
+            temp.path(),
+            "pkg",
+            &format!("    check: \"true\"\n    dependencies:\n{dependencies}"),
+        );
+        let limit = Duration::from_secs(2);
+        let runner = ShellCommandRunner::new(ShellCommandRunner::default_shell(), limit);
+        let config = SelfieConfigBuilder::default()
+            .environment("test")
+            .package_directory(temp.path())
+            .max_concurrency_unchecked(8)
+            .build();
+        let events = run(create_service_with_config_and_runner(config, runner)).await;
+        completed(&events).clone()
+    })
+    .expect("a check that never stops writing was never stopped")
+}
+
+fn endless() -> Vec<(String, Coverage)> {
+    let loud = |n| (format!("loud{n}"), Coverage::Unanswered);
+    (0..6).map(loud).collect()
+}
+
+#[test]
+fn a_list_stops_checks_that_never_stop_writing_and_hears_the_rest() {
+    let success = beside_endless_checks(|service| async move {
+        collect_events(PackageService::list(&service, false).await).await
+    });
+
+    assert_eq!(gaps(&success), endless());
+}
+
+// Unlike a listing's, the checks of a status share one task.
+#[test]
+fn a_status_stops_checks_that_never_stop_writing_and_hears_the_rest() {
+    let success = beside_endless_checks(|service| async move {
+        collect_events(service.status("pkg").await).await
+    });
+
+    assert_eq!(gaps(&success), endless());
 }

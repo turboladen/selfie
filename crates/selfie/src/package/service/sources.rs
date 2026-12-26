@@ -2106,6 +2106,15 @@ mod tests {
                 self.execute(command, working_dir, token).await
             }
 
+            async fn execute_bounded(
+                &self,
+                _command: &str,
+                _working_dir: &std::path::Path,
+                _token: &CancellationToken,
+            ) -> Result<crate::commands::BoundedOutput, crate::commands::CommandError> {
+                unimplemented!("a sources command's output is read whole")
+            }
+
             async fn execute_streaming(
                 &self,
                 _command: &str,

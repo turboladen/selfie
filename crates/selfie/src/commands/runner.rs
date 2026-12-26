@@ -50,7 +50,8 @@ pub enum OutputChunk {
 /// The buffered methods hold the command's entire output in memory, and nothing
 /// bounds it. A size check applied by a caller, such as the dotfile content cap,
 /// bounds what selfie compares and writes, not what it allocates.
-/// [`execute_streaming`](CommandRunner::execute_streaming) keeps no more of
+/// [`execute_bounded`](CommandRunner::execute_bounded) and
+/// [`execute_streaming`](CommandRunner::execute_streaming) keep no more of
 /// each pipe than [`BoundedText::bound`] keeps of the whole pipe, however long
 /// the command runs.
 ///
@@ -94,6 +95,23 @@ pub trait CommandRunner: Send + Sync {
         timeout: Duration,
         token: &CancellationToken,
     ) -> impl Future<Output = Result<CommandOutput, CommandError>> + Send;
+
+    /// Like [`execute`](CommandRunner::execute), but keeping only the start and
+    /// end of each pipe, however much the command prints.
+    ///
+    /// For a command whose exit status is the answer and whose output is only
+    /// shown. A caller that reads the output for its meaning needs all of it, and
+    /// so needs [`execute`](CommandRunner::execute).
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError`], for any of the failures listed on the trait.
+    fn execute_bounded(
+        &self,
+        command: &str,
+        working_dir: &Path,
+        token: &CancellationToken,
+    ) -> impl Future<Output = Result<BoundedOutput, CommandError>> + Send;
 
     /// Run a command in `working_dir`, relaying stdout and stderr through
     /// `output_sender` as they arrive.
@@ -250,6 +268,77 @@ impl CommandOutput {
     #[must_use]
     pub fn is_success(&self) -> bool {
         self.output.status.success()
+    }
+}
+
+/// How a command exited, with each pipe redacted and bounded.
+/// [`CommandRunner::execute_bounded`] returns one.
+///
+/// A pipe that shows nothing, because it holds only whitespace and escape
+/// sequences, is empty here however long it was.
+///
+/// No failure takes one, so its stdout cannot be forwarded as an install's is:
+///
+/// ```compile_fail
+/// use selfie::commands::BoundedOutput;
+/// use selfie::package::event::OperationFailure;
+///
+/// fn forward(output: &BoundedOutput) -> OperationFailure {
+///     OperationFailure::command_failed(String::new(), output)
+/// }
+/// ```
+// `StreamedOutput`'s passing doctest is the control for the one above: it makes
+// the same `command_failed` call with the type that is accepted. This is not a
+// `StreamedExit`, because `StreamedOutput::new` takes one of those.
+#[derive(Debug)]
+pub struct BoundedOutput {
+    status: std::process::ExitStatus,
+    stdout: BoundedText,
+    stderr: BoundedText,
+}
+
+impl BoundedOutput {
+    pub(crate) fn new(
+        status: std::process::ExitStatus,
+        stdout: TailWindows,
+        stderr: TailWindows,
+    ) -> Self {
+        Self {
+            status,
+            stdout: stdout.finish_or_empty(),
+            stderr: stderr.finish_or_empty(),
+        }
+    }
+
+    /// Bound a buffered `output`, for test doubles.
+    // As with `StreamedExit::from_output`, no failure takes the result, so the
+    // gate for test doubles is enough.
+    #[cfg(any(test, feature = "with_mocks"))]
+    #[must_use]
+    pub fn from_output(output: &CommandOutput) -> Self {
+        let (mut stdout, mut stderr) = (TailWindows::new(), TailWindows::new());
+        stdout.push(output.stdout());
+        stderr.push(output.stderr());
+        Self::new(output.output.status, stdout, stderr)
+    }
+
+    /// Whether the command exited with status zero.
+    #[must_use]
+    pub fn is_success(&self) -> bool {
+        self.status.success()
+    }
+
+    /// The command's exit code, or `None` when it exited on a signal and so
+    /// has none.
+    #[must_use]
+    pub fn code(&self) -> Option<i32> {
+        self.status.code()
+    }
+
+    /// Take the command's stdout and stderr, in that order.
+    #[must_use]
+    pub fn into_pipes(self) -> (BoundedText, BoundedText) {
+        (self.stdout, self.stderr)
     }
 }
 
@@ -1331,6 +1420,17 @@ impl TailWindows {
         BoundedText::from_redacted(ends.bounded(), altered)
     }
 
+    /// Like [`finish`](Self::finish), but empty when the pipe shows nothing.
+    // A reader falls back to the other pipe when one is empty, and the elision
+    // marker would make a long run of blank lines look like output.
+    pub(crate) fn finish_or_empty(self) -> BoundedText {
+        let (ends, altered) = self.0.finish();
+        if ends.shows_nothing() {
+            return BoundedText::bound(b"");
+        }
+        BoundedText::from_redacted(ends.bounded(), altered)
+    }
+
     // How many bytes the pipe carried, less what the redaction took.
     #[cfg(test)]
     fn total(&self) -> u64 {
@@ -1365,6 +1465,9 @@ struct PipeEnds {
     // the start of a character whose other bytes have not arrived yet.
     valid: bool,
     carry: ([u8; 3], usize),
+    // Whether every character so far is whitespace, including those dropped from
+    // between the windows. It means nothing once `valid` is false.
+    blank: bool,
 }
 
 // It prints lengths only, because the windows and the carry hold bytes
@@ -1400,6 +1503,7 @@ impl PipeEnds {
             total: 0,
             valid: true,
             carry: ([0; 3], 0),
+            blank: true,
         }
     }
 
@@ -1458,6 +1562,7 @@ impl PipeEnds {
                     return;
                 }
             };
+            self.blank = self.blank && is_blank(&joined[..done]);
             rest = &rest[done - *carried..];
             *carried = 0;
         }
@@ -1468,8 +1573,15 @@ impl PipeEnds {
                 let start = e.valid_up_to();
                 *carried = rest.len() - start;
                 carry[..*carried].copy_from_slice(&rest[start..]);
+                rest = &rest[..start];
             }
         }
+        self.blank = self.blank && is_blank(rest);
+    }
+
+    // Whether the run is only whitespace. An invalid byte shows as U+FFFD.
+    fn shows_nothing(&self) -> bool {
+        self.blank && self.utf8()
     }
 
     // Whether the whole pipe so far is UTF-8. A character still arriving makes
@@ -1522,6 +1634,11 @@ impl PipeEnds {
     }
 }
 
+// Whether `text` is UTF-8 and only whitespace.
+fn is_blank(text: &[u8]) -> bool {
+    std::str::from_utf8(text).is_ok_and(|text| text.trim().is_empty())
+}
+
 /// What a streamed command had printed when selfie stopped it, such as an
 /// install that ran into its timeout: the first and last 1000 bytes of each
 /// pipe's decoded text.
@@ -1567,6 +1684,8 @@ mod tests {
     use super::*;
 
     use test_common::FIXTURE_TOKEN;
+
+    use crate::commands::redact_urls;
 
     // The diff's own lines survive the redaction of what they hold: hunk headers,
     // and the marker of a line whose content is masked from its first character.
@@ -2044,6 +2163,45 @@ mod tests {
         }
         // Both of `finish`'s routes ran.
         assert!(dropped > 0 && whole > 0, "{dropped} dropped, {whole} whole");
+    }
+
+    // Whether a pipe shows anything is judged on all of it, the bytes between the
+    // windows included, and does not depend on how it was cut into pieces.
+    #[test]
+    fn a_pipe_that_shows_nothing_finishes_empty_wherever_it_is_cut() {
+        const LONG: usize = 9_000;
+        let blank = "\n \t\u{a0}\u{3000}".repeat(LONG / 8);
+        let middle = |shown: &[u8]| [blank.as_bytes(), shown, blank.as_bytes()].concat();
+        let cases: [(&str, Vec<u8>, bool); 9] = [
+            ("empty", Vec::new(), true),
+            ("short", b" \n".to_vec(), true),
+            ("long", blank.clone().into_bytes(), true),
+            ("colored", middle(b"\x1b[32m\x1b[0m"), true),
+            ("one letter", middle(b"x"), false),
+            ("one wide letter", middle("é".as_bytes()), false),
+            ("one invalid byte", middle(b"\xFF"), false),
+            (
+                "ends in a lead",
+                [blank.as_bytes(), b"\xE3"].concat(),
+                false,
+            ),
+            ("short text", b"\x1b[32m ok\x1b[0m".to_vec(), false),
+        ];
+        for (name, bytes, shows_nothing) in cases {
+            let shown = redact_urls(&String::from_utf8_lossy(&bytes)).into_owned();
+            assert_eq!(shown.trim().is_empty(), shows_nothing, "{name}: fixture");
+            let whole = BoundedText::bound(&bytes);
+            let expected = if shows_nothing { "" } else { whole.as_str() };
+            for step in [1, 2, 3, 7, 4096, usize::MAX] {
+                let finished = windows_of(&bytes, step).finish_or_empty();
+                assert_eq!(finished.as_str(), expected, "{name}, pieces of {step}");
+                // The redaction passes on whole words, so only pieces given to the
+                // ends directly split a character.
+                let mut ends = PipeEnds::new();
+                shown.as_bytes().chunks(step).for_each(|p| ends.push(p));
+                assert_eq!(ends.shows_nothing(), shows_nothing, "{name}, by {step}");
+            }
+        }
     }
 
     // The windows hold bytes that `finish` elides, so their `Debug` shows none
