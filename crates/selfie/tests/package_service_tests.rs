@@ -2745,8 +2745,8 @@ mod validate_all_covers_standalone_specs {
         assert!(
             events.iter().any(|event| matches!(
                 event,
-                PackageEvent::ComposedWarning {
-                    warning: selfie::package::event::ComposedWarning::DotfilesDirectory(warning),
+                PackageEvent::Warning {
+                    warning: selfie::package::event::Warning::DotfilesDirectory(warning),
                     ..
                 } if warning.to_string().contains("is not a directory")
             )),
@@ -3271,14 +3271,13 @@ async fn a_failed_command_warning_names_the_command() {
 
     let events = collect_events(service.install("broken", InstallOptions::default()).await).await;
 
-    let warnings: Vec<&String> = events
+    let warnings: Vec<String> = events
         .iter()
         .filter_map(|e| match e {
-            PackageEvent::Warning { message, .. } if message.contains("failed with exit code") => {
-                Some(message)
-            }
+            PackageEvent::Warning { warning, .. } => Some(warning.to_string()),
             _ => None,
         })
+        .filter(|warning| warning.contains("failed with exit code"))
         .collect();
     assert_eq!(
         warnings,

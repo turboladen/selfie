@@ -3,8 +3,8 @@ use crate::received;
 use crate::terminal_text::{DisplayPath, Literal, Name, Shown, lit, shown};
 use selfie::package::{
     event::{
-        CollectionRefusal, ComposedWarning, OperationResult, OperationSuccess, Outcome,
-        PackageEvent, SpecStatus, ValidationResultData,
+        CollectionRefusal, OperationResult, OperationSuccess, Outcome, PackageEvent, SpecStatus,
+        ValidationResultData, Warning,
     },
     service::SpecService,
 };
@@ -108,9 +108,8 @@ fn handle_validate_all_event(
         // the shared handler.
         PackageEvent::Unvalidated { .. }
         | PackageEvent::SpecSkipped { .. }
-        | PackageEvent::Warning { .. }
-        | PackageEvent::ComposedWarning {
-            warning: ComposedWarning::DotfilesDirectory(_) | ComposedWarning::Message(_),
+        | PackageEvent::Warning {
+            warning: Warning::DotfilesDirectory(_) | Warning::Message(_),
             ..
         } => {
             held.warnings.push(event.clone());
@@ -146,10 +145,9 @@ fn print_held_warning(event: &PackageEvent, display: &DisplayManager) {
         PackageEvent::SpecSkipped { error, .. } => {
             display.print_warning(received::skipped_spec(error));
         }
-        PackageEvent::ComposedWarning { warning, .. } => {
+        PackageEvent::Warning { warning, .. } => {
             display.print_warning(received::composed(warning));
         }
-        PackageEvent::Warning { message, .. } => display.print_warning(received::message(message)),
         _ => {}
     }
 }
@@ -538,7 +536,7 @@ mod tests {
         use selfie::package::event::StepCount;
 
         let mut events: Vec<PackageEvent> = refusals().into_iter().map(unvalidated).collect();
-        let warnings: [ComposedWarning; 2] = [
+        let warnings: [Warning; 2] = [
             DotfilesDirectoryWarning::Unreadable(Unreadable::Unlistable(directory(
                 "/listed",
                 selfie::fs::DirectoryState::Unlistable(test_common::permission_denied()),
@@ -546,14 +544,10 @@ mod tests {
             .into(),
             test_common::message("another kind of warning").into(),
         ];
-        events.extend(
-            warnings
-                .into_iter()
-                .map(|warning| PackageEvent::ComposedWarning {
-                    operation_info: info(),
-                    warning,
-                }),
-        );
+        events.extend(warnings.into_iter().map(|warning| PackageEvent::Warning {
+            operation_info: info(),
+            warning,
+        }));
         events.push(PackageEvent::Completed {
             operation_info: info(),
             result: OperationResult::Success(OperationSuccess::SpecsValidated {
@@ -590,7 +584,7 @@ mod tests {
         let mut events: Vec<PackageEvent> = refusals().into_iter().map(unvalidated).collect();
         events.push(PackageEvent::Canceled {
             operation_info: info(),
-            reason: "Ctrl+C".to_string(),
+            reason: selfie::package::event::Cancellation::Operation,
         });
 
         let (_, out) = run_over(events).await;
@@ -603,14 +597,14 @@ mod tests {
 
     // A deploy-state warning is not held for the flush: it goes to the shared
     // handler in stream order. A dotfiles-directory warning and any other
-    // composed warning are held.
+    // warning are held.
     #[test]
     fn only_a_deploy_state_warning_is_not_held() {
         use selfie::dotfile_service::{DeployStateWarning, StateLoadFailure};
 
         let display = DisplayManager::new(false);
         let mut held = Held::default();
-        let event = |warning: ComposedWarning| PackageEvent::ComposedWarning {
+        let event = |warning: Warning| PackageEvent::Warning {
             operation_info: info(),
             warning,
         };
@@ -672,7 +666,7 @@ mod tests {
     async fn a_canceled_run_still_prints_what_it_found() {
         let (exit, out) = run_ending_with(Some(PackageEvent::Canceled {
             operation_info: info(),
-            reason: "Ctrl+C".to_string(),
+            reason: selfie::package::event::Cancellation::Operation,
         }))
         .await;
 

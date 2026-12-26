@@ -145,13 +145,10 @@ pub struct ValidationIssue {
     pub(crate) location: Option<crate::yaml::SourceLocation>,
 }
 
-/// What a validation issue says: its own words, as text or as parts naming
-/// its values, the deploy state's verdict in the words a run gives it, or what
+/// What a validation issue says: its own sentence, the deploy state's verdict in the words a run gives it, or what
 /// is wrong with a spec directory.
 #[derive(Debug, Clone)]
 pub enum IssueMessage {
-    /// The issue's own sentence.
-    Text(String),
     /// The deploy state's verdict.
     // Boxed: the notice is large, and most issues have none.
     DeployState(Box<DeployStateNotice>),
@@ -163,11 +160,9 @@ pub enum IssueMessage {
     Message(crate::parts::Message),
 }
 
-// Only a literal converts implicitly. A sentence formatted at runtime may name a
-// value, so it is built as a `Message`, or as `Text` explicitly.
 impl From<&'static str> for IssueMessage {
     fn from(text: &'static str) -> Self {
-        Self::Text(text.to_string())
+        Self::Message(text.into())
     }
 }
 
@@ -182,7 +177,6 @@ crate::parts::display_from_parts!(IssueMessage);
 impl crate::parts::Composed for IssueMessage {
     fn parts(&self) -> crate::parts::Parts<'_> {
         match self {
-            Self::Text(text) => crate::parts::Parts::new().text(text.as_str()),
             Self::DeployState(notice) => notice.parts(),
             Self::Directory(issue) => issue.parts(),
             Self::Message(message) => message.parts(),
@@ -214,7 +208,7 @@ impl crate::parts::Composed for DirectoryIssue {
             Self::Listing { setting, error } => {
                 let parts = crate::parts::Parts::new()
                     .text("The `")
-                    .text(*setting)
+                    .text(setting)
                     .text("` path ")
                     .append(error.parts());
                 // The remedy is a command part, so the CLI notes it as it notes
@@ -366,11 +360,8 @@ impl ValidationIssue {
 
     /// The issue's sentence, as its [`wording`](Self::wording) words it.
     #[must_use]
-    pub fn message(&self) -> std::borrow::Cow<'_, str> {
-        match &self.message {
-            IssueMessage::Text(text) => text.as_str().into(),
-            other => other.to_string().into(),
-        }
+    pub fn message(&self) -> String {
+        self.message.to_string()
     }
 
     /// What the issue says, as parts a caller can show by kind.
@@ -512,7 +503,7 @@ mod tests {
         ValidationIssue {
             category: ValidationErrorCategory::Advisory,
             field: "f".to_string(),
-            message: IssueMessage::Text("m".to_string()),
+            message: "m".into(),
             level,
             suggestion: None,
             location: None,

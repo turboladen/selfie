@@ -399,10 +399,9 @@ impl Composed for StateLoadFailure {
             Self::Irregular { path, kind } => parts
                 .text("Cannot read the deploy state: '")
                 .path(path)
-                .text(format!(
-                    "' is a {}. Remove it, or point state_directory elsewhere",
-                    kind.label()
-                )),
+                .text("' is a ")
+                .text(kind.label())
+                .text(". Remove it, or point state_directory elsewhere"),
             Self::Read { path, cause } => parts
                 .text("Cannot read deploy state '")
                 .path(path)
@@ -452,7 +451,9 @@ fn not_writable_parts<'a>(
         .path(blocked)
         .text("' (")
         .append(why)
-        .text(format!("). {typo} '"))
+        .text("). ")
+        .text(typo)
+        .text(" '")
         .path(blocked)
         .text("' writable")
 }
@@ -561,7 +562,8 @@ impl Composed for DeployStateWarning {
                 target,
                 error,
             } => parts
-                .text(format!("{recorded} '"))
+                .word(recorded)
+                .text(" '")
                 .path(target)
                 .text("' but cannot record it: ")
                 .append(error.parts()),

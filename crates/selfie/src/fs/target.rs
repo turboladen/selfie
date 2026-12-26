@@ -438,13 +438,14 @@ impl crate::parts::Composed for StatePathError {
 // The sentence for a directory setting that is not absolute, or, when its `~`
 // could not be expanded, for that and the reason.
 pub(crate) fn unusable_setting_parts<'a>(
-    key: &str,
+    key: &'static str,
     path: &'a Path,
     unexpanded: Option<&'a FileSystemError>,
 ) -> crate::parts::Parts<'a> {
     match unexpanded {
         Some(error) => crate::parts::Parts::new()
-            .text(format!("{key} '"))
+            .text(key)
+            .text(" '")
             .path(path)
             .text("' cannot be expanded: ")
             .append(crate::parts::Composed::parts(error)),
@@ -454,9 +455,10 @@ pub(crate) fn unusable_setting_parts<'a>(
 
 // The sentence for a directory setting `key` whose value `path` is not
 // absolute, worded alike for every directory setting.
-pub(crate) fn not_absolute_parts<'a>(key: &str, path: &'a Path) -> crate::parts::Parts<'a> {
+pub(crate) fn not_absolute_parts<'a>(key: &'static str, path: &'a Path) -> crate::parts::Parts<'a> {
     crate::parts::Parts::new()
-        .text(format!("{key} '"))
+        .text(key)
+        .text(" '")
         .path(path)
         .text(
             "' is not an absolute path. Use an absolute path; a leading `~` or `~/` is \

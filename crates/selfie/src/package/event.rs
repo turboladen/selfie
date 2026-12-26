@@ -634,14 +634,6 @@ impl EventSender {
                 })
                 .await;
             }
-            LogLevel::Warning => {
-                log_warning(&operation_info, &message);
-                self.send(PackageEvent::Warning {
-                    operation_info,
-                    message,
-                })
-                .await;
-            }
         }
     }
 
@@ -679,12 +671,6 @@ impl EventSender {
         self.send_log(LogLevel::Debug, message).await;
     }
 
-    // A String, never an `impl Display`: a value worded from parts has a Display
-    // too, and must go through `send_composed_warning` instead.
-    pub(crate) async fn send_warning(&self, message: impl Into<String>) {
-        self.send_log(LogLevel::Warning, message.into()).await;
-    }
-
     /// Report what the run could not use, and so could not check for a shared
     /// target.
     pub(crate) async fn send_collisions_unchecked(&self, sources: Vec<UncheckedSource>) {
@@ -698,11 +684,11 @@ impl EventSender {
 
     /// Report something the command goes on past, worded from parts, as a
     /// warning-level log record and the event.
-    pub(crate) async fn send_composed_warning(&self, warning: impl Into<ComposedWarning>) {
+    pub(crate) async fn send_warning(&self, warning: impl Into<Warning>) {
         let warning = warning.into();
         let operation_info = self.touch_operation_info();
         log_warning(&operation_info, &warning.to_string());
-        self.send(PackageEvent::ComposedWarning {
+        self.send(PackageEvent::Warning {
             operation_info,
             warning,
         })
@@ -794,11 +780,11 @@ impl EventSender {
     }
 
     /// Send a cancellation event
-    pub(crate) async fn send_canceled(&self, reason: impl fmt::Display) {
+    pub(crate) async fn send_canceled(&self, reason: Cancellation) {
         let operation_info = self.touch_operation_info();
         self.send(PackageEvent::Canceled {
             operation_info,
-            reason: reason.to_string(),
+            reason,
         })
         .await;
     }
@@ -2022,7 +2008,7 @@ impl Composed for OperationFailure {
                     .text(" succeeded, but its check command `")
                     .spec_command(check_command)
                     .text("` still says it is not installed")
-                    .text(exit_note(*exit_code))
+                    .append(exit_note(*exit_code))
             }
             OperationFailure::DeployState(failure) => failure.parts(),
             OperationFailure::UnusableDotfilesDirectory(refusal) => refusal.parts(),
@@ -2076,7 +2062,6 @@ fn invalid_spec_parts<'a>(
         .iter()
         .filter(|issue| issue.level == crate::validation::ValidationLevel::Error)
         .count();
-    let errors = format!("{errors} {}", crate::pluralize(errors, "error", "errors"));
     // A create validates the whole spec, as `spec validate` does. An update
     // writes the whole spec, so required fields, URLs and environment contents
     // are checked across all of it, and an error can sit in a field the update
@@ -2087,10 +2072,14 @@ fn invalid_spec_parts<'a>(
         SpecWrite::Update => ("update", "': the updated spec would not pass validation ("),
     };
     Parts::new()
-        .text(format!("Refusing to {verb} '"))
+        .text("Refusing to ")
+        .text(verb)
+        .text(" '")
         .name(package_name)
         .text(verdict)
-        .text(errors)
+        .word(errors)
+        .text(" ")
+        .text(crate::pluralize(errors, "error", "errors"))
         .text("), so nothing was written")
 }
 
@@ -2146,7 +2135,7 @@ impl Composed for CommandFailure {
                     .spec_command(command)
                     .text("` failed");
                 match exit_code {
-                    Some(code) => parts.text(format!(" with exit code {code}")),
+                    Some(code) => parts.text(" with exit code ").word(code),
                     None => parts,
                 }
             }
@@ -2253,13 +2242,18 @@ fn gap_clauses(gaps: &[Gap]) -> Parts<'_> {
     ] {
         let mut named = Gap::with_coverage(gaps, coverage).peekable();
         if named.peek().is_some() {
-            parts = parts
-                .text(format!("; {lead}: "))
-                .append(Parts::joined(named, ", ", |gap| {
-                    Parts::new()
-                        .name(gap.package_name())
-                        .text(format!(" ({})", gap.reason().brief()))
-                }));
+            parts =
+                parts
+                    .text("; ")
+                    .text(lead)
+                    .text(": ")
+                    .append(Parts::joined(named, ", ", |gap| {
+                        Parts::new()
+                            .name(gap.package_name())
+                            .text(" (")
+                            .text(gap.reason().brief())
+                            .text(")")
+                    }));
         }
     }
     parts
@@ -2347,30 +2341,43 @@ impl From<Outcome> for SpecStatus {
 
 /// A listing's counts as "3 valid package(s) and 1 refused package(s)", naming
 /// the invalid and refused counts only when either is not zero.
-fn listing_counts(valid: usize, invalid: usize, refused: usize, noun: &str) -> String {
-    let mut parts = vec![format!("{valid} valid {noun}(s)")];
-    if invalid > 0 {
-        parts.push(format!("{invalid} invalid {noun}(s)"));
-    }
-    if refused > 0 {
-        parts.push(format!("{refused} refused {noun}(s)"));
-    }
-    let last = parts.pop().unwrap_or_default();
-    if parts.is_empty() {
-        last
-    } else {
-        format!("{} and {last}", parts.join(", "))
-    }
+fn listing_counts(
+    valid: usize,
+    invalid: usize,
+    refused: usize,
+    noun: &'static str,
+) -> Parts<'static> {
+    let mut counts = vec![(valid, " valid ")];
+    counts.extend(
+        [(invalid, " invalid "), (refused, " refused ")]
+            .iter()
+            .filter(|(count, _)| *count > 0),
+    );
+    let last = counts.len() - 1;
+    counts
+        .into_iter()
+        .enumerate()
+        .fold(Parts::new(), |parts, (index, (count, kind))| {
+            let separator = match index {
+                0 => "",
+                index if index == last => " and ",
+                _ => ", ",
+            };
+            parts
+                .text(separator)
+                .word(count)
+                .text(kind)
+                .text(noun)
+                .text("(s)")
+        })
 }
 
-// Said only when there is one, so a summary with no orphans carries no orphan
-// clause.
-fn orphaned_clause(orphan_count: usize) -> String {
-    if orphan_count == 0 {
-        String::new()
-    } else {
-        format!(", {orphan_count} orphaned")
+// ", 3 orphaned", for a count a summary names only when there is one.
+fn clause_unless_zero(count: usize, what: &'static str) -> Parts<'static> {
+    if count == 0 {
+        return Parts::new();
     }
+    Parts::new().text(", ").word(count).text(what)
 }
 
 crate::parts::display_from_parts!(OperationSuccess);
@@ -2387,7 +2394,8 @@ impl Composed for OperationSuccess {
                 verdict,
                 ..
             } => package_named(package_name)
-                .text(format!(" check completed {verdict}"))
+                .text(" check completed ")
+                .append(verdict.parts())
                 .append(in_environment(environment)),
             OperationSuccess::AllPackageSourcesChecked {
                 checked_count,
@@ -2398,34 +2406,39 @@ impl Composed for OperationSuccess {
                 environment,
                 ..
             } => Parts::new()
-                .text(format!(
-                    "Sources check completed for {checked_count} package(s)"
-                ))
+                .text("Sources check completed for ")
+                .word(checked_count)
+                .text(" package(s)")
                 .append(in_environment(environment))
-                .text(format!(
-                    ": {conflict_count} with conflicts, {not_installed_count} not installed, \
-                     {error_count} could not be checked, {refused_count} spec(s) left out"
-                )),
+                .text(": ")
+                .word(conflict_count)
+                .text(" with conflicts, ")
+                .word(not_installed_count)
+                .text(" not installed, ")
+                .word(error_count)
+                .text(" could not be checked, ")
+                .word(refused_count)
+                .text(" spec(s) left out"),
             OperationSuccess::PackageSourcesChecked {
                 package_name,
                 environment,
                 sources_result,
                 ..
             } => package_named(package_name)
-                .text(match sources_result {
+                .append(match sources_result {
                     SourcesResult::NotInstalled => {
-                        " sources check completed and found it not installed".to_string()
+                        Parts::new().text(" sources check completed and found it not installed")
                     }
                     SourcesResult::NoSourcesCommand => {
-                        " has no sources command defined".to_string()
+                        Parts::new().text(" has no sources command defined")
                     }
                     SourcesResult::Clean { .. }
                     | SourcesResult::Conflicts { .. }
                     | SourcesResult::Error(_)
                     | SourcesResult::CouldNotRun(_)
-                    | SourcesResult::Unconfigured(_) => {
-                        format!(" sources check completed {sources_result}")
-                    }
+                    | SourcesResult::Unconfigured(_) => Parts::new()
+                        .text(" sources check completed ")
+                        .text(sources_result.label()),
                 })
                 .append(in_environment(environment)),
             OperationSuccess::PackageInstalled {
@@ -2448,7 +2461,8 @@ impl Composed for OperationSuccess {
                     Parts::new().text(", at ").path(std::path::Path::new(path))
                 });
                 package_named(package_name)
-                    .text(format!(" {status}"))
+                    .text(" ")
+                    .text(status)
                     .append(in_environment(environment))
                     .append(at)
                     .append(gap_clauses(gaps))
@@ -2462,18 +2476,21 @@ impl Composed for OperationSuccess {
                 ..
             } => {
                 let status = match outcome {
-                    Outcome::Failed => format!(
-                        "validation failed with {error_count} error(s) and {} warning(s)",
-                        warning_count.unwrap_or(0)
-                    ),
-                    Outcome::Found => format!(
-                        "validation completed with {} warning(s)",
-                        warning_count.unwrap_or(0)
-                    ),
-                    Outcome::Clean => "validation completed successfully".to_string(),
+                    Outcome::Failed => Parts::new()
+                        .text("validation failed with ")
+                        .word(error_count)
+                        .text(" error(s) and ")
+                        .word(warning_count.unwrap_or(0))
+                        .text(" warning(s)"),
+                    Outcome::Found => Parts::new()
+                        .text("validation completed with ")
+                        .word(warning_count.unwrap_or(0))
+                        .text(" warning(s)"),
+                    Outcome::Clean => Parts::new().text("validation completed successfully"),
                 };
                 package_named(package_name)
-                    .text(format!(" {status}"))
+                    .text(" ")
+                    .append(status)
                     .append(in_environment(environment))
             }
             OperationSuccess::SpecInfoRetrieved { package_name, .. } => {
@@ -2506,7 +2523,8 @@ impl Composed for OperationSuccess {
                 let status =
                     listing_counts(*valid_count, *invalid_count, *refused_specs, "package");
                 Parts::new()
-                    .text(format!("Package listing completed with {status}"))
+                    .text("Package listing completed with ")
+                    .append(status)
                     .append(in_environment(environment))
                     .append(gap_clauses(gaps))
             }
@@ -2527,14 +2545,17 @@ impl Composed for OperationSuccess {
                 ..
             } => {
                 let dependents = if dependent_packages.is_empty() {
-                    String::new()
+                    Parts::new()
                 } else {
-                    format!(" (had {} dependent package(s))", dependent_packages.len())
+                    Parts::new()
+                        .text(" (had ")
+                        .word(dependent_packages.len())
+                        .text(" dependent package(s))")
                 };
                 package_named(package_name)
                     .text(" removed from ")
                     .path(file_path)
-                    .text(dependents)
+                    .append(dependents)
             }
             OperationSuccess::SpecListGenerated {
                 valid_count,
@@ -2545,7 +2566,8 @@ impl Composed for OperationSuccess {
             } => {
                 let status = listing_counts(*valid_count, *invalid_count, *refused_specs, "spec");
                 Parts::new()
-                    .text(format!("Spec listing completed with {status}"))
+                    .text("Spec listing completed with ")
+                    .append(status)
                     .append(in_environment(environment))
             }
             OperationSuccess::SpecsValidated {
@@ -2563,24 +2585,49 @@ impl Composed for OperationSuccess {
                 use SpecStatus::{Ambiguous, Errors, Unlistable, Unparsable, Warnings};
                 let counts = UnvalidatedCounts::of(unvalidated);
                 let (unparsable_count, uncollected_count) = (counts.unparsable, counts.uncollected);
+                let validated = Parts::new()
+                    .word(validated_count)
+                    .text(" package(s) validated");
                 let mut status = if counts.fail_with(*error_count) {
-                    format!(
-                        "{validated_count} package(s) validated, {error_count} with {Errors}, {warning_count} with {Warnings}, {unparsable_count} {Unparsable}, {uncollected_count} {Ambiguous} or {Unlistable}"
-                    )
+                    validated
+                        .text(", ")
+                        .word(error_count)
+                        .text(" with ")
+                        .word(Errors)
+                        .text(", ")
+                        .word(warning_count)
+                        .text(" with ")
+                        .word(Warnings)
+                        .text(", ")
+                        .word(unparsable_count)
+                        .text(" ")
+                        .word(Unparsable)
+                        .text(", ")
+                        .word(uncollected_count)
+                        .text(" ")
+                        .word(Ambiguous)
+                        .text(" or ")
+                        .word(Unlistable)
                 } else if *warning_count > 0 {
-                    format!(
-                        "{validated_count} package(s) validated, {warning_count} with {Warnings}"
-                    )
+                    validated
+                        .text(", ")
+                        .word(warning_count)
+                        .text(" with ")
+                        .word(Warnings)
                 } else {
-                    format!("{validated_count} package(s) validated successfully")
+                    validated.text(" successfully")
                 };
                 if *other_warning_count > 0 {
-                    status.push_str(&format!(", {other_warning_count} other warning(s)"));
+                    status = status
+                        .text(", ")
+                        .word(other_warning_count)
+                        .text(" other warning(s)");
                 }
                 Parts::new()
                     .text("Spec validation completed")
                     .append(in_environment(environment))
-                    .text(format!(": {status}"))
+                    .text(": ")
+                    .append(status)
             }
             OperationSuccess::DotfilesApplied {
                 deployed_count,
@@ -2593,38 +2640,36 @@ impl Composed for OperationSuccess {
                 environment,
                 ..
             } => {
-                // The summary names failed entries only when there are some.
-                let failed = if *failed_count == 0 {
-                    String::new()
-                } else {
-                    format!(", {failed_count} failed")
-                };
                 let (lead, written, unverified) = match dry_run {
                     None => (
                         "Dotfiles applied",
-                        format!("{deployed_count} deployed"),
-                        String::new(),
+                        Parts::new().word(deployed_count).text(" deployed"),
+                        0,
                     ),
                     Some(DryRunCounts {
                         would_deploy,
                         unverified,
                     }) => (
                         "Dotfiles dry run",
-                        format!("{would_deploy} would deploy"),
-                        match unverified {
-                            0 => String::new(),
-                            unverified => format!(", {unverified} not verifiable"),
-                        },
+                        Parts::new().word(would_deploy).text(" would deploy"),
+                        *unverified,
                     ),
                 };
                 Parts::new()
                     .text(lead)
                     .append(in_environment(environment))
-                    .text(format!(
-                        ": {written}, {up_to_date_count} up to date, {conflict_count} \
-                         conflict(s), {refused_count} refused{failed}{unverified}{}",
-                        orphaned_clause(*orphan_count)
-                    ))
+                    .text(": ")
+                    .append(written)
+                    .text(", ")
+                    .word(up_to_date_count)
+                    .text(" up to date, ")
+                    .word(conflict_count)
+                    .text(" conflict(s), ")
+                    .word(refused_count)
+                    .text(" refused")
+                    .append(clause_unless_zero(*failed_count, " failed"))
+                    .append(clause_unless_zero(unverified, " not verifiable"))
+                    .append(clause_unless_zero(*orphan_count, " orphaned"))
             }
             OperationSuccess::DotfileDriftChecked {
                 new_count,
@@ -2637,26 +2682,29 @@ impl Composed for OperationSuccess {
                 unjudged_count,
                 environment,
                 ..
-            } => {
-                let unjudged = if *unjudged_count == 0 {
-                    String::new()
-                } else {
-                    format!(", {unjudged_count} not checked for orphans")
-                };
-                let matching = if *matches_not_recorded_count == 0 {
-                    String::new()
-                } else {
-                    format!(", {matches_not_recorded_count} matching but not recorded")
-                };
-                Parts::new()
-                    .text("Dotfile drift check")
-                    .append(in_environment(environment))
-                    .text(format!(
-                        ": {new_count} new, {drift_count} drifted out of {total_count}{matching}, \
-                         {refused_count} refused, {unverified_count} not verifiable{}{unjudged}",
-                        orphaned_clause(*orphan_count)
-                    ))
-            }
+            } => Parts::new()
+                .text("Dotfile drift check")
+                .append(in_environment(environment))
+                .text(": ")
+                .word(new_count)
+                .text(" new, ")
+                .word(drift_count)
+                .text(" drifted out of ")
+                .word(total_count)
+                .append(clause_unless_zero(
+                    *matches_not_recorded_count,
+                    " matching but not recorded",
+                ))
+                .text(", ")
+                .word(refused_count)
+                .text(" refused, ")
+                .word(unverified_count)
+                .text(" not verifiable")
+                .append(clause_unless_zero(*orphan_count, " orphaned"))
+                .append(clause_unless_zero(
+                    *unjudged_count,
+                    " not checked for orphans",
+                )),
             OperationSuccess::DotfileTracked {
                 name,
                 target_path,
@@ -2674,9 +2722,10 @@ impl Composed for OperationSuccess {
                     .path(std::path::Path::new(target_path))
                     .text("' in spec '")
                     .name(name)
-                    .text(match mode {
-                        Some(mode) => format!("' with mode {mode}"),
-                        None => "'".to_string(),
+                    .text("'")
+                    .append(match mode {
+                        Some(mode) => Parts::new().text(" with mode ").word(mode),
+                        None => Parts::new(),
                     })
             }
             OperationSuccess::SyncPushComplete { commits_pushed, .. } => {
@@ -2685,7 +2734,12 @@ impl Composed for OperationSuccess {
                         .text("Pushed to remote; the commits it lacked could not be counted");
                 };
                 let label = crate::pluralize(*count, "commit", "commits");
-                Parts::new().text(format!("Pushed {count} {label} to remote"))
+                Parts::new()
+                    .text("Pushed ")
+                    .word(count)
+                    .text(" ")
+                    .text(label)
+                    .text(" to remote")
             }
             OperationSuccess::SyncPullComplete {
                 commits_pulled,
@@ -2695,8 +2749,12 @@ impl Composed for OperationSuccess {
                 ..
             } => {
                 let label = crate::pluralize(*commits_pulled, "commit", "commits");
-                let pulled =
-                    Parts::new().text(format!("Pulled {commits_pulled} {label} from remote"));
+                let pulled = Parts::new()
+                    .text("Pulled ")
+                    .word(commits_pulled)
+                    .text(" ")
+                    .text(label)
+                    .text(" from remote");
                 let clauses: Vec<_> = [
                     ("updated", packages_updated),
                     ("added", packages_added),
@@ -2709,11 +2767,10 @@ impl Composed for OperationSuccess {
                     return pulled;
                 }
                 let clauses = Parts::joined(clauses, "; ", |(lead, names)| {
-                    Parts::new().text(format!("{lead}: ")).append(Parts::joined(
-                        names,
-                        ", ",
-                        |name| Parts::new().name(name),
-                    ))
+                    Parts::new()
+                        .text(lead)
+                        .text(": ")
+                        .append(Parts::joined(names, ", ", |name| Parts::new().name(name)))
                 });
                 pulled.text(" (").append(clauses).text(")")
             }
@@ -2725,9 +2782,10 @@ impl Composed for OperationSuccess {
             }
             OperationSuccess::SyncStatusReported { drift_check } => match drift_check {
                 DriftCheck::Complete => Parts::new().text("Sync status complete"),
-                DriftCheck::Refused(refused) => Parts::new().text(format!(
-                    "Sync status complete, but {refused} refusal(s) left dotfiles unchecked"
-                )),
+                DriftCheck::Refused(refused) => Parts::new()
+                    .text("Sync status complete, but ")
+                    .word(refused)
+                    .text(" refusal(s) left dotfiles unchecked"),
                 DriftCheck::Failed => {
                     Parts::new().text("Sync status complete, but the drift check failed")
                 }
@@ -2736,7 +2794,9 @@ impl Composed for OperationSuccess {
                 package_count,
                 gaps,
             } => Parts::new()
-                .text(format!("Listed dotfiles across {package_count} package(s)"))
+                .text("Listed dotfiles across ")
+                .word(package_count)
+                .text(" package(s)")
                 .append(gap_clauses(gaps)),
         }
     }
@@ -3742,7 +3802,9 @@ impl Composed for UnplacedWrite {
             SpecWrite::Update => "update",
         };
         Parts::new()
-            .text(format!("Refusing to {verb} '"))
+            .text("Refusing to ")
+            .text(verb)
+            .text(" '")
             .name(&self.package_name)
             .text("': selfie could not tell which spec directory ")
             .path(&self.path)
@@ -3826,11 +3888,11 @@ pub enum Settled {
     Unconfirmed,
 }
 
-/// A warning whose sentence is built from parts.
+/// Something a command goes on past, as its sentence.
 // A kind has a variant of its own only when an adapter tells it apart from the
 // others; every other warning is its `Message`.
 #[derive(Debug, Clone)]
-pub enum ComposedWarning {
+pub enum Warning {
     /// About the deploy state.
     DeployState(crate::dotfile_service::DeployStateWarning),
     /// About a standalone dotfiles directory the command could not use.
@@ -3843,9 +3905,9 @@ pub enum ComposedWarning {
     Message(crate::parts::Message),
 }
 
-crate::parts::display_from_parts!(ComposedWarning);
+crate::parts::display_from_parts!(Warning);
 
-impl Composed for ComposedWarning {
+impl Composed for Warning {
     fn parts(&self) -> Parts<'_> {
         match self {
             Self::DeployState(warning) => warning.parts(),
@@ -3855,27 +3917,59 @@ impl Composed for ComposedWarning {
     }
 }
 
-impl From<crate::dotfile_service::DeployStateWarning> for ComposedWarning {
+impl From<crate::dotfile_service::DeployStateWarning> for Warning {
     fn from(warning: crate::dotfile_service::DeployStateWarning) -> Self {
         Self::DeployState(warning)
     }
 }
 
-impl From<DotfilesDirectoryWarning> for ComposedWarning {
+impl From<DotfilesDirectoryWarning> for Warning {
     fn from(warning: DotfilesDirectoryWarning) -> Self {
         Self::DotfilesDirectory(warning)
     }
 }
 
-impl From<crate::parts::Message> for ComposedWarning {
+impl From<crate::parts::Message> for Warning {
     fn from(message: crate::parts::Message) -> Self {
         Self::Message(message)
     }
 }
 
-impl From<Parts<'_>> for ComposedWarning {
+impl From<&'static str> for Warning {
+    fn from(text: &'static str) -> Self {
+        Self::Message(text.into())
+    }
+}
+
+impl From<Parts<'_>> for Warning {
     fn from(parts: Parts<'_>) -> Self {
         Self::Message(parts.into())
+    }
+}
+
+/// What a cancellation stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cancellation {
+    /// An operation, before it did anything.
+    BeforeStart,
+    /// An operation under way, other than those below.
+    Operation,
+    /// An apply.
+    Apply,
+    /// A drift check.
+    DriftCheck,
+}
+
+crate::parts::display_from_parts!(Cancellation);
+
+impl Composed for Cancellation {
+    fn parts(&self) -> Parts<'_> {
+        Parts::new().text(match self {
+            Self::BeforeStart => "Operation canceled before start",
+            Self::Operation => "Operation canceled",
+            Self::Apply => "Apply canceled",
+            Self::DriftCheck => "Drift check canceled",
+        })
     }
 }
 
@@ -3914,7 +4008,7 @@ pub enum PackageEvent {
     /// Operation was canceled
     Canceled {
         operation_info: OperationInfo,
-        reason: String,
+        reason: Cancellation,
     },
 
     /// Trace-level message
@@ -3937,16 +4031,10 @@ pub enum PackageEvent {
         output: ConsoleOutput,
     },
 
-    /// Warning message
+    /// Something the command went on past.
     Warning {
         operation_info: OperationInfo,
-        message: String,
-    },
-
-    /// A warning worded from parts, whose `Display` is its sentence.
-    ComposedWarning {
-        operation_info: OperationInfo,
-        warning: ComposedWarning,
+        warning: Warning,
     },
 
     /// Package information loaded
@@ -4493,12 +4581,12 @@ impl ShellDiagnosis {
 
 /// Words a not-installed check's exit code as a parenthetical that follows a
 /// sentence, such as " (command not found, exit code 127)" or " (exit code 5)".
-/// A check that ended on a signal gets an empty string.
-fn exit_note(exit_code: Option<i32>) -> String {
+/// A check that ended on a signal gets nothing.
+fn exit_note(exit_code: Option<i32>) -> Parts<'static> {
     match (ShellDiagnosis::of_exit_code(exit_code), exit_code) {
-        (Some(diagnosis), _) => format!(" ({diagnosis})"),
-        (None, Some(code)) => format!(" (exit code {code})"),
-        (None, None) => String::new(),
+        (Some(diagnosis), _) => Parts::new().text(" (").append(diagnosis.words()).text(")"),
+        (None, Some(code)) => Parts::new().text(" (exit code ").word(code).text(")"),
+        (None, None) => Parts::new(),
     }
 }
 
@@ -4506,13 +4594,20 @@ crate::parts::display_from_parts!(ShellDiagnosis);
 
 impl Composed for ShellDiagnosis {
     fn parts(&self) -> Parts<'_> {
+        self.words()
+    }
+}
+
+impl ShellDiagnosis {
+    fn words(self) -> Parts<'static> {
         let words = match self {
             Self::CommandNotFound => "command not found",
             Self::CommandNotExecutable => "command not executable",
         };
         Parts::new()
             .text(words)
-            .text(format!(", exit code {}", self.exit_code()))
+            .text(", exit code ")
+            .word(self.exit_code())
     }
 }
 
@@ -5388,10 +5483,10 @@ impl Composed for SkipReason {
             Self::SecretDryRun {
                 commands,
                 link: LinkAtTarget::NoLink,
-            } => Parts::new().text(format!(
-                "dry run: would run {commands} command(s); content not resolved, so no comparison \
-                 is possible"
-            )),
+            } => Parts::new()
+                .text("dry run: would run ")
+                .word(commands)
+                .text(" command(s); content not resolved, so no comparison is possible"),
             Self::SecretDryRun { commands, link } => {
                 let destination = match link {
                     LinkAtTarget::To(path) => {
@@ -5400,9 +5495,9 @@ impl Composed for SkipReason {
                     LinkAtTarget::NoLink | LinkAtTarget::DestinationUnknown => Parts::new(),
                 };
                 Parts::new()
-                    .text(format!(
-                        "dry run: would run {commands} command(s), then replace the symlink"
-                    ))
+                    .text("dry run: would run ")
+                    .word(commands)
+                    .text(" command(s), then replace the symlink")
                     .append(destination)
                     .text(" with a regular file readable only by you")
             }
@@ -5665,13 +5760,15 @@ pub enum CheckVerdict {
     },
 }
 
-impl std::fmt::Display for CheckVerdict {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+crate::parts::display_from_parts!(CheckVerdict);
+
+impl Composed for CheckVerdict {
+    fn parts(&self) -> Parts<'_> {
         match self {
-            CheckVerdict::Installed => f.write_str("successfully"),
-            CheckVerdict::NotInstalled { exit_code, .. } => {
-                write!(f, "and found it not installed{}", exit_note(*exit_code))
-            }
+            CheckVerdict::Installed => Parts::new().text("successfully"),
+            CheckVerdict::NotInstalled { exit_code, .. } => Parts::new()
+                .text("and found it not installed")
+                .append(exit_note(*exit_code)),
         }
     }
 }
@@ -5686,37 +5783,43 @@ pub struct SourcesResultData {
 }
 
 /// What a package's sources command found
-#[derive(Debug, Clone, strum::Display)]
+#[derive(Debug, Clone)]
 pub enum SourcesResult {
     /// Every source the sources command printed is expected. `sources` holds its
     /// lines.
-    #[strum(to_string = "clean")]
     Clean {
         sources: Vec<crate::commands::RedactedText>,
     },
-    #[strum(to_string = "with conflicts")]
     Conflicts {
         sources: Vec<crate::commands::RedactedText>,
         expected: Vec<String>,
     },
-    #[strum(to_string = "not installed")]
     NotInstalled,
-    #[strum(to_string = "no sources command defined")]
     NoSourcesCommand,
     /// The check failed, for the reason carried.
-    #[strum(to_string = "with errors")]
     Error(SourcesError),
     /// The sources command gave no answer, for a reason selfie names.
-    #[strum(to_string = "with errors")]
     CouldNotRun(CheckFailure),
     /// The spec configures nothing for the current environment, so there was
     /// no sources command to run. The message names the environment and the
     /// package.
-    #[strum(to_string = "with errors")]
     Unconfigured(Message),
 }
 
 impl SourcesResult {
+    /// What the check found, in the words its summary uses, such as "clean" or
+    /// "with conflicts". It names none of the values the result holds.
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Clean { .. } => "clean",
+            Self::Conflicts { .. } => "with conflicts",
+            Self::NotInstalled => "not installed",
+            Self::NoSourcesCommand => "no sources command defined",
+            Self::Error(_) | Self::CouldNotRun(_) | Self::Unconfigured(_) => "with errors",
+        }
+    }
+
     /// Whether `source` is one of `expected`, ignoring ASCII case: a sources check
     /// finding any other source has a conflict.
     #[must_use]
@@ -5753,7 +5856,7 @@ impl Composed for SourcesError {
             Self::CommandFailed { exit_code, stderr } => {
                 let failed = Parts::new().text("Sources command failed");
                 let failed = match exit_code {
-                    Some(code) => failed.text(format!(" (exit code {code})")),
+                    Some(code) => failed.text(" (exit code ").word(code).text(")"),
                     None => failed,
                 };
                 // A colon with nothing after it would end the line in a blank. A
@@ -5827,7 +5930,6 @@ impl From<&crate::validation::ValidationIssue> for ValidationIssueData {
 pub enum LogLevel {
     Trace,
     Debug,
-    Warning,
 }
 
 /// A piece of a command's output, tagged with the pipe it came from.
@@ -5895,22 +5997,16 @@ pub struct AddEnvironment {
 #[cfg(test)]
 pub(crate) fn warning_text(event: &PackageEvent) -> Option<String> {
     match event {
-        PackageEvent::Warning { message, .. } => Some(message.clone()),
-        PackageEvent::ComposedWarning { warning, .. } => Some(warning.to_string()),
+        PackageEvent::Warning { warning, .. } => Some(warning.to_string()),
         _ => None,
     }
 }
 
 // The values a warning event names as parts, or `None` for any other event.
-// Panics on a warning sent as finished text. Its twin for integration tests is
-// `warning_values` in tests/unanswered_check_tests.rs, which skips text warnings
-// instead; keep the two in step.
 #[cfg(test)]
-#[track_caller]
 pub(crate) fn warning_values(event: &PackageEvent) -> Option<Vec<String>> {
     match event {
-        PackageEvent::Warning { message, .. } => panic!("sent as text: {message}"),
-        PackageEvent::ComposedWarning { warning, .. } => Some(crate::parts::values_of(
+        PackageEvent::Warning { warning, .. } => Some(crate::parts::values_of(
             &crate::parts::Message::from(warning.parts()),
         )),
         _ => None,
@@ -7963,16 +8059,29 @@ mod tests {
         }
     }
 
+    // A canceled run names what it stopped, in the words both adapters show.
+    #[test]
+    fn a_cancellation_names_what_it_stopped() {
+        for (cancellation, sentence) in [
+            (Cancellation::BeforeStart, "Operation canceled before start"),
+            (Cancellation::Operation, "Operation canceled"),
+            (Cancellation::Apply, "Apply canceled"),
+            (Cancellation::DriftCheck, "Drift check canceled"),
+        ] {
+            assert_eq!(cancellation.to_string(), sentence);
+        }
+    }
+
     #[test]
     fn every_failure_is_failed() {
         let failure = OperationResult::Failure(OperationFailure::Canceled);
         assert_eq!(failure.outcome(), Outcome::Failed);
     }
 
-    fn refusal(kind: RefusalKind, reason: &str, name: &str) -> PackageRefusal {
+    fn refusal(kind: RefusalKind, reason: &'static str, name: &str) -> PackageRefusal {
         PackageRefusal {
             kind,
-            reason: Parts::new().text(reason.to_string()).into(),
+            reason: reason.into(),
             package: RefusedPackage {
                 name: name.to_string(),
                 paths: vec![std::path::PathBuf::from(format!("/p/{name}.yml"))],

@@ -65,9 +65,10 @@ impl IgnoredKey {
             .name(self.key.as_str())
             .text("`");
         match self.renamed_to {
-            Some(to) => key.text(format!(
-                " was renamed to `{to}` and is no longer read. Selfie ignored it."
-            )),
+            Some(to) => key
+                .text(" was renamed to `")
+                .text(to)
+                .text("` and is no longer read. Selfie ignored it."),
             None => key.text(" is not a recognized setting. Selfie ignored it."),
         }
         .into()

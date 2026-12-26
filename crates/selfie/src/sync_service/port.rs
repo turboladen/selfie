@@ -87,28 +87,34 @@ impl crate::parts::Composed for SyncError {
                 } else {
                     "packages"
                 };
-                Parts::new().text(format!("validation failed for {} {noun}", failures.len()))
+                Parts::new()
+                    .text("validation failed for ")
+                    .word(failures.len())
+                    .text(" ")
+                    .text(noun)
             }
-            Self::Privilege(refusal) => {
-                Parts::new().text(format!("{}. {}", refusal.message(), refusal.suggestion()))
-            }
+            Self::Privilege(refusal) => Parts::new()
+                .text(refusal.message())
+                .text(". ")
+                .text(refusal.suggestion()),
             Self::BlankMessage => Parts::new().text(BLANK_COMMIT_MESSAGE),
             Self::UnusedMessage { ahead, .. } => {
                 let refused = "No commit can take the message given: there is nothing to commit";
-                Parts::new().text(match ahead {
-                    Some(1) => format!(
-                        "{refused}. 1 commit is already made and waiting; a push without a \
-                         message pushes it"
+                let refused = Parts::new().text(refused);
+                match ahead {
+                    Some(1) => refused.text(
+                        ". 1 commit is already made and waiting; a push without a message pushes \
+                         it",
                     ),
-                    Some(n) => format!(
-                        "{refused}. {n} commits are already made and waiting; a push without a \
-                         message pushes them"
+                    Some(n) => refused.text(". ").word(n).text(
+                        " commits are already made and waiting; a push without a message pushes \
+                         them",
                     ),
-                    None => format!(
-                        "{refused}. Commits already made cannot be counted; a push without a \
-                         message pushes any that are waiting"
+                    None => refused.text(
+                        ". Commits already made cannot be counted; a push without a message \
+                         pushes any that are waiting",
                     ),
-                })
+                }
             }
         }
     }
@@ -200,9 +206,10 @@ impl crate::parts::Composed for GitFailure {
         match self.commits_kept {
             0 => parts,
             1 => parts.text(". The commit made before it is in your repository and was not pushed"),
-            count => parts.text(format!(
-                ". The {count} commits made before it are in your repository and were not pushed"
-            )),
+            count => parts
+                .text(". The ")
+                .word(count)
+                .text(" commits made before it are in your repository and were not pushed"),
         }
     }
 }
@@ -437,34 +444,54 @@ impl LeftOut {
         } else {
             ("them", "each")
         };
-        let not_committed = format!(
-            "{count} {} not committed, because ",
-            crate::pluralize(count, "changed path is", "changed paths are")
-        );
-        Parts::new().text(match self.reason {
-            LeftOutReason::NoPackage => format!(
-                "{not_committed}no package owns {them}. Use --include-ungrouped to commit {them}"
-            ),
-            LeftOutReason::ReplacesUnowned => format!(
-                "{not_committed}{each} takes the place of a deleted one that no package owns. Use \
-                 --include-ungrouped to commit {}",
-                crate::pluralize(count, "both", "them together")
-            ),
-            LeftOutReason::NestedRepository => format!(
-                "{not_committed}{each} is a git repository of its own. Add {them} to .gitignore, \
-                 or add {each} as a submodule and commit that with git"
-            ),
-            LeftOutReason::RemovedFromIndex => format!(
-                "{not_committed}{each} was removed from git's index and is still on disk. Run 'git \
-                 add' on {them} to keep {them} in the repository, or add {them} to .gitignore to \
-                 stop tracking {them}"
-            ),
-            LeftOutReason::MatchesLastCommit => format!(
-                "{not_committed}on disk {} the last commit. Only what is staged differs: commit that with \
-                 git, or drop it by running 'git restore --staged' on {them}",
-                crate::pluralize(count, "it matches", "they match")
-            ),
-        })
+        let not_committed = Parts::new()
+            .word(count)
+            .text(" ")
+            .text(crate::pluralize(
+                count,
+                "changed path is",
+                "changed paths are",
+            ))
+            .text(" not committed, because ");
+        match self.reason {
+            LeftOutReason::NoPackage => not_committed
+                .text("no package owns ")
+                .text(them)
+                .text(". Use --include-ungrouped to commit ")
+                .text(them),
+            LeftOutReason::ReplacesUnowned => not_committed
+                .text(each)
+                .text(
+                    " takes the place of a deleted one that no package owns. Use \
+                     --include-ungrouped to commit ",
+                )
+                .text(crate::pluralize(count, "both", "them together")),
+            LeftOutReason::NestedRepository => not_committed
+                .text(each)
+                .text(" is a git repository of its own. Add ")
+                .text(them)
+                .text(" to .gitignore, or add ")
+                .text(each)
+                .text(" as a submodule and commit that with git"),
+            LeftOutReason::RemovedFromIndex => not_committed
+                .text(each)
+                .text(" was removed from git's index and is still on disk. Run 'git add' on ")
+                .text(them)
+                .text(" to keep ")
+                .text(them)
+                .text(" in the repository, or add ")
+                .text(them)
+                .text(" to .gitignore to stop tracking ")
+                .text(them),
+            LeftOutReason::MatchesLastCommit => not_committed
+                .text("on disk ")
+                .text(crate::pluralize(count, "it matches", "they match"))
+                .text(
+                    " the last commit. Only what is staged differs: commit that with git, or \
+                     drop it by running 'git restore --staged' on ",
+                )
+                .text(them),
+        }
     }
 }
 
@@ -577,11 +604,13 @@ impl UnreadSpecs {
         let specs = crate::pluralize(self.0.len(), "the spec", "the specs");
         let below = crate::pluralize(self.0.len(), "its directory", "their directories");
         Parts::new()
-            .text(format!("Could not read all of {specs} "))
+            .text("Could not read all of ")
+            .text(specs)
+            .text(" ")
             .append(quoted(&self.0))
-            .text(format!(
-                ", so selfie cannot tell whether the changed files below {below} are private."
-            ))
+            .text(", so selfie cannot tell whether the changed files below ")
+            .text(below)
+            .text(" are private.")
     }
 }
 
@@ -628,13 +657,9 @@ impl PushWarning {
                     ("staged files", "their", "They are")
                 };
                 Parts::new()
-                    .text(format!("{drops} {what} "))
+                    .text(drops).text(" ").text(what).text(" ")
                     .append(quoted(files))
-                    .text(format!(
-                        " from git's index, because what it commits takes {whose} place: git \
-                         cannot hold a file and a directory of the same name. {they} \
-                         neither on disk nor in a commit."
-                    ))
+                    .text(" from git's index, because what it commits takes ").text(whose).text(" place: git cannot hold a file and a directory of the same name. ").text(they).text(" neither on disk nor in a commit.")
             }
             Self::Private { files, because } => {
                 let commits = match fate {
@@ -642,7 +667,7 @@ impl PushWarning {
                     PushFate::Refused => "A push would commit",
                 };
                 let what = crate::pluralize(files.len(), "the file", "files");
-                let of = Parts::new().text(format!("{commits} {what} "));
+                let of = Parts::new().text(commits).text(" ").text(what).text(" ");
                 let of = match because {
                     PrivateBecause::OwnerOnlyMode | PrivateBecause::RunsCommands => {
                         of.text("of a private entry")
@@ -691,7 +716,6 @@ pub trait SyncService: Send + Sync {
     /// Emits [`SyncRepoStatus`](crate::package::event::PackageEvent::SyncRepoStatus),
     /// which names the changed files that private entries copy, then the drift check's own
     /// [`Warning`](crate::package::event::PackageEvent::Warning),
-    /// [`ComposedWarning`](crate::package::event::PackageEvent::ComposedWarning),
     /// [`PackagesRefused`](crate::package::event::PackageEvent::PackagesRefused),
     /// [`DotfileRefused`](crate::package::event::PackageEvent::DotfileRefused)
     /// and [`SpecSkipped`](crate::package::event::PackageEvent::SpecSkipped)

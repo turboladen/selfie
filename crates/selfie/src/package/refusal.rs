@@ -139,10 +139,11 @@ impl Composed for RefusalReason {
             // The remedy travels with the message. Every other reason here ends
             // with what to do about it, and a bare "At least one environment must
             // be defined" leaves a reader to work out where the section goes.
-            Self::NoEnvironments(issue) => match issue.suggestion() {
-                Some(suggestion) => Parts::new().text(format!("{}. {suggestion}", issue.message())),
-                None => Parts::new().text(issue.message().into_owned()),
-            },
+            Self::NoEnvironments(issue) => issue
+                .message
+                .parts()
+                .text(". ")
+                .text(super::validate::NO_ENVIRONMENTS_REMEDY),
         }
     }
 }

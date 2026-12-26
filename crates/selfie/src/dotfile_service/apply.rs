@@ -65,9 +65,6 @@ pub(super) enum Scope {
     Named(String, Vec<CollectionRefusal>),
 }
 
-/// The reason a canceled apply gives.
-pub(super) const APPLY_CANCELED: &str = "Apply canceled";
-
 /// Why an apply stopped before its last entry.
 ///
 /// Each stop other than the deploy state's is worded once, as an
@@ -307,7 +304,7 @@ where
                     loaded.directory_warning().cloned()
                 };
                 if let Some(warning) = warning {
-                    sender.send_composed_warning(warning).await;
+                    sender.send_warning(warning).await;
                 }
                 if options.dry_run {
                     Ledger::Preview(Some(*loaded))
@@ -317,7 +314,7 @@ where
             }
             StateLoad::Unusable(failure) if options.dry_run => {
                 sender
-                    .send_composed_warning(DeployStateWarning::ReadingPast(failure))
+                    .send_warning(DeployStateWarning::ReadingPast(failure))
                     .await;
                 Ledger::Preview(None)
             }
@@ -485,7 +482,7 @@ where
             // answer.
             if matches!(scope, Scope::Named(..)) {
                 sender
-                    .send_composed_warning(
+                    .send_warning(
                         Parts::new()
                             .text("Package '")
                             .name(package.name())
@@ -622,7 +619,7 @@ where
                     && let Some(warning) =
                         execute_disagreement(&repo.source_path, source_execute, mode)
                 {
-                    sender.send_composed_warning(warning).await;
+                    sender.send_warning(warning).await;
                 }
                 let source_mode = repository_file_mode(filesystem, &repo.source_path);
                 if let Some(found) = source_mode
@@ -633,8 +630,11 @@ where
                     )
                     && (current.is_some() || !new_files_are_owner_only(filesystem))
                 {
-                    let advised = warning.parts().text(" ").text(protect_target_advice(found));
-                    sender.send_composed_warning(Message::from(advised)).await;
+                    let advised = warning
+                        .parts()
+                        .text(" ")
+                        .append(protect_target_advice(found));
+                    sender.send_warning(Message::from(advised)).await;
                 }
                 let RepoFile {
                     source,
@@ -927,9 +927,7 @@ where
     {
         // Every deployment is already recorded; only the housekeeping is lost,
         // and the next run redoes it.
-        sender
-            .send_composed_warning(DeployStateWarning::Untidied(e))
-            .await;
+        sender.send_warning(DeployStateWarning::Untidied(e)).await;
     }
 
     Some(OperationResult::Success(

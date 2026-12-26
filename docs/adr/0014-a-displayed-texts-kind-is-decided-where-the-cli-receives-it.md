@@ -410,7 +410,16 @@ writer escapes every escape sequence (§1.8).
    values it names. It holds its own copy of each, is not derived from a typed value, and two are
    equal when their words and values are, however a builder split its text.
 3. A sentence that embeds another `Composed` value appends that value's parts in place, so a path
-   inside a nested cause stays a `Path`. A value that is not `Composed` enters as one `Text`.
+   inside a nested cause stays a `Path`. A `Text` is a literal in the source, one of a closed set of
+   values selfie words itself, such as a count, a file mode or a label, or an error from a closed
+   list whose text names no value. The builders take nothing else as words, so a `String` handed to
+   one fails to compile. No label or error on those lists owns text written at run time, which the
+   compiler checks, apart from two errors. An `io::Error` can, and a source rule (§7.4) refuses one
+   built in shipped code with a message that is not a literal, apart from the few it names. A YAML
+   parse failure can hold the parser's own sentence, which only a gate naming the parser errors that
+   cannot quote the file can build. This stops a value formatted into selfie's words by accident.
+   Text given a static lifetime on purpose passes, since the compiler cannot tell it from a literal.
+   A source rule refuses a leaked string, and text kept in a `static` is left to review.
 4. The CLI renders a `Parts` in one function in `sentence.rs`, and shows a `Composed` value by
    rendering its parts: `Text` as `Prose`, `Name` as `Name`, `Path` as `DisplayPath`, `SpecCommand`
    as a written `Command` on one line (§5.4), without the line breaks at its end, which its part
@@ -436,55 +445,50 @@ writer escapes every escape sequence (§1.8).
    closed enum, and the CLI's match over it has no catch-all.
 6. The MCP server writes each value's `Display`, which is its parts written raw. It therefore shows
    the same words as the CLI, without the CLI's escapes.
-7. These types are `Composed`: `OperationSuccess`, whose `Generic` arm holds only selfie's own
-   words; the deploy state's `StateLoadFailure`, `StateSaveError`, `DeployStateWarning`,
-   `DeployStateFailure` and `DeployStateNotice`; the `FileSystemError`, `IoFailure`, `AbsentReason`
-   and `StatePathError` values those hold; a directory listing's `PackageListError` and the
-   `DirectoryState` it holds; the name check's `NamespaceValidationError`; the
-   `UnreadableDotfilesDirectory` a collection refuses; the `DotfilesDirectoryWarning` a command
-   reading standalone dotfiles sends; the `TrackDirectoryRefusal` a standalone track gives over a
-   directory it could not use; the `ApplyStop` an apply with `stop_on_error` gives for a stop other
-   than the deploy state's; the `Message` a dotfile entry's `Refusal` carries as its sentence and
-   its `Failure` as its sentence and its error, and the `Message` a track's
-   `OperationFailure::Track` carries; the `ComposedWarning` a `PackageEvent::ComposedWarning`
-   carries; a package's `PackageError`; a repository's `PackageRepoError`, with the
-   `UnwritableReason` it carries, and the `LookupFailure` that holds one; a `DependencyFailure`,
-   with the `Message` an unreadable dependency's reason is; a spec file's read failure,
-   `PackageParseError`, and the `PackageParseKind` it holds, with the `RefusedSpecFile`,
-   `UnreadableSpecFile` and `SymlinkReason` that kind carries; the `Message` a not-found failure
-   appends to name a spec file declaring the name; the `CollectionRefusal` a collection gives; the
-   `UnplacedWrite` a spec write refused as unplaced carries; the `SyncError` a sync gives, with the
-   `NotARepository` it refuses a directory outside any git repository with; a git sync's
-   `GitSyncError`, a git status's `GitStatusError`, and the `GitFailure` a sync step fails with; a
-   command's `TimedOut` and `UnusableDirectory`, and the `CommandFailure` an operation fails with
-   when a command did; the `CommandError` a check's command fails with, the `CheckFailure` a check
-   gives no answer with, with the `Message` its cause is, and the `UnknownStatus` a dependency's
-   status is when selfie could not answer for it; the `OperationFailure` an operation fails with,
-   with `Uncreatable`'s refusal, and whose `Generic` arm holds only selfie's own words; the
-   `SourcesError` a sources check fails with, and its `Message` for an environment not configured;
-   the `Message` that words an unknown key, naming it as a `Name`; and a validation issue's message,
-   `IssueMessage`, which is its own text, a `Message` naming values as parts, the deploy state's
-   notice or a `DirectoryIssue`, and which the issue's event payload carries; the `Message` a
-   refused spec's reason is: a refused row, a `PackagesRefused` event, `spec info`'s refusals and
-   the reason of the failure for a spec selfie will not use; the `Message` the warning that a run
-   skips a spec file is; the `NamespaceConflict` that says a name is taken, naming each file that
-   claims it; the sentence of a not-found failure, which names its hint's `name:` value as a `Name`;
-   the `ConfigLoadError` loading the configuration gives; the `Message` that warns a run did not
-   check collisions with sources it could not use, naming each `UncheckedSource`; and the
-   `SkipReason` an entry row gives, naming a secret dry run's link destination as a path.
+7. These types are `Composed`: `OperationSuccess`; the deploy state's `StateLoadFailure`,
+   `StateSaveError`, `DeployStateWarning`, `DeployStateFailure` and `DeployStateNotice`; the
+   `FileSystemError`, `IoFailure`, `AbsentReason` and `StatePathError` values those hold; a
+   directory listing's `PackageListError` and the `DirectoryState` it holds; the name check's
+   `NamespaceValidationError`; the `UnreadableDotfilesDirectory` a collection refuses; the
+   `DotfilesDirectoryWarning` a command reading standalone dotfiles sends; the
+   `TrackDirectoryRefusal` a standalone track gives over a directory it could not use; the
+   `ApplyStop` an apply with `stop_on_error` gives for a stop other than the deploy state's; the
+   `Message` a dotfile entry's `Refusal` carries as its sentence and its `Failure` as its sentence
+   and its error, and the `Message` a track's `OperationFailure::Track` carries; the `Warning` a
+   `PackageEvent::Warning` carries; the `Cancellation` a `PackageEvent::Canceled` carries; a
+   package's `PackageError`; a repository's `PackageRepoError`, with the `UnwritableReason` it
+   carries, and the `LookupFailure` that holds one; a `DependencyFailure`, with the `Message` an
+   unreadable dependency's reason is; a spec file's read failure, `PackageParseError`, and the
+   `PackageParseKind` it holds, with the `RefusedSpecFile`, `UnreadableSpecFile` and `SymlinkReason`
+   that kind carries; the `Message` a not-found failure appends to name a spec file declaring the
+   name; the `CollectionRefusal` a collection gives; the `UnplacedWrite` a spec write refused as
+   unplaced carries; the `SyncError` a sync gives, with the `NotARepository` it refuses a directory
+   outside any git repository with; a git sync's `GitSyncError`, a git status's `GitStatusError`,
+   and the `GitFailure` a sync step fails with; a command's `TimedOut` and `UnusableDirectory`, and
+   the `CommandFailure` an operation fails with when a command did; the `CommandError` a check's
+   command fails with, the `CheckFailure` a check gives no answer with, with the `Message` its cause
+   is, and the `UnknownStatus` a dependency's status is when selfie could not answer for it; the
+   `OperationFailure` an operation fails with, with `Uncreatable`'s refusal; the `SourcesError` a
+   sources check fails with, and its `Message` for an environment not configured; the `Message` that
+   words an unknown key, naming it as a `Name`; and a validation issue's message, `IssueMessage`,
+   which is a `Message` naming values as parts, the deploy state's notice or a `DirectoryIssue`, and
+   which the issue's event payload carries; the `Message` a refused spec's reason is: a refused row,
+   a `PackagesRefused` event, `spec info`'s refusals and the reason of the failure for a spec selfie
+   will not use; the `Message` the warning that a run skips a spec file is; the `NamespaceConflict`
+   that says a name is taken, naming each file that claims it; the sentence of a not-found failure,
+   which names its hint's `name:` value as a `Name`; the `ConfigLoadError` loading the configuration
+   gives; the `Message` that warns a run did not check collisions with sources it could not use,
+   naming each `UncheckedSource`; and the `SkipReason` an entry row gives, naming a secret dry run's
+   link destination as a path.
 8. A new library sentence that names a value the CLI shows elsewhere as a `Name` or a `DisplayPath`
    is `Composed`. The CLI does not compose a new one from the value's fields. A refusal, a failure
-   or a warning an event carries is a `Message`, not a `String`. An event that still carries one as
-   a `String`, such as a warning, moves to a `Message` when it is next changed, and until then
-   `message` shows it as `Prose`. An event may carry an `OperationFailure` itself, as a failed
-   recommend does, when the CLI shows it through `received::failure`. A new or changed warning that
-   names a path, a file or a name is worded from parts and sent through `send_composed_warning`. A
-   warning worded from parts travels as `PackageEvent::ComposedWarning`. Its `ComposedWarning` has a
-   variant of its own only for a kind an adapter tells apart, the deploy state's or the dotfiles
-   directory's, and is otherwise a `Message`. It is named for the mechanism while the `Warning`
-   event still carries Strings, and becomes `Warning` once that event is gone. A step's progress
-   text is a `Message`, whose values are names and paths, so it stays on one line. These stay plain
-   strings: a suggestion, and a sentence the CLI words itself.
+   or a warning an event carries is a `Message` or another `Composed` type, not a `String`. An event
+   may carry an `OperationFailure` itself, as a failed recommend does, when the CLI shows it through
+   `received::failure`. Every warning travels as a `PackageEvent::Warning`, sent through
+   `send_warning`. Its `Warning` has a variant of its own only for a kind an adapter tells apart,
+   the deploy state's, the dotfiles directory's or the one for lost output, and is otherwise a
+   `Message`. A step's progress text is a `Message`, whose values are names and paths, so it stays
+   on one line. These stay plain strings: a suggestion, and a sentence the CLI words itself.
 
 ## Consequences
 

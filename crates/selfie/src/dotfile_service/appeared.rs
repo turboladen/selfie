@@ -95,7 +95,7 @@ pub(super) async fn settle_present<A: Appeared + Send>(
     let outcome = entry.conflict(current).await;
     // After the conflict, so it reads as a note on it.
     let warning = warning(entry.target(), entry.during());
-    entry.sender().send_composed_warning(warning).await;
+    entry.sender().send_warning(warning).await;
     outcome
 }
 

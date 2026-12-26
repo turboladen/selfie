@@ -13,12 +13,13 @@ const PACKAGE: &str = "PACKAGE";
 const PATH: &str = "/PATH";
 const ROOT: &str = "/ROOT";
 
-// How many of each kind `parts` held: names, paths and commands.
+// How many of each kind `parts` held: names, paths, commands and git's texts.
 #[derive(Default)]
 struct Kinds {
     names: usize,
     paths: usize,
     commands: usize,
+    foreign: usize,
 }
 
 impl Kinds {
@@ -50,9 +51,7 @@ impl Kinds {
                     assert!(names.contains(&command.word()), "{command:?} in {value:?}");
                     self.commands += 1;
                 }
-                Part::Foreign(text) => {
-                    panic!("a success names no foreign text: {text:?} in {value:?}")
-                }
+                Part::Foreign(_) => self.foreign += 1,
                 Part::Output(text) => {
                     panic!("a success quotes no command's output: {text:?} in {value:?}")
                 }
@@ -81,9 +80,9 @@ fn every_value_a_success_summary_names_is_its_kind() {
     // Every value the fixtures name is counted, so a value pushed as text,
     // or a fixture added or lost, changes a count here.
     assert_eq!(
-        (kinds.names, kinds.paths, kinds.commands),
-        (34, 4, 0),
-        "names, paths and commands"
+        (kinds.names, kinds.paths, kinds.commands, kinds.foreign),
+        (34, 4, 0, 0),
+        "names, paths, commands and git's texts"
     );
 }
 
@@ -120,10 +119,11 @@ fn every_value_a_deploy_state_sentence_names_is_its_kind() {
 
     // Every value the fixtures name is counted, so a value pushed as text,
     // or a fixture added or lost, changes a count here. The track failure
-    // offers the one command.
+    // offers the one command, and git's text is in a cause and in the two
+    // failures that hold one.
     assert_eq!(
-        (kinds.names, kinds.paths, kinds.commands),
-        (0, 102, 1),
-        "names, paths and commands"
+        (kinds.names, kinds.paths, kinds.commands, kinds.foreign),
+        (0, 107, 1, 3),
+        "names, paths, commands and git's texts"
     );
 }

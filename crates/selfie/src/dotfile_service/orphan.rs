@@ -276,7 +276,7 @@ pub(super) async fn check<F: FileSystem>(
         // for, a short survey changes no answer.
         if !unproduced.is_empty() {
             sender
-                .send_composed_warning(shortfall_warning(shortfall, unproduced.len()))
+                .send_warning(shortfall_warning(shortfall, unproduced.len()))
                 .await;
         }
         // With nothing deployable in this environment there is nothing the check
@@ -335,9 +335,9 @@ fn resolved_for_comparison<F: FileSystem>(filesystem: &F, target: &str) -> Optio
 /// in question.
 fn shortfall_warning(shortfall: &Shortfall, count: usize) -> Message {
     let skipped = Parts::new()
-        .text(format!(
-            "Not checking {count} deployed target(s) for orphans: "
-        ))
+        .text("Not checking ")
+        .word(count)
+        .text(" deployed target(s) for orphans: ")
         .append(shortfall.parts());
     match shortfall {
         Shortfall::NothingProduced => skipped.text(

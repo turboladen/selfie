@@ -632,7 +632,7 @@ pub(super) fn read_repo_file<F: FileSystem>(
                 .text("Cannot read source '")
                 .path(source_path)
                 .text("': ")
-                .text(e.to_string()),
+                .append(e.parts()),
         )
     })?;
 

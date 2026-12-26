@@ -65,6 +65,8 @@ mockall.workspace = true
 # production entry above, which cargo unifies into the test build.
 nix = { workspace = true, features = ["fs"] }
 serde_json.workspace = true
+# Asserts that a type which can hold a value is not one a sentence takes as words.
+static_assertions = "1.1"
 test-common = { path = "../test-common/" }
 tracing-subscriber.workspace = true
 tokio = { version = "1.44", features = [
