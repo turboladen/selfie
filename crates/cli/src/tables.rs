@@ -161,8 +161,8 @@ impl SafeTable {
     }
 
     /// Add a row holding `command` under the field name `key`, and, when the
-    /// command reads as another, a row under it holding its escaped note, so
-    /// the note's lines line up with the command's. Each key is styled as
+    /// command has a note, a row under it holding that note, so the note's lines
+    /// line up with the command's. Each key is styled as
     /// [`format_key`](crate::formatters::format_key) styles it.
     pub(crate) fn add_command_row(&mut self, key: Literal, command: Command) -> &mut Self {
         let key_cell = |key| Cell::from(crate::formatters::format_key(key));

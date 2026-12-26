@@ -28,6 +28,10 @@ continuation indent.
 
 Amended 2026-12-22: §9 has a spec's command leave out the line breaks at its end.
 
+Amended 2026-12-26: §5.5 defines the note under a command as marking one that would not paste and
+run as shown, or that holds an invisible character, and names three limits. §4.4 gives the note its
+own indent in a list.
+
 ## Context
 
 `selfie-cli` prints text from outside selfie: spec, package and environment names, paths, spec
@@ -184,7 +188,8 @@ Options considered:
    take the same kinds, and a detail's continuation lines hang under the source column.
 4. A cell that lists values shows one to a line. A value's status can end in a command and its note
    (§9.4), which ends the line it is on, so a list joined on one line would put the next value after
-   the note.
+   the note. Each value starts at the cell's edge and its note two columns inside it, so a note
+   cannot read as another value.
 
 ### 5. A displayed command stays runnable
 
@@ -216,15 +221,35 @@ when it is pasted.
    breaks and tabs are kept, and §3 lays out its lines. Inside a library sentence (§9.4) it is shown
    on one line instead: a line break or a tab in it shows as an escape, so the sentence stays one
    line and the note follows it.
-5. A command holding a character the strict set escapes and rules 3 and 4 do not, such as U+200B,
-   reads as another command while running correctly. A note under it shows the whole command with
-   the strict set escaped, except that a spec's multi-line command keeps its line breaks, so each
-   line of the note sits under the line it explains; §3 lays the note out. A command shown on one
-   line inside a sentence has a one-line note, its line breaks escaped too. The command above the
-   note stays as rules 3 and 4 leave it, so it still pastes and runs. A command a library sentence
-   suggests (§9.4) is also noted when rule 3 escapes a character in its operand, such as a line feed
-   or a tab, since it then does not run as shown; a command the CLI composes is noted for the strict
-   set alone.
+5. A note under a command, labeled `Escaped:`, marks one that would not paste and run as shown, or
+   that holds an invisible character. These give a note:
+   - a control character such as ESC shows as `\u{1b}`, so it gives a note;
+   - a tab in a command shown on several lines is drawn as spaces, so it gives one. The two can run
+     differently: `<<-EOF` strips leading tabs and not spaces, so a heredoc indented with tabs can
+     end where one drawn the same way does not;
+   - a line break or a tab shown as `\n` or `\t` in a command on one line gives one, since it reads
+     like a command that spells out those two characters. That holds for a dotfile's command source,
+     where `echo a` then `echo b` shows as `echo a\necho b`, for a command inside a sentence, and
+     for a suggested command such as `mkdir -p -- '/d/a\tb'`;
+   - an invisible character, or a blank other than a space, such as U+200B, U+00A0 or an emoji
+     joiner, gives one. Rules 3 and 4 leave those as they are, so the command still runs, but a
+     reader cannot see them.
+
+   The note is the whole command with the strict set escaped, except that a spec's command shown on
+   several lines keeps its line breaks, so each line of the note sits under the line it explains; §3
+   lays the note out. `Command::note` is the one place that decides it.
+
+   The note has three known limits:
+   - a space at the end of a line in a command shown on several lines gives no note and does not
+     show, because a table pads each line with spaces. `echo \` before a line break continues the
+     line and `echo \` before a space and a line break does not, yet the two are drawn alike, and so
+     are a heredoc's `EOF` and `EOF` followed by a space;
+   - a note does not say which of its escapes the command spells out itself, because a backslash is
+     never escaped. On one line, a command holding a tab and a spelled-out `\n` reads like one
+     holding a spelled-out `\t` and a line break, note included;
+   - the indent §3 gives a command's lines after the first gives no note. `cat <<EOF`, `hello` and
+     `EOF` copied from a table row have an indented `EOF`, which does not end the heredoc, so the
+     command does not run as copied.
 
 ### 6. Only DisplayManager builds a prompt
 
@@ -383,16 +408,14 @@ writer escapes every escape sequence (§1.8).
    as a written `Command` on one line (§5.4), without the line breaks at its end, which its part
    leaves out (§9.1), `Foreign` as one `Name` for each of its lines, so its line breaks stay and the
    rest of each line takes the strict set, and `Command` as a `Command` of selfie's `Literal` words
-   and the part's shell word, with the program's words from an exhaustive match. A command that
-   shows any character escaped is followed by a note under the line that holds it, which ends at the
-   first line break after the command or at the end of the sentence: §5.5's note for a character the
-   strict set escapes, and the command as shown for a control character such as a line feed or a
-   tab, which the command already shows escaped and so does not run as shown. A value whose parts
-   can hold a command therefore ends the line it is shown on. A sentence that ends in a `Text`
-   leaves out the line breaks at its end, as `message` does, before escaping. The match has no
-   catch-all, so a new part fails to compile until the CLI says how to show it. A `Composed` type is
-   not a `Sentence` (§2.2), so `sentence()` refuses it at compile time, and a source rule (§7.4)
-   keeps every `Composed` type off the list of `Sentence`s.
+   and the part's shell word, with the program's words from an exhaustive match. A command that has
+   a note (§5.5) is followed by it under the line that holds it, which ends at the first line break
+   after the command or at the end of the sentence. A value whose parts can hold a command therefore
+   ends the line it is shown on. A sentence that ends in a `Text` leaves out the line breaks at its
+   end, as `message` does, before escaping. The match has no catch-all, so a new part fails to
+   compile until the CLI says how to show it. A `Composed` type is not a `Sentence` (§2.2), so
+   `sentence()` refuses it at compile time, and a source rule (§7.4) keeps every `Composed` type off
+   the list of `Sentence`s.
 5. A `Command` part is a `SuggestedCommand`, built only by its three constructors.
    `SuggestedCommand::apply` quotes a name as one shell word, after `--` when it starts with a dash,
    through `selfie::fs::shell_operand`; `make_directory` quotes a path through
@@ -472,7 +495,10 @@ Costs:
 
 - Nearly every print call site changes. `print_warning(format!(..))` becomes a `shown!` over kinds,
   which is longer to write.
-- A command holding an invisible character takes two lines, the command and its escaped note.
+- A command with a note takes two lines or more, the command and its escaped note. Under a
+  tab-indented heredoc or a multi-line command source the note looks like a copy of the command.
+  That is accepted: it is what tells the command from a plain one that is drawn the same way and
+  runs differently.
 - A path converted by `to_string_lossy` and written into a `Prose` sentence is escaped at prose
   strictness. §2.2 keeps paths out of sentences where it matters, and no gate enforces it.
 - Homoglyphs, such as a Cyrillic `а` in place of a Latin `a`, are not escaped by any kind.

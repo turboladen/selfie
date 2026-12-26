@@ -22,8 +22,7 @@ pub(crate) fn base_directory_line(kind: BaseKind, directory: &Path) -> Shown {
 /// relative to the base with any var names, or the command. A file under no
 /// known base is shown in full, and a recorded spelling is marked as one. A
 /// path is shown as a [`DisplayPath`]; a command is a [`Command`] on one line,
-/// which keeps its blanks so it still pastes as it runs, with its note when it
-/// reads as another.
+/// which keeps its blanks as written, with its note when it has one.
 pub(crate) fn relative_text(source: &DotfileSource) -> SourceText {
     match source {
         DotfileSource::File(RepoPath { base: None, .. })
@@ -65,8 +64,7 @@ impl SourceText {
         }
     }
 
-    /// Returns the command's note when the source is a command that reads as
-    /// another.
+    /// Returns the command's note when the source is a command that has one.
     pub(crate) fn note(&self) -> Option<Shown> {
         match self {
             Self::Plain(_) => None,

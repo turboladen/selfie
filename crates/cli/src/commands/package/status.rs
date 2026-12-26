@@ -512,12 +512,12 @@ mod tests {
         }
     }
 
-    // An install command that reads as another gets an `Escaped` row right
-    // under it, whose lines start where the command's do and keep its line
-    // breaks; a check command that reads as written gets none. A tab is kept
+    // An install command holding an invisible character gets an `Escaped` row
+    // right under it, whose lines start where the command's do and keep its line
+    // breaks; a plain check command gets none. A tab is kept
     // in the command, which the table expands, and escaped in the note.
     #[test]
-    fn a_command_that_reads_as_another_gets_an_escaped_row() {
+    fn a_command_hiding_a_character_gets_an_escaped_row() {
         let env_status = EnvironmentStatusData {
             environment_name: TEST_ENV.to_string(),
             is_current: false,

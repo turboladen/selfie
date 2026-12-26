@@ -480,9 +480,8 @@ impl EventProcessor {
                                 // command creates a directory whose name carries it.
                                 Some(mkdir) => {
                                     let shown = received::suggested(&mkdir);
-                                    received::noted_suggestion(
+                                    crate::terminal_text::noted(
                                         shown!("{}. Or create it with: {}", settings, shown),
-                                        &mkdir,
                                         &shown,
                                     )
                                 }
@@ -3306,8 +3305,8 @@ mod tests {
         );
     }
 
-    // An orphaned target deployed from a command that reads as another names
-    // the command in its warning, and the escaped command follows on the
+    // An orphaned target deployed from a command holding an invisible character
+    // names the command in its warning, and the escaped command follows on the
     // warning's next line.
     #[tokio::test]
     async fn an_orphan_from_a_command_that_reads_as_another_notes_the_command() {

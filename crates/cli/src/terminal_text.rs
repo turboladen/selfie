@@ -14,8 +14,9 @@
 //! makes it read as another; a [`Content`] line of a file keeps its tabs;
 //! [`Prose`] and a tool's [`Output`] escape only what can act on the terminal
 //! or reorder the text, so emoji sequences and joiners render. A [`Command`]
-//! escapes no more than that, so it still pastes as it runs, and its note shows
-//! it escaped as a name would be. selfie's own text is a [`Literal`].
+//! escapes no more than that, and its note says when it would not paste and run
+//! as it is shown, or holds a character that cannot be seen. selfie's own text is
+//! a [`Literal`].
 
 use std::borrow::Cow;
 use std::fmt;
@@ -39,8 +40,8 @@ enum Policy {
     // `Sgr::Escape`.
     Guard(Sgr),
     // This escapes the guard set, a newline and a tab, for a command on one
-    // line. It escapes neither an invisible character nor a blank, so the
-    // command still pastes as it runs; its note shows those.
+    // line. It escapes neither an invisible character nor a blank, so a command
+    // holding only those still pastes as it runs; its note shows them.
     CommandLine,
 }
 
@@ -426,11 +427,33 @@ kinds! {
     /// its lines, what could reorder the text is escaped, and a URL's user name
     /// and password show as `***`.
     Output;
-    /// Holds a command for the user to run, or one a spec runs, escaped only
-    /// where showing it would act on the terminal or reorder the text, so it
-    /// still pastes as it runs. When it holds a character that makes it read as
-    /// another command, [`Command::note`] shows it escaped.
-    Command;
+}
+
+/// Holds a command for the user to run, or one a spec runs, escaped only where
+/// showing it would act on the terminal or reorder the text, or break the one
+/// line it is shown on. [`Command::note`] says when it would not paste and run
+/// as it is shown, or holds a character that cannot be seen.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Command {
+    shown: String,
+    // Whether an escape stands in `shown` for a character of the command. The
+    // escaped text alone cannot tell, since a command may hold the characters
+    // `\u{1b}` or `\n` itself.
+    altered: bool,
+}
+
+impl fmt::Display for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.shown)
+    }
+}
+
+trusted!(Command);
+
+impl From<Command> for Shown {
+    fn from(command: Command) -> Self {
+        Self(command.shown)
+    }
 }
 
 impl Name {
@@ -542,6 +565,15 @@ impl Word<'_> {
 }
 
 impl Command {
+    // The one place a command is escaped, so each is known to be altered or not.
+    fn escaped(text: &str, policy: Policy) -> Self {
+        let shown = escape(text, policy);
+        Self {
+            altered: matches!(shown, Cow::Owned(_)),
+            shown: shown.into_owned(),
+        }
+    }
+
     /// Builds a command selfie composes from `words`, joined by spaces on one
     /// line. Each argument from outside selfie is quoted as one shell word, and
     /// a line break or a tab in one shows as an escape. Returns `None` when an
@@ -549,9 +581,7 @@ impl Command {
     /// remedy.
     pub(crate) fn composed<'a>(words: impl IntoIterator<Item = Word<'a>>) -> Option<Self> {
         let words: Vec<String> = words.into_iter().map(Word::quoted).collect::<Option<_>>()?;
-        Some(Self(
-            escape(&words.join(" "), Policy::CommandLine).into_owned(),
-        ))
+        Some(Self::escaped(&words.join(" "), Policy::CommandLine))
     }
 
     /// Builds a command from selfie's own `words` followed by the operands of
@@ -561,13 +591,13 @@ impl Command {
     pub(crate) fn with_quoted(words: &[Literal], command: &SuggestedCommand) -> Self {
         let mut line: Vec<&str> = words.iter().map(|literal| literal.as_str()).collect();
         line.push(command.word());
-        Self(escape(&line.join(" "), Policy::CommandLine).into_owned())
+        Self::escaped(&line.join(" "), Policy::CommandLine)
     }
 
     /// Shows a command a spec's author wrote as written, keeping its line
     /// breaks and tabs for the layout to place.
     pub(crate) fn written(text: &str) -> Self {
-        Self(escape(text, Policy::Guard(Sgr::Escape)).into_owned())
+        Self::escaped(text, Policy::Guard(Sgr::Escape))
     }
 
     /// Shows a command a spec's author wrote on one line, where a line break
@@ -578,26 +608,44 @@ impl Command {
     // names only install and check commands; this reads a command source as an
     // author's command shown on one line.
     pub(crate) fn one_line(text: &str) -> Self {
-        Self(escape(text, Policy::CommandLine).into_owned())
+        Self::escaped(text, Policy::CommandLine)
     }
 
-    /// Returns the whole command with every invisible character and every
-    /// blank other than a space shown as an escape and its line breaks kept,
-    /// or `None` when the command shows nothing of the kind.
+    /// Returns the whole command with every invisible character, every blank
+    /// other than a space and every tab shown as an escape and its line breaks
+    /// kept, when an escape stands in the command as shown, or it holds a tab, an
+    /// invisible character or such a blank. A line break shown as one calls for no
+    /// note.
+    ///
+    /// A command with no note can still differ from the real one in a table: a
+    /// space at the end of a line does not show, and each line after the first
+    /// is indented. A note does not say which of its escapes the command spells
+    /// out itself.
     pub(crate) fn note(&self) -> Option<Shown> {
+        if !self.needs_note() {
+            return None;
+        }
         // Escaping what is already escaped changes nothing, so the strict
         // escape of the shown text is the strict escape of the command. It
         // escapes line by line, so each line of the note matches a line of the
         // command.
-        let lines: Vec<Cow<'_, str>> = self
-            .0
+        let lines = self
+            .shown
             .split('\n')
-            .map(|line| escape(line, Policy::Strict))
-            .collect();
-        lines
-            .iter()
-            .any(|line| matches!(line, Cow::Owned(_)))
-            .then(|| Shown(lines.join("\n")))
+            .map(|line| escape(line, Policy::Strict));
+        Some(Shown(lines.collect::<Vec<_>>().join("\n")))
+    }
+
+    // Whether something in the command as shown keeps it from pasting and running
+    // as the real one, or cannot be seen: an escape, a tab, or a character of the
+    // strict set. A space at the end of a line and the layout's own indent are
+    // not looked for.
+    //
+    // A tab counts, because every layout draws one as spaces: `<<-EOF` strips
+    // leading tabs and not spaces, so a heredoc indented with tabs can end where
+    // one drawn the same way does not.
+    fn needs_note(&self) -> bool {
+        self.altered || self.shown.contains(|c| c != '\n' && in_strict_set(c))
     }
 }
 
@@ -618,7 +666,7 @@ pub(crate) fn padded(text: &(impl Trusted + ?Sized), columns: usize) -> Shown {
     shown!("{}{}", text, spaces(fill))
 }
 
-/// Labels the note under a command that reads as another.
+/// Labels the note under a command, which [`Command::note`] gives.
 pub(crate) const ESCAPED: Literal = lit!("Escaped");
 
 /// Returns `text`, followed by `command` on a line of its own and the
@@ -911,28 +959,68 @@ mod tests {
         }
     }
 
-    // A note appears exactly when the command shows a character the strict set
-    // escapes, and keeps a written command's line breaks, so each of its lines
-    // sits under the line it explains.
+    // A command has a note when an escape stands in it for a character, or when
+    // it holds a tab, which is drawn as spaces, or a character that cannot be
+    // seen. A line break shown as one gives none, and neither does a command
+    // that spells out an escape itself. A written command's note keeps its line
+    // breaks, so each of its lines sits under the line it explains.
     #[test]
-    fn a_note_appears_only_when_the_command_reads_as_another() {
+    fn a_note_appears_when_the_command_would_not_run_as_shown_or_hides_a_character() {
         let note = |command: Command| command.note().map(Shown::into_string);
 
-        assert_eq!(note(Command::written("brew install bat")), None);
-        assert_eq!(note(Command::written("echo 日本 café\nnext")), None);
-        assert_eq!(note(Command::written("echo \u{1b}[2J")), None);
-        assert_eq!(
-            note(Command::written("echo a\u{200B}b")).as_deref(),
-            Some("echo a\\u{200b}b")
-        );
-        assert_eq!(
-            note(Command::written("echo 'a\u{A0}b'\n\tdone")).as_deref(),
-            Some("echo 'a\\u{a0}b'\n\\tdone")
-        );
-        assert_eq!(
-            note(Command::one_line("echo a\u{2800}\nb")).as_deref(),
-            Some("echo a\\u{2800}\\nb")
-        );
+        for plain in [
+            "brew install bat",
+            "echo 日本 café\nnext",
+            "cat <<EOF\n  one\nEOF",
+            "printf '\\u{1b}[2J\\n\\t'",
+        ] {
+            assert_eq!(note(Command::written(plain)), None, "{plain:?}");
+        }
+        assert_eq!(note(Command::one_line("printf '\\u{1b}\\n\\t'")), None);
+        for (command, expected) in [
+            (
+                Command::written("cat <<-EOF\n\tone\n\tEOF"),
+                "cat <<-EOF\n\\tone\n\\tEOF",
+            ),
+            (Command::one_line("echo a\necho b"), "echo a\\necho b"),
+            (Command::one_line("echo 'a\tb'"), "echo 'a\\tb'"),
+            (Command::written("echo \u{1b}[2J"), "echo \\u{1b}[2J"),
+            (Command::written("a\rb"), "a\\rb"),
+            (Command::written("a\u{202E}b"), "a\\u{202e}b"),
+            (Command::written("echo a\u{200B}b"), "echo a\\u{200b}b"),
+            (Command::written("👩\u{200D}🚀"), "👩\\u{200d}🚀"),
+            (Command::written("❤\u{FE0F}"), "❤\\u{fe0f}"),
+            (
+                Command::written("echo 'a\u{A0}b'\n\tdone"),
+                "echo 'a\\u{a0}b'\n\\tdone",
+            ),
+            (
+                Command::one_line("echo a\u{2800}\nb"),
+                "echo a\\u{2800}\\nb",
+            ),
+            (Command::one_line("a\u{1b}b\n\tc"), "a\\u{1b}b\\n\\tc"),
+            (Command::one_line("a\r\nb"), "a\\r\\nb"),
+        ] {
+            assert_eq!(note(command).as_deref(), Some(expected));
+        }
+    }
+
+    // A command selfie composes shows a line break in an argument as an escape,
+    // so it does not run as shown, and its note says so.
+    #[test]
+    fn a_composed_command_is_noted_when_an_argument_shows_escaped() {
+        let note = |name: &str| {
+            Command::composed([Word::Literal(lit!("selfie")), Word::Operand(name)])
+                .expect("no NUL")
+                .note()
+                .map(Shown::into_string)
+        };
+
+        assert_eq!(note("tool"), None);
+        assert_eq!(note("a b"), None);
+        assert_eq!(note("a\nb").as_deref(), Some("selfie 'a\\nb'"));
+        assert_eq!(note("a\u{1b}b").as_deref(), Some("selfie 'a\\u{1b}b'"));
+        assert_eq!(note("a\u{A0}b").as_deref(), Some("selfie 'a\\u{a0}b'"));
     }
 
     // Each argument from outside selfie is one shell word, quoted only where
