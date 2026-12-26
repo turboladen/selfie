@@ -76,7 +76,7 @@ flags do not close every route: a `~` dotfile target resolves against `HOME` wha
 so does the deploy-state fallback whenever no `state_directory` is configured and no
 `--state-directory`. Use `just sandbox-run <args>`, which mints a throwaway `HOME`, and
 `sandboxed_command` in `crates/cli/tests/common.rs` for tests. Neither sandboxes **execution** —
-`install`, `check` and `audit` commands, and any `command:` dotfile source, still run for real on
+`install`, `check` and `sources` commands, and any `command:` dotfile source, still run for real on
 this machine, so fixtures must use inert commands such as `true` or `echo`.
 
 An empty or unset `HOME` is not a sandbox: Rust's home lookup falls back to `getpwuid`, so selfie

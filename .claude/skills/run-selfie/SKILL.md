@@ -41,7 +41,7 @@ Each `list-tools` or `call` spawns one fresh `selfie-mcp` and tears it down, so 
 in that `HOME` carries over between invocations.
 
 The sandbox covers config and filesystem reads, not execution. `selfie-mcp` uses a real
-`ShellCommandRunner`: `selfie_package_install`, `check`, `audit` and any package's `command:`
+`ShellCommandRunner`: `selfie_package_install`, `check`, `sources` and any package's `command:`
 dotfile source run for real on this machine, and `selfie_apply_dotfiles` can write to any absolute
 target path a package spec names. Fixtures must use inert commands (`true`, `echo ...`).
 

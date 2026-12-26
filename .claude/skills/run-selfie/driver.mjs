@@ -51,7 +51,7 @@ class McpClient {
   constructor(home, binPath) {
     // `detached: true` makes this process a process-group leader (POSIX) so
     // close() can kill the whole group, not just selfie-mcp: it runs install
-    // /check/audit commands as its own children, and killing only the parent
+    // /check/sources commands as its own children, and killing only the parent
     // leaves a slow one running past this driver's exit — reproduced with a
     // 30s install and the 15s request() timeout below, where selfie-mcp died
     // on schedule but the shelled-out sleep kept running, unkillable via pid.

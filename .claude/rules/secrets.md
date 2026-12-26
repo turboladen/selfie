@@ -2,7 +2,7 @@
 paths:
   - "crates/selfie/src/dotfile_service/**/*.rs"
   - "crates/selfie/src/package/event.rs"
-  - "crates/selfie/src/package/service/audit.rs"
+  - "crates/selfie/src/package/service/sources.rs"
   - "crates/selfie/src/package/service/install.rs"
   - "crates/selfie/src/package/service/steps.rs"
   - "crates/selfie/src/commands/clean.rs"
@@ -111,7 +111,7 @@ Test egress at the **boundary**, not by listing known paths:
     `OperationFailure::not_installed_after_install(.., &StreamedOutput)` and
     `OperationFailure::install_timed_out(.., StreamedTail)` build them, from an install's output.**
     `StreamedOutput` and `StreamedTail` have private fields, and only the streaming install step
-    (`execute_command_streaming`) builds either, so a check's, an audit's, a finder's or a
+    (`execute_command_streaming`) builds either, so a check's, a sources command's, a finder's or a
     provider's output cannot be passed to any of them from any crate. `execute_streaming` itself
     returns a `StreamedExit`, which no failure constructor takes, so streaming some other command
     through the public trait does not produce forwardable output either; the `compile_fail` doctests
@@ -146,7 +146,7 @@ Test egress at the **boundary**, not by listing known paths:
     `BoundedText`, whose fields are private, so no struct-variant literal — library, adapter, or
     test — can put raw or unbounded text there. A runner error on the resolve path stays a
     `CommandError`, whose parts bound each value it names.
-  - **`AuditResult::Error` is a `String`.** It builds a `BoundedText` at the construction site and
+  - **`SourcesResult::Error` is a `String`.** It builds a `BoundedText` at the construction site and
     renders it into its sentence, because it is a rendered sentence rather than a stderr field. The
     redaction and the bound there are still something a person has to remember (selfie-k4gb); it is
     the site to check when adding a failure exit.
@@ -166,8 +166,8 @@ Test egress at the **boundary**, not by listing known paths:
   - **It bounds forwarded output, not every string in a failure.** `ExecutionFailed`'s `command` is
     a plain unbounded `String`, user-authored package-file text rather than process output. Its
     sentence and the MCP failure's `command` field carry it bounded, through `command_bounded`. A
-    check or list row's `command` and `AuditResultData`'s `audit_command` reach the MCP JSON raw —
-    do not read the bullet above as a claim that they are bounded.
+    check or list row's `command` and `SourcesResultData`'s `sources_command` reach the MCP JSON raw
+    — do not read the bullet above as a claim that they are bounded.
 - **Streamed command output reaches every adapter's event stream raw, and each adapter decides who
   sees it.** `execute_command_streaming` sends every chunk of an install command's stdout **and**
   stderr as `PackageEvent::Info`, on success and on failure alike, unbounded and unredacted. A chunk
@@ -212,7 +212,8 @@ Neither list is repeated here: change the rule, the table and the ADR together.
     `Display` value, git's included.
   - `BoundedText::of_diff` for a unified diff of a dotfile, and only for that. It escapes control
     characters where the others remove them.
-  - `RedactedText::new` for one whole line that is not bounded, such as an audit's source.
+  - `RedactedText::new` for one whole line that is not bounded, such as a line of a sources
+    command's output.
   - `TerminalPrompt::new` for a question a command asks on its terminal.
   - `redact_urls` for a `String` that no type protects. Prefer the types.
 
