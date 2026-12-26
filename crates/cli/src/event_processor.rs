@@ -573,10 +573,7 @@ impl EventProcessor {
             },
 
             PackageEvent::Canceled { reason, .. } => {
-                self.display.print_warning(shown!(
-                    "Operation canceled: {}",
-                    received::composed(&reason)
-                ));
+                self.display.print_warning(received::composed(&reason));
             }
 
             // The recommended package's install command is its own waiting step,
@@ -2691,6 +2688,29 @@ mod tests {
             index_of(&lines, "frag") < index_of(&lines, "check completed"),
             "{lines:?}"
         );
+    }
+
+    // A cancellation is one sentence that names what stopped, once.
+    #[tokio::test]
+    async fn a_cancellation_prints_what_it_stopped_once() {
+        use selfie::package::event::Cancellation;
+
+        for (reason, expected) in [
+            (Cancellation::BeforeStart, "Operation canceled before start"),
+            (Cancellation::Operation, "Operation canceled"),
+            (Cancellation::Apply, "Apply canceled"),
+            (Cancellation::DriftCheck, "Drift check canceled"),
+        ] {
+            let printed = printed_for(
+                verbose(),
+                vec![PackageEvent::Canceled {
+                    operation_info: make_operation_info("bat"),
+                    reason,
+                }],
+            )
+            .await;
+            assert_eq!(texts(&printed), [expected]);
+        }
     }
 
     // A fragment still open when the operation is canceled prints, labeled
