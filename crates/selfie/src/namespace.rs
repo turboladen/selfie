@@ -5,8 +5,7 @@
 //! `packages/foo.yaml`. This module provides validation to enforce that
 //! constraint.
 
-use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::package::port::{
     LookupKind, PackageError, PackageListError, PackageRepoError, PackageRepository,
@@ -171,54 +170,82 @@ impl NamespaceConflict {
     }
 
     /// The files that claim the name, for a sentence: the path itself for one
-    /// file, and each path quoted for several, so a comma or a space in a path
-    /// cannot be mistaken for the separator.
+    /// file, and each path quoted for several, so a comma, a space or a quote in
+    /// a path cannot be mistaken for the separator.
     #[must_use]
-    pub fn claimants(&self) -> String {
+    pub fn claimants(&self) -> Parts<'_> {
         match self.paths() {
-            [only] => only.display().to_string(),
-            [rest @ .., last] => {
-                let quoted = |path: &PathBuf| format!("{:?}", path.display().to_string());
-                let rest = rest.iter().map(quoted).collect::<Vec<_>>().join(", ");
-                format!("{rest} and {}", quoted(last))
-            }
+            [only] => Parts::new().path(only),
+            [rest @ .., last] => Parts::joined(rest, ", ", |path| in_quotes(path))
+                .text(" and ")
+                .append(in_quotes(last)),
             // `new` refuses an empty list, so no conflict reaches this arm.
-            [] => String::new(),
+            [] => Parts::new(),
         }
     }
 }
 
+// `path` in quotes, with a backslash before each quote and each backslash in it,
+// so that only the last quote reads as its end.
+fn in_quotes(path: &Path) -> Parts<'_> {
+    let open = Parts::new().text("\"");
+    let text = path.display().to_string();
+    let named = if text.contains(['"', '\\']) {
+        // Text with escapes added names no file, so it enters as a name.
+        open.name(text.replace('\\', r"\\").replace('"', r#"\""#))
+    } else {
+        open.path(path)
+    };
+    named.text("\"")
+}
+
+crate::parts::display_from_parts!(NamespaceConflict);
+
 /// The fact that the name is already taken, and by which files, as one
 /// sentence. It carries no remedy: what to do about it depends on what the
 /// caller was trying to do.
-impl fmt::Display for NamespaceConflict {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (name, files, count) = (&self.name, self.claimants(), self.paths().len());
+impl Composed for NamespaceConflict {
+    fn parts(&self) -> Parts<'_> {
+        let name = self.name.as_str();
+        let taken_by = |spec| {
+            Parts::new()
+                .text("The name '")
+                .name(name)
+                .text("' is taken by a ")
+                .text(spec)
+                .text(" that could not be loaded (")
+                .append(self.claimants())
+                .text(").")
+        };
+        // Several files claiming one name is itself a problem: every command
+        // that looks the name up refuses it until all but one are gone.
+        let claimed_by = |specs| {
+            Parts::new()
+                .text(format!("{} ", self.paths().len()))
+                .text(specs)
+                .text(" claim the name '")
+                .name(name)
+                .text("', ")
+                .append(self.claimants())
+                .text("; all but one must be removed.")
+        };
         match self.kind() {
-            ConflictKind::DotfileSpec => {
-                write!(f, "A dotfile spec named '{name}' already exists ({files}).")
-            }
-            ConflictKind::Package => write!(f, "'{name}' is already a package ({files})."),
-            ConflictKind::UnloadablePackage => write!(
-                f,
-                "The name '{name}' is taken by a package spec that could not be loaded ({files})."
-            ),
-            ConflictKind::UnloadableDotfileSpec => write!(
-                f,
-                "The name '{name}' is taken by a dotfile spec that could not be loaded ({files})."
-            ),
-            // Several files claiming one name is itself a problem: every command
-            // that looks the name up refuses it until all but one are gone.
-            ConflictKind::SeveralDotfileSpecs => write!(
-                f,
-                "{count} dotfile specs claim the name '{name}', {files}; all but one must be \
-                 removed."
-            ),
-            ConflictKind::SeveralPackages => write!(
-                f,
-                "{count} package specs claim the name '{name}', {files}; all but one must be \
-                 removed."
-            ),
+            ConflictKind::DotfileSpec => Parts::new()
+                .text("A dotfile spec named '")
+                .name(name)
+                .text("' already exists (")
+                .append(self.claimants())
+                .text(")."),
+            ConflictKind::Package => Parts::new()
+                .text("'")
+                .name(name)
+                .text("' is already a package (")
+                .append(self.claimants())
+                .text(")."),
+            ConflictKind::UnloadablePackage => taken_by("package spec"),
+            ConflictKind::UnloadableDotfileSpec => taken_by("dotfile spec"),
+            ConflictKind::SeveralDotfileSpecs => claimed_by("dotfile specs"),
+            ConflictKind::SeveralPackages => claimed_by("package specs"),
         }
     }
 }
@@ -245,9 +272,7 @@ crate::parts::display_from_parts!(NamespaceValidationError);
 impl Composed for NamespaceValidationError {
     fn parts(&self) -> Parts<'_> {
         match self {
-            // The conflict's sentence is not built from parts, so it enters as
-            // one text.
-            Self::Conflict(conflict) => Parts::new().text(conflict.to_string()),
+            Self::Conflict(conflict) => conflict.parts(),
             // `error` leads with the directory's own path, so no noun goes in front
             // of it: "the dotfiles directory /home/me/dots could not be listed" reads
             // as two subjects.
@@ -791,6 +816,66 @@ mod tests {
             "3 dotfile specs claim the name 'rc', \"/d/a, b/rc.yml\", \"/d/Rc.yaml\" and \
              \"/d/rc.yaml\"; all but one must be removed."
         );
+    }
+
+    // A quote or a backslash in a path is escaped, so only the quotes around each
+    // path are bare.
+    #[test]
+    fn a_quote_in_a_claimants_path_does_not_end_it() {
+        let conflict = NamespaceConflict::new(
+            "x",
+            NameLocation::Packages,
+            vec![r#"/re"po/x.yaml"#.into(), r"/re\po/x.yml".into()],
+            || ClaimantKind::Spec,
+        )
+        .expect("two claimants");
+
+        assert_eq!(
+            conflict.to_string(),
+            r#"2 package specs claim the name 'x', "/re\"po/x.yaml" and "/re\\po/x.yml"; all but one must be removed."#
+        );
+    }
+
+    // Every conflict's sentence carries the name as a name and each file as a
+    // path, so a terminal can escape them, and each file is named once.
+    #[test]
+    fn a_conflict_carries_its_name_and_files_as_parts() {
+        use crate::parts::Part;
+        use NameLocation::{Dotfiles, Packages};
+
+        let one = ["/s/x\u{200B}.yml"].as_slice();
+        let several = ["/s/x\u{200B}.yaml", "/s/a, b/x.yml", "/s/x.yml"].as_slice();
+        for found_in in [Packages, Dotfiles] {
+            for (paths, claimant) in [
+                (one, ClaimantKind::Spec),
+                (one, ClaimantKind::Unparsable),
+                (one, ClaimantKind::Unloadable),
+                (several, ClaimantKind::Spec),
+            ] {
+                let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+                let conflict =
+                    NamespaceConflict::new("n\u{200B}m", found_in.clone(), files, || claimant)
+                        .expect("a claimant");
+                let error = NamespaceValidationError::from(conflict.clone());
+
+                for parts in [conflict.parts(), error.parts()] {
+                    let mut names = Vec::new();
+                    let mut named = Vec::new();
+                    for part in &parts {
+                        match part {
+                            Part::Name(name) => names.push(name.as_ref()),
+                            Part::Path(path) => named.push(path.as_ref()),
+                            Part::Text(text) => {
+                                assert!(!text.contains(['\u{200B}', '/']), "{text:?}");
+                            }
+                            other => panic!("neither words nor a value: {other:?}"),
+                        }
+                    }
+                    assert_eq!(names, ["n\u{200B}m"]);
+                    assert_eq!(named, conflict.paths());
+                }
+            }
+        }
     }
 
     // A name no file claims is no conflict, so no sentence can list nothing.

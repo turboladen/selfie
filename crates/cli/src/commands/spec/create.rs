@@ -257,7 +257,7 @@ fn taken_name_refusal(conflict: &namespace::NamespaceConflict) -> Shown {
         | namespace::Remedy::ChooseAnotherName
         | namespace::Remedy::RemoveTheDotfileSpec => lit!("Choose a different name."),
     };
-    shown!("{} {}", crate::received::sentence(conflict), remedy)
+    shown!("{} {}", crate::received::composed(conflict), remedy)
 }
 
 /// Why a spec cannot be created under `name`, given the namespace check's
@@ -326,7 +326,7 @@ fn get_valid_package_name(
                 if let Some(existing_package) = editable {
                     display.print_warning(shown!(
                         "{} Edit it, or choose a different name.",
-                        crate::received::sentence(&conflict)
+                        crate::received::composed(&conflict)
                     ));
 
                     let action = display.select(

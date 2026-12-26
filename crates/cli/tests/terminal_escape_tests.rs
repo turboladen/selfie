@@ -2286,3 +2286,134 @@ fn a_recommends_unanswered_check_is_noted() {
         "{printed}"
     );
 }
+
+// The refusal of a taken name shows each file that claims it as a path, so a
+// line break or U+200B in the directory shows escaped and draws no line, on
+// every command that asks whether a name is free.
+#[test]
+fn a_taken_name_shows_the_files_that_claim_it_as_paths() {
+    let temp = setup_default_test_config();
+    let home = temp.path().canonicalize().unwrap();
+    let repo = home.join("re\u{200B}\npo");
+    let (packages, dotfiles) = (repo.join("packages"), repo.join("dotfiles"));
+    fs::create_dir_all(&packages).unwrap();
+    fs::create_dir_all(&dotfiles).unwrap();
+    let raw = home.display();
+    fs::write(
+        home.join(".config/selfie/config.yaml"),
+        format!(
+            "environment: {SELFIE_ENV}\npackage_directory: \"{raw}/re\\u200B\\npo/packages\"\n\
+             dotfiles_directory: \"{raw}/re\\u200B\\npo/dotfiles\"\n"
+        ),
+    )
+    .unwrap();
+    let broken = "name: [unclosed\n";
+    let package = |name: &str| {
+        format!("name: {name}\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n")
+    };
+    fs::write(packages.join("pk.yml"), package("pk")).unwrap();
+    fs::write(packages.join("pbad.yml"), broken).unwrap();
+    fs::write(packages.join("ptwo.yml"), package("ptwo")).unwrap();
+    fs::write(packages.join("ptwo.yaml"), package("ptwo")).unwrap();
+    for file in ["rc", "dtwo"] {
+        fs::write(
+            dotfiles.join(file).with_extension("yml"),
+            format!("name: {file}\n"),
+        )
+        .unwrap();
+    }
+    fs::write(dotfiles.join("dbad.yml"), broken).unwrap();
+    fs::write(dotfiles.join("dtwo.yaml"), "name: dtwo\n").unwrap();
+    fs::write(home.join("file"), "x").unwrap();
+
+    let shown = |directory: &str, file: &str| format!(r"{raw}/re\u{{200b}}\npo/{directory}/{file}");
+    let create = ["spec", "create"].as_slice();
+    let edit = ["spec", "edit"].as_slice();
+    let track = ["dotfiles", "track"].as_slice();
+    for (command, name, directory, files) in [
+        (create, "pk", "packages", ["pk.yml"].as_slice()),
+        (create, "pbad", "packages", &["pbad.yml"]),
+        (create, "ptwo", "packages", &["ptwo.yaml", "ptwo.yml"]),
+        (create, "rc", "dotfiles", &["rc.yml"]),
+        (create, "dbad", "dotfiles", &["dbad.yml"]),
+        (create, "dtwo", "dotfiles", &["dtwo.yaml", "dtwo.yml"]),
+        (edit, "rc", "dotfiles", &["rc.yml"]),
+        (edit, "dbad", "dotfiles", &["dbad.yml"]),
+        (edit, "dtwo", "dotfiles", &["dtwo.yaml", "dtwo.yml"]),
+        (track, "pk", "packages", &["pk.yml"]),
+        (track, "rc", "dotfiles", &["rc.yml"]),
+        (track, "dbad", "dotfiles", &["dbad.yml"]),
+        (track, "dtwo", "dotfiles", &["dtwo.yaml", "dtwo.yml"]),
+    ] {
+        let mut selfie = sandboxed_std_command(&temp);
+        // Set, so `spec edit` asks whether the name is free. No case reaches it.
+        selfie.env("EDITOR", "true");
+        selfie.arg("--no-color").args(command).arg(name);
+        if command == track {
+            selfie.arg(home.join("file"));
+        }
+        let out = selfie.output().unwrap();
+        let printed = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+
+        assert!(!out.status.success(), "{command:?} {name}: {printed}");
+        assert!(
+            !printed.contains('\u{200B}'),
+            "{command:?} {name}: {printed:?}"
+        );
+        // The refusal is one line, naming every file once.
+        for file in files {
+            let path = shown(directory, file);
+            let named = printed
+                .lines()
+                .filter(|line| line.contains(&format!("'{name}'")) && line.contains(&path))
+                .count();
+            assert_eq!(named, 1, "{command:?} {name}: {path} in {printed}");
+        }
+    }
+}
+
+// Several files that claim a name are listed in quotes. A quote or a backslash
+// in the directory is escaped, so it cannot read as the end of a path, and
+// U+200B shows as an escape of its own.
+#[test]
+fn a_quote_in_a_directory_does_not_end_a_listed_path() {
+    for (directory, shown) in [
+        ("plain dir", "plain dir"),
+        ("re\"po", r#"re\"po"#),
+        ("re\\p\u{200B}o", r"re\\p\u{200b}o"),
+    ] {
+        let temp = setup_default_test_config();
+        let home = temp.path().canonicalize().unwrap();
+        let packages = home.join(directory);
+        fs::create_dir_all(&packages).unwrap();
+        fs::write(
+            home.join(".config/selfie/config.yaml"),
+            format!(
+                "environment: {SELFIE_ENV}\npackage_directory: '{}'\n",
+                packages.display()
+            ),
+        )
+        .unwrap();
+        for file in ["two.yml", "two.yaml"] {
+            fs::write(
+                packages.join(file),
+                format!("name: two\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n"),
+            )
+            .unwrap();
+        }
+
+        let out = sandboxed_std_command(&temp)
+            .args(["--no-color", "spec", "create", "two"])
+            .output()
+            .unwrap();
+        let printed = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+
+        assert!(!out.status.success(), "{printed}");
+        let shown = format!("{}/{shown}", home.display());
+        let sentence = format!(
+            "2 package specs claim the name 'two', \"{shown}/two.yaml\" and \"{shown}/two.yml\"; \
+             all but one must be removed."
+        );
+        assert!(printed.contains(&sentence), "{sentence}\nin: {printed}");
+    }
+}

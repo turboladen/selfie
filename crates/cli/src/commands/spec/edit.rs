@@ -168,19 +168,19 @@ async fn create_for_edit(
                 "'{}' is a standalone dotfile spec, and `spec edit` opens package specs only. \
                  Edit {} directly.",
                 Name::new(package_name),
-                crate::received::message(conflict.claimants())
+                crate::sentence::rendered(&conflict.claimants())
             ),
             Some((conflict, Some(namespace::ClaimantKind::Unparsable))) => shown!(
                 "'{}' is a standalone dotfile spec that does not parse, and `spec edit` opens \
                  package specs only. Edit {} directly to fix it.",
                 Name::new(package_name),
-                crate::received::message(conflict.claimants())
+                crate::sentence::rendered(&conflict.claimants())
             ),
             Some((conflict, None)) => shown!(
                 "Several standalone dotfile specs claim '{}', {}, and `spec edit` opens package \
                  specs only. Remove all but one, then edit the one left directly.",
                 Name::new(package_name),
-                crate::received::message(conflict.claimants())
+                crate::sentence::rendered(&conflict.claimants())
             ),
             // An editor cannot fix one that is not a readable file.
             Some((_, Some(namespace::ClaimantKind::Unloadable))) | None => {

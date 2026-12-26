@@ -123,6 +123,17 @@ impl Server {
     // Sends a request and returns its `result`, failing on an error response
     // or on no response within the deadline.
     fn request(&mut self, method: &str, params: Value) -> Value {
+        let response = self.respond(method, params);
+        assert!(
+            response.get("error").is_none(),
+            "{method} failed: {response}"
+        );
+        response["result"].clone()
+    }
+
+    // Sends a request and returns the whole response to it, failing on no
+    // response within the deadline.
+    fn respond(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_id;
         self.next_id += 1;
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
@@ -139,11 +150,7 @@ impl Server {
             if response["id"] != id || response.get("method").is_some() {
                 continue;
             }
-            assert!(
-                response.get("error").is_none(),
-                "{method} failed: {response}"
-            );
-            return response["result"].clone();
+            return response;
         }
     }
 
@@ -714,4 +721,57 @@ fn a_secret_in_a_home_repository_deploys_only_once_git_ignores_it() {
     }
     let published = git(&remote, &["ls-tree", "-r", "--name-only", "main"]);
     assert!(!published.contains("etc/token"), "{published}");
+}
+
+// A refusal that lists several files quotes each path. A quote or a backslash in
+// the directory is escaped, so it cannot read as the end of a path, and
+// `conflicting_paths` gives each path as it is.
+#[test]
+fn a_quote_in_a_directory_does_not_end_a_listed_path() {
+    let (_temp, home) = sandbox();
+    for (directory, shown) in [
+        ("plain dir", "plain dir"),
+        ("re\"po", r#"re\"po"#),
+        (r"re\po", r"re\\po"),
+    ] {
+        let packages = home.join(directory);
+        std::fs::create_dir_all(&packages).unwrap();
+        std::fs::write(
+            home.join(".config/selfie/config.yaml"),
+            format!(
+                "environment: sandbox\npackage_directory: '{}'\n",
+                packages.display()
+            ),
+        )
+        .unwrap();
+        for file in ["two.yml", "two.yaml"] {
+            std::fs::write(
+                packages.join(file),
+                "name: two\nenvironments:\n  sandbox:\n    install: \"true\"\n",
+            )
+            .unwrap();
+        }
+        let mut server = Server::spawn(&home);
+        server.initialize();
+
+        let response = server.respond(
+            "tools/call",
+            json!({
+                "name": "selfie_spec_create",
+                "arguments": { "package": "two", "environment": "sandbox", "install": "true" },
+            }),
+        );
+
+        let message = response["error"]["message"].as_str().unwrap_or_default();
+        let shown = format!("{}/{shown}", home.display());
+        let sentence = format!(
+            "2 package specs claim the name 'two', \"{shown}/two.yaml\" and \"{shown}/two.yml\"; \
+             all but one must be removed."
+        );
+        assert!(message.contains(&sentence), "{sentence}\nin: {response}");
+        assert_eq!(
+            response["error"]["data"]["conflicting_paths"],
+            json!([packages.join("two.yaml"), packages.join("two.yml")])
+        );
+    }
 }

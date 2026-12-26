@@ -5,7 +5,6 @@
 use std::borrow::Cow;
 use std::fmt::Display;
 
-use selfie::namespace::NamespaceConflict;
 use selfie::package::event::{OperationType, SpecStatus};
 use selfie::parts::{Composed, Part, Parts, Program, Subcommand, SuggestedCommand};
 use selfie::yaml::ParseFailure;
@@ -39,7 +38,6 @@ macro_rules! sentences {
 }
 
 sentences!(
-    NamespaceConflict,
     OperationType,
     ParseFailure,
     SpecStatus,
