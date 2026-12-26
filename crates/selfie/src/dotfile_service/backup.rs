@@ -371,6 +371,7 @@ fn suffix() -> String {
 mod tests {
     use super::*;
     use crate::fs::MockFileSystem;
+    use crate::package::SpelledPath;
 
     const CHECKSUM_LEN: usize = 64;
 
@@ -709,7 +710,7 @@ mod tests {
         fs.expect_path_exists()
             .returning(|path| Path::new("/state").starts_with(path));
         failure(&fs, Path::new(ROOT), &copy_directory(), error)
-            .of_entry("bat", KEY)
+            .of_entry("bat", SpelledPath::new(KEY))
             .message
             .to_string()
     }
@@ -820,7 +821,7 @@ mod tests {
         let failure = keep(&fs, Path::new(ROOT), KEY, b"old", Former::Tracked)
             .err()
             .expect("the copy failed")
-            .of_entry("bat", KEY);
+            .of_entry("bat", SpelledPath::new(KEY));
 
         assert_eq!(failure.operation, EntryOperation::Backup);
         assert!(
@@ -849,8 +850,8 @@ mod tests {
             std::io::Error::from(ErrorKind::PermissionDenied),
         ));
 
-        let failure =
-            failure(&fs, Path::new(ROOT), &copy_directory(), &error).of_entry("bat", target);
+        let failure = failure(&fs, Path::new(ROOT), &copy_directory(), &error)
+            .of_entry("bat", SpelledPath::new(target));
 
         assert_eq!(
             crate::parts::values_of(&failure.message),

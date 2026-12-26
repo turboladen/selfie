@@ -208,7 +208,7 @@ where
         let mut seen = std::collections::HashSet::new();
         let dotfile_targets: Vec<String> = dotfiles
             .iter()
-            .map(|(_, c)| c.target().to_string())
+            .map(|(_, c)| c.target().as_written().to_string())
             .filter(|t| seen.insert(t.clone()))
             .collect();
         sender

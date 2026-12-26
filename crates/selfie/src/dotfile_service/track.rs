@@ -21,7 +21,7 @@ use crate::{
         },
     },
     package::{
-        DotfileEntry, ModesOnDisk, Package, SpecOrigin,
+        DotfileEntry, ModesOnDisk, Package, SpecOrigin, SpelledPath,
         event::{EventSender, OperationFailure, OperationResult, OperationSuccess, StepCount},
         port::{Created, PackageRepoError, PackageRepository},
     },
@@ -70,7 +70,12 @@ impl Tracker {
     /// entry has. `None` when it is.
     #[must_use]
     pub fn mode_refusal(&self, asked: TrackMode) -> Option<Message> {
-        other_mode_refusal(asked, &self.target, self.mode, &self.spec_path)
+        other_mode_refusal(
+            asked,
+            SpelledPath::new(&self.target),
+            self.mode,
+            &self.spec_path,
+        )
     }
 }
 
@@ -86,7 +91,8 @@ pub fn trackers_of<H: HomeDir + ?Sized>(
     target: &TargetPath,
     environment: &str,
 ) -> Vec<Tracker> {
-    let is_for_target = |entry: &DotfileEntry| expand_target_path(home, entry.target()) == *target;
+    let is_for_target =
+        |entry: &DotfileEntry| expand_target_path(home, entry.target().as_written()) == *target;
     // Every scope, not only the current environment's: an entry under another
     // environment deploys the file on the machines using it, and nothing across
     // specs overrides another spec's entry.
@@ -111,7 +117,7 @@ pub fn trackers_of<H: HomeDir + ?Sized>(
             Some(Tracker {
                 spec_name,
                 spec_path: package.path().clone(),
-                target: entry.target().to_string(),
+                target: entry.target().as_written().to_string(),
                 mode: entry.mode(),
                 origin: package.origin(),
             })
@@ -325,7 +331,7 @@ fn already_tracked_refusal_warning(refusal: &FileSystemError) -> Message {
 fn tracked_copy_path(spec_path: &Path, entry: &DotfileEntry) -> PathBuf {
     let spec_dir = spec_path.parent().unwrap_or_else(|| Path::new("."));
     match entry.source() {
-        Some(source) => spec_dir.join(source),
+        Some(source) => spec_dir.join(source.as_path()),
         None => spec_path.to_path_buf(),
     }
 }
@@ -342,7 +348,7 @@ fn unusual_mode(found: FileMode, created: FileMode) -> Option<FileMode> {
 /// `None` when `current`, the entry's mode, is the one `asked` for.
 fn other_mode_refusal(
     asked: TrackMode,
-    target: &str,
+    target: SpelledPath<'_>,
     current: Option<FileMode>,
     spec_path: &Path,
 ) -> Option<Message> {
@@ -356,7 +362,7 @@ fn other_mode_refusal(
     }
     let parts = Parts::new()
         .text("'")
-        .path(Path::new(target))
+        .path(target)
         .text("' is already tracked");
     let message = match current {
         Some(mode) => parts.text(format!(" with mode {mode}")),
@@ -743,7 +749,9 @@ where
         .package
         .dotfiles_for_environment(filesystem, config.environment())
         .into_iter()
-        .find(|entry| expand_target_path(filesystem, entry.target()) == expanded_target);
+        .find(|entry| {
+            expand_target_path(filesystem, entry.target().as_written()) == expanded_target
+        });
 
     if let Some(entry) = already_tracked {
         // Nothing is written here, so a target selfie cannot write to is reported
@@ -769,7 +777,7 @@ where
         return OperationResult::Success(OperationSuccess::DotfileTracked {
             name: spec.name,
             source_path: tracked_copy_path(&spec.spec_path, &entry),
-            target_path: entry.target().to_string(),
+            target_path: entry.target().as_written().to_string(),
             mode: entry.mode(),
             was_already_tracked: true,
             environment: config.environment().to_string(),
@@ -1988,6 +1996,24 @@ mod tests {
         assert_eq!(
             crate::parts::values_of(&already_tracked_refusal(&fs, &target).expect("refused")),
             ["/h/r\u{200B}c", "/h/v\u{200B}ault"]
+        );
+    }
+
+    // The refusal of a mode the entry does not have names the entry's target, as
+    // its spec spells it, and the spec as path parts.
+    #[test]
+    fn an_other_mode_refusal_names_its_paths_as_parts() {
+        let message = other_mode_refusal(
+            TrackMode::Omit,
+            SpelledPath::new("~/r\u{200B}c"),
+            Some(FileMode::of_bits(0o600)),
+            Path::new("/p\u{200B}k/git.yml"),
+        )
+        .expect("refused");
+
+        assert_eq!(
+            crate::parts::values_of(&message),
+            ["~/r\u{200B}c", "/p\u{200B}k/git.yml"]
         );
     }
 

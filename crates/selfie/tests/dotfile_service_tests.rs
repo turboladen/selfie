@@ -8,7 +8,7 @@
 // `dotfiles/<name>/`. That is why most tests create source files under
 // `dirs.package_dir`.
 
-use selfie::package::SpecOrigin;
+use selfie::package::{SpecOrigin, SpelledPath};
 use std::path::{Path, PathBuf};
 
 use futures::StreamExt;
@@ -5268,9 +5268,9 @@ environments:
         package
             .dotfiles()
             .iter()
-            .map(|e| (e.source(), e.target()))
+            .map(|e| (e.source(), e.target().as_written()))
             .collect::<Vec<_>>(),
-        vec![(Some("gem/.gemrc"), "~/.gemrc")],
+        vec![(Some(SpelledPath::new("gem/.gemrc")), "~/.gemrc")],
         "one shared entry must be added:\n{spec}"
     );
     assert!(dirs.package_dir.join("gem").join(".gemrc").exists());
@@ -5366,7 +5366,7 @@ async fn a_tracked_target_under_home_is_recorded_relative_to_it() {
     .expect("the tracked spec should load again");
     assert_eq!(
         reread.package().dotfiles()[0].target(),
-        "~/.config/ghostty/config"
+        SpelledPath::new("~/.config/ghostty/config")
     );
 }
 
@@ -15055,7 +15055,11 @@ dotfiles:
     let targets: Vec<&str> = listed
         .packages
         .iter()
-        .flat_map(|p| p.dotfiles_with_scope().into_iter().map(|(_, e)| e.target()))
+        .flat_map(|p| {
+            p.dotfiles_with_scope()
+                .into_iter()
+                .map(|(_, e)| e.target().as_written())
+        })
         .collect();
     assert_eq!(targets, ["~/.from-packages"], "{listed:?}");
     assert!(

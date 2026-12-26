@@ -8,8 +8,8 @@ use crate::validation::{IssueMessage, ValidationErrorCategory, ValidationIssue, 
 
 use super::{
     DotfileEntry, DotfileField, EnvironmentField, KnownFields, Package, PackageField,
-    RefusalReason, ScopedEntry, TargetCollision, TopLevelKeys, UnknownEntryKey, UnknownKey,
-    dotfile_field, environment_field, protect_target_advice,
+    RefusalReason, ScopedEntry, SpelledPath, TargetCollision, TopLevelKeys, UnknownEntryKey,
+    UnknownKey, dotfile_field, environment_field, protect_target_advice,
 };
 use super::{Override, overrides, seen_in};
 
@@ -33,7 +33,7 @@ pub struct TemplateReference<'a> {
     /// Field path naming the entry, e.g. `dotfiles[0]`.
     pub field: String,
     /// The template's path, relative to the package file's directory.
-    pub source: &'a str,
+    pub source: SpelledPath<'a>,
     /// The entry's declared bindings.
     pub vars: &'a BTreeMap<String, String>,
 }
@@ -238,7 +238,7 @@ pub fn validate_template_vars(
                         .text("Dotfile var '")
                         .name(name)
                         .text("' is declared but never used in template '")
-                        .path(Path::new(reference.source))
+                        .path(reference.source)
                         .text("'"),
                 ),
                 Some("Check for a misspelling in the template or in the var name."),
@@ -263,7 +263,7 @@ pub fn unreadable_template_issue(
         Message::from(
             Parts::new()
                 .text("Dotfile template '")
-                .path(Path::new(reference.source))
+                .path(reference.source)
                 .text("' cannot be read: ")
                 .append(error.parts()),
         ),
@@ -391,11 +391,11 @@ fn doubtful_mode(
 pub(crate) fn execute_disagreement_issue(
     scoped: &ScopedEntry<'_>,
     concerns: bool,
-    source: &str,
+    source: SpelledPath<'_>,
     found: ExecuteBits,
     mode: FileMode,
 ) -> Option<ValidationIssue> {
-    crate::fs::mode::execute_disagreement(Path::new(source), found, mode).map(|message| {
+    crate::fs::mode::execute_disagreement(source.as_path(), found, mode).map(|message| {
         doubtful_mode(
             scoped,
             concerns,
@@ -412,14 +412,12 @@ pub(crate) fn execute_disagreement_issue(
 pub(crate) fn exposed_target_issue(
     scoped: &ScopedEntry<'_>,
     concerns: bool,
-    source: &str,
+    source: SpelledPath<'_>,
     found: FileMode,
     new_files_are_owner_only: impl FnOnce() -> bool,
 ) -> Option<ValidationIssue> {
     // Validation does not look at targets.
-    let message = scoped
-        .entry
-        .exposed_target(Path::new(source), found, None)?;
+    let message = scoped.entry.exposed_target(source.as_path(), found, None)?;
     let make = if !concerns || new_files_are_owner_only() {
         ValidationIssue::info
     } else {
@@ -971,7 +969,7 @@ impl Package {
         let shared_keys: Vec<_> = self
             .dotfiles
             .iter()
-            .map(|shared| expand_target_path(&NoHome, shared.target()))
+            .map(|shared| expand_target_path(&NoHome, shared.target().as_written()))
             .collect();
         for (env_name, env) in self.environments_sorted() {
             for (i, dotfile) in env.dotfiles().iter().enumerate() {
@@ -982,7 +980,7 @@ impl Package {
                 if collisions.iter().any(|c| c.contains(&scoped)) {
                     continue;
                 }
-                let key = expand_target_path(&NoHome, dotfile.target());
+                let key = expand_target_path(&NoHome, dotfile.target().as_written());
                 let matches: Vec<(&DotfileEntry, Override)> = self
                     .dotfiles
                     .iter()
@@ -998,7 +996,7 @@ impl Package {
                                 .text("Environment '")
                                 .name(env_name)
                                 .text("' overrides the shared dotfile for target '")
-                                .path(Path::new(dotfile.target()))
+                                .path(dotfile.target())
                                 .text("'"),
                         ),
                         Some(
@@ -1020,9 +1018,9 @@ impl Package {
                                     .text("'")
                                     .name(field.as_str())
                                     .text("' ('")
-                                    .path(Path::new(dotfile.target()))
+                                    .path(dotfile.target())
                                     .text("') overrides the shared '")
-                                    .path(Path::new(shared.target()))
+                                    .path(shared.target())
                                     .text("' on a machine whose home is '")
                                     .path(home.as_path())
                                     .text("'"),
@@ -1294,7 +1292,7 @@ impl Package {
         // Source-path checks apply only to entries that have a source. A provider
         // entry's content comes from a command, so there is no path to check.
         if let Some(source) = dotfile.source() {
-            if source.is_empty() {
+            if source.as_written().is_empty() {
                 issues.push(ValidationIssue::error_at(
                     ValidationErrorCategory::InvalidValue,
                     &format!("{field}.source"),
@@ -1304,7 +1302,8 @@ impl Package {
                 ));
             }
 
-            if std::path::Path::new(source)
+            if source
+                .as_path()
                 .components()
                 .any(|c| matches!(c, std::path::Component::ParentDir))
             {
@@ -1317,7 +1316,7 @@ impl Package {
                 ));
             }
 
-            if source.starts_with('/') || source.starts_with('~') {
+            if source.as_written().starts_with(['/', '~']) {
                 issues.push(ValidationIssue::error_at(
                     ValidationErrorCategory::InvalidValue,
                     &format!("{field}.source"),
@@ -1329,21 +1328,16 @@ impl Package {
 
             // A warning, not an error: the file deploys correctly where it is, and
             // only a clone of the repository loses what it names.
-            if let Some(name) = Path::new(source).file_name().and_then(|n| n.to_str())
+            if let Some(name) = source.as_path().file_name().and_then(|n| n.to_str())
                 && crate::dotfile_service::source_name::is_read_as_instructions(name)
             {
                 issues.push(ValidationIssue::warning_at(
                     ValidationErrorCategory::InvalidValue,
                     &format!("{field}.source"),
-                    Message::from(
-                        Parts::new()
-                            .text("Dotfile source '")
-                            .path(Path::new(source))
-                            .text(
-                                "' has a name git or a search tool reads as instructions about \
+                    Message::from(Parts::new().text("Dotfile source '").path(source).text(
+                        "' has a name git or a search tool reads as instructions about \
                                  the files beside it, so the repository does not hold it as data",
-                            ),
-                    ),
+                    )),
                     Some(
                         "Rename the source file without its leading dot and point 'source' at \
                          the new name. The target keeps its own name.",
@@ -1362,7 +1356,7 @@ impl Package {
         // `~/x` validates here and can still be refused at deploy time on a
         // machine with no determinable home directory.
         // `the_validator_matches_the_textual_rule` holds the two in step.
-        if let Some(rejection) = crate::fs::TargetRejection::of(target) {
+        if let Some(rejection) = crate::fs::TargetRejection::of(target.as_written()) {
             issues.push(ValidationIssue::error_at(
                 ValidationErrorCategory::InvalidValue,
                 &format!("{field}.target"),
@@ -1579,7 +1573,7 @@ mod tests {
 
         assert_eq!(
             package.dotfiles[0].source(),
-            Some("creds.tpl"),
+            Some(SpelledPath::new("creds.tpl")),
             "the alias must resolve, proving the anchor key was parsed"
         );
         assert!(
@@ -2358,7 +2352,7 @@ environments:
         ]);
         let reference = TemplateReference {
             field: "dotfiles[0]".to_string(),
-            source: "rubygems/credentials.tpl",
+            source: SpelledPath::new("rubygems/credentials.tpl"),
             vars: &vars,
         };
 
@@ -2377,7 +2371,7 @@ environments:
         ]);
         let reference = TemplateReference {
             field: "dotfiles[0]".to_string(),
-            source: "t.tpl",
+            source: SpelledPath::new("t.tpl"),
             vars: &vars,
         };
 
@@ -2401,7 +2395,7 @@ environments:
         // The entry is still enumerated for reading, despite being undeployable.
         let refs = package.template_dotfiles();
         assert_eq!(refs.len(), 1, "got: {refs:?}");
-        assert_eq!(refs[0].source, "creds/t.tpl");
+        assert_eq!(refs[0].source, SpelledPath::new("creds/t.tpl"));
 
         // The bad name is reported on its own account.
         let issues = package.validate("test");
@@ -2556,7 +2550,7 @@ environments:
         let package: Package = crate::yaml::parse(yaml).unwrap();
 
         let refs = package.template_dotfiles();
-        let sources: Vec<_> = refs.iter().map(|r| r.source).collect();
+        let sources: Vec<_> = refs.iter().map(|r| r.source.as_written()).collect();
 
         assert_eq!(sources, vec!["shared.tpl", "work.tpl"]);
         assert_eq!(refs[0].field, "dotfiles[0]");
@@ -3766,7 +3760,7 @@ environments:
         let vars = BTreeMap::from([("u\u{200B}v".to_string(), "x".to_string())]);
         let reference = TemplateReference {
             field: "dotfiles[0]".to_string(),
-            source: "t\u{200B}pl",
+            source: SpelledPath::new("t\u{200B}pl"),
             vars: &vars,
         };
         issues.extend(validate_template_vars("{{ other }}", &reference));

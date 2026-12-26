@@ -624,7 +624,7 @@ impl<'c> CrossSpecCollisions<'c> {
             .filter(|(package, _)| !package.is_refused(environment))
         {
             for scoped in entries {
-                let target = expand_target_path(home, scoped.entry.target());
+                let target = expand_target_path(home, scoped.entry.target().as_written());
                 by_target
                     .entry(target.state_key())
                     .or_insert_with(|| CrossSpecGroup {

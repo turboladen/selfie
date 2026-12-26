@@ -1,5 +1,5 @@
 // crates/selfie/tests/package_validation_tests.rs
-use selfie::package::SpecOrigin;
+use selfie::package::{SpecOrigin, SpelledPath};
 use selfie::{
     fs::real::RealFileSystem,
     package::{port::PackageRepository, repository::YamlPackageRepository},
@@ -164,10 +164,13 @@ post_install_note: |
 "#;
     let package: selfie::package::Package = selfie::yaml::parse(yaml).unwrap();
     assert_eq!(package.dotfiles().len(), 2);
-    assert_eq!(package.dotfiles()[0].source(), Some("fnm/fish-conf.fish"));
+    assert_eq!(
+        package.dotfiles()[0].source(),
+        Some(SpelledPath::new("fnm/fish-conf.fish"))
+    );
     assert_eq!(
         package.dotfiles()[0].target(),
-        "~/.config/fish/conf.d/fnm.fish"
+        SpelledPath::new("~/.config/fish/conf.d/fnm.fish")
     );
     assert_eq!(
         package.post_install_note().unwrap(),

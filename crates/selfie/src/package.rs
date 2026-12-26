@@ -5,6 +5,7 @@ pub mod port;
 pub(crate) mod refusal;
 pub mod repository;
 pub mod service;
+mod spelled_path;
 pub mod validate;
 
 /// Re-export read-only git status types used by the package service layer.
@@ -23,6 +24,7 @@ pub mod git_adapter {
 pub use self::builder::{EnvironmentConfigBuilder, PackageBuilder};
 pub(crate) use self::refusal::{RefusalReason, SpecRefusal, UnknownEntryKey};
 pub use self::service::{InstallOptions, PackageService, SpecService};
+pub use self::spelled_path::SpelledPath;
 
 // Core package entity and related types
 use std::{
@@ -115,10 +117,10 @@ impl GetPackage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContentSource<'a> {
     /// A file in the package repository, copied as-is.
-    RepoFile(&'a str),
+    RepoFile(SpelledPath<'a>),
     /// A repository file rendered by substituting named values.
     Template {
-        source: &'a str,
+        source: SpelledPath<'a>,
         vars: &'a BTreeMap<String, String>,
     },
     /// A command whose standard output is the entire content.
@@ -148,10 +150,10 @@ impl ContentSource<'_> {
 impl std::fmt::Display for ContentSource<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::RepoFile(source) => write_file_source(f, source, &[]),
+            Self::RepoFile(source) => write_file_source(f, &source.as_written(), &[]),
             Self::Template { source, vars } => {
                 let names: Vec<&str> = vars.keys().map(String::as_str).collect();
-                write_file_source(f, source, &names)
+                write_file_source(f, &source.as_written(), &names)
             }
             Self::Provider(command) => write_command_source(f, command),
         }
@@ -610,8 +612,10 @@ pub(crate) fn target_collisions<'a, H: HomeDir + ?Sized>(
     for list in lists {
         let mut groups: Vec<TargetCollision<'a>> = Vec::new();
         for scoped in list {
-            let group =
-                group_by_target(&mut groups, expand_target_path(home, scoped.entry.target()));
+            let group = group_by_target(
+                &mut groups,
+                expand_target_path(home, scoped.entry.target().as_written()),
+            );
             if !group.contains(scoped) {
                 group.members.push(*scoped);
             }
@@ -1298,8 +1302,8 @@ impl DotfileEntry {
     ///
     /// `None` for a provider entry, whose content comes from a command rather
     /// than from a file in the repository.
-    pub fn source(&self) -> Option<&str> {
-        self.source.as_ref().map(|s| s.value.as_str())
+    pub fn source(&self) -> Option<SpelledPath<'_>> {
+        self.source.as_ref().map(|s| SpelledPath::new(&s.value))
     }
 
     /// Where `source:` was written, for a diagnostic about it.
@@ -1326,8 +1330,8 @@ impl DotfileEntry {
     }
 
     /// Get the target path (deployment destination, may use `~` for home directory).
-    pub fn target(&self) -> &str {
-        &self.target.value
+    pub fn target(&self) -> SpelledPath<'_> {
+        SpelledPath::new(&self.target.value)
     }
 
     /// Where `target:` was written. Always present for a parsed entry, since the
@@ -1430,7 +1434,7 @@ impl DotfileEntry {
     /// The repository file the entry copies, as the entry spells it, or may copy when
     /// selfie refuses the entry. `None` for an entry whose content comes from commands:
     /// its template holds no value.
-    pub(crate) fn copied_file(&self) -> Option<&str> {
+    pub(crate) fn copied_file(&self) -> Option<SpelledPath<'_>> {
         let copies = match self.content_source() {
             Ok(ContentSource::RepoFile(_)) => true,
             Ok(ContentSource::Template { .. } | ContentSource::Provider(_)) => false,
@@ -2059,7 +2063,9 @@ impl Package {
             .map(|env| {
                 env.dotfiles()
                     .iter()
-                    .map(|entry| expand_target_path(&crate::fs::target::NoHome, entry.target()))
+                    .map(|entry| {
+                        expand_target_path(&crate::fs::target::NoHome, entry.target().as_written())
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -2067,7 +2073,10 @@ impl Package {
             .into_iter()
             .filter(|scoped| {
                 scoped.environment.is_some() || {
-                    let key = expand_target_path(&crate::fs::target::NoHome, scoped.entry.target());
+                    let key = expand_target_path(
+                        &crate::fs::target::NoHome,
+                        scoped.entry.target().as_written(),
+                    );
                     env_keys
                         .iter()
                         .all(|env_key| overrides(env_key, &key) == Override::Never)
@@ -2119,7 +2128,7 @@ impl Package {
         // An override matching two shared entries replaces both and is listed
         // once: listed twice, apply would deploy it twice and run a provider
         // command twice.
-        let key = |entry: &DotfileEntry| expand_target_path(home, entry.target());
+        let key = |entry: &DotfileEntry| expand_target_path(home, entry.target().as_written());
         let env_keys: Vec<TargetPath> = env_dotfiles.iter().map(key).collect();
         let shared_keys: Vec<TargetPath> = self.dotfiles.iter().map(key).collect();
         let mut effective: Vec<ScopedEntry<'_>> = Vec::new();
@@ -2501,7 +2510,7 @@ mod package_tests {
         let entry = DotfileEntry::new("fnm/init.fish", "~/.config/fish/conf.d/fnm.fish");
         assert_eq!(
             entry.content_source(),
-            Ok(ContentSource::RepoFile("fnm/init.fish"))
+            Ok(ContentSource::RepoFile(SpelledPath::new("fnm/init.fish")))
         );
     }
 
@@ -2518,7 +2527,7 @@ vars:
 
         match entry.content_source() {
             Ok(ContentSource::Template { source, vars }) => {
-                assert_eq!(source, "rubygems/credentials.tpl");
+                assert_eq!(source, SpelledPath::new("rubygems/credentials.tpl"));
                 assert_eq!(vars["api_key"], "op read op://Private/rubygems/token");
             }
             other => panic!("expected Template, got {other:?}"),
@@ -2591,7 +2600,7 @@ vars: {}
 
         assert_eq!(
             entry.content_source(),
-            Ok(ContentSource::RepoFile("bat/config"))
+            Ok(ContentSource::RepoFile(SpelledPath::new("bat/config")))
         );
     }
 
@@ -2635,7 +2644,7 @@ vars: {}
         );
         assert_eq!(
             entry.content_source(),
-            Ok(ContentSource::RepoFile("creds.tpl")),
+            Ok(ContentSource::RepoFile(SpelledPath::new("creds.tpl"))),
             "the alias must resolve to the anchored value"
         );
     }
@@ -2698,7 +2707,7 @@ vars: {}
 
         assert_eq!(
             entry.target(),
-            "~/.config/bat/config",
+            SpelledPath::new("~/.config/bat/config"),
             "the alias must have resolved — otherwise this fixture proves nothing"
         );
 
@@ -2731,7 +2740,7 @@ vars: {}
             );
             assert_eq!(
                 entry.content_source(),
-                Ok(ContentSource::RepoFile("creds.tpl")),
+                Ok(ContentSource::RepoFile(SpelledPath::new("creds.tpl"))),
                 "'{key}' must still deploy, and its alias must resolve"
             );
         }
@@ -3133,7 +3142,10 @@ environments:
         for value in ["\"0600\"", "'600'"] {
             let entry = entry_with_mode(value);
             assert_eq!(entry.mode(), Some(FileMode::of_bits(0o600)), "{value}");
-            assert_eq!(entry.content_source(), Ok(ContentSource::RepoFile("a")));
+            assert_eq!(
+                entry.content_source(),
+                Ok(ContentSource::RepoFile(SpelledPath::new("a")))
+            );
             assert_eq!(entry.mode_location().unwrap().line(), 3);
         }
         let entry = entry_from_yaml("source: a\ntarget: ~/.a\n");
@@ -3327,7 +3339,7 @@ environments:
             ("command: op read x\nmod: \"0600\"", None),
         ] {
             let entry = entry_from_yaml(&format!("target: ~/.a\n{yaml}\n"));
-            assert_eq!(entry.copied_file(), file, "{yaml}");
+            assert_eq!(entry.copied_file(), file.map(SpelledPath::new), "{yaml}");
         }
     }
 
@@ -3406,18 +3418,18 @@ environments:
         );
         let bat = effective
             .iter()
-            .find(|e| e.target() == "~/.config/bat/config")
+            .find(|e| e.target() == SpelledPath::new("~/.config/bat/config"))
             .expect("bat entry present");
         assert_eq!(
             bat.source(),
-            Some("bat/work.config"),
+            Some(SpelledPath::new("bat/work.config")),
             "environment-specific source overrides the shared one"
         );
         assert!(
-            effective
-                .iter()
-                .any(|e| e.target() == "~/.config/zscaler/config"
-                    && e.source() == Some("zscaler/work.conf")),
+            effective.iter().any(
+                |e| e.target() == SpelledPath::new("~/.config/zscaler/config")
+                    && e.source() == Some(SpelledPath::new("zscaler/work.conf"))
+            ),
             "environment-only dotfile is added"
         );
     }
@@ -3465,7 +3477,7 @@ environments:
         let listed: Vec<_> = package
             .dotfiles_for_listing("mac")
             .into_iter()
-            .map(|(scope, entry)| (scope, entry.source().unwrap()))
+            .map(|(scope, entry)| (scope, entry.source().unwrap().as_written()))
             .collect();
 
         assert_eq!(
@@ -3505,19 +3517,18 @@ environments:
         assert!(
             scoped
                 .iter()
-                .any(|(scope, e)| scope.is_none() && e.source() == Some("bat/config")),
+                .any(|(scope, e)| scope.is_none()
+                    && e.source() == Some(SpelledPath::new("bat/config"))),
             "shared entry labeled as shared (None)"
         );
         assert!(
-            scoped
-                .iter()
-                .any(|(scope, e)| *scope == Some("work") && e.source() == Some("bat/work.config")),
+            scoped.iter().any(|(scope, e)| *scope == Some("work")
+                && e.source() == Some(SpelledPath::new("bat/work.config"))),
             "environment override labeled with its environment"
         );
         assert!(
-            scoped
-                .iter()
-                .any(|(scope, e)| *scope == Some("work") && e.source() == Some("zscaler/w.conf")),
+            scoped.iter().any(|(scope, e)| *scope == Some("work")
+                && e.source() == Some(SpelledPath::new("zscaler/w.conf"))),
             "environment-only entry labeled with its environment"
         );
     }
@@ -3536,7 +3547,7 @@ environments:
         let effective = package.dotfiles_for_environment(&crate::fs::target::NoHome, "nonexistent");
 
         assert_eq!(effective.len(), 1);
-        assert_eq!(effective[0].source(), Some("bat/config"));
+        assert_eq!(effective[0].source(), Some(SpelledPath::new("bat/config")));
     }
 
     #[test]
