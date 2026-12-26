@@ -13,6 +13,7 @@ use crate::{
         port::{PackageError, PackageRepository},
         service::ProgressTracker,
     },
+    parts::Parts,
 };
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
@@ -67,7 +68,9 @@ where
         command_runner,
         sender,
         progress,
-        &format!("Running the check command for {package_name}"),
+        Parts::new()
+            .text("Running the check command for ")
+            .name(package_name),
         token,
     )
     .await
@@ -245,7 +248,7 @@ pub(super) async fn execute_check_command<CR>(
     command_runner: &CR,
     sender: &EventSender,
     progress: &mut ProgressTracker,
-    step_description: &str,
+    step_description: Parts<'_>,
     token: &CancellationToken,
 ) -> Result<CheckResultData, CommandError>
 where

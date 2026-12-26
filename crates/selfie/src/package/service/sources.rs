@@ -13,6 +13,7 @@ use crate::{
         port::PackageRepository,
         service::ProgressTracker,
     },
+    parts::Parts,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -418,7 +419,9 @@ where
     let step = progress
         .next_waiting(
             sender,
-            format!("Running the sources command for {package_name}"),
+            Parts::new()
+                .text("Running the sources command for ")
+                .name(package_name),
         )
         .await;
 

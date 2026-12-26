@@ -106,7 +106,7 @@ pub fn assert_has_progress_steps(events: &[PackageEvent], expected_steps: &[&str
         .iter()
         .filter_map(|e| {
             if let PackageEvent::Progress { message, .. } = e {
-                Some(message.clone())
+                Some(message.to_string())
             } else {
                 None
             }

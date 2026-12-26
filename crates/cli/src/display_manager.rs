@@ -1198,8 +1198,8 @@ impl DisplayManager {
     /// Show that the run now waits on `subject`, something outside selfie: a
     /// spinner on a terminal, otherwise one status line (stderr). Steps may
     /// overlap; each lasts until [`end_waiting`](Self::end_waiting) with its id.
-    pub(crate) fn start_waiting(&self, step: StepId, subject: Name) {
-        let subject = Shown::from(subject);
+    pub(crate) fn start_waiting(&self, step: StepId, subject: impl Into<Shown>) {
+        let subject = subject.into();
         let bar = if self.draws_spinner {
             Some(self.spinner(&subject))
         } else {
@@ -2807,15 +2807,22 @@ mod tests {
     // the path shows as an escape, as in the entry row under it.
     #[test]
     fn a_waiting_subject_stays_on_one_line() {
-        let subject = "Running the commands that produce ~/.a\n✓ b\u{A0}c";
+        use selfie::parts::{Message, Part, Parts};
+        let subject: Message = [
+            Part::Text("Running the commands that produce ".into()),
+            Part::Path(std::path::Path::new("~/.a\n✓ b\u{A0}c").into()),
+        ]
+        .into_iter()
+        .collect::<Parts>()
+        .into();
         let shown = "Running the commands that produce ~/.a\\n✓ b\\u{a0}c";
 
         let plain = DisplayManager::new(false);
-        plain.start_waiting(ONE, crate::received::step(subject));
+        plain.start_waiting(ONE, crate::received::composed(&subject));
         assert_eq!(plain.printed(), [(Channel::Stderr, format!("{shown}..."))]);
 
         let drawn = DisplayManager::new(false).drawing_as_a_terminal();
-        drawn.start_waiting(ONE, crate::received::step(subject));
+        drawn.start_waiting(ONE, crate::received::composed(&subject));
         assert_eq!(drawn.waiting_messages(), [shown]);
         drawn.end_waiting(ONE, StepEnding::Succeeded);
         let ended = drawn.printed();

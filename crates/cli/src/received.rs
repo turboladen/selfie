@@ -360,18 +360,6 @@ pub(crate) fn config_load_error(error: &ConfigLoadError) -> Shown {
     composed(error)
 }
 
-/// What a step of a run is doing, on one line, as a spinner, a progress line
-/// or a status line shows it.
-// The library sends the step's sentence whole, with any name or path already
-// inside, so the sentence is escaped as a name. Its sources are selfie's ASCII
-// words around names, paths, counts and a remote's name, and one around a
-// commit message the user wrote, which `sync push` previews as a name too. None
-// holds a command, whose blanks a name's escape would not keep. A step that
-// quotes a command needs the subject sent as its parts first (selfie-hkjy).
-pub(crate) fn step(message: &str) -> Name {
-    Name::new(message.trim_end_matches(['\r', '\n']))
-}
-
 /// Returns why an entry was skipped, as an entry row's detail shows it, or
 /// `None` when the row's label already says it. A secret dry run names the link
 /// it would replace as a path.

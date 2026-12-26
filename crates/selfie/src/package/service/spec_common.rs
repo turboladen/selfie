@@ -18,11 +18,11 @@ use crate::{
 };
 
 /// Options controlling how packages are loaded, filtered, and emitted.
-pub(super) struct SpecQueryOptions<'a, F> {
+pub(super) struct SpecQueryOptions<F> {
     /// Human-readable label for step 1 progress (e.g., "Loading specs")
-    pub load_step_label: &'a str,
+    pub load_step_label: &'static str,
     /// Human-readable label for step 2 progress (e.g., "Emitting spec definitions")
-    pub emit_step_label: &'a str,
+    pub emit_step_label: &'static str,
     /// Predicate on a spec's name and description, deciding which specs to
     /// include. Asked of refused specs as well.
     pub filter: F,
@@ -41,7 +41,7 @@ pub(super) async fn load_filter_emit<PR, G, F>(
     git: &G,
     sender: &EventSender,
     progress: &mut ProgressTracker,
-    opts: SpecQueryOptions<'_, F>,
+    opts: SpecQueryOptions<F>,
 ) -> OperationResult
 where
     PR: PackageRepository,
@@ -222,7 +222,7 @@ mod tests {
         (sender, rx)
     }
 
-    fn make_opts<F: Fn(&str, Option<&str>) -> bool>(filter: F) -> SpecQueryOptions<'static, F> {
+    fn make_opts<F: Fn(&str, Option<&str>) -> bool>(filter: F) -> SpecQueryOptions<F> {
         SpecQueryOptions {
             load_step_label: "Loading",
             emit_step_label: "Emitting",

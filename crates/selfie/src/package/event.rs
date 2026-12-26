@@ -518,16 +518,16 @@ impl EventSender {
         step: usize,
         total_steps: usize,
         kind: StepKind,
-        message: impl fmt::Display,
+        message: impl Into<Message>,
     ) {
         let operation_info = self.touch_operation_info();
-        let msg = message.to_string();
+        let message = message.into();
 
         tracing::info!(
             operation_type = operation_info.operation_type.to_string(),
             package_name = &operation_info.package_name,
             environment = &operation_info.environment,
-            message = &msg,
+            message = message.to_string(),
             "operation progress",
         );
 
@@ -543,7 +543,7 @@ impl EventSender {
             total_steps,
             percent_complete,
             kind,
-            message: msg,
+            message,
         })
         .await;
     }
@@ -552,7 +552,7 @@ impl EventSender {
     /// and `total_steps` are both 0. The caller must end it with
     /// [`send_step_ended`](Self::send_step_ended).
     #[must_use = "a waiting step must be ended with `send_step_ended`"]
-    pub(crate) async fn send_waiting(&self, message: impl fmt::Display) -> StepId {
+    pub(crate) async fn send_waiting(&self, message: impl Into<Message>) -> StepId {
         self.send_waiting_progress(0, 0, message).await
     }
 
@@ -563,7 +563,7 @@ impl EventSender {
         &self,
         step: usize,
         total_steps: usize,
-        message: impl fmt::Display,
+        message: impl Into<Message>,
     ) -> StepId {
         let id = StepId::next();
         self.send_progress(step, total_steps, StepKind::Waiting(id), message)
@@ -3893,7 +3893,9 @@ pub enum PackageEvent {
         percent_complete: f32,
         /// Whether the step waits on something outside selfie.
         kind: StepKind,
-        message: String,
+        /// What the step is doing, for one line: selfie's words with each name
+        /// and path as a part.
+        message: Message,
     },
 
     /// A waiting step ended.

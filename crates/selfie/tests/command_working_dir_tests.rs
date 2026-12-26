@@ -838,7 +838,7 @@ async fn a_cancel_before_the_post_install_check_ends_the_install_canceled() {
     assert!(
         !events.iter().any(|e| matches!(
             e,
-            PackageEvent::Progress { message, .. } if message.contains("installation completed")
+            PackageEvent::Progress { message, .. } if message.to_string().contains("installation completed")
         )),
         "the install carried on past the canceled check: {events:?}"
     );
