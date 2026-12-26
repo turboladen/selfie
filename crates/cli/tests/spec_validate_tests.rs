@@ -314,6 +314,82 @@ fn validate_all_still_warns_about_a_shadowed_unparsable_spec() {
     assert!(!stdout.contains("good.yaml"), "{stdout}");
 }
 
+// A dotfiles spec behind a package spec that does not parse shares its name, so
+// its row and its issues name its file, for one name and for all.
+#[test]
+fn a_dotfiles_spec_behind_an_unparsable_package_spec_is_shown_with_its_file() {
+    let temp_dir = sandbox_with_an_unparsable_spec();
+    let dotfiles = temp_dir.path().join("dotfiles");
+    fs::create_dir_all(&dotfiles).unwrap();
+    let config = temp_dir.path().join(".config/selfie/config.yaml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str(&format!("dotfiles_directory: {}\n", dotfiles.display()));
+    fs::write(&config, text).unwrap();
+    let file = dotfiles.join("creds.yaml");
+    fs::write(&file, "name: creds\nhomepage: \"ftp://example.com\"\n").unwrap();
+    let label = format!("creds ({})", file.display());
+
+    let (code, stdout, stderr) = validate_all(&temp_dir);
+
+    assert_eq!(code, Some(FAILED), "{stdout}{stderr}");
+    assert_eq!(row(&stdout, "creds")[2], "unparsable", "{stdout}");
+    assert_eq!(row(&stdout, &label)[2], "warnings", "{stdout}");
+    group_under(&stdout, &label);
+    assert!(
+        stdout.contains("2 package(s) validated, 0 with errors, 1 with warnings, 1 unparsable"),
+        "{stdout}"
+    );
+
+    let output = sandboxed_command(&temp_dir)
+        .args(["--no-color", "spec", "validate", "creds"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(FAILED), "{stdout}{stderr}");
+    assert!(stdout.contains(&label), "{stdout}{stderr}");
+    assert!(stderr.contains("packages/creds.yml"), "{stderr}");
+
+    // Its `name:` does not change the name both forms show.
+    fs::write(&file, "name: other\n").unwrap();
+    for args in [["validate", "creds"], ["validate", "--all"]] {
+        let output = sandboxed_command(&temp_dir)
+            .args(["--no-color", "spec"])
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+
+        assert!(stdout.contains(&label), "{args:?}: {stdout}");
+        assert!(!stdout.contains("other ("), "{args:?}: {stdout}");
+    }
+
+    // A dotfiles spec that does not parse either is named with where it fails, by
+    // both forms.
+    fs::write(&file, "name: creds\nenvironments: [\n").unwrap();
+    for args in [["validate", "creds"], ["validate", "--all"]] {
+        let output = sandboxed_command(&temp_dir)
+            .args(["--no-color", "spec"])
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert_eq!(output.status.code(), Some(FAILED), "{args:?}: {stderr}");
+        assert_eq!(
+            stderr
+                .lines()
+                .filter(|line| line.contains("Skipping package file")
+                    && line.contains("dotfiles/creds.yaml")
+                    && line.contains("line "))
+                .count(),
+            1,
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
 // The cells of the results table's row for `spec`. The results table is the one
 // with four columns; no issues table has that few.
 fn row<'a>(stdout: &'a str, spec: &str) -> Vec<&'a str> {

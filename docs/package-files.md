@@ -2435,9 +2435,13 @@ directory's specs as well, with every rule except the two about environments, an
 `selfie spec validate <name>` finds one when the package directory has no spec by that name. It
 reads the two directories as `selfie apply` does. A dotfiles spec whose name a package spec also
 claims is not used, so it is reported with a warning and not validated, and it does not fail the run
-even when it cannot be parsed. A name that several files in one directory claim fails the run and
-neither file is validated. A dotfiles directory that cannot be listed fails the run, since it may
-hold specs that were never checked.
+even when it cannot be parsed. When the package spec could not be loaded, the dotfiles spec is still
+not used, but both commands check it, so that one run finds what is wrong with both files. Its
+result shows its file beside the name the two share, and counts toward the run. When it cannot be
+parsed either, it has no result, and a warning names the file and says why. A dotfiles directory
+that cannot be listed may hold such a spec, so both commands say so. A name that several files in
+one directory claim fails the run and neither file is validated. A dotfiles directory that cannot be
+listed fails the run, since it may hold specs that were never checked.
 
 ## Common Patterns
 

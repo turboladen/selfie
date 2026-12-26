@@ -646,7 +646,7 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
         } => {
             let issues: Vec<Value> = validation_result.issues.iter().map(issue_json).collect();
             Some(
-                serde_json::json!({ "type": "validation_result", "package": &validation_result.package_name, "outcome": label(validation_result.outcome), "issues": issues }),
+                serde_json::json!({ "type": "validation_result", "package": &validation_result.package_name, "path": validation_result.path.display().to_string(), "outcome": label(validation_result.outcome), "issues": issues }),
             )
         }
         PackageEvent::RemovalDependencyInfo {
@@ -2333,6 +2333,8 @@ mod tests {
             operation_info: test_op_info(),
             validation_result: selfie::package::event::ValidationResultData {
                 package_name: "bat".to_string(),
+                path: "/p/bat.yml".into(),
+                spec_use: selfie::package::event::SpecUse::Used,
                 environment: "test".to_string(),
                 outcome: Outcome::Failed,
                 issues: vec![issue(selfie::yaml::SourceLocation::new(5, 15)), issue(None)],
@@ -2430,6 +2432,8 @@ mod tests {
             operation_info: test_op_info(),
             validation_result: selfie::package::event::ValidationResultData {
                 package_name: name.to_string(),
+                path: format!("/p/{name}.yml").into(),
+                spec_use: selfie::package::event::SpecUse::Used,
                 environment: "test".to_string(),
                 outcome,
                 issues: Vec::new(),
@@ -4188,6 +4192,8 @@ mod tests {
             operation_info: test_op_info(),
             validation_result: selfie::package::event::ValidationResultData {
                 package_name: "p".to_string(),
+                path: "/p/p.yml".into(),
+                spec_use: selfie::package::event::SpecUse::Used,
                 environment: "test".to_string(),
                 outcome,
                 issues: vec![selfie::package::event::ValidationIssueData {

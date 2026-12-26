@@ -82,8 +82,8 @@ impl Held {
 // Everything is held until the result says what the run could not validate. A
 // skipped spec, a refused name or an unreadable directory the result lists is
 // named there, so printing its warning as well would name it twice, the first
-// time far above the results. Anything else, such as a dotfiles spec a package
-// spec shadows, keeps its warning, since that is its only mention.
+// time far above the results. Anything else keeps its warning, such as the one
+// saying why a dotfiles spec is not used, which no row says.
 fn handle_validate_all_event(
     event: &PackageEvent,
     held: &mut Held,
@@ -295,7 +295,7 @@ fn display_results(
     for result in &results {
         add(
             result.outcome.into(),
-            received::Validation::from(*result).package.into(),
+            received::Validation::from(*result).package,
             SpecStatus::from(result.outcome),
             issue_counts(result),
         );
@@ -314,7 +314,7 @@ fn display_results(
         .iter()
         .filter(|result| result.outcome != Outcome::Clean)
         .map(|result| ValidationGroup {
-            label: received::Validation::from(*result).package.into(),
+            label: received::Validation::from(*result).package,
             rows: issue_rows(result),
         })
         .collect();
@@ -385,7 +385,7 @@ fn display_validation_issues_table(
     }
 
     let groups = vec![ValidationGroup {
-        label: received::Validation::from(validation_result).package.into(),
+        label: received::Validation::from(validation_result).package,
         rows: issue_rows(validation_result),
     }];
 
@@ -485,6 +485,8 @@ mod tests {
     fn result(issues: Vec<ValidationIssueData>) -> ValidationResultData {
         ValidationResultData {
             package_name: "p".to_string(),
+            path: "/p/p.yml".into(),
+            spec_use: selfie::package::event::SpecUse::Used,
             environment: "test".to_string(),
             outcome: Outcome::Clean,
             issues,

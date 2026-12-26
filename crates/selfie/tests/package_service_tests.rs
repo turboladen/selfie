@@ -1569,7 +1569,10 @@ async fn spec_info_counts_no_commands_for_a_spec_apply_refuses() {
 mod validate_all_covers_standalone_specs {
     use std::path::Path;
 
-    use selfie::{config::SelfieConfigBuilder, package::event::Outcome};
+    use selfie::{
+        config::SelfieConfigBuilder,
+        package::event::{OperationSuccess, Outcome, SpecUse},
+    };
     use test_common::create_test_service_with_config;
 
     use super::*;
@@ -1889,6 +1892,256 @@ mod validate_all_covers_standalone_specs {
                 .any(|m| m.contains("'gemrc'") && m.contains("packages/")),
             "{warnings:?}"
         );
+    }
+
+    // The validation results' files, each with whether selfie uses it.
+    fn files(events: &[PackageEvent]) -> Vec<(std::path::PathBuf, SpecUse)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                PackageEvent::ValidationResultCompleted {
+                    validation_result, ..
+                } => Some((validation_result.path.clone(), validation_result.spec_use)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Each spec behind a package spec that does not parse has a result of its own,
+    // counted in the run's, so one run finds what is wrong with both files.
+    #[tokio::test]
+    async fn a_standalone_spec_behind_an_unparsable_package_spec_is_validated() {
+        let dirs = dirs();
+        std::fs::write(dirs.packages.join("gemrc.yml"), "name: [unclosed\n").unwrap();
+        write_standalone(&dirs.dotfiles, "gemrc", "    extra: x\n");
+
+        let events = collect_events(dirs.service().validate_all().await).await;
+
+        assert_eq!(results(&events), [("gemrc".to_string(), Outcome::Failed)]);
+        assert_eq!(
+            files(&events),
+            [(dirs.dotfiles.join("gemrc.yml"), SpecUse::SetAside)]
+        );
+        let Some(OperationResult::Success(OperationSuccess::SpecsValidated {
+            validated_count,
+            error_count,
+            unvalidated,
+            ..
+        })) = test_common::get_operation_result(&events)
+        else {
+            panic!("validation must answer: {events:?}");
+        };
+        assert_eq!((*validated_count, *error_count), (1, 1));
+        assert_eq!(unvalidated.len(), 1, "the package spec: {unvalidated:?}");
+    }
+
+    // Validating the one name finds the same spec, says why it is not used, and
+    // still fails over the package spec. Names fold case, so either spelling does.
+    #[tokio::test]
+    async fn validating_a_name_an_unparsable_package_spec_claims_validates_both_files() {
+        for name in ["gemrc", "GemRC"] {
+            let dirs = dirs();
+            std::fs::write(dirs.packages.join("gemrc.yml"), "name: [unclosed\n").unwrap();
+            write_standalone(&dirs.dotfiles, "gemrc", "    extra: x\n");
+            // Another name in the same state is no part of this run.
+            std::fs::write(dirs.packages.join("other.yml"), "name: [unclosed\n").unwrap();
+            write_standalone(&dirs.dotfiles, "other", "");
+
+            let events = collect_events(dirs.service().validate(name, None).await).await;
+
+            assert_eq!(results(&events), [("gemrc".to_string(), Outcome::Failed)]);
+            assert_eq!(
+                files(&events),
+                [(dirs.dotfiles.join("gemrc.yml"), SpecUse::SetAside)]
+            );
+            let warnings: Vec<String> = events
+                .iter()
+                .filter_map(test_common::warning_text)
+                .collect();
+            assert_eq!(
+                warnings,
+                [
+                    "Not using 'gemrc' from dotfiles/: packages/ has a spec by that name that \
+                     could not be loaded"
+                ]
+            );
+            let Some(OperationResult::Failure(failure)) =
+                test_common::get_operation_result(&events)
+            else {
+                panic!("the package spec fails the run: {events:?}");
+            };
+            assert!(
+                failure.to_string().contains("packages/gemrc.yml"),
+                "{failure}"
+            );
+        }
+    }
+
+    // A dotfiles spec that does not parse either has no result, and both forms name
+    // it with its reason, so one run finds what is wrong with both files.
+    #[tokio::test]
+    async fn both_forms_name_an_unparsable_spec_behind_an_unparsable_package_spec() {
+        let dirs = dirs();
+        std::fs::write(dirs.packages.join("gemrc.yml"), "name: [unclosed\n").unwrap();
+        let behind = dirs.dotfiles.join("gemrc.yml");
+        std::fs::write(&behind, "name: [unclosed\n").unwrap();
+
+        let all = collect_events(dirs.service().validate_all().await).await;
+        let one = collect_events(dirs.service().validate("gemrc", None).await).await;
+
+        for events in [all, one] {
+            assert!(files(&events).is_empty(), "{events:?}");
+            let skipped: Vec<&Path> = events
+                .iter()
+                .filter_map(|event| match event {
+                    PackageEvent::SpecSkipped {
+                        level: selfie::validation::ValidationLevel::Warning,
+                        error,
+                        ..
+                    } => Some(error.package_path()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(skipped, [behind.as_path()]);
+            assert!(
+                events
+                    .iter()
+                    .filter_map(test_common::warning_text)
+                    .any(|warning| warning.starts_with("Not using 'gemrc' from dotfiles/")),
+                "{events:?}"
+            );
+        }
+    }
+
+    // The file name is what the package spec claims, so both forms name the spec by
+    // it, whatever its `name:` says. The mismatch is an issue of its own.
+    #[tokio::test]
+    async fn both_forms_name_a_set_aside_spec_by_its_file() {
+        let dirs = dirs();
+        std::fs::write(dirs.packages.join("Creds.yml"), "name: [unclosed\n").unwrap();
+        std::fs::write(dirs.dotfiles.join("Creds.yml"), "name: other\n").unwrap();
+
+        let all = collect_events(dirs.service().validate_all().await).await;
+        let one = collect_events(dirs.service().validate("creds", None).await).await;
+
+        for events in [all, one] {
+            assert_eq!(results(&events), [("Creds".to_string(), Outcome::Found)]);
+        }
+    }
+
+    // A dotfiles directory that cannot be listed may hold a spec by the name, so the
+    // run says it was not checked, as `--all` does.
+    #[tokio::test]
+    async fn an_unparsable_package_spec_with_an_unlistable_dotfiles_directory_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dirs = dirs();
+        std::fs::write(dirs.packages.join("gemrc.yml"), "name: [unclosed\n").unwrap();
+        // Another name's failure is no part of this run.
+        std::fs::write(dirs.packages.join("other.yml"), "name: [unclosed\n").unwrap();
+        std::fs::set_permissions(&dirs.dotfiles, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root lists it anyway, and then there is nothing to test.
+        let listable = std::fs::read_dir(&dirs.dotfiles).is_ok();
+
+        let events = collect_events(dirs.service().validate("gemrc", None).await).await;
+        std::fs::set_permissions(&dirs.dotfiles, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if listable {
+            return;
+        }
+
+        let warnings: Vec<String> = events
+            .iter()
+            .filter_map(test_common::warning_text)
+            .collect();
+        let [warning] = warnings.as_slice() else {
+            panic!("one warning, about the directory: {warnings:?}");
+        };
+        assert!(
+            warning.starts_with("Failed to load standalone dotfiles: ")
+                && warning.contains(&dirs.dotfiles.display().to_string()),
+            "{warning}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, PackageEvent::SpecSkipped { .. })),
+            "{events:?}"
+        );
+        assert!(matches!(
+            test_common::get_operation_result(&events),
+            Some(OperationResult::Failure(_))
+        ));
+    }
+
+    // With no dotfiles spec by the name, the package spec's failure is all there is
+    // to say: a dotfiles directory that is not there has nothing to do with it.
+    #[tokio::test]
+    async fn an_unparsable_package_spec_with_nothing_behind_it_draws_no_warning() {
+        let dirs = dirs();
+        std::fs::write(dirs.packages.join("gemrc.yml"), "name: [unclosed\n").unwrap();
+        std::fs::remove_dir(&dirs.dotfiles).unwrap();
+
+        let events = collect_events(dirs.service().validate("gemrc", None).await).await;
+
+        let warnings: Vec<String> = events
+            .iter()
+            .filter_map(test_common::warning_text)
+            .collect();
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    // A package spec that loads, or several that claim the name, leaves the
+    // dotfiles copy unvalidated, for one name as for all.
+    #[tokio::test]
+    async fn a_standalone_spec_behind_any_other_claim_is_not_validated() {
+        let broken = "name: [unclosed\n";
+        let good = "name: gemrc\nenvironments:\n  test:\n    install: \"true\"\n";
+        for (claimants, used) in [
+            (vec![("gemrc.yml", good)], vec!["gemrc.yml"]),
+            (vec![("gemrc.yml", broken), ("gemrc.yaml", good)], vec![]),
+            (vec![("gemrc.yml", broken), ("gemrc.yaml", broken)], vec![]),
+        ] {
+            let dirs = dirs();
+            for (file, body) in &claimants {
+                std::fs::write(dirs.packages.join(file), body).unwrap();
+            }
+            write_standalone(&dirs.dotfiles, "gemrc", "    extra: x\n");
+            let expected: Vec<_> = used
+                .iter()
+                .map(|file| (dirs.packages.join(file), SpecUse::Used))
+                .collect();
+
+            let all = collect_events(dirs.service().validate_all().await).await;
+            let one = collect_events(dirs.service().validate("gemrc", None).await).await;
+
+            assert_eq!(files(&all), expected, "{claimants:?}");
+            assert_eq!(files(&one), expected, "{claimants:?}");
+        }
+    }
+
+    // Apply deploys nothing from a spec behind an unparsable package spec, so one
+    // sharing its target collides with nothing.
+    #[tokio::test]
+    async fn a_standalone_spec_behind_an_unparsable_package_spec_collides_with_nothing() {
+        let dirs = dirs();
+        std::fs::write(dirs.packages.join("gemrc.yml"), "name: [unclosed\n").unwrap();
+        write_standalone(&dirs.dotfiles, "gemrc", "");
+        write_package(
+            &dirs.packages,
+            "beta.yml",
+            "dotfiles:\n  - command: echo beta\n    target: ~/.gemrcrc\n",
+        );
+
+        let all = collect_events(dirs.service().validate_all().await).await;
+        let one = collect_events(dirs.service().validate("gemrc", None).await).await;
+
+        for (events, names) in [(&all, vec!["beta", "gemrc"]), (&one, vec!["gemrc"])] {
+            let expected: Vec<_> = names
+                .into_iter()
+                .map(|name| (name.to_string(), Outcome::Clean))
+                .collect();
+            assert_eq!(results(events), expected);
+        }
     }
 
     // Two files claiming one name are refused, as install refuses them, and

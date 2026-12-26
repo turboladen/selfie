@@ -5656,10 +5656,24 @@ impl SourcesResult {
     }
 }
 
+/// Whether selfie uses a validated spec file for the name it claims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecUse {
+    /// Every command uses it.
+    Used,
+    /// No command uses it: it is in the dotfiles directory, and a package spec
+    /// that could not be loaded claims its name.
+    SetAside,
+}
+
 /// Structured data for validation results
 #[derive(Debug, Clone)]
 pub struct ValidationResultData {
     pub package_name: String,
+    /// The spec file validated. Two results can share a name, and never a file.
+    pub path: std::path::PathBuf,
+    /// Whether selfie uses the file for its name.
+    pub spec_use: SpecUse,
     pub environment: String,
     /// How this spec's validation scored: failed with errors, found warnings,
     /// or clean. A notice alone leaves it clean.

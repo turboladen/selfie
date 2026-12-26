@@ -15,7 +15,7 @@ use selfie::fs::FileMode;
 use selfie::package::event::{
     CheckResult, CheckResultData, DependencyStatus, DriftType, EnvironmentStatus,
     EnvironmentStatusData, ModeDifference, OperationInfo, PackageInfoData, PendingUntil,
-    RefusedSpec, SkipReason, SourcesResult, SourcesResultData, SpecListItem, Uncreatable,
+    RefusedSpec, SkipReason, SourcesResult, SourcesResultData, SpecListItem, SpecUse, Uncreatable,
     ValidationIssueData, ValidationResultData,
 };
 use selfie::package::event::{OperationFailure, OperationSuccess, UncheckedSource, UnknownStatus};
@@ -26,7 +26,7 @@ use selfie::validation::{ValidationIssue, ValidationLevel};
 use selfie::yaml::SourceLocation;
 
 use crate::display_manager::Suggestion;
-use crate::terminal_text::{Command, Name, Output, Prose, Shown, lit, shown};
+use crate::terminal_text::{Command, DisplayPath, Name, Output, Prose, Shown, lit, shown};
 
 pub(crate) use crate::sentence::{composed, message, noted_suggestion, sentence, suggested};
 
@@ -184,14 +184,23 @@ impl From<&SourcesResultData> for InstallSources {
 
 /// A spec's validation result, as a command shows it.
 pub(crate) struct Validation {
-    pub(crate) package: Name,
+    /// The spec's name, with its file for one selfie does not use: the package
+    /// spec that keeps it out of use has the same name.
+    pub(crate) package: Shown,
     pub(crate) environment: Name,
 }
 
 impl From<&ValidationResultData> for Validation {
     fn from(data: &ValidationResultData) -> Self {
         Self {
-            package: Name::new(&data.package_name),
+            package: match data.spec_use {
+                SpecUse::Used => Name::new(&data.package_name).into(),
+                SpecUse::SetAside => shown!(
+                    "{} ({})",
+                    Name::new(&data.package_name),
+                    DisplayPath::of(&data.path)
+                ),
+            },
             environment: Name::new(&data.environment),
         }
     }
