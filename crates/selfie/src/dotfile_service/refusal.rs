@@ -541,8 +541,7 @@ pub(super) fn unreadable_target_refusal(
         OpenRefusal::Unreadable(_) => Condition::Unreadable,
         OpenRefusal::Undetermined(_) => Condition::Undetermined,
     };
-    // `OpenRefusal` names no path, so its own words enter as one text.
-    let message = unreadable_message(source, target, Parts::new().text(refusal.to_string()));
+    let message = unreadable_message(source, target, refusal.parts());
     let message = if unrun.is_empty() {
         message
     } else {

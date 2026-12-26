@@ -147,7 +147,9 @@ impl Composed for InRepository {
             parts.text("really '").path(&self.resolved).text("', ")
         };
         parts
-            .text(format!("in the {} '", self.part.label()))
+            .text("in the ")
+            .text(self.part.label())
+            .text(" '")
             .path(&self.directory)
             .text("'")
     }

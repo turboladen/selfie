@@ -132,10 +132,11 @@ where
         let step = progress
             .next_waiting(
                 sender,
-                Parts::new().text(format!(
-                    "Checking {with_checks} {}",
-                    crate::pluralize(with_checks, "package", "packages")
-                )),
+                Parts::new()
+                    .text("Checking ")
+                    .word(with_checks)
+                    .text(" ")
+                    .text(crate::pluralize(with_checks, "package", "packages")),
             )
             .await;
         Some(step)

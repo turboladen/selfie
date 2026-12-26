@@ -23,6 +23,10 @@ use crate::fs::{
     target::{HomeDir, NoHome, expand_target_path},
 };
 
+/// What to do about a package that declares no environment.
+pub(super) const NO_ENVIRONMENTS_REMEDY: &str =
+    "Add an 'environments' section with at least one environment.";
+
 /// A templated dotfile entry whose file has still to be read.
 ///
 /// Produced by [`Package::template_dotfiles`] and consumed by
@@ -423,11 +427,12 @@ pub(crate) fn exposed_target_issue(
     } else {
         ValidationIssue::warning
     };
+    let advice = protect_target_advice(found).to_string();
     let issue = make(
         ValidationErrorCategory::InvalidValue,
         &format!("{}.source", scoped.field()),
         IssueMessage::from(message),
-        Some(&protect_target_advice(found)),
+        Some(&advice),
     );
     let location = scoped.entry.source_location();
     Some(issue.at(location.and_then(SourceLocation::from_location)))
@@ -443,10 +448,11 @@ fn unreadable_mode_issue(scoped: &ScopedEntry<'_>, concerns: bool) -> Option<Val
     Some(doubtful_mode(
         scoped,
         concerns,
-        IssueMessage::Text(format!(
-            "'mode' is '{mode}', which does not let you read the target, so 'selfie apply' refuses \
-             the entry once the target has it"
-        )),
+        Message::from(Parts::new().text("'mode' is '").word(mode).text(
+            "', which does not let you read the target, so 'selfie apply' refuses the entry once \
+             the target has it",
+        ))
+        .into(),
         "Let the owner read the file, as in mode: \"0600\".",
     ))
 }
@@ -467,13 +473,16 @@ fn invalid_mode_issue(entry: &DotfileEntry, field: &str) -> Option<ValidationIss
 }
 
 /// The warning for a command that does not parse as POSIX sh, saying why.
-fn not_posix_sh(field_name: &str, why: &str) -> ValidationIssue {
+fn not_posix_sh(field_name: &str, why: &'static str) -> ValidationIssue {
     ValidationIssue::warning(
         ValidationErrorCategory::CommandSyntax,
         field_name,
-        crate::validation::IssueMessage::Text(format!(
-            "The command does not parse as POSIX sh: {why}. This is fine if your shell accepts it"
-        )),
+        Message::from(
+            Parts::new()
+                .text("The command does not parse as POSIX sh: ")
+                .text(why)
+                .text(". This is fine if your shell accepts it"),
+        ),
         None,
     )
 }
@@ -527,10 +536,11 @@ fn homepage_issues_at(homepage: &str, location: Option<SourceLocation>) -> Vec<V
             vec![ValidationIssue::warning_at(
                 ValidationErrorCategory::UrlFormat,
                 "homepage",
-                crate::validation::IssueMessage::Text(format!(
-                    "URL should use http or https scheme, found: {}",
-                    url.scheme()
-                )),
+                Message::from(
+                    Parts::new()
+                        .text("URL should use http or https scheme, found: ")
+                        .name(url.scheme()),
+                ),
                 Some("Use https:// prefix for the URL."),
                 location,
             )]
@@ -539,7 +549,7 @@ fn homepage_issues_at(homepage: &str, location: Option<SourceLocation>) -> Vec<V
         Err(err) => vec![ValidationIssue::error_at(
             ValidationErrorCategory::UrlFormat,
             "homepage",
-            crate::validation::IssueMessage::Text(format!("Invalid URL format: {err}")),
+            Message::from(Parts::new().text("Invalid URL format: ").cause(err)),
             Some("Provide a valid URL with http:// or https:// prefix."),
             location,
         )],
@@ -791,7 +801,7 @@ impl Package {
                 ValidationErrorCategory::RequiredField,
                 "environments",
                 "At least one environment must be defined",
-                Some("Add an 'environments' section with at least one environment."),
+                Some(NO_ENVIRONMENTS_REMEDY),
                 SourceLocation::from_location(&self.environments.defined),
             ))
         } else {
@@ -866,9 +876,12 @@ impl Package {
                     issues.push(ValidationIssue::info(
                         ValidationErrorCategory::InvalidValue,
                         &environment_field(env_name, field),
-                        crate::validation::IssueMessage::Text(format!(
-                            "The {field} command is blank, so selfie treats it as absent"
-                        )),
+                        Message::from(
+                            Parts::new()
+                                .text("The ")
+                                .text(field)
+                                .text(" command is blank, so selfie treats it as absent"),
+                        ),
                         Some(&format!("Remove the `{field}` key, or give it a command.")),
                     ));
                 }
@@ -1128,9 +1141,12 @@ impl Package {
         vec![ValidationIssue::info(
             ValidationErrorCategory::Advisory,
             "dotfiles",
-            crate::validation::IssueMessage::Text(format!(
-                "'selfie apply' executes {command_count} command(s) for this package's dotfiles"
-            )),
+            Message::from(
+                Parts::new()
+                    .text("'selfie apply' executes ")
+                    .word(command_count)
+                    .text(" command(s) for this package's dotfiles"),
+            ),
             Some(
                 "Review the 'command' and 'vars' entries before applying a package you did not write.",
             ),
@@ -1275,9 +1291,8 @@ impl Package {
             issues.push(ValidationIssue::error_at(
                 ValidationErrorCategory::InvalidValue,
                 &format!("{field}.mode"),
-                crate::validation::IssueMessage::Text(format!(
-                    "'mode' is '{mode}', which lets the group or others reach a file that may \
-                     hold a credential"
+                Message::from(Parts::new().text("'mode' is '").word(mode).text(
+                    "', which lets the group or others reach a file that may hold a credential",
                 )),
                 Some(
                     "An entry with 'command' or 'vars' takes a mode for its owner alone, such as \
@@ -1432,6 +1447,35 @@ mod tests {
 
     use super::*;
 
+    // A homepage's scheme comes from the spec, so the sentence names it as a
+    // value. A URL that does not parse is described and not quoted.
+    #[test]
+    fn a_homepage_issue_names_the_scheme_and_quotes_no_url() {
+        let said = |homepage| {
+            let issues = homepage_issues(homepage);
+            let [issue] = issues.as_slice() else {
+                panic!("one issue for {homepage}: {issues:?}");
+            };
+            let sentence = Message::from(issue.wording().parts());
+            (issue.message(), crate::parts::values_of(&sentence))
+        };
+
+        assert_eq!(
+            said("ftp://x/y"),
+            (
+                "URL should use http or https scheme, found: ftp".to_string(),
+                vec!["ftp".to_string()]
+            )
+        );
+        assert_eq!(
+            said("not a url"),
+            (
+                "Invalid URL format: relative URL without a base".to_string(),
+                Vec::new()
+            )
+        );
+    }
+
     // The homepage check a prompt runs on one answer refuses what validating
     // the whole spec refuses, and only warns where it warns.
     #[test]
@@ -1477,7 +1521,7 @@ mod tests {
         package_from_yaml(yaml)
             .validate_unknown_dotfile_fields()
             .into_iter()
-            .map(|i| (i.field.clone(), i.message().into_owned()))
+            .map(|i| (i.field.clone(), i.message()))
             .collect()
     }
 
@@ -2874,7 +2918,7 @@ dotfiles:
             .validate_command_syntax()
             .into_iter()
             .filter(|issue| issue.message().contains("POSIX sh"))
-            .map(|issue| (issue.level(), issue.message().into_owned()))
+            .map(|issue| (issue.level(), issue.message()))
             .collect()
     }
 
@@ -3804,7 +3848,7 @@ environments:
         let issues = value_naming_issues();
         let worded: Vec<(String, Option<String>)> = issues
             .iter()
-            .map(|issue| (issue.message().into_owned(), issue.suggestion().cloned()))
+            .map(|issue| (issue.message(), issue.suggestion().cloned()))
             .collect();
         let pinned = [
             (

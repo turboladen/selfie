@@ -125,7 +125,10 @@ impl Composed for ResolveError {
             Self::UnseparableBinding { name } => {
                 var_parts(name).text(" produced output selfie could not tell from the shell's")
             }
-            Self::TooLarge => parts.text(format!("dotfile content exceeds {MAX_CONTENT_MIB} MiB")),
+            Self::TooLarge => parts
+                .text("dotfile content exceeds ")
+                .word(MAX_CONTENT_MIB)
+                .text(" MiB"),
             Self::TemplateUnreadable(unreadable) => unreadable.parts(),
             Self::NotSecretBearing { target } => parts
                 .text("dotfile for '")
@@ -334,8 +337,7 @@ pub(crate) fn read_template<F: FileSystem>(
         .read_repository_file(path)
         .map_err(|e| UnreadableTemplate {
             template: source.as_path().to_path_buf(),
-            // The read's error names no path, so its own words enter as one text.
-            message: Parts::new().text(e.to_string()).into(),
+            message: Message::of(&e),
             condition: repository_condition(&e),
             at: Location::Template,
         })
@@ -569,10 +571,8 @@ fn capture_warnings(origin: &Parts<'_>, captured: &Captured, into: &mut Vec<Mess
     if captured.discarded_before > 0 {
         into.push(
             Parts::new()
-                .text(format!(
-                    "{} bytes reached the content channel before ",
-                    captured.discarded_before
-                ))
+                .word(captured.discarded_before)
+                .text(" bytes reached the content channel before ")
                 .append(origin.clone())
                 .text(
                     " produced output; they were discarded, but nothing should have been able \

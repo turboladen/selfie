@@ -14,6 +14,7 @@ use crate::{
         DotfilesDirectoryWarning, UnlistedDotfilesDirectory, UnreadableDotfilesDirectory,
     },
     package::repository::yaml::list_spec_directory,
+    parts::{Message, Parts},
     validation::{
         DeployStateNotice, DirectoryIssue, ValidationErrorCategory, ValidationIssue,
         ValidationIssues, ValidationLevel,
@@ -168,11 +169,16 @@ fn validate_environment(environment: Option<&str>) -> Option<ValidationIssue> {
 
 /// The error for a required setting the file leaves out, where `example` is a
 /// line that would set it.
-fn missing_setting_issue(field_name: &str, example: &str) -> ValidationIssue {
+fn missing_setting_issue(field_name: &'static str, example: &str) -> ValidationIssue {
     ValidationIssue::error(
         ValidationErrorCategory::RequiredField,
         field_name,
-        crate::validation::IssueMessage::Text(format!("The `{field_name}` setting is missing")),
+        Message::from(
+            Parts::new()
+                .text("The `")
+                .text(field_name)
+                .text("` setting is missing"),
+        ),
         Some(&format!("Add `{field_name}` to the file. Ex. {example}")),
     )
 }
@@ -213,7 +219,7 @@ fn validate_package_directory(
 /// `Ok` carries the expanded path, for the caller to check what is there.
 fn validate_directory_path(
     fs: &impl FileSystem,
-    field_name: &str,
+    field_name: &'static str,
     path: &Path,
 ) -> Result<PathBuf, ValidationIssue> {
     // The expansion a run applies, which keeps a `~` it cannot resolve as written.
@@ -367,10 +373,14 @@ fn validate_command_timeout(timeout: Option<NonZeroU64>) -> Option<ValidationIss
         ValidationIssue::warning(
             ValidationErrorCategory::InvalidValue,
             "command_timeout",
-            crate::validation::IssueMessage::Text(format!(
-                "Command timeout is {} seconds, which exceeds the recommended maximum of {MAX_RECOMMENDED_TIMEOUT_SECS} seconds",
-                timeout.get()
-            )),
+            Message::from(
+                Parts::new()
+                    .text("Command timeout is ")
+                    .word(timeout.get())
+                    .text(" seconds, which exceeds the recommended maximum of ")
+                    .word(MAX_RECOMMENDED_TIMEOUT_SECS)
+                    .text(" seconds"),
+            ),
             Some(&format!(
                 "Consider lowering `command_timeout` to {MAX_RECOMMENDED_TIMEOUT_SECS} or less"
             )),
@@ -1150,19 +1160,9 @@ mod tests {
         let mut shown = Vec::new();
         for field in ["package_directory", "dotfiles_directory"] {
             for state in states() {
-                shown.push(
-                    directory_issue(field, state)
-                        .expect("an issue")
-                        .message()
-                        .into_owned(),
-                );
+                shown.push(directory_issue(field, state).expect("an issue").message());
             }
-            shown.push(
-                unlistable_issue(field)
-                    .expect("an issue")
-                    .message()
-                    .into_owned(),
-            );
+            shown.push(unlistable_issue(field).expect("an issue").message());
         }
 
         let expected = [

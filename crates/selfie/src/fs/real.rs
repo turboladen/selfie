@@ -14,7 +14,7 @@ use super::filesystem::OwnerExecute;
 use super::filesystem::{
     AbsentReason, DirectoryState, EnvironmentDirectory, ExecuteBits, FileIdentity, FileSystem,
     FileSystemError, IfPresent, IoFailure, IrregularKind, ModeSet, OpenRefusal, Placed,
-    PrivateMode, Removal, RepositoryRead, TargetRead, WriteMode, parent_dir,
+    PrivateMode, Removal, RepositoryRead, TargetRead, WriteMode, clone_io_error, parent_dir,
 };
 use super::mode::FileMode;
 use super::target::TargetPath;
@@ -1036,7 +1036,7 @@ fn not_a_file_to_chmod(path: &Path, found: TargetRead) -> FileSystemError {
             parent,
             cause: cause(io::ErrorKind::NotADirectory),
         },
-        TargetRead::Unreadable(e) => failed(io::Error::new(e.kind(), e.to_string())),
+        TargetRead::Unreadable(e) => failed(clone_io_error(&e)),
         // An open never answers with bytes.
         TargetRead::Absent | TargetRead::Bytes { .. } => {
             failed(io::Error::from(io::ErrorKind::NotFound))

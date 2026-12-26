@@ -633,7 +633,10 @@ where
                     )
                     && (current.is_some() || !new_files_are_owner_only(filesystem))
                 {
-                    let advised = warning.parts().text(" ").text(protect_target_advice(found));
+                    let advised = warning
+                        .parts()
+                        .text(" ")
+                        .append(protect_target_advice(found));
                     sender.send_composed_warning(Message::from(advised)).await;
                 }
                 let RepoFile {

@@ -7,8 +7,6 @@ use std::{
     sync::Arc,
 };
 
-use thiserror::Error;
-
 use crate::fs::{mode::FileMode, target::TargetPath};
 use crate::parts::{Composed, Parts};
 
@@ -114,8 +112,8 @@ impl Composed for DirectoryState {
         match self {
             Self::Directory => parts.text("is a directory"),
             Self::Absent(reason) => reason.parts(),
-            Self::Unlistable(error) => parts.text("could not be listed: ").cause(error),
-            Self::Unknown(error) => parts.text("could not be checked: ").cause(error),
+            Self::Unlistable(error) => parts.text("could not be listed: ").cause(&**error),
+            Self::Unknown(error) => parts.text("could not be checked: ").cause(&**error),
         }
     }
 }
@@ -127,7 +125,7 @@ impl Composed for AbsentReason {
         let parts = Parts::new();
         match self {
             Self::Empty => parts.text("does not exist"),
-            Self::Occupied { kind } => parts.text(format!("is not a directory, it is a {kind}")),
+            Self::Occupied { kind } => parts.text("is not a directory, it is a ").text(kind),
             Self::DanglingSymlink {
                 points_to: Some(destination),
             } => parts
@@ -244,7 +242,7 @@ impl DirectoryState {
 
 // `io::Error` is not `Clone`, and both carrying variants need to be. Keeps the kind
 // and the message, which is all any sentence renders.
-fn clone_io_error(error: &io::Error) -> io::Error {
+pub(super) fn clone_io_error(error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), error.to_string())
 }
 
@@ -738,7 +736,7 @@ pub trait FileSystem: Send + Sync {
         let undetermined = |path: PathBuf, error: &io::Error| {
             Some(FileSystemError::CannotCreateIn {
                 path,
-                cause: Arc::new(io::Error::new(error.kind(), error.to_string())),
+                cause: Arc::new(clone_io_error(error)),
             })
         };
         // Walked through `directory_state`, so a file, a dangling link or an
@@ -1226,10 +1224,11 @@ impl Composed for FileSystemError {
                     .append(to)
                     .text(" and selfie will not write through it")
             }
-            Self::IrregularTarget { path, kind } => Parts::new().path(path).text(format!(
-                ": target resolves to a {} and selfie will not write to it",
-                kind.label()
-            )),
+            Self::IrregularTarget { path, kind } => Parts::new()
+                .path(path)
+                .text(": target resolves to a ")
+                .text(kind.label())
+                .text(" and selfie will not write to it"),
             Self::CannotCreateIn { path, cause } => {
                 Parts::new().path(path).text(": ").cause(&**cause)
             }
@@ -1263,32 +1262,47 @@ fn io_parts<'a>(path: Option<&'a Path>, error: &io::Error) -> Parts<'a> {
 /// What a failed read of a repository file found at the path.
 ///
 /// Each carries the read's error, which its `Display` renders.
-#[derive(Error, Debug, Clone)]
+#[derive(Debug, Clone)]
 pub enum RepositoryRead {
     /// Nothing is there, or a component above the path is not a directory.
-    #[error("IO error: {0}")]
     Absent(Arc<io::Error>),
     /// A directory is there.
-    #[error("IO error: {0}")]
     Directory(Arc<io::Error>),
     /// A file is there, and it could not be read: denied, or not UTF-8.
-    #[error("IO error: {0}")]
     Unreadable(Arc<io::Error>),
     /// What is there could not be found out.
-    #[error("IO error: {0}")]
     Undetermined(Arc<io::Error>),
+}
+
+crate::parts::display_from_parts!(error RepositoryRead);
+
+impl Composed for RepositoryRead {
+    fn parts(&self) -> Parts<'_> {
+        let (Self::Absent(error)
+        | Self::Directory(error)
+        | Self::Unreadable(error)
+        | Self::Undetermined(error)) = self;
+        Parts::new().text("IO error: ").cause(&**error)
+    }
 }
 
 /// What an open of a target for reading met, from
 /// [`FileSystem::open_for_read_refusal`].
-#[derive(Error, Debug, Clone)]
+#[derive(Debug, Clone)]
 pub enum OpenRefusal {
     /// A regular file is there, and selfie may not open it.
-    #[error("IO error: {0}")]
     Unreadable(Arc<io::Error>),
     /// What is there could not be found out.
-    #[error("IO error: {0}")]
     Undetermined(Arc<io::Error>),
+}
+
+crate::parts::display_from_parts!(error OpenRefusal);
+
+impl Composed for OpenRefusal {
+    fn parts(&self) -> Parts<'_> {
+        let (Self::Unreadable(error) | Self::Undetermined(error)) = self;
+        Parts::new().text("IO error: ").cause(&**error)
+    }
 }
 
 // Why selfie will not read a file out of its own repository.
@@ -1303,10 +1317,10 @@ pub enum OpenRefusal {
 // target, and here the problem is a file in the repository the user syncs.
 pub(crate) fn repository_read_refusal(refusal: &FileSystemError) -> Parts<'_> {
     match refusal {
-        FileSystemError::IrregularTarget { kind, .. } => Parts::new().text(format!(
-            "the repository file is a {} and selfie will not read it",
-            kind.label()
-        )),
+        FileSystemError::IrregularTarget { kind, .. } => Parts::new()
+            .text("the repository file is a ")
+            .text(kind.label())
+            .text(" and selfie will not read it"),
         // Fails **closed**, and deliberately not a `_ => {}` that would skip the
         // guard. `irregular_target_refusal` returns only `IrregularTarget` today,
         // so nothing reaches this arm; a wildcard would silently let a future

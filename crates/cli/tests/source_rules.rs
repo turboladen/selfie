@@ -114,6 +114,45 @@ const WRITER: Rule = Rule {
     allowed_in: &[],
 };
 
+// A sentence quotes an `io::Error` as selfie's own words, so a value formatted
+// into one reaches a person unmarked. `RULES` leaves this out: it covers every
+// crate, and `IO_ERRORS` lists what it allows.
+const IO_ERROR: Rule = Rule {
+    name: "an io::Error built in shipped code has a literal message",
+    remedy: "give it a literal, or carry the value in a variant and word it from parts",
+    allowed_in: &[],
+};
+
+// A leaked string is `&'static str`, as a literal is, so a sentence would take it
+// for selfie's own words. `RULES` leaves this out, since it covers every crate.
+const LEAK: Rule = Rule {
+    name: "shipped code leaks no memory",
+    remedy: "pass the value to the builder for what it is",
+    allowed_in: &[],
+};
+
+// Each entry is a function that builds an `io::Error` whose message is not a
+// literal, as (file, context, how many it builds). Any other number fails, so an
+// entry excuses no constructor added beside the ones it was written for.
+const IO_ERRORS: &[(&str, &str, usize)] = &[
+    // This copies an `io::Error`, which is not `Clone`: its kind and its words.
+    ("selfie/src/fs/filesystem.rs", "clone_io_error", 1),
+    // Each holds a `FileSystemError`'s sentence, which names a path when the error
+    // does. The real file system's listing gives its error none.
+    (
+        "selfie/src/package/repository/yaml.rs",
+        "preserving_kind",
+        2,
+    ),
+    // git's or the pseudo-terminal library's words for its own failure.
+    ("selfie/src/fs/real.rs", "git_failure", 1),
+    ("selfie/src/commands/shell.rs", "start", 1),
+    // A formatter's error, which holds nothing.
+    ("cli/src/display_manager.rs", "format_failure", 1),
+    // A marker for a window too small, which holds nothing.
+    ("cli/src/typed_line/picker.rs", "Menu::frame", 1),
+];
+
 // These modules place text on the screen, and the first defines `Shown::hang`.
 const LAYOUT_MODULES: &[&str] = &[
     "terminal_text.rs",
@@ -1369,19 +1408,9 @@ fn the_pretty_rule_sees_a_pretty_log() {
 // events reach the same verbose log.
 #[test]
 fn the_library_logs_nothing_with_pretty_debug() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../selfie/src");
-    let mut files = Vec::new();
-    collect_rust_files(&src, &mut files);
-    assert!(files.len() > 20, "the walk found too few files: {files:?}");
-    let found: Vec<String> = files
+    let found: Vec<String> = crate_sources("selfie")
         .iter()
-        .flat_map(|path| {
-            let source = Source::parse(
-                &path.display().to_string(),
-                &std::fs::read_to_string(path).unwrap(),
-            );
-            find(&PRETTY, &source, &units(&source.shipped), pretty_debug_log)
-        })
+        .flat_map(|source| find(&PRETTY, source, &units(&source.shipped), pretty_debug_log))
         .map(|f| format!("  {}:{} in {}", f.file, f.line, f.context))
         .collect();
     assert!(
@@ -1391,6 +1420,364 @@ fn the_library_logs_nothing_with_pretty_debug() {
         PRETTY.remedy,
         found.join("\n")
     );
+}
+
+// Returns the parsed files under the `src` of the crate in `crates/<name>`,
+// each named from `crates`.
+fn crate_sources(name: &str) -> Vec<Source> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files = Vec::new();
+    collect_rust_files(&crates.join(name).join("src"), &mut files);
+    assert!(files.len() > 5, "the walk found too few files: {files:?}");
+    files
+        .iter()
+        .map(|path| {
+            let file = path.strip_prefix(crates).unwrap().display().to_string();
+            Source::parse(&file, &std::fs::read_to_string(path).unwrap())
+        })
+        .collect()
+}
+
+// Whether `path`, resolved through the imports, may name `io::Error`. A name the
+// file does not import, or one from this crate, can be one a glob or a re-export
+// brought in, so a plain `Error` counts.
+fn may_be_io_error(path: &[String]) -> bool {
+    let from_this_crate =
+        |first: &String| ["Error", "Self", "self", "super", "crate"].contains(&first.as_str());
+    tail_is(path, "io", &["Error"])
+        || (path.last().is_some_and(|last| last == "Error")
+            && path.first().is_some_and(from_this_crate))
+}
+
+// Whether `trees[index]` ends `Type::new` or `Type::other` for a type that may be
+// `io::Error`, spelled as a path, `<io::Error>` or `<T as Trait>::Error`.
+fn is_io_error_constructor(trees: &[TokenTree], index: usize, imports: &[Import]) -> bool {
+    let path = path_ending(trees, index);
+    let Some((constructor, owner)) = path.split_last() else {
+        return false;
+    };
+    if !["new", "other"].contains(&constructor.as_str()) {
+        return false;
+    }
+    let start = index - 3 * owner.len();
+    let after_angle =
+        start >= 4 && after_path_separator(trees, start) && punct_is(trees.get(start - 3), '>');
+    if !after_angle {
+        return may_be_io_error(&resolved(owner, imports));
+    }
+    if let [name] = owner {
+        return name == "Error";
+    }
+    // `<io::Error>::other`, and not `Vec::<io::Error>::new`.
+    let inner = path_ending(trees, start - 4);
+    let Some(open) = (start - 4).checked_sub(3 * inner.len().saturating_sub(1) + 1) else {
+        return false;
+    };
+    punct_is(trees.get(open), '<')
+        && !(open > 0 && punct_is(trees.get(open - 1), ':'))
+        && may_be_io_error(&resolved(&inner, imports))
+}
+
+// Whether `trees[index]` names a constructor of `io::Error` and is not a call
+// whose message is a literal. Named without a call, it takes whatever its caller
+// hands it.
+fn io_error_without_a_literal(trees: &[TokenTree], index: usize, imports: &[Import]) -> bool {
+    if !is_io_error_constructor(trees, index, imports) {
+        return false;
+    }
+    let Some(TokenTree::Group(arguments)) = trees.get(index + 1) else {
+        return true;
+    };
+    let parser = Punctuated::<Expr, Token![,]>::parse_terminated;
+    let arguments = syn::parse::Parser::parse2(parser, arguments.stream()).unwrap();
+    !matches!(
+        arguments.last(),
+        Some(Expr::Lit(message)) if matches!(message.lit, syn::Lit::Str(_))
+    )
+}
+
+// Returns a finding for each place that gives `io::Error`, or the `io` module, a
+// name the constructor check cannot see through: a renaming import, a type alias
+// not named `Error`, and an `impl` for it, where `Self` is another name for it.
+fn io_error_aliases(source: &Source, imports: &[Import]) -> Vec<Finding> {
+    struct Aliases<'a> {
+        imports: &'a [Import],
+        lines: Vec<usize>,
+    }
+    impl Aliases<'_> {
+        fn path_of(&self, ty: &syn::Type) -> Vec<String> {
+            let syn::Type::Path(ty) = ty else {
+                return Vec::new();
+            };
+            let segments = ty.path.segments.iter();
+            let path: Vec<String> = segments.map(|s| s.ident.unraw().to_string()).collect();
+            resolved(&path, self.imports)
+        }
+        fn is_io_error(&self, ty: &syn::Type) -> bool {
+            may_be_io_error(&self.path_of(ty))
+        }
+        fn alias(&mut self, name: &syn::Ident, ty: &syn::Type) {
+            if name.unraw() != "Error" && self.is_io_error(ty) {
+                self.lines.push(name.span().start().line);
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Aliases<'_> {
+        fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+            self.alias(&item.ident, &item.ty);
+        }
+        fn visit_impl_item_type(&mut self, item: &'ast syn::ImplItemType) {
+            self.alias(&item.ident, &item.ty);
+        }
+        fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+            if tail_is(&self.path_of(&item.self_ty), "io", &["Error"]) {
+                self.lines.push(item.impl_token.span.start().line);
+            }
+            syn::visit::visit_item_impl(self, item);
+        }
+    }
+    let mut aliases = Aliases {
+        imports,
+        lines: Vec::new(),
+    };
+    aliases.visit_file(&source.shipped);
+    aliases
+        .lines
+        .extend(imports.iter().filter_map(|(local, path, line)| {
+            let path = path.strip_suffix(&["self".to_string()]).unwrap_or(path);
+            let renamed =
+                |name: &str| path.last().is_some_and(|last| last == name) && local != name;
+            let module = renamed("io") && local != "self";
+            (module || (renamed("Error") && may_be_io_error(path))).then_some(*line)
+        }));
+    let lines = aliases.lines.into_iter();
+    lines
+        .map(|line| Finding::at(&IO_ERROR, source, line, "alias"))
+        .collect()
+}
+
+// The imports to read an `io::Error` through. They are the whole file's, so where
+// it gives `Error` two meanings, in two modules, the name is left unresolved and
+// counts as `io::Error`. `io` always is, since every spelling of it ends the same.
+fn unambiguous_imports(source: &Source) -> Vec<Import> {
+    struct Definitions(usize);
+    impl<'ast> Visit<'ast> for Definitions {
+        fn visit_item(&mut self, item: &'ast syn::Item) {
+            let name = match item {
+                syn::Item::Enum(item) => Some(&item.ident),
+                syn::Item::Struct(item) => Some(&item.ident),
+                syn::Item::Type(item) => Some(&item.ident),
+                _ => None,
+            };
+            self.0 += usize::from(name.is_some_and(|name| name == "Error"));
+            syn::visit::visit_item(self, item);
+        }
+    }
+    let mut definitions = Definitions(0);
+    definitions.visit_file(&source.shipped);
+    let mut imports = imports(&source.shipped);
+    let imported = imports.iter().filter(|(local, ..)| local == "Error");
+    let ambiguous = definitions.0 + imported.count() > 1;
+    imports.retain(|(local, ..)| local != "io" && !(ambiguous && local == "Error"));
+    imports
+}
+
+fn io_errors(source: &Source) -> Vec<Finding> {
+    let imports = unambiguous_imports(source);
+    let mut found = io_error_aliases(source, &imports);
+    found.extend(find(
+        &IO_ERROR,
+        source,
+        &units(&source.shipped),
+        |trees, index| io_error_without_a_literal(trees, index, &imports),
+    ));
+    found
+}
+
+// Takes from `found` what `allowed` lists, and returns what is left and each
+// entry whose function builds another number than it says.
+fn beyond_io_errors(
+    mut found: Vec<Finding>,
+    allowed: &[(&str, &str, usize)],
+) -> (Vec<Finding>, Vec<String>) {
+    let mut miscounted = Vec::new();
+    for (file, context, count) in allowed {
+        let before = found.len();
+        found.retain(|f| !(f.file == *file && f.context == *context));
+        let built = before - found.len();
+        if built != *count {
+            miscounted.push(format!("({file}, {context}) builds {built}, not {count}"));
+        }
+    }
+    (found, miscounted)
+}
+
+#[test]
+fn no_io_error_carries_a_value_in_its_message() {
+    let found: Vec<Finding> = ["selfie", "cli", "mcp-server"]
+        .into_iter()
+        .flat_map(crate_sources)
+        .flat_map(|source| io_errors(&source))
+        .collect();
+    let (found, miscounted) = beyond_io_errors(found, IO_ERRORS);
+    let found: Vec<String> = found
+        .iter()
+        .map(|f| format!("  {}:{} in {}", f.file, f.line, f.context))
+        .collect();
+    assert!(
+        found.is_empty(),
+        "{}; {}:\n{}",
+        IO_ERROR.name,
+        IO_ERROR.remedy,
+        found.join("\n")
+    );
+    assert!(miscounted.is_empty(), "{}: {miscounted:?}", IO_ERROR.name);
+}
+
+// The lines of `text` the `io::Error` rule finds, in order.
+fn io_error_lines(text: &str) -> Vec<usize> {
+    let mut lines: Vec<usize> = io_errors(&Source::parse("x.rs", text))
+        .into_iter()
+        .map(|f| f.line)
+        .collect();
+    lines.sort_unstable();
+    lines
+}
+
+// An entry excuses the number of constructors it names, no more and no fewer.
+#[test]
+fn an_io_error_entry_excuses_only_the_number_it_names() {
+    let text = "fn a(p: String) { io::Error::other(p); }\n\
+                fn b(p: String) { io::Error::other(p.clone()); io::Error::new(k, p); }\n";
+    let miscounted = |allowed: &[(&str, &str, usize)]| {
+        let (left, miscounted) = beyond_io_errors(io_errors(&Source::parse("x.rs", text)), allowed);
+        assert!(left.is_empty());
+        miscounted
+    };
+
+    assert!(miscounted(&[("x.rs", "a", 1), ("x.rs", "b", 2)]).is_empty());
+    assert_eq!(
+        miscounted(&[("x.rs", "a", 2), ("x.rs", "b", 1)]),
+        ["(x.rs, a) builds 1, not 2", "(x.rs, b) builds 2, not 1"]
+    );
+}
+
+// A constructor is seen when a glob, a parent module or an associated type
+// brought `io::Error` in, and when its type is in angle brackets.
+#[test]
+fn the_io_error_rule_sees_an_error_it_cannot_resolve() {
+    let text = r#"
+use std::io::*;
+use super::*;
+fn a(p: String) -> Error { Error::other(p) }
+fn b(p: String) -> R { super::Error::other(p) }
+fn c(p: String) -> R { crate::x::Error::new(k, p) }
+fn d(p: String) -> R { Self::Error::other(p) }
+fn e(p: String) -> R { <Self as T>::Error::other(p) }
+fn f(p: String) -> R { <std::io::Error>::other(p) }
+fn g() -> R { Error::other("gone") }
+fn h() -> R { Vec::<io::Error>::new() }
+fn i(p: String) -> R { fmt::Error::new(k, p) }
+fn j(p: String) -> R { Thing::new(p) }
+"#;
+    assert_eq!(io_error_lines(text), [4, 5, 6, 7, 8, 9]);
+
+    let elsewhere = "use other::Error;\nfn a(p: String) -> Error { Error::new(p) }\n";
+    assert_eq!(io_error_lines(elsewhere), [] as [usize; 0]);
+}
+
+// Imports are read per file, so a name two sibling modules import differently, or
+// one imports and another defines, counts as `io::Error` in both.
+#[test]
+fn the_io_error_rule_takes_an_ambiguous_error_for_an_io_error() {
+    let siblings = "mod a { use std::fmt::Error; fn a(p: P) -> R { Error::new(p) } }\n\
+                    mod b { use std::io::Error; fn b(p: P) -> R { Error::other(p) } }\n";
+    assert_eq!(io_error_lines(siblings), [1, 2]);
+
+    let defined = "mod a { use std::fmt::Error; }\n\
+                   mod b { pub struct Error; }\n\
+                   mod c { use super::*; fn c(p: P) -> R { Error::other(p) } }\n";
+    assert_eq!(io_error_lines(defined), [3]);
+
+    let modules = "mod a { use other::thing as io; }\n\
+                   mod b { use std::io; fn b(p: P) -> R { io::Error::other(p) } }\n";
+    assert_eq!(io_error_lines(modules), [2]);
+}
+
+// Whether `trees[index]` names a `leak` method or function.
+fn leaks(trees: &[TokenTree], index: usize) -> bool {
+    ident_is(trees.get(index), "leak")
+        && index > 0
+        && (punct_is(trees.get(index - 1), '.') || after_path_separator(trees, index))
+}
+
+#[test]
+fn no_shipped_code_leaks_a_string() {
+    let leaked = |source: &Source| find(&LEAK, source, &units(&source.shipped), leaks);
+    let found: Vec<String> = ["selfie", "cli", "mcp-server"]
+        .into_iter()
+        .flat_map(crate_sources)
+        .flat_map(|source| leaked(&source))
+        .map(|f| format!("  {}:{} in {}", f.file, f.line, f.context))
+        .collect();
+    assert!(
+        found.is_empty(),
+        "{}; {}:\n{}",
+        LEAK.name,
+        LEAK.remedy,
+        found.join("\n")
+    );
+
+    let text = "fn a(s: String) -> S { s.leak() }\n\
+                fn b(s: B) -> S { Box::leak(s) }\n\
+                fn c(leak: u8) -> u8 { leak }\n";
+    let lines: Vec<usize> = leaked(&Source::parse("x.rs", text))
+        .iter()
+        .map(|f| f.line)
+        .collect();
+    assert_eq!(lines, [1, 2]);
+}
+
+// Another name for `io::Error` or for `io` is a finding where it is given, since
+// a file that uses the name need not say what it is.
+#[test]
+fn the_io_error_rule_refuses_another_name_for_it() {
+    let text = r#"
+use std::io::Error as E;
+use std::io as sio;
+use std::io::{self as bare};
+type F = std::io::Error;
+impl T for S { type Failure = io::Error; type Error = io::Error; }
+impl T for io::Error {}
+use std::io::{self, Error};
+use std::fmt::Error as G;
+type H = fmt::Error;
+type I = Result<(), io::Error>;
+impl From<io::Error> for S {}
+"#;
+    assert_eq!(io_error_lines(text), [2, 3, 4, 5, 6, 7]);
+}
+
+// The rule sees a formatted message under either path or import, and a
+// constructor passed as a function. A literal, another type's `new` and test
+// code are not findings.
+#[test]
+fn the_io_error_rule_sees_every_message_that_is_not_a_literal() {
+    let text = r#"
+use std::io::{self, Error as IoError};
+fn a(p: &P) -> io::Error { io::Error::other(format!("{p}: gone")) }
+fn b(k: K, p: String) -> std::io::Error { std::io::Error::new(k, p) }
+fn c(p: String) -> IoError { IoError::other(p) }
+fn d(r: R) -> R { r.map_err(io::Error::other) }
+fn e(k: K) -> io::Error { io::Error::new(k, "gone",) }
+fn f(k: K) -> Error { fmt::Error::new(k, format!("x")) }
+fn g(k: K) -> io::Error { io::Error::from(k) }
+#[cfg(test)]
+mod tests { fn h(p: String) -> io::Error { io::Error::other(p) } }
+"#;
+
+    // Line 2 gives `io::Error` another name, which is a finding of its own.
+    assert_eq!(io_error_lines(text), [2, 3, 4, 5, 6]);
 }
 
 // A hidden constructor is seen called directly, as a raw identifier, and in

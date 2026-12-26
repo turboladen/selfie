@@ -1456,21 +1456,21 @@ fn load_spec<F: crate::fs::FileSystem + ?Sized>(
 ) -> Result<crate::package::Package, super::port::PackageValidationIssue> {
     use super::port::{PackageValidationIssue, PushIssueCategory};
 
-    let refusal = |category, message, location| PackageValidationIssue {
+    let refusal = |category, reason: Parts<'_>, location| PackageValidationIssue {
         level: crate::validation::ValidationLevel::Error,
         category,
         field: "-".to_string(),
-        message: crate::validation::IssueMessage::Text(message),
+        message: Message::from(reason).into(),
         location,
         suggestion: None,
     };
     let content = crate::package::repository::yaml::read_spec_file(fs, path)
-        .map_err(|e| refusal(PushIssueCategory::FileError, e.reason(), None))?;
-    // The location is its own field here, so the message must not repeat it.
-    // `ParseFailure` appends it when rendered, so the sentence is built from the
-    // parts rather than rendered and cut back down.
-    let mut package: crate::package::Package = crate::yaml::parse(&content)
-        .map_err(|e| refusal(PushIssueCategory::ParseError, e.reason(), e.location()))?;
+        .map_err(|e| refusal(PushIssueCategory::FileError, e.parts(), None))?;
+    // The location is its own field here, so the message does not repeat it.
+    let mut package: crate::package::Package = crate::yaml::parse(&content).map_err(|e| {
+        let reason = Parts::new().cause(e.unlocated());
+        refusal(PushIssueCategory::ParseError, reason, e.location())
+    })?;
     package.set_source(path.to_path_buf(), content, origin);
     Ok(package)
 }
