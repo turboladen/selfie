@@ -2763,9 +2763,8 @@ mod tests {
     // each it failed for, and a failure among them fails the call.
     #[tokio::test]
     async fn a_list_with_gaps_carries_unanswered_and_errors() {
-        use selfie::commands::BoundedText;
         use selfie::package::event::{
-            CheckFailure, EnvironmentStatus, OperationSuccess, StepCount, UnknownStatus,
+            CheckFailure, CheckFault, EnvironmentStatus, OperationSuccess, StepCount, UnknownStatus,
         };
 
         let failed = |failure| EnvironmentStatus::Unknown(UnknownStatus::CheckFailed(failure));
@@ -2775,11 +2774,9 @@ mod tests {
             })
             .gap("slow")
             .expect("a check that could not start is a gap"),
-            failed(CheckFailure::Internal {
-                message: BoundedText::of(&"task failed"),
-            })
-            .gap("crashed")
-            .expect("an internal failure is a gap"),
+            failed(CheckFailure::Internal(CheckFault::TaskPanicked))
+                .gap("crashed")
+                .expect("an internal failure is a gap"),
         ];
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),

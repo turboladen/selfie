@@ -4645,7 +4645,7 @@ impl UnknownStatus {
                 "its check's result could not be read"
             }
             Self::CheckFailed(CheckFailure::Canceled { .. }) => "canceled",
-            Self::CheckFailed(CheckFailure::Internal { .. }) => "selfie failed running its check",
+            Self::CheckFailed(CheckFailure::Internal(_)) => "selfie failed running its check",
             Self::Error(_) => "an unexpected lookup error",
         }
     }
@@ -4671,7 +4671,7 @@ impl UnknownStatus {
                 // A canceled run ends Canceled through the stream, so this
                 // class never decides an exit.
                 CheckFailure::Canceled { .. } => Coverage::Unanswered,
-                CheckFailure::Internal { .. } => Coverage::Error,
+                CheckFailure::Internal(_) => Coverage::Error,
             },
         }
     }
@@ -5485,12 +5485,32 @@ pub enum CheckFailure {
         /// The error's sentence, naming the command as a part of its own.
         message: Message,
     },
-    /// The task running the check failed, which is a bug in selfie and not in
-    /// the check command.
-    Internal {
-        /// What failed.
-        message: crate::commands::BoundedText,
-    },
+    /// selfie failed while running the check, which is a bug in selfie and not
+    /// in the check command.
+    Internal(CheckFault),
+}
+
+/// What went wrong inside selfie while it ran a check.
+// It holds no text, so a panic's own words, which may quote a package or its
+// command, cannot reach a sentence through it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckFault {
+    /// The task running the check panicked.
+    TaskPanicked,
+    /// The task running the check was canceled before it answered.
+    TaskCanceled,
+    /// A check with no command reached the code that reports a check's result.
+    NoCheckCommand,
+}
+
+impl CheckFault {
+    fn words(self) -> &'static str {
+        match self {
+            Self::TaskPanicked => "the task running the check panicked",
+            Self::TaskCanceled => "the task running the check was canceled",
+            Self::NoCheckCommand => "the package has no check command",
+        }
+    }
 }
 
 impl CheckFailure {
@@ -5512,12 +5532,12 @@ impl Composed for CheckFailure {
             | Self::ResultUnreadable { message } => message.parts(),
             Self::WorkingDirectoryUnusable(unusable) => unusable.parts(),
             Self::TimedOut(timed_out) => timed_out.parts(),
-            Self::Internal { message } => Parts::new()
+            Self::Internal(fault) => Parts::new()
                 .text(
                     "selfie failed while running the check, which is a bug in selfie and not in \
                      the check command: ",
                 )
-                .text(message.as_str()),
+                .text(fault.words()),
         }
     }
 }
@@ -5536,7 +5556,7 @@ impl From<&CheckFailure> for OperationFailure {
             | CheckFailure::InputRequired { .. }
             | CheckFailure::CouldNotStart { .. }
             | CheckFailure::ResultUnreadable { .. }
-            | CheckFailure::Internal { .. } => OperationFailure::Check(failure.clone()),
+            | CheckFailure::Internal(_) => OperationFailure::Check(failure.clone()),
         }
     }
 }
@@ -5809,7 +5829,6 @@ pub(crate) fn warning_values(event: &PackageEvent) -> Option<Vec<String>> {
 // tests that table them.
 #[cfg(test)]
 pub(crate) fn every_check_failure() -> [CheckFailure; 6] {
-    let message = || crate::commands::BoundedText::of(&"m");
     [
         CheckFailure::TimedOut(TimedOut::new(
             "c",
@@ -5830,7 +5849,7 @@ pub(crate) fn every_check_failure() -> [CheckFailure; 6] {
         CheckFailure::Canceled {
             message: crate::parts::Parts::new().text("m").into(),
         },
-        CheckFailure::Internal { message: message() },
+        CheckFailure::Internal(CheckFault::TaskPanicked),
     ]
 }
 
@@ -6169,14 +6188,28 @@ mod tests {
             assert_eq!(failure.message().to_string(), failure_words, "{error:?}");
         }
 
-        let internal = CheckFailure::Internal {
-            message: crate::commands::BoundedText::bound(b"Task failed: boom"),
-        };
-        assert_eq!(
-            internal.to_string(),
-            "selfie failed while running the check, which is a bug in selfie and not in the \
-             check command: Task failed: boom"
-        );
+        for (fault, words) in [
+            (
+                CheckFault::TaskPanicked,
+                "the task running the check panicked",
+            ),
+            (
+                CheckFault::TaskCanceled,
+                "the task running the check was canceled",
+            ),
+            (
+                CheckFault::NoCheckCommand,
+                "the package has no check command",
+            ),
+        ] {
+            assert_eq!(
+                CheckFailure::Internal(fault).to_string(),
+                format!(
+                    "selfie failed while running the check, which is a bug in selfie and not in \
+                     the check command: {words}"
+                )
+            );
+        }
     }
 
     // A check failure names the spec's command as a spec command, and the
@@ -7055,7 +7088,6 @@ mod tests {
     // The label set is the MCP contract, so each label is pinned.
     #[test]
     fn every_check_failure_has_its_label() {
-        let message = || crate::commands::BoundedText::bound(b"m");
         let cases = [
             (
                 CheckFailure::Canceled {
@@ -7095,24 +7127,11 @@ mod tests {
                 },
                 "result_unreadable",
             ),
-            (CheckFailure::Internal { message: message() }, "internal"),
+            (CheckFailure::Internal(CheckFault::TaskPanicked), "internal"),
         ];
         for (failure, label) in cases {
             assert_eq!(failure.kind(), label, "{failure:?}");
         }
-    }
-
-    // A panicked check task is reported as selfie's bug, so the user is not sent
-    // to fix a check command that is fine.
-    #[test]
-    fn an_internal_failure_says_it_is_a_selfie_bug() {
-        let sentence = CheckFailure::Internal {
-            message: crate::commands::BoundedText::bound(b"Task failed: panicked"),
-        }
-        .to_string();
-
-        assert!(sentence.contains("a bug in selfie"), "{sentence}");
-        assert!(sentence.ends_with("Task failed: panicked"), "{sentence}");
     }
 
     #[test]

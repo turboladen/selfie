@@ -717,7 +717,7 @@ fn after_install(result: &CheckResult, package_name: &str) -> AfterInstall {
         CheckFailure::TimedOut(_)
         | CheckFailure::InputRequired { .. }
         | CheckFailure::ResultUnreadable { .. }
-        | CheckFailure::Internal { .. } => {}
+        | CheckFailure::Internal(_) => {}
     }
     // Everywhere else the install follows coverage(): an unanswered check
     // leaves it unconfirmed, and an error in selfie fails it.

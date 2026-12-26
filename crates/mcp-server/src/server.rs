@@ -1330,10 +1330,8 @@ mod tests {
         .collect();
         // Only `package list` runs checks in tasks of their own, so only its
         // description offers an internal failure, a check task that panicked.
-        let internal = CheckFailure::Internal {
-            message: selfie::commands::BoundedText::bound(b""),
-        }
-        .kind();
+        let internal =
+            CheckFailure::Internal(selfie::package::event::CheckFault::TaskPanicked).kind();
         let quoted = |description: &str, label: &str| description.contains(&format!("\"{label}\""));
         let description = |tool: rmcp::model::Tool| tool.description.unwrap_or_default();
 
@@ -1469,10 +1467,8 @@ mod tests {
         use selfie::package::event::CheckFailure;
         use strum::VariantNames;
 
-        let internal = CheckFailure::Internal {
-            message: selfie::commands::BoundedText::bound(b""),
-        }
-        .kind();
+        let internal =
+            CheckFailure::Internal(selfie::package::event::CheckFault::TaskPanicked).kind();
         let expected: Vec<&str> = CheckFailure::VARIANTS
             .iter()
             .copied()
