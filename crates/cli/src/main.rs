@@ -114,6 +114,23 @@ async fn until_force_quit(signals: &mut impl NextSignal, token: &CancellationTok
     signals.next().await;
 }
 
+/// Have a panic give back a terminal a prompt holds raw.
+///
+/// Only where a panic aborts. Where it unwinds, the prompt's guard restores the
+/// terminal, and a panic on another thread leaves the prompt asking.
+fn release_the_terminal_on_panic() {
+    if cfg!(panic = "abort") {
+        let report = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            // Reported while the terminal is still raw, so that a secret still
+            // arriving is not echoed. A prompt's raw mode leaves output alone,
+            // so the report's lines end as usual.
+            report(panic);
+            display_manager::release_terminal();
+        }));
+    }
+}
+
 /// Print `error`, with its causes, as the error a run that could not start
 /// ends with: its first line marked, the rest beneath it.
 fn report_startup_error(display: &DisplayManager, error: &anyhow::Error) {
@@ -152,6 +169,7 @@ fn report_startup_error(display: &DisplayManager, error: &anyhow::Error) {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     human_panic::setup_panic!();
+    release_the_terminal_on_panic();
 
     // Handle dynamic shell completion requests.
     // When COMPLETE=<shell> is set, generates completions and exits.
@@ -293,6 +311,8 @@ async fn main() -> anyhow::Result<()> {
     let token_clone = cancellation_token.clone();
     tokio::spawn(async move {
         until_force_quit(&mut signals, &token_clone).await;
+        // A prompt still open here is never dropped.
+        display_manager::release_terminal();
         process::exit(event_processor::Exit::Canceled.code());
     });
 

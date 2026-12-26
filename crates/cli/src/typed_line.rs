@@ -9,12 +9,13 @@ use std::{
     fs::File,
     io::{self, IsTerminal},
     os::fd::{AsFd, OwnedFd},
+    sync::Mutex,
 };
 
 use console::strip_ansi_codes;
 use nix::{
     errno::Errno,
-    sys::termios::{SetArg, Termios, cfmakeraw, tcgetattr, tcsetattr},
+    sys::termios::{LocalFlags, SetArg, Termios, cfmakeraw, tcgetattr, tcsetattr},
 };
 use unicode_width::UnicodeWidthChar;
 use zeroize::{Zeroize as _, Zeroizing};
@@ -203,10 +204,60 @@ struct RawInput {
     fd: OwnedFd,
     saved: Termios,
     restore: SetArg,
+    // Whether `HELD` names this terminal.
+    registered: bool,
+}
+
+// The terminal a prompt holds raw, the settings to give it back, and when to
+// apply them, as `RawInput` holds them. A panic aborts a release build without
+// dropping `RawInput`, so the panic hook restores the terminal from here.
+static HELD: Mutex<Option<(OwnedFd, Termios, SetArg)>> = Mutex::new(None);
+
+/// Run `ask` with the terminal's input raw throughout, so that nothing typed is
+/// echoed between the keys it reads. Input it leaves unread is kept for the next
+/// reader.
+///
+/// # Errors
+///
+/// When there is no terminal to read from, or its settings cannot be read or
+/// set, and whatever `ask` returns.
+pub(crate) fn with_raw_input<T, E: From<io::Error>>(
+    ask: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    let _raw = RawInput::enable(SetArg::TCSADRAIN)?;
+    ask()
+}
+
+/// Give back a terminal a prompt holds raw, for a process about to end without
+/// unwinding. Input not read yet is kept or discarded as the prompt would have.
+///
+/// `first` runs only when a prompt holds one, and before the terminal echoes what
+/// is typed. End the process right after this returns: a prompt still reading on
+/// another thread can make the terminal raw again.
+pub(crate) fn release_terminal(first: impl FnOnce()) {
+    // Not waited for: the thread that panicked may be the one holding it.
+    if let Ok(held) = HELD.try_lock()
+        && let Some((fd, saved, restore)) = &*held
+    {
+        // Discarding input waits for written output as the guard's own restore
+        // does. A restore that keeps it has no reason to wait.
+        let when = match restore {
+            SetArg::TCSAFLUSH => SetArg::TCSAFLUSH,
+            _ => SetArg::TCSANOW,
+        };
+        // Twice, because a prompt reading a key meanwhile puts back the mode it
+        // found, which after the first time is no longer raw. That one leaves
+        // echo off, so a secret still arriving is not shown.
+        let mut quiet = saved.clone();
+        quiet.local_flags.remove(LocalFlags::ECHO);
+        let _ = set(fd, &quiet, when);
+        first();
+        let _ = set(fd, saved, when);
+    }
 }
 
 impl RawInput {
-    // `restore` is as for `hold`.
+    // `restore` is as for `over`.
     fn enable(restore: SetArg) -> io::Result<Self> {
         // The terminal console reads keys from.
         let fd = if io::stdin().is_terminal() {
@@ -218,25 +269,62 @@ impl RawInput {
                 .open("/dev/tty")?
                 .into()
         };
-        Self::hold(fd, restore)
+        Self::start(fd, restore)
     }
 
-    // `fd`'s terminal in raw mode until the returned value is dropped, which puts
-    // its settings back as `restore` says: `TCSAFLUSH` discards unread input and
-    // `TCSADRAIN` keeps it.
+    // Registered before it goes raw, so that a process ending at any moment finds
+    // the settings to give back.
+    fn start(fd: OwnedFd, restore: SetArg) -> io::Result<Self> {
+        Self::over(fd, restore)?.registered()?.raw()
+    }
+
+    // `fd`'s terminal in raw mode until the returned value is dropped, unknown to
+    // `HELD`.
+    #[cfg(test)]
     fn hold(fd: OwnedFd, restore: SetArg) -> io::Result<Self> {
-        let saved = tcgetattr(&fd)?;
-        let mut raw = saved.clone();
+        Self::over(fd, restore)?.raw()
+    }
+
+    // A guard over `fd`'s terminal, whose settings it leaves as they are. Dropping
+    // it puts them back as `restore` says: `TCSAFLUSH` discards unread input and
+    // `TCSADRAIN` keeps it.
+    fn over(fd: OwnedFd, restore: SetArg) -> io::Result<Self> {
+        Ok(Self {
+            saved: tcgetattr(&fd)?,
+            fd,
+            restore,
+            registered: false,
+        })
+    }
+
+    // The same guard, with its terminal named in `HELD` until it is dropped.
+    fn registered(mut self) -> io::Result<Self> {
+        let held = (self.fd.try_clone()?, self.saved.clone(), self.restore);
+        if let Ok(mut slot) = HELD.lock() {
+            *slot = Some(held);
+            self.registered = true;
+        }
+        Ok(self)
+    }
+
+    // The same guard, with its terminal in raw mode.
+    fn raw(self) -> io::Result<Self> {
+        let mut raw = self.saved.clone();
         cfmakeraw(&mut raw);
-        raw.output_flags = saved.output_flags;
-        set(&fd, &raw, SetArg::TCSADRAIN)?;
-        Ok(Self { fd, saved, restore })
+        raw.output_flags = self.saved.output_flags;
+        set(&self.fd, &raw, SetArg::TCSADRAIN)?;
+        Ok(self)
     }
 }
 
 impl Drop for RawInput {
     fn drop(&mut self) {
         let _ = set(&self.fd, &self.saved, self.restore);
+        if self.registered
+            && let Ok(mut slot) = HELD.lock()
+        {
+            *slot = None;
+        }
     }
 }
 
@@ -625,9 +713,18 @@ impl Line {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::VecDeque;
+    use std::{
+        collections::VecDeque,
+        sync::{MutexGuard, PoisonError},
+    };
 
     const SHOWN: Echo<'static> = Echo::Shown { initial: "" };
+
+    // Held by a test that registers a terminal, since `HELD` names only one.
+    fn holding() -> MutexGuard<'static, ()> {
+        static HOLDING: Mutex<()> = Mutex::new(());
+        HOLDING.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     // `n` columns of ASCII text.
     fn x(n: usize) -> String {
@@ -1185,10 +1282,7 @@ mod tests {
     // the terminal back as it found it.
     #[test]
     fn raw_input_holds_raw_mode_until_dropped() {
-        use nix::{
-            pty::openpty,
-            sys::termios::{LocalFlags, OutputFlags},
-        };
+        use nix::{pty::openpty, sys::termios::OutputFlags};
         let pty = openpty(None, None).unwrap();
         let before = tcgetattr(&pty.slave).unwrap();
         assert!(
@@ -1213,6 +1307,120 @@ mod tests {
         // The kernel sets PENDIN itself when line editing comes back on.
         assert_eq!(after.local_flags - LocalFlags::PENDIN, before.local_flags);
         assert_eq!(after.input_flags, before.input_flags);
+    }
+
+    // A panic in a release build aborts without dropping the guard, so what the
+    // panic hook calls gives the terminal back by itself. It leaves the terminal
+    // alone once the guard is gone.
+    #[test]
+    fn a_held_terminal_is_released_without_dropping_its_guard() {
+        use nix::pty::openpty;
+        let pty = openpty(None, None).unwrap();
+        let modes =
+            || tcgetattr(&pty.slave).unwrap().local_flags & (LocalFlags::ICANON | LocalFlags::ECHO);
+        let cooked = || modes() == LocalFlags::ICANON | LocalFlags::ECHO;
+        let hold = || RawInput::hold(pty.slave.try_clone().unwrap(), SetArg::TCSADRAIN).unwrap();
+        let _one_at_a_time = holding();
+        let raw = RawInput::start(pty.slave.try_clone().unwrap(), SetArg::TCSADRAIN).unwrap();
+        assert!(!cooked());
+
+        release_terminal(|| assert_eq!(modes(), LocalFlags::ICANON, "echoes too early"));
+        assert!(cooked());
+
+        drop(raw);
+        let _raw = hold();
+        release_terminal(|| panic!("no prompt holds a terminal"));
+        assert!(!cooked(), "a dropped guard's terminal was set again");
+    }
+
+    // The settings to give a terminal back are named before it goes raw and until
+    // it is cooked again, so a process ending at any moment finds them. Holding
+    // `HELD` stops the prompt's thread where it names them, and again where it
+    // takes them back, and the terminal is cooked at both.
+    #[test]
+    fn a_raw_terminal_is_always_registered() {
+        use std::{sync::mpsc::channel, thread, time::Duration};
+
+        use nix::pty::openpty;
+        let _one_at_a_time = holding();
+        let pty = openpty(None, None).unwrap();
+        let cooked = || {
+            let flags = tcgetattr(&pty.slave).unwrap().local_flags;
+            flags.contains(LocalFlags::ICANON)
+        };
+        // Whether the terminal turns out `wanted` within `limit`.
+        let becomes = |wanted: bool, limit: Duration| {
+            let started = std::time::Instant::now();
+            while cooked() != wanted && started.elapsed() < limit {
+                thread::sleep(Duration::from_millis(1));
+            }
+            cooked() == wanted
+        };
+
+        thread::scope(|scope| {
+            let (starting, started) = channel();
+            let (go, wait) = channel::<()>();
+            let fd = pty.slave.try_clone().unwrap();
+
+            let slot = HELD.lock().unwrap();
+            scope.spawn(move || {
+                starting.send(()).unwrap();
+                let raw = RawInput::start(fd, SetArg::TCSANOW).unwrap();
+                starting.send(()).unwrap();
+                let _ = wait.recv();
+                drop(raw);
+            });
+            started.recv().unwrap();
+            assert!(
+                !becomes(false, Duration::from_millis(200)),
+                "raw before it was registered"
+            );
+            drop(slot);
+
+            started.recv().unwrap();
+            assert!(!cooked());
+            let slot = HELD.lock().unwrap();
+            assert!(slot.is_some());
+            go.send(()).unwrap();
+            assert!(
+                becomes(true, Duration::from_secs(20)),
+                "still raw when its settings were taken back"
+            );
+            assert!(slot.is_some());
+        });
+        assert!(HELD.lock().unwrap().is_none());
+    }
+
+    // Giving a terminal back without dropping its guard discards what is unread
+    // where the guard would, so the rest of a pasted secret does not reach the
+    // shell, and keeps it where the guard would.
+    #[test]
+    fn a_released_terminal_keeps_or_discards_what_is_unread() {
+        use nix::{
+            fcntl::{FcntlArg, OFlag, fcntl},
+            pty::openpty,
+            unistd::{read, write},
+        };
+        let _one_at_a_time = holding();
+        for (restore, left) in [
+            (SetArg::TCSADRAIN, Ok(12)),
+            (SetArg::TCSAFLUSH, Err(Errno::EAGAIN)),
+        ] {
+            let pty = openpty(None, None).unwrap();
+            let raw = RawInput::start(pty.slave.try_clone().unwrap(), restore).unwrap();
+            assert_eq!(write(&pty.master, b"first\rsecond line\r"), Ok(18));
+            assert_eq!(read(&pty.slave, &mut [0; 6]), Ok(6));
+
+            release_terminal(|| {});
+
+            // Raw again, because a cooked terminal hands over only whole lines.
+            // Nothing has dropped the guard, as in a process that aborts.
+            let _reader =
+                RawInput::hold(pty.slave.try_clone().unwrap(), SetArg::TCSADRAIN).unwrap();
+            fcntl(&pty.slave, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
+            assert_eq!(read(&pty.slave, &mut [0; 32]), left, "{restore:?}");
+            drop(raw);
+        }
     }
 
     // Input unread when the guard is dropped stays for the next reader or is

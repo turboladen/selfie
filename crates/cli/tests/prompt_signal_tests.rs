@@ -132,6 +132,27 @@ impl PtyRun {
         self.master.write_all(keys).unwrap();
     }
 
+    // Type `keys` a character at a time, and count how often the terminal was seen
+    // echoing. A reader that turns echo back on between keys does so for
+    // microseconds, which few bytes land in, so the terminal's settings are
+    // watched after each one. A character goes in one write, because console
+    // misreads one whose bytes arrive apart.
+    fn type_watching_echo(&mut self, keys: &str) -> usize {
+        self.wait_for_raw_mode();
+        let mut echoing = 0;
+        for key in keys.chars() {
+            self.master.write_all(key.to_string().as_bytes()).unwrap();
+            let typed = Instant::now();
+            while typed.elapsed() < Duration::from_micros(100) {
+                if self.terminal_flags().contains(LocalFlags::ECHO) {
+                    echoing += 1;
+                }
+            }
+            self.drain();
+        }
+        echoing
+    }
+
     fn signal(&self, signal: Signal) {
         kill(Pid::from_raw(self.child.id().try_into().unwrap()), signal).unwrap();
     }
@@ -580,9 +601,6 @@ fn assert_canceled_unanswered(finished: &Finished, got: &Path) {
 // nothing between them. Its two characters appear in nothing else the run
 // writes, so one echoed byte fails the test. The command receiving the whole
 // paste is the control.
-//
-// A reader that turns echo back on between keys does so for microseconds, which
-// few bytes land in, so the terminal's settings are watched after each byte too.
 #[test]
 fn a_paste_at_a_hidden_prompt_is_never_echoed() {
     let (temp, got) = password_package();
@@ -590,17 +608,7 @@ fn a_paste_at_a_hidden_prompt_is_never_echoed() {
     let mut run = install_locked(&temp);
     run.wait_for_raw_mode();
 
-    let mut echoing = 0;
-    for byte in secret.bytes() {
-        run.master.write_all(&[byte]).unwrap();
-        let typed = Instant::now();
-        while typed.elapsed() < Duration::from_micros(100) {
-            if run.terminal_flags().contains(LocalFlags::ECHO) {
-                echoing += 1;
-            }
-        }
-        run.drain();
-    }
+    let echoing = run.type_watching_echo(&secret);
     run.master.write_all(b"\r").unwrap();
     let finished = run.finish();
 
@@ -772,6 +780,63 @@ fn ctrl_c_typed_at_a_conflict_prompt_ends_apply_as_canceled() {
         "{}",
         finished.output
     );
+}
+
+// `selfie spec create` waiting at its dependency menu.
+fn create_to_the_dependencies() -> (TempDir, PtyRun) {
+    let (temp, _) = one_spec();
+    let mut run = PtyRun::spawn(&temp, &["spec", "create", "fresh", "--interactive"]);
+    for (question, keys) in [
+        ("Package name", "\r"),
+        ("Homepage URL", "\r"),
+        ("Description", "\r"),
+        ("Environment name", "\r"),
+        ("Install command", "true\r"),
+        ("Check command", "\r"),
+    ] {
+        run.wait_for_text(question);
+        run.type_keys(keys.as_bytes());
+    }
+    run.wait_for_text("Dependencies");
+    (temp, run)
+}
+
+// C1 and bidi controls pasted at the prompt `run` waits at are not echoed by the
+// terminal between two keys. Ctrl+C is still read after them, and gives the
+// terminal back.
+fn assert_a_hostile_paste_is_not_echoed(mut run: PtyRun) {
+    let echoing = run.type_watching_echo(&"\u{9b}\u{202e}".repeat(100));
+    run.type_keys(b"\x03");
+    let finished = run.finish();
+
+    assert_eq!(finished.code, Some(CANCELED), "{}", finished.output);
+    assert_eq!(echoing, 0, "the terminal echoed between keys");
+    for c in ['\u{9b}', '\u{202e}'] {
+        assert!(
+            !finished.output.contains(c),
+            "{c:?} reached the terminal: {:?}",
+            finished.output
+        );
+    }
+    finished.assert_terminal_restored();
+}
+
+#[test]
+fn a_hostile_paste_at_a_select_is_not_echoed() {
+    let fixture = deploy_then_conflict();
+    assert_a_hostile_paste_is_not_echoed(apply_to_the_conflict(&fixture));
+}
+
+#[test]
+fn a_hostile_paste_at_a_multi_select_is_not_echoed() {
+    let (_temp, run) = create_to_the_dependencies();
+    assert_a_hostile_paste_is_not_echoed(run);
+}
+
+#[test]
+fn a_hostile_paste_at_a_confirm_is_not_echoed() {
+    let (temp, _) = one_spec();
+    assert_a_hostile_paste_is_not_echoed(remove_doomed(&temp));
 }
 
 // A pushed repository with two packages changed since, one of them by the file of a
