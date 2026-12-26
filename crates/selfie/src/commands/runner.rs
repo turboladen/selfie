@@ -1084,9 +1084,7 @@ const BOUNDED_END_BYTES: usize = MAX_BOUNDED_BYTES / 2;
 /// Outside the `selfie` crate, [`BoundedText::bound`] and [`BoundedText::of`]
 /// are the only ways to build one, so a field of this type, such as
 /// `CommandFailure::ExecutionFailed`'s `stdout` and `stderr`, cannot be given
-/// raw text. A caller whose field is a `String` (`SourcesResult::Error`)
-/// builds one and renders it into its sentence, and there the bound is a
-/// convention someone has to remember.
+/// raw text.
 ///
 /// Bounding a rendered message is not the same as bounding the command:
 /// `ExecutionFailed`'s `command` field is a plain `String` and stays unbounded.

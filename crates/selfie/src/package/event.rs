@@ -5703,8 +5703,9 @@ pub enum SourcesResult {
     NotInstalled,
     #[strum(to_string = "no sources command defined")]
     NoSourcesCommand,
+    /// The check failed, for the reason carried.
     #[strum(to_string = "with errors")]
-    Error(String),
+    Error(SourcesError),
     /// The sources command gave no answer, for a reason selfie names.
     #[strum(to_string = "with errors")]
     CouldNotRun(CheckFailure),
@@ -5723,6 +5724,50 @@ impl SourcesResult {
         expected
             .iter()
             .any(|expected| source.eq_ignore_ascii_case(expected))
+    }
+}
+
+/// Why a sources check failed.
+///
+/// [`Display`](fmt::Display) words it for a person.
+// No variant holds a `String`: what a command printed is a `BoundedText`, so it
+// is redacted and then bounded before it can reach an event.
+#[derive(Debug, Clone)]
+pub enum SourcesError {
+    /// The sources command ended with a failure status.
+    CommandFailed {
+        /// `None` when a signal ended the command.
+        exit_code: Option<i32>,
+        /// What the command wrote to its stderr.
+        stderr: crate::commands::BoundedText,
+    },
+    /// The package's spec could not be loaded, so no sources command ran.
+    PackageNotLoaded,
+}
+
+crate::parts::display_from_parts!(SourcesError);
+
+impl Composed for SourcesError {
+    fn parts(&self) -> Parts<'_> {
+        match self {
+            Self::CommandFailed { exit_code, stderr } => {
+                let failed = Parts::new().text("Sources command failed");
+                let failed = match exit_code {
+                    Some(code) => failed.text(format!(" (exit code {code})")),
+                    None => failed,
+                };
+                // A colon with nothing after it would end the line in a blank. A
+                // stderr past the bound counts as output even when both ends it
+                // keeps are blank: what was cut from between them is not known to
+                // be blank, and the marker is what says it is missing.
+                if selfie_escape::shows_nothing(stderr.as_str()) {
+                    failed
+                } else {
+                    failed.text(": ").output(stderr)
+                }
+            }
+            Self::PackageNotLoaded => Parts::new().text("Failed to load package"),
+        }
     }
 }
 
@@ -7738,7 +7783,7 @@ mod tests {
             ),
             (
                 "sources error",
-                sources_checked(SourcesResult::Error("boom".to_string())),
+                sources_checked(SourcesResult::Error(SourcesError::PackageNotLoaded)),
                 Outcome::Failed,
             ),
             (

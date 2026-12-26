@@ -201,9 +201,8 @@ fn display_sources_result_card(sources_result: &SourcesResultData, display: &Dis
 mod tests {
     use super::*;
     use crate::display_manager::column;
-    use selfie::commands::RedactedText;
-    use selfie::package::event::CheckFailure;
-    use selfie::package::event::SourcesResult;
+    use selfie::commands::{BoundedText, RedactedText};
+    use selfie::package::event::{CheckFailure, SourcesError, SourcesResult};
 
     // Every view of a sources result shows the package's name and sources as names,
     // so an invisible character in one shows as an escape in each, whatever
@@ -225,7 +224,7 @@ mod tests {
             },
             SourcesResult::NotInstalled,
             SourcesResult::NoSourcesCommand,
-            SourcesResult::Error("e".to_string()),
+            SourcesResult::Error(SourcesError::PackageNotLoaded),
             SourcesResult::CouldNotRun(failure),
         ];
         for result in results {
@@ -294,8 +293,8 @@ mod tests {
     }
 
     // A sources check that could not run prints, in each of the three places a
-    // sources result is shown, exactly what a sources error with the same sentence
-    // prints.
+    // sources result is shown, what a failed sources command prints around its own
+    // sentence.
     #[test]
     fn a_sources_check_that_could_not_run_prints_as_a_sources_check_error() {
         let failure = CheckFailure::TimedOut(selfie::commands::runner::TimedOut::new(
@@ -309,23 +308,37 @@ mod tests {
             sources_command: Some("sleep 9".to_string()),
             result,
         };
-        let printed = |data: &SourcesResultData| {
+        // What each place prints, with `sentence` replaced by one word.
+        let printed = |data: &SourcesResultData, sentence: &str| {
             let display = DisplayManager::new(false);
             display_sources_output_only(data, &display);
             display_sources_summary_line(data, &display);
             display_sources_result_card(data, &display);
-            display.printed()
+            display
+                .printed()
+                .into_iter()
+                .map(|(stream, line)| (stream, line.replace(sentence, "SENTENCE")))
+                .collect::<Vec<_>>()
+        };
+        let failed = SourcesError::CommandFailed {
+            exit_code: Some(3),
+            stderr: BoundedText::bound(b"locked"),
         };
 
-        let could_not_run = printed(&row(SourcesResult::CouldNotRun(failure.clone())));
-        let error = printed(&row(SourcesResult::Error(failure.to_string())));
+        let could_not_run = printed(
+            &row(SourcesResult::CouldNotRun(failure.clone())),
+            &failure.to_string(),
+        );
+        let error = printed(
+            &row(SourcesResult::Error(failed.clone())),
+            &failed.to_string(),
+        );
 
         assert_eq!(could_not_run, error);
-        let sentence = failure.to_string();
         assert_eq!(
             could_not_run
                 .iter()
-                .filter(|(_, line)| line.contains(&sentence))
+                .filter(|(_, line)| line.contains("SENTENCE"))
                 .count(),
             3,
             "{could_not_run:?}"
@@ -341,13 +354,19 @@ mod tests {
             package_name: "pkg".to_string(),
             environment: "test".to_string(),
             sources_command: None,
-            result: SourcesResult::Error("e1\ne2".to_string()),
+            result: SourcesResult::Error(SourcesError::CommandFailed {
+                exit_code: None,
+                stderr: BoundedText::bound(b"e1\ne2"),
+            }),
         };
 
         let display = DisplayManager::new(false);
         display_sources_summary_line(&data, &display);
         let summary = display.written().join("\n");
-        assert!(summary.starts_with("  pkg: error: e1"), "{summary:?}");
+        assert!(
+            summary.starts_with("  pkg: error: Sources command failed: e1"),
+            "{summary:?}"
+        );
         assert_eq!(
             column(&summary, "e2"),
             column(&summary, "error"),
@@ -363,7 +382,7 @@ mod tests {
             .expect("the card has details");
         assert_eq!(
             column(&details, "e2"),
-            column(&details, "e1"),
+            column(&details, "Sources command"),
             "{details:?}"
         );
     }

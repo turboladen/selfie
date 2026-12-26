@@ -388,11 +388,12 @@ writer escapes every escape sequence (§1.8).
    - `Foreign` is outside text that can quote a value: git's and gix's messages, which name any path
      git touched. Git's text reaches a part only from a `BoundedText`, which has already redacted
      and bounded it.
-   - `Output` is what a command the user wrote printed, relayed as that command's output. An audit
-     command's stderr stays `Output` inside the audit's failure sentence, because the cleaning §1.5
-     gives a tool's output is what makes it readable; the strict escape would show a colored tool's
-     escape sequences as escapes. A failed dotfile command's stderr, and the prompt of a command
-     nothing answered, enter their sentences as an `Output` part, built only from a `BoundedText`.
+   - `Output` is what a command the user wrote printed, relayed as that command's output. The
+     cleaning §1.5 gives a tool's output is what makes it readable; the strict escape would show a
+     colored tool's escape sequences as escapes. The stderr of a failed dotfile or sources command,
+     and the prompt of a command nothing answered, enter their sentences as an `Output` part, built
+     only from a `BoundedText`. It is a part apart from selfie's words, so a carriage return in it
+     cannot erase them.
 
    A library added later is sorted by the same test.
 2. A `Composed` type's sentence is its `parts`, and its `Display` writes those parts and nothing
@@ -457,8 +458,8 @@ writer escapes every escape sequence (§1.8).
    gives no answer with, with the `Message` its cause is, and the `UnknownStatus` a dependency's
    status is when selfie could not answer for it; the `OperationFailure` an operation fails with,
    with `Uncreatable`'s refusal, and whose `Generic` arm holds only selfie's own words; the
-   `Message` an audit gives for a package with nothing configured for the current environment; the
-   `Message` that words an unknown key, naming it as a `Name`; and a validation issue's message,
+   `SourcesError` a sources check fails with, and its `Message` for an environment not configured;
+   the `Message` that words an unknown key, naming it as a `Name`; and a validation issue's message,
    `IssueMessage`, which is its own text, a `Message` naming values as parts, the deploy state's
    notice or a `DirectoryIssue`, and which the issue's event payload carries; the `Message` a
    refused spec's reason is: a refused row, a `PackagesRefused` event, `spec info`'s refusals and
