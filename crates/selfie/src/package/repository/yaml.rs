@@ -1467,6 +1467,37 @@ mod tests {
         );
     }
 
+    // A listing's error is worded with its "IO error: ", and with the path it is
+    // about when it names one.
+    #[test]
+    fn a_failed_listing_is_worded_with_the_path_its_error_names() {
+        use crate::fs::IoFailure;
+
+        let listed = |path: Option<&'static str>| {
+            let mut fs = MockFileSystem::default();
+            fs.mock_directory_state(DirectoryState::Directory);
+            fs.expect_list_directory().returning(move |_| {
+                let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+                Err(FileSystemError::IoError(match path {
+                    Some(path) => IoFailure::at(Path::new(path), denied),
+                    None => denied.into(),
+                }))
+            });
+            list_spec_directory(&fs, Path::new("/specs"))
+                .unwrap_err()
+                .to_string()
+        };
+
+        assert_eq!(
+            listed(None),
+            "/specs could not be listed: IO error: permission denied"
+        );
+        assert_eq!(
+            listed(Some("/elsewhere")),
+            "/specs could not be listed: IO error: /elsewhere: permission denied"
+        );
+    }
+
     // The reason an absent directory is absent survives the trip out through
     // `PackageListError` and back, which is what lets a caller word a remedy. Before
     // this, every absence arrived as "not found" and a caller could only guess.

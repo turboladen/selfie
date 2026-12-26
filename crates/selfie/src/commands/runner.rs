@@ -665,9 +665,14 @@ fn timed_out_parts(command: &str, timeout: Duration, limit: TimeLimit) -> crate:
     crate::parts::Parts::new()
         .text("`")
         .spec_command(command)
-        .text(format!(
-            "` {what} {amount} {unit}{plural}, the limit `command_timeout` sets"
-        ))
+        .text("` ")
+        .text(what)
+        .text(" ")
+        .word(amount)
+        .text(" ")
+        .text(unit)
+        .text(plural)
+        .text(", the limit `command_timeout` sets")
 }
 
 /// Errors that can occur during command execution
@@ -825,7 +830,9 @@ impl crate::parts::Composed for CommandError {
                 let cause = crate::parts::cause_words(&**cause);
                 let [ran, why] = shares([command.len(), cause.len()], MAX_BOUNDED_BYTES);
                 Parts::new()
-                    .text(format!("Failed reading {stream} of command '"))
+                    .text("Failed reading ")
+                    .word(stream)
+                    .text(" of command '")
                     .spec_command_within(command, ran)
                     .text("': ")
                     .cause_within(&cause, why)

@@ -250,11 +250,11 @@ impl crate::parts::Composed for InvalidEntry<'_> {
                 .text(". ")
                 .text(invalid.suggestion())
                 .without_final('.'),
-            Self::SharedSecret(mode) => parts.text(format!(
-                "'mode' is '{mode}', which lets the group or others reach a file that may hold a \
-                 credential; an entry with 'command' or 'vars' takes a mode for its owner alone, \
-                 such as \"0600\""
-            )),
+            Self::SharedSecret(mode) => parts.text("'mode' is '").word(mode).text(
+                "', which lets the group or others reach a file that may hold a \
+                 credential; an entry with 'command' or 'vars' takes a mode for its owner \
+                 alone, such as \"0600\"",
+            ),
         }
     }
 }
@@ -273,7 +273,13 @@ impl crate::parts::Composed for InvalidEntry<'_> {
 /// force is the entire reason a top-level `_target:` is legal while an entry's
 /// `_target:` is not.
 fn shadows_field<F: KnownFields>(key: &str) -> bool {
-    key.strip_prefix('_').is_some_and(F::accepts)
+    shadowed_field::<F>(key).is_some()
+}
+
+// The field of `F` that `key` is an underscore away from.
+fn shadowed_field<F: KnownFields>(key: &str) -> Option<&'static str> {
+    let anchor = key.strip_prefix('_')?;
+    F::NAMES.iter().copied().find(|name| *name == anchor)
 }
 
 /// The package name a spec file name claims, or `None` if it names no spec.
@@ -429,15 +435,14 @@ impl<'a> ScopedEntry<'a> {
 
     /// The same path as parts, with the environment as a name.
     pub(crate) fn field_parts(&self) -> crate::parts::Parts<'a> {
-        let entry = dotfile_field(self.index);
         let parts = crate::parts::Parts::new();
         match self.environment {
-            None => parts.text(entry),
-            Some(environment) => parts
-                .text("environments.")
-                .name(environment)
-                .text(format!(".{entry}")),
+            None => parts,
+            Some(environment) => parts.text("environments.").name(environment).text("."),
         }
+        .text("dotfiles[")
+        .word(self.index)
+        .text("]")
     }
 
     /// Whether `self` and `other` are the same entry of the same list.
@@ -489,7 +494,9 @@ pub(crate) fn deploy_to_clause<'a>(
     crate::parts::Parts::joined(members, ", ", |member| member)
         .text(" and ")
         .append(last)
-        .text(format!(" {quantifier} deploy to '"))
+        .text(" ")
+        .text(quantifier)
+        .text(" deploy to '")
         .path(target.path())
         .text("'")
 }
@@ -769,16 +776,23 @@ fn describe_unknown_key_in<F: KnownFields>(key: &str) -> crate::parts::Parts<'_>
     // not say the colliding field is unset: true of a misspelling, false of a
     // `_target: &t` anchor aliased by `target: *t`. So it names the ambiguity and
     // gives the remedy for each reading.
-    if let Some(field) = key.strip_prefix('_').filter(|_| shadows_field::<F>(key)) {
-        crate::parts::Parts::new().text("'").name(key).text(format!(
-            "' cannot be told apart from a misspelling of the '{field}' field; rename it, \
-                 or correct it to '{field}'"
-        ))
+    if let Some(field) = shadowed_field::<F>(key) {
+        crate::parts::Parts::new()
+            .text("'")
+            .name(key)
+            .text("' cannot be told apart from a misspelling of the '")
+            .text(field)
+            .text("' field; rename it, or correct it to '")
+            .text(field)
+            .text("'")
     } else {
         crate::parts::Parts::new()
             .text("unknown field '")
             .name(key)
-            .text(format!("'; expected one of: {}", F::NAMES.join(", ")))
+            .text("'; expected one of: ")
+            .append(crate::parts::Parts::joined(F::NAMES, ", ", |name| {
+                crate::parts::Parts::new().text(name)
+            }))
     }
 }
 
@@ -892,8 +906,11 @@ pub struct ModesOnDisk {
 
 /// The advice that goes with [`DotfileEntry::exposed_target`], for a repository file at
 /// `found`.
-pub(crate) fn protect_target_advice(found: FileMode) -> String {
-    format!("To keep others out of the target, give the entry mode: \"{found}\".")
+pub(crate) fn protect_target_advice(found: FileMode) -> crate::parts::Parts<'static> {
+    crate::parts::Parts::new()
+        .text("To keep others out of the target, give the entry mode: \"")
+        .word(found)
+        .text("\".")
 }
 
 impl PrivateBecause {
@@ -1418,15 +1435,18 @@ impl DotfileEntry {
             return None;
         }
         let becomes = match target {
-            Some(mode) => format!("the target stays at mode {mode}, which gives others access."),
-            None => "your umask decides whether others can access a new target.".to_string(),
+            Some(mode) => Parts::new()
+                .text("the target stays at mode ")
+                .word(mode)
+                .text(", which gives others access."),
+            None => Parts::new().text("your umask decides whether others can access a new target."),
         };
         Some(
             Parts::new()
                 .text("Only you can access the repository file '")
                 .path(file)
                 .text("', but its entry has no mode, so ")
-                .text(becomes)
+                .append(becomes)
                 .into(),
         )
     }

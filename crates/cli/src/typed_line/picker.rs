@@ -4,7 +4,7 @@
 //! character that is not an ASCII control in its filter, and lets the terminal
 //! echo what arrives between two keys.
 
-use std::{cmp::Reverse, io};
+use std::{cmp::Reverse, fmt, io};
 
 use console::truncate_str;
 use dialoguer::theme::Theme;
@@ -216,7 +216,7 @@ impl Menu<'_> {
                     matcher,
                     &typed,
                 )
-                .map_err(io::Error::other)?;
+                .map_err(|fmt::Error| io::Error::other("the theme could not draw it"))?;
             io::Result::Ok(item)
         };
 
@@ -255,7 +255,7 @@ impl Menu<'_> {
                     &format!("{before}{after}"),
                     before.len(),
                 )
-                .map_err(io::Error::other)?;
+                .map_err(|fmt::Error| io::Error::other("the theme could not draw it"))?;
             io::Result::Ok(row)
         };
         // What the theme draws around the two, the filter's cursor included.

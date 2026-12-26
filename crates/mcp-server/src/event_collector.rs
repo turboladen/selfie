@@ -609,7 +609,7 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
                 "package": &sources_result.package_name,
                 "environment": &sources_result.environment,
                 "command": &sources_result.sources_command,
-                "status": format!("{}", sources_result.result),
+                "status": sources_result.result.label(),
                 "details": sources_details(&sources_result.result),
             }),
             failure_fields(match &sources_result.result {

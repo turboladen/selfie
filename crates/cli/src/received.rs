@@ -1141,7 +1141,7 @@ mod tests {
     // break, which a name would show as an escape.
     #[test]
     fn an_issues_own_text_keeps_its_line_break() {
-        let text = IssueMessage::Text("The spec is wrong:\nline 2 says why".to_string());
+        let text = IssueMessage::from("The spec is wrong:\nline 2 says why");
         assert_eq!(composed(&text).as_str(), text.to_string());
     }
 

@@ -325,7 +325,7 @@ fn checks_label<'a>(checked: &[&'a str]) -> Parts<'a> {
         .append(names);
     match checked.len().saturating_sub(NAMED) {
         0 => label,
-        more => label.text(format!(" and {more} more")),
+        more => label.text(" and ").word(more).text(" more"),
     }
 }
 

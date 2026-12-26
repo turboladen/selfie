@@ -259,7 +259,7 @@ fn repository_write_refusal(source_path: &Path, refusal: &FileSystemError) -> Me
             None => Parts::new().text("it is a symlink"),
         },
         FileSystemError::IrregularTarget { kind, .. } => {
-            Parts::new().text(format!("it is a {}", kind.label()))
+            Parts::new().text("it is a ").text(kind.label())
         }
         // Not a refusal: a permission problem, a full disk. Rendered as-is,
         // because the filesystem's own message is the useful one and it makes no
@@ -365,7 +365,7 @@ fn other_mode_refusal(
         .path(target)
         .text("' is already tracked");
     let message = match current {
-        Some(mode) => parts.text(format!(" with mode {mode}")),
+        Some(mode) => parts.text(" with mode ").word(mode),
         None => parts.text(" with no mode"),
     }
     .text(", and tracking it again does not change its entry. Edit the entry's `mode` in ")
@@ -843,9 +843,12 @@ where
         TargetState::Readable { bytes, mode } => match String::from_utf8(bytes) {
             Ok(content) => (content, mode),
             Err(e) => {
-                return track_failed(Parts::new().text(format!(
-                    "Cannot read target file: it is not UTF-8 text ({e})"
-                )));
+                return track_failed(
+                    Parts::new()
+                        .text("Cannot read target file: it is not UTF-8 text (")
+                        .cause(e.utf8_error())
+                        .text(")"),
+                );
             }
         },
         TargetState::Absent | TargetState::BelowNonDirectory { .. } => {

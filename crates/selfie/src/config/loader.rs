@@ -109,11 +109,11 @@ impl Composed for ConfigLoadError {
                 .path(path.as_path())
                 .text(": ")
                 .cause(failure),
-            Self::IrregularFile { path, kind } => Parts::new().path(path.as_path()).text(format!(
-                ": the configuration file is a {}, not a regular file. Replace it with a \
-                     regular file or remove it.",
-                kind.label()
-            )),
+            Self::IrregularFile { path, kind } => Parts::new()
+                .path(path.as_path())
+                .text(": the configuration file is a ")
+                .text(kind.label())
+                .text(", not a regular file. Replace it with a regular file or remove it."),
             Self::UnresolvableFile { path } => Parts::new().path(path.as_path()).text(
                 ": the configuration file is a symbolic link that does not resolve. Restore or \
                  check out its target, or remove the link.",
