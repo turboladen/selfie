@@ -143,9 +143,9 @@ where
         || fields.recommends.is_some();
 
     if has_env_scoped_fields && fields.environment.is_none() {
-        return OperationResult::Failure(
-            "Environment-scoped fields (install, check, sources, dependencies, recommends) require an environment target".into(),
-        );
+        return OperationResult::Failure(OperationFailure::SpecUpdate(
+            SpecUpdateRefusal::EnvironmentNotNamed,
+        ));
     }
 
     // Apply environment-scoped fields
@@ -235,7 +235,7 @@ where
         .chain(added_install.iter())
         .map(String::as_str);
     if given_install.any(crate::package::is_blank_command) {
-        return OperationResult::Failure(crate::package::BLANK_INSTALL_GIVEN.into());
+        return OperationResult::Failure(OperationFailure::BlankInstallCommand);
     }
 
     // Step 3: Validate and save
@@ -700,7 +700,15 @@ mod tests {
         )
         .await;
 
-        assert!(matches!(result, OperationResult::Failure(_)));
+        assert!(
+            matches!(
+                result,
+                OperationResult::Failure(OperationFailure::SpecUpdate(
+                    SpecUpdateRefusal::EnvironmentNotNamed
+                ))
+            ),
+            "{result:?}"
+        );
     }
 
     // An update naming an environment the spec lacks, or adding one it has, is
@@ -943,10 +951,13 @@ mod tests {
             )
             .await;
 
-            let OperationResult::Failure(failure) = result else {
-                panic!("a blank install must be refused, got {result:?}");
-            };
-            assert!(failure.to_string().contains("blank"), "{failure}");
+            assert!(
+                matches!(
+                    result,
+                    OperationResult::Failure(OperationFailure::BlankInstallCommand)
+                ),
+                "{result:?}"
+            );
         }
     }
 

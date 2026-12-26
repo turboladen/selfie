@@ -994,7 +994,7 @@ mod tests {
         )
     }
 
-    use selfie::package::event::{OperationFailure, OperationResult, OperationSuccess, StepCount};
+    use selfie::package::event::{OperationResult, OperationSuccess, StepCount};
 
     fn applied(refused_count: usize) -> OperationResult {
         OperationResult::Success(OperationSuccess::DotfilesApplied {
@@ -1026,7 +1026,7 @@ mod tests {
     // Control: failures were always handed on, and still are.
     #[test]
     fn a_failure_falls_through_to_the_default_handler() {
-        let failure = OperationResult::Failure(OperationFailure::Generic("boom"));
+        let failure = OperationResult::Failure(test_common::worded_failure("boom"));
         assert!(summary_to_render(&failure).is_none());
     }
 

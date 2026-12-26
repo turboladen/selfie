@@ -356,9 +356,7 @@ impl<S: ServiceSet> SelfieServer<S> {
         // refuse, not a placeholder to warn about as validation does.
         if selfie::package::is_blank_command(&params.install) {
             let payload = event_collector::failure_payload(
-                &selfie::package::event::OperationFailure::Generic(
-                    selfie::package::BLANK_INSTALL_GIVEN,
-                ),
+                &selfie::package::event::OperationFailure::BlankInstallCommand,
             );
             return Ok(CallToolResult::error(vec![ContentBlock::text(
                 serde_json::to_string_pretty(&payload).unwrap_or_default(),

@@ -1,8 +1,8 @@
 // What `terminal_text.rs` and `sentence.rs` refuse at compile time: text that is
 // not Trusted formatted by `shown!`, a placeholder other than `{}`, a foreign
 // type marked Trusted, a `Literal` from anything but a literal, a kind built
-// around unescaped text, a value that is not the library's passed to `sentence`,
-// and a formatted String held as the library's generic success.
+// around unescaped text, and a value that is not the library's passed to
+// `sentence`.
 // Each case includes the modules by path, as selfie-cli has no library target.
 
 #[test]

@@ -84,7 +84,7 @@ where
     for pkg_name in &dep_graph.install_order {
         // Check for cancellation between packages
         if token.is_cancelled() {
-            return OperationResult::Failure("Installation canceled".into());
+            return OperationResult::Failure(OperationFailure::Canceled);
         }
 
         let installed = install_single_package(

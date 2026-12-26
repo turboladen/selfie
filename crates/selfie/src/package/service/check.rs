@@ -7,8 +7,8 @@ use crate::{
     package::{
         GetPackage,
         event::{
-            CheckFailure, CheckResult, CheckResultData, CheckVerdict, EventSender, OperationResult,
-            OperationSuccess, StepEnding,
+            CheckFailure, CheckResult, CheckResultData, CheckVerdict, EventSender,
+            OperationFailure, OperationResult, OperationSuccess, StepEnding,
         },
         port::{PackageError, PackageRepository},
         service::ProgressTracker,
@@ -219,7 +219,11 @@ fn create_operation_result(
         CheckResult::CouldNotRun(failure) => OperationResult::Failure(failure.into()),
         // A package with no check command is answered before any command runs,
         // so this result never reaches here.
-        CheckResult::NoCheckCommand => OperationResult::Failure("Unexpected check result".into()),
+        CheckResult::NoCheckCommand => {
+            OperationResult::Failure(OperationFailure::Check(CheckFailure::Internal {
+                message: crate::commands::BoundedText::bound(b"the package has no check command"),
+            }))
+        }
     }
 }
 

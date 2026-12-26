@@ -1566,12 +1566,10 @@ mod tests {
 
     // A result with no step count has no `steps` field, rather than a made-up one.
     #[tokio::test]
-    async fn a_generic_success_has_no_steps_field() {
-        use selfie::package::event::OperationSuccess;
-
+    async fn a_success_without_a_step_count_has_no_steps_field() {
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),
-            result: OperationResult::Success(OperationSuccess::Generic("done")),
+            result: OperationResult::Success(test_common::plain_success()),
         }];
 
         let result = collect_events(Box::pin(stream::iter(events))).await;
@@ -1819,7 +1817,7 @@ mod tests {
 
         let completed = || PackageEvent::Completed {
             operation_info: test_op_info(),
-            result: OperationResult::Success(OperationSuccess::Generic("done")),
+            result: OperationResult::Success(test_common::plain_success()),
         };
         let announced = PackageEvent::DotfileEntriesPlanned {
             operation_info: test_op_info(),
@@ -1857,7 +1855,7 @@ mod tests {
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
-                result: OperationResult::Success(OperationSuccess::Generic("done")),
+                result: OperationResult::Success(test_common::plain_success()),
             },
         ];
 
@@ -2884,7 +2882,7 @@ mod tests {
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
-                result: OperationResult::Success(OperationSuccess::Generic("done")),
+                result: OperationResult::Success(test_common::plain_success()),
             },
         ];
 
@@ -2950,7 +2948,7 @@ mod tests {
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
-                result: OperationResult::Success(OperationSuccess::Generic("done")),
+                result: OperationResult::Success(test_common::plain_success()),
             },
         ];
 
@@ -3015,7 +3013,7 @@ mod tests {
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
-                result: OperationResult::Success(OperationSuccess::Generic("done")),
+                result: OperationResult::Success(test_common::plain_success()),
             },
         ];
 
@@ -3071,7 +3069,7 @@ mod tests {
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
-                result: OperationResult::Success(OperationSuccess::Generic("done")),
+                result: OperationResult::Success(test_common::plain_success()),
             },
         ];
 
@@ -3352,7 +3350,7 @@ mod tests {
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
-                result: OperationResult::Success(OperationSuccess::Generic("done")),
+                result: OperationResult::Success(test_common::plain_success()),
             },
         ];
 
@@ -4684,20 +4682,9 @@ mod tests {
         }
     }
 
-    // The JSON `failure`'s events collect to with `failure`, a generic one, given
-    // `sentence` as its error, to compare a typed failure's JSON with: a generic
-    // failure holds only a literal, so the sentence is put in afterwards.
-    async fn worded_as(
-        events: Vec<PackageEvent>,
-        sentence: &impl std::fmt::Display,
-    ) -> EventCollectorResult {
-        let mut worded = collect_events(Box::pin(stream::iter(events))).await;
-        worded.data["result"]["error"] = sentence.to_string().into();
-        worded
-    }
-
     // The deploy state's warning and failure travel typed, and the JSON is the
-    // one their sentences gave as a plain warning and a generic failure.
+    // one their sentences gave as a plain warning and a failure that is only its
+    // sentence.
     #[tokio::test]
     async fn a_deploy_state_warning_and_failure_collect_as_their_sentences() {
         use selfie::dotfile_service::{DeployStateFailure, DeployStateWarning, StateLoadFailure};
@@ -4724,12 +4711,12 @@ mod tests {
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
-                result: OperationResult::Failure(OperationFailure::Generic("")),
+                result: OperationResult::Failure(test_common::worded_failure(&stopped.to_string())),
             },
         ];
 
         let typed = collect_events(Box::pin(stream::iter(typed))).await;
-        let worded = worded_as(worded, &stopped).await;
+        let worded = collect_events(Box::pin(stream::iter(worded))).await;
 
         assert_eq!(typed.data, worded.data);
         assert_eq!(typed.success, worded.success);
@@ -4745,8 +4732,8 @@ mod tests {
     }
 
     // A dotfiles directory's warning and a track's refusal over one travel
-    // typed, and their JSON is the JSON of a plain warning and a generic
-    // failure carrying the same sentences.
+    // typed, and their JSON is the JSON of a plain warning and a failure
+    // that is only its sentence.
     #[tokio::test]
     async fn a_dotfiles_directory_warning_and_refusal_collect_as_their_sentences() {
         use selfie::fs::{AbsentReason, DirectoryState};
@@ -4780,12 +4767,12 @@ mod tests {
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
-                result: OperationResult::Failure(OperationFailure::Generic("")),
+                result: OperationResult::Failure(test_common::worded_failure(&refusal.to_string())),
             },
         ];
 
         let typed = collect_events(Box::pin(stream::iter(typed))).await;
-        let worded = worded_as(worded, &refusal).await;
+        let worded = collect_events(Box::pin(stream::iter(worded))).await;
 
         assert_eq!(typed.data, worded.data);
         assert_eq!(typed.success, worded.success);
@@ -4800,8 +4787,8 @@ mod tests {
         );
     }
 
-    // An apply's stop travels typed, and its JSON is the JSON of a generic
-    // failure carrying the same sentence.
+    // An apply's stop travels typed, and its JSON is the JSON of a failure that is
+    // only its sentence.
     #[tokio::test]
     async fn an_apply_stop_collects_as_its_sentence() {
         use selfie::dotfile_service::ApplyStop;
@@ -4820,7 +4807,10 @@ mod tests {
             OperationFailure::Stopped(stop.clone()),
         ))))
         .await;
-        let worded = worded_as(completed(OperationFailure::Generic("")), &stop).await;
+        let worded = collect_events(Box::pin(stream::iter(completed(
+            test_common::worded_failure(&stop.to_string()),
+        ))))
+        .await;
 
         assert_eq!(typed.data, worded.data);
         assert_eq!(typed.success, worded.success);
@@ -4835,7 +4825,7 @@ mod tests {
     async fn test_collect_failure() {
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),
-            result: OperationResult::Failure(OperationFailure::Generic("something went wrong")),
+            result: OperationResult::Failure(test_common::worded_failure("something went wrong")),
         }];
 
         let stream: EventStream = Box::pin(stream::iter(events));
@@ -4880,7 +4870,7 @@ mod tests {
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
-                result: OperationResult::Success(OperationSuccess::Generic("done")),
+                result: OperationResult::Success(test_common::plain_success()),
             },
         ];
 
@@ -4915,7 +4905,7 @@ mod tests {
         ]);
         events.push(PackageEvent::Completed {
             operation_info: test_op_info(),
-            result: OperationResult::Success(OperationSuccess::Generic("listed")),
+            result: OperationResult::Success(test_common::plain_success()),
         });
 
         let stream: EventStream = Box::pin(stream::iter(events));
@@ -4993,7 +4983,7 @@ mod tests {
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
-                result: OperationResult::Success(OperationSuccess::Generic("removed")),
+                result: OperationResult::Success(test_common::plain_success()),
             },
         ];
 
@@ -5179,7 +5169,7 @@ mod tests {
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
-                result: OperationResult::Success(OperationSuccess::Generic("done")),
+                result: OperationResult::Success(test_common::plain_success()),
             },
         ];
 

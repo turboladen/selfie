@@ -1245,11 +1245,11 @@ mod tests {
     // so the check above cannot be satisfied by failing every claimed stream.
     #[tokio::test]
     async fn a_claimed_completion_is_still_a_result() {
-        use selfie::package::event::{OperationResult, OperationSuccess};
+        use selfie::package::event::OperationResult;
 
         let events = vec![PackageEvent::Completed {
             operation_info: make_operation_info("claimed"),
-            result: OperationResult::Success(OperationSuccess::Generic("done")),
+            result: OperationResult::Success(test_common::plain_success()),
         }];
 
         let processor = EventProcessor::new(DisplayManager::new(false));
@@ -1527,9 +1527,7 @@ mod tests {
                 PackageEvent::RecommendFailed {
                     operation_info: info(),
                     recommend_name: "rec".to_string(),
-                    error: Box::new(selfie::package::event::OperationFailure::Generic(
-                        "no such formula",
-                    )),
+                    error: Box::new(test_common::worded_failure("no such formula")),
                 },
                 Channel::Stderr,
                 "rec failed: no such formula",
@@ -1599,9 +1597,7 @@ mod tests {
             PackageEvent::RecommendFailed {
                 operation_info: make_operation_info("root"),
                 recommend_name: "r\u{200B}a\nb".to_string(),
-                error: Box::new(selfie::package::event::OperationFailure::Generic(
-                    "no such formula",
-                )),
+                error: Box::new(test_common::worded_failure("no such formula")),
             },
             PackageEvent::SettledEarlier {
                 operation_info: make_operation_info("root"),
@@ -1697,13 +1693,13 @@ mod tests {
     // invisible character shows it as an escape.
     #[tokio::test]
     async fn an_error_summary_names_each_package_escaped() {
-        use selfie::package::event::{OperationFailure, OperationResult};
+        use selfie::package::event::OperationResult;
 
         let events: Vec<PackageEvent> = ["a\u{200B}b", "c\nd"]
             .into_iter()
             .map(|name| PackageEvent::Completed {
                 operation_info: make_operation_info(name),
-                result: OperationResult::Failure(OperationFailure::Generic("failed")),
+                result: OperationResult::Failure(test_common::worded_failure("failed")),
             })
             .collect();
         let display = DisplayManager::new(false);
@@ -3589,7 +3585,7 @@ mod tests {
     #[tokio::test]
     async fn a_found_summary_goes_to_stdout_and_a_failure_to_stderr() {
         use crate::display_manager::Channel;
-        use selfie::package::event::{CheckVerdict, OperationFailure, OperationSuccess};
+        use selfie::package::event::{CheckVerdict, OperationSuccess};
 
         let found = PackageEvent::Completed {
             operation_info: make_operation_info("bat"),
@@ -3618,7 +3614,7 @@ mod tests {
 
         let failed = PackageEvent::Completed {
             operation_info: make_operation_info("bat"),
-            result: OperationResult::Failure(OperationFailure::Generic("broken")),
+            result: OperationResult::Failure(test_common::worded_failure("broken")),
         };
         let printed = printed_for(DisplayManager::new(false), vec![failed]).await;
         assert_eq!(printed, vec![(Channel::Stderr, "broken".to_string())]);
@@ -3698,7 +3694,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_completion_produces_a_failure_result() {
-        use selfie::package::event::{OperationFailure, OperationResult};
+        use selfie::package::event::OperationResult;
 
         let op = make_operation_info("nonexistent-test-package");
 
@@ -3716,7 +3712,7 @@ mod tests {
             },
             PackageEvent::Completed {
                 operation_info: op,
-                result: OperationResult::Failure(OperationFailure::Generic("Package not found")),
+                result: OperationResult::Failure(test_common::worded_failure("Package not found")),
             },
         ];
 
@@ -3777,7 +3773,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_custom_handler_counts_event_types() {
-        use selfie::package::event::{OperationFailure, OperationResult};
+        use selfie::package::event::OperationResult;
 
         let op = make_operation_info("nonexistent-test-package");
 
@@ -3803,7 +3799,7 @@ mod tests {
             },
             PackageEvent::Completed {
                 operation_info: op,
-                result: OperationResult::Failure(OperationFailure::Generic("Failed")),
+                result: OperationResult::Failure(test_common::worded_failure("Failed")),
             },
         ];
 
@@ -4037,14 +4033,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_completed_generic_failure_collects_error_detail() {
-        use selfie::package::event::{OperationFailure, OperationResult};
+    async fn test_completed_failure_without_a_command_collects_error_detail() {
+        use selfie::package::event::OperationResult;
 
-        let op = make_operation_info("generic-fail");
+        let op = make_operation_info("plain-fail");
 
         let events: Vec<PackageEvent> = vec![PackageEvent::Completed {
             operation_info: op,
-            result: OperationResult::Failure(OperationFailure::Generic("something went wrong")),
+            result: OperationResult::Failure(test_common::worded_failure("something went wrong")),
         }];
 
         let display = DisplayManager::new(false);
@@ -4055,7 +4051,7 @@ mod tests {
 
         let errors = display_clone.collected_errors();
         assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].package_name.to_string(), "generic-fail");
+        assert_eq!(errors[0].package_name.to_string(), "plain-fail");
         assert_eq!(errors[0].message.to_string(), "something went wrong");
         assert!(errors[0].command.is_none());
         assert!(errors[0].exit_code.is_none());
@@ -4289,7 +4285,7 @@ mod tests {
     // held until the run ends.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rows_stream_through_process_events() {
-        use selfie::package::event::{OperationResult, OperationSuccess};
+        use selfie::package::event::OperationResult;
         use std::time::{Duration, Instant};
 
         let display = DisplayManager::new(false);
@@ -4331,7 +4327,7 @@ mod tests {
         );
         send.unbounded_send(PackageEvent::Completed {
             operation_info: make_operation_info("p"),
-            result: OperationResult::Success(OperationSuccess::Generic("done")),
+            result: OperationResult::Success(test_common::plain_success()),
         })
         .unwrap();
         drop(send);

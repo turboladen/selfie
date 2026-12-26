@@ -11,7 +11,7 @@ use selfie::{
     git::{ChangeType, GitSyncError, PathChange},
     package::event::{
         EventStream, OperationContext, OperationFailure, OperationInfo, OperationResult,
-        OperationSuccess, OperationType, PackageEvent,
+        OperationType, PackageEvent,
     },
     sync_service::{
         LeftOut, LeftOutReason, MockSyncService, PendingCommit, PrepareResult, PushMode,
@@ -410,7 +410,7 @@ async fn sync_push_words_the_private_file_warning_by_what_the_push_did() {
                 Box::pin(async {
                     completed(
                         OperationType::SyncPush,
-                        OperationResult::Success(OperationSuccess::Generic("pushed")),
+                        OperationResult::Success(test_common::plain_success()),
                     )
                 })
             });
@@ -518,7 +518,7 @@ async fn sync_push_waiting_pushes_and_reports_that_the_message_was_not_used() {
                 Box::pin(async {
                     completed(
                         OperationType::SyncPush,
-                        OperationResult::Success(OperationSuccess::Generic("pushed")),
+                        OperationResult::Success(test_common::plain_success()),
                     )
                 })
             });
@@ -578,7 +578,7 @@ async fn sync_push_retried_after_a_failed_push_says_how_to_push_the_waiting_comm
             Box::pin(async {
                 completed(
                     OperationType::SyncPush,
-                    OperationResult::Success(OperationSuccess::Generic("pushed")),
+                    OperationResult::Success(test_common::plain_success()),
                 )
             })
         });
@@ -626,7 +626,7 @@ async fn sync_push_matches_a_message_to_its_package_ignoring_case() {
             Box::pin(async {
                 completed(
                     OperationType::SyncPush,
-                    OperationResult::Success(OperationSuccess::Generic("pushed")),
+                    OperationResult::Success(test_common::plain_success()),
                 )
             })
         });

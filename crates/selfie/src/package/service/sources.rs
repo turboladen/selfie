@@ -7,8 +7,8 @@ use crate::{
     package::{
         GetPackage,
         event::{
-            CheckFailure, EventSender, OperationResult, OperationSuccess, SourcesResult,
-            SourcesResultData, StepEnding,
+            CheckFailure, EventSender, OperationFailure, OperationResult, OperationSuccess,
+            SourcesResult, SourcesResultData, StepEnding,
         },
         port::PackageRepository,
         service::ProgressTracker,
@@ -212,7 +212,7 @@ where
     // borrowed references that can't move into 'static tokio tasks.
     for chunk in package_names.chunks(max_concurrent) {
         if token.is_cancelled() {
-            return OperationResult::Failure("Operation canceled".into());
+            return OperationResult::Failure(OperationFailure::Canceled);
         }
 
         let futures: Vec<_> = chunk
