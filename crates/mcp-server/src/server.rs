@@ -1017,6 +1017,9 @@ fn namespace_refusal(
                      different name."
                 }
                 (Remedy::RemoveTheDotfileSpec, _) => "Remove it first or choose a different name.",
+                (Remedy::FixOrRemoveTheFile, _) => {
+                    "Fix or remove that file, or choose a different name."
+                }
             };
             // The paths as a field, so an assistant need not parse them out of
             // the message.
@@ -1727,6 +1730,7 @@ mod tests {
                 "rc",
                 selfie::namespace::NameLocation::Dotfiles,
                 vec!["/d/rc.yml".into()],
+                || selfie::namespace::ClaimantKind::Spec,
             )
             .expect("one claimant"),
         );
@@ -1755,6 +1759,7 @@ mod tests {
                     "dup",
                     found_in.clone(),
                     vec!["/s/dup.yaml".into(), "/s/dup.yml".into()],
+                    || selfie::namespace::ClaimantKind::Spec,
                 )
                 .expect("two claimants");
                 let Err(refusal) = namespace_refusal(conflict.into(), check) else {
@@ -1775,6 +1780,37 @@ mod tests {
         }
     }
 
+    // No tool can use a spec that does not load, so each one's refusal names the
+    // file to fix and offers no other tool.
+    #[test]
+    fn a_name_an_unloadable_spec_claims_says_to_fix_the_file() {
+        use selfie::namespace::{ClaimantKind, NameLocation, NamespaceConflict};
+
+        for found_in in [NameLocation::Packages, NameLocation::Dotfiles] {
+            for check in [NameCheck::SpecCreate, NameCheck::DotfilesTrack] {
+                let conflict = NamespaceConflict::new(
+                    "bad",
+                    found_in.clone(),
+                    vec!["/s/bad.yml".into()],
+                    || ClaimantKind::Unloadable,
+                )
+                .expect("one claimant");
+                let Err(refusal) = namespace_refusal(conflict.into(), check) else {
+                    panic!("a conflict is an error");
+                };
+
+                assert!(
+                    refusal.message.ends_with(
+                        "could not be loaded (/s/bad.yml). Fix or remove that file, or choose a \
+                         different name."
+                    ),
+                    "{}",
+                    refusal.message
+                );
+            }
+        }
+    }
+
     // A taken name carries every file claiming it as data, in lookup order, so
     // a path holding the ", " the message joins them with cannot blur the list.
     #[test]
@@ -1785,6 +1821,7 @@ mod tests {
                 "dup",
                 selfie::namespace::NameLocation::Packages,
                 paths.iter().map(std::path::PathBuf::from).collect(),
+                || selfie::namespace::ClaimantKind::Spec,
             )
             .expect("two claimants");
             let Err(refusal) = namespace_refusal(conflict.into(), check) else {
@@ -1874,6 +1911,7 @@ mod tests {
                     "bat",
                     selfie::namespace::NameLocation::Packages,
                     vec!["/p/bat.yml".into()],
+                    || selfie::namespace::ClaimantKind::Spec,
                 )
                 .expect("one claimant"),
             )

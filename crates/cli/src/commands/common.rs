@@ -282,6 +282,10 @@ pub(crate) fn name_check_message(
                 "{} Remove it first or choose a different name.",
                 crate::received::sentence(conflict)
             ),
+            Remedy::FixOrRemoveTheFile => shown!(
+                "{} Fix or remove that file, or choose a different name.",
+                crate::received::sentence(conflict)
+            ),
             Remedy::UseThePackage => crate::terminal_text::then_command(
                 shown!(
                     "{} To track a file for that package, use `selfie package track-dotfile`, or \
@@ -588,6 +592,7 @@ mod tests {
                 name,
                 selfie::namespace::NameLocation::Packages,
                 vec![std::path::PathBuf::from("/p/x.yml")],
+                || selfie::namespace::ClaimantKind::Spec,
             )
             .expect("a claimant");
             name_check_message(name, &conflict.into()).into_string()
@@ -612,16 +617,17 @@ mod tests {
     // until they do. One claimant keeps the remedy for its kind.
     #[test]
     fn a_name_several_specs_claim_gets_one_remedy() {
-        use selfie::namespace::{NameLocation, NamespaceConflict};
+        use selfie::namespace::{ClaimantKind, NameLocation, NamespaceConflict};
 
-        let message = |found_in: NameLocation, paths: &[&str]| {
+        let message = |found_in: NameLocation, paths: &[&str], kind: ClaimantKind| {
             let paths = paths.iter().map(std::path::PathBuf::from).collect();
-            let conflict = NamespaceConflict::new("dup", found_in, paths).expect("a claimant");
+            let conflict =
+                NamespaceConflict::new("dup", found_in, paths, || kind).expect("a claimant");
             name_check_message("dup", &conflict.into()).into_string()
         };
 
         for found_in in [NameLocation::Packages, NameLocation::Dotfiles] {
-            let shown = message(found_in, &["/s/dup.yaml", "/s/dup.yml"]);
+            let shown = message(found_in, &["/s/dup.yaml", "/s/dup.yml"], ClaimantKind::Spec);
             assert!(
                 shown.ends_with("all but one must be removed. Choose a different name."),
                 "{shown}"
@@ -630,11 +636,27 @@ mod tests {
                 assert!(!shown.contains(wrong), "{wrong}: {shown}");
             }
         }
-        let shown = message(NameLocation::Dotfiles, &["/s/dup.yml"]);
+        let shown = message(NameLocation::Dotfiles, &["/s/dup.yml"], ClaimantKind::Spec);
         assert!(
             shown.ends_with("Remove it first or choose a different name."),
             "{shown}"
         );
+        // No command can use a file that does not load, so none is offered.
+        for (found_in, kind) in [
+            (NameLocation::Packages, ClaimantKind::Unparsable),
+            (NameLocation::Dotfiles, ClaimantKind::Unparsable),
+            (NameLocation::Packages, ClaimantKind::Unloadable),
+            (NameLocation::Dotfiles, ClaimantKind::Unloadable),
+        ] {
+            let shown = message(found_in, &["/s/dup.yml"], kind);
+            assert!(
+                shown.ends_with(
+                    "could not be loaded (/s/dup.yml). Fix or remove that file, or choose a \
+                     different name."
+                ),
+                "{shown}"
+            );
+        }
     }
 
     // Whatever EDITOR the test process inherits, no unit test can launch it:

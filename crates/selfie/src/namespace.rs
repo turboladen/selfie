@@ -6,8 +6,11 @@
 //! constraint.
 
 use std::fmt;
+use std::path::PathBuf;
 
-use crate::package::port::{PackageListError, PackageRepository};
+use crate::package::port::{
+    LookupKind, PackageError, PackageListError, PackageRepoError, PackageRepository,
+};
 use crate::parts::{Composed, Parts};
 
 /// Location where a name was found during namespace validation
@@ -30,15 +33,44 @@ pub enum Remedy {
     UseThePackage,
     /// Remove the one standalone dotfile spec that holds the name.
     RemoveTheDotfileSpec,
+    /// Fix or remove the one spec file that holds the name, which could not be
+    /// loaded, so every command that would use or change it refuses it.
+    FixOrRemoveTheFile,
 }
 
-/// Which spec files claim a name, by where they are and how many there are.
+/// Whether the one spec file that claims a name can be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimantKind {
+    /// The file is a spec selfie can load.
+    Spec,
+    /// The file is text that does not parse as a spec, so editing it fixes it.
+    Unparsable,
+    /// The file could not be loaded for any other reason, such as a directory or a
+    /// dangling symlink at its path.
+    Unloadable,
+}
+
+/// The spec files that claim a name.
+// A lone claimant is the only one whose kind changes what to do. Several are
+// refused whatever each holds, so theirs is never asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Claimants {
+    One(PathBuf, ClaimantKind),
+    Several(Vec<PathBuf>),
+}
+
+/// Which spec files claim a name: where they are, whether there are several,
+/// and whether a lone one loads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConflictKind {
     /// One package spec claims the name.
     Package,
     /// One standalone dotfile spec claims the name.
     DotfileSpec,
+    /// One package spec that could not be loaded claims the name.
+    UnloadablePackage,
+    /// One standalone dotfile spec that could not be loaded claims the name.
+    UnloadableDotfileSpec,
     /// Several package specs claim the name.
     SeveralPackages,
     /// Several standalone dotfile specs claim the name.
@@ -52,40 +84,70 @@ pub struct NamespaceConflict {
     pub name: String,
     /// Where the name was found
     pub found_in: NameLocation,
-    // Never empty: `new` is the only way to build one.
-    paths: Vec<std::path::PathBuf>,
+    // Never an empty list: `new` is the only way to build one.
+    claimants: Claimants,
 }
 
 impl NamespaceConflict {
     /// The conflict for `name`, claimed in `found_in` by the spec files at
-    /// `paths`, or `None` when `paths` is empty and nothing claims it.
+    /// `paths`, or `None` when `paths` is empty and nothing claims it. `kind`
+    /// says what a lone claimant is, and is called only for one.
     #[must_use]
     pub fn new(
         name: impl Into<String>,
         found_in: NameLocation,
-        paths: Vec<std::path::PathBuf>,
+        mut paths: Vec<PathBuf>,
+        kind: impl FnOnce() -> ClaimantKind,
     ) -> Option<Self> {
-        (!paths.is_empty()).then(|| Self {
+        let last = paths.pop()?;
+        let claimants = if paths.is_empty() {
+            Claimants::One(last, kind())
+        } else {
+            paths.push(last);
+            Claimants::Several(paths)
+        };
+        Some(Self {
             name: name.into(),
             found_in,
-            paths,
+            claimants,
         })
     }
 
     /// Every spec file that claims the name, in the order the lookup found
     /// them. Never empty.
     #[must_use]
-    pub fn paths(&self) -> &[std::path::PathBuf] {
-        &self.paths
+    pub fn paths(&self) -> &[PathBuf] {
+        match &self.claimants {
+            Claimants::One(path, _) => std::slice::from_ref(path),
+            Claimants::Several(paths) => paths,
+        }
+    }
+
+    /// What the one file that claims the name is, or `None` when several claim it.
+    #[must_use]
+    pub fn lone_claimant(&self) -> Option<ClaimantKind> {
+        match self.claimants {
+            Claimants::One(_, kind) => Some(kind),
+            Claimants::Several(_) => None,
+        }
     }
 
     /// Which spec files claim the name.
     fn kind(&self) -> ConflictKind {
-        match (&self.found_in, self.paths.len() > 1) {
-            (NameLocation::Packages, false) => ConflictKind::Package,
-            (NameLocation::Dotfiles, false) => ConflictKind::DotfileSpec,
-            (NameLocation::Packages, true) => ConflictKind::SeveralPackages,
-            (NameLocation::Dotfiles, true) => ConflictKind::SeveralDotfileSpecs,
+        use ClaimantKind::{Spec, Unloadable, Unparsable};
+        use Claimants::{One, Several};
+
+        match (&self.found_in, &self.claimants) {
+            (NameLocation::Packages, One(_, Spec)) => ConflictKind::Package,
+            (NameLocation::Dotfiles, One(_, Spec)) => ConflictKind::DotfileSpec,
+            (NameLocation::Packages, One(_, Unparsable | Unloadable)) => {
+                ConflictKind::UnloadablePackage
+            }
+            (NameLocation::Dotfiles, One(_, Unparsable | Unloadable)) => {
+                ConflictKind::UnloadableDotfileSpec
+            }
+            (NameLocation::Packages, Several(_)) => ConflictKind::SeveralPackages,
+            (NameLocation::Dotfiles, Several(_)) => ConflictKind::SeveralDotfileSpecs,
         }
     }
 
@@ -99,6 +161,9 @@ impl NamespaceConflict {
         match self.kind() {
             ConflictKind::Package => Remedy::UseThePackage,
             ConflictKind::DotfileSpec => Remedy::RemoveTheDotfileSpec,
+            ConflictKind::UnloadablePackage | ConflictKind::UnloadableDotfileSpec => {
+                Remedy::FixOrRemoveTheFile
+            }
             ConflictKind::SeveralPackages | ConflictKind::SeveralDotfileSpecs => {
                 Remedy::ChooseAnotherName
             }
@@ -110,11 +175,10 @@ impl NamespaceConflict {
     /// cannot be mistaken for the separator.
     #[must_use]
     pub fn claimants(&self) -> String {
-        match self.paths.as_slice() {
+        match self.paths() {
             [only] => only.display().to_string(),
             [rest @ .., last] => {
-                let quoted =
-                    |path: &std::path::PathBuf| format!("{:?}", path.display().to_string());
+                let quoted = |path: &PathBuf| format!("{:?}", path.display().to_string());
                 let rest = rest.iter().map(quoted).collect::<Vec<_>>().join(", ");
                 format!("{rest} and {}", quoted(last))
             }
@@ -129,12 +193,20 @@ impl NamespaceConflict {
 /// caller was trying to do.
 impl fmt::Display for NamespaceConflict {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (name, files, count) = (&self.name, self.claimants(), self.paths.len());
+        let (name, files, count) = (&self.name, self.claimants(), self.paths().len());
         match self.kind() {
             ConflictKind::DotfileSpec => {
                 write!(f, "A dotfile spec named '{name}' already exists ({files}).")
             }
             ConflictKind::Package => write!(f, "'{name}' is already a package ({files})."),
+            ConflictKind::UnloadablePackage => write!(
+                f,
+                "The name '{name}' is taken by a package spec that could not be loaded ({files})."
+            ),
+            ConflictKind::UnloadableDotfileSpec => write!(
+                f,
+                "The name '{name}' is taken by a dotfile spec that could not be loaded ({files})."
+            ),
             // Several files claiming one name is itself a problem: every command
             // that looks the name up refuses it until all but one are gone.
             ConflictKind::SeveralDotfileSpecs => write!(
@@ -231,7 +303,9 @@ pub(crate) fn validate_unique_name(
         Err(error) if error.may_be_created() => Vec::new(),
         Err(error) => return Err(NamespaceValidationError::PackageDirectoryUnreadable(error)),
     };
-    if let Some(conflict) = NamespaceConflict::new(name, NameLocation::Packages, files) {
+    if let Some(conflict) = NamespaceConflict::new(name, NameLocation::Packages, files, || {
+        claimant_kind(name, package_repo)
+    }) {
         return Err(conflict.into());
     }
 
@@ -239,7 +313,9 @@ pub(crate) fn validate_unique_name(
     // "the name is free" for a directory selfie could not read lets the caller create
     // a spec beside one that may already carry the name.
     match dotfiles_repo.find_package_files(name) {
-        Ok(files) => match NamespaceConflict::new(name, NameLocation::Dotfiles, files) {
+        Ok(files) => match NamespaceConflict::new(name, NameLocation::Dotfiles, files, || {
+            claimant_kind(name, dotfiles_repo)
+        }) {
             Some(conflict) => Err(conflict.into()),
             None => Ok(()),
         },
@@ -252,9 +328,28 @@ pub(crate) fn validate_unique_name(
     }
 }
 
+/// What the one file in `repo` that claims `name` is.
+fn claimant_kind(name: &str, repo: &impl PackageRepository) -> ClaimantKind {
+    // Any other failure means the directory changed after the name was found, and
+    // says nothing against the file.
+    match repo.get_package(name) {
+        Err(PackageRepoError::PackageError(error))
+            if matches!(*error, PackageError::ParseError { .. }) =>
+        {
+            ClaimantKind::Unparsable
+        }
+        Err(error) if error.lookup_kind() == Some(LookupKind::Unloadable) => {
+            ClaimantKind::Unloadable
+        }
+        _ => ClaimantKind::Spec,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::{path::PathBuf, sync::Arc};
+    use std::{path::Path, sync::Arc};
+
+    use crate::package::{GetPackage, PackageBuilder};
 
     use tempfile::tempdir;
 
@@ -263,6 +358,12 @@ mod tests {
         fs::{AbsentReason, DirectoryState, RealFileSystem},
         package::port::{MockPackageRepository, PackageListError},
     };
+
+    // What a lookup returns for a claimant that loads.
+    fn loaded() -> GetPackage {
+        let package = PackageBuilder::default().name("x").build();
+        GetPackage::from_existing(package, "/s/x.yml".into())
+    }
 
     #[test]
     fn test_unique_name_passes_when_not_found() {
@@ -280,45 +381,84 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    // The kind is where the claimants are and whether there are several. One
-    // claimant's remedy follows where it is; several claimants leave only
-    // another name, wherever they are.
+    // The kind is where the claimants are, whether there are several, and
+    // whether a lone one loads. Several leave only another name, wherever they
+    // are.
     #[test]
     fn the_kind_and_remedy_follow_the_claimants() {
-        let conflict = |found_in: NameLocation, paths: &[&str]| {
-            NamespaceConflict::new("x", found_in, paths.iter().map(PathBuf::from).collect())
-                .expect("a claimant")
-        };
-        let remedy = |found_in: NameLocation, paths: &[&str]| conflict(found_in, paths).remedy();
-        let several = ["/s/x.yaml", "/s/x.yml"];
+        use NameLocation::{Dotfiles, Packages};
 
-        assert_eq!(
-            conflict(NameLocation::Packages, &["/p/x.yml"]).kind(),
-            ConflictKind::Package
-        );
-        assert_eq!(
-            conflict(NameLocation::Dotfiles, &["/d/x.yml"]).kind(),
-            ConflictKind::DotfileSpec
-        );
-        assert_eq!(
-            conflict(NameLocation::Packages, &several).kind(),
-            ConflictKind::SeveralPackages
-        );
-        assert_eq!(
-            conflict(NameLocation::Dotfiles, &several).kind(),
-            ConflictKind::SeveralDotfileSpecs
-        );
+        let one = ["/s/x.yml"].as_slice();
+        let several = ["/s/x.yaml", "/s/x.yml"].as_slice();
+        for (found_in, paths, claimant, kind, remedy) in [
+            (
+                Packages,
+                one,
+                ClaimantKind::Spec,
+                ConflictKind::Package,
+                Remedy::UseThePackage,
+            ),
+            (
+                Dotfiles,
+                one,
+                ClaimantKind::Spec,
+                ConflictKind::DotfileSpec,
+                Remedy::RemoveTheDotfileSpec,
+            ),
+            (
+                Packages,
+                one,
+                ClaimantKind::Unloadable,
+                ConflictKind::UnloadablePackage,
+                Remedy::FixOrRemoveTheFile,
+            ),
+            (
+                Dotfiles,
+                one,
+                ClaimantKind::Unloadable,
+                ConflictKind::UnloadableDotfileSpec,
+                Remedy::FixOrRemoveTheFile,
+            ),
+            (
+                Packages,
+                one,
+                ClaimantKind::Unparsable,
+                ConflictKind::UnloadablePackage,
+                Remedy::FixOrRemoveTheFile,
+            ),
+            (
+                Dotfiles,
+                one,
+                ClaimantKind::Unparsable,
+                ConflictKind::UnloadableDotfileSpec,
+                Remedy::FixOrRemoveTheFile,
+            ),
+            (
+                Packages,
+                several,
+                ClaimantKind::Spec,
+                ConflictKind::SeveralPackages,
+                Remedy::ChooseAnotherName,
+            ),
+            (
+                Dotfiles,
+                several,
+                ClaimantKind::Spec,
+                ConflictKind::SeveralDotfileSpecs,
+                Remedy::ChooseAnotherName,
+            ),
+        ] {
+            let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            let conflict = NamespaceConflict::new("x", found_in, paths.clone(), || claimant)
+                .expect("a claimant");
 
-        assert_eq!(
-            remedy(NameLocation::Packages, &["/p/x.yml"]),
-            Remedy::UseThePackage
-        );
-        assert_eq!(
-            remedy(NameLocation::Dotfiles, &["/d/x.yml"]),
-            Remedy::RemoveTheDotfileSpec
-        );
-        for found_in in [NameLocation::Packages, NameLocation::Dotfiles] {
-            assert_eq!(remedy(found_in, &several), Remedy::ChooseAnotherName);
+            assert_eq!(conflict.kind(), kind);
+            assert_eq!(conflict.remedy(), remedy);
+            assert_eq!(conflict.paths(), paths);
+            assert_eq!(
+                conflict.lone_claimant(),
+                (paths.len() == 1).then_some(claimant)
+            );
         }
     }
 
@@ -341,7 +481,7 @@ mod tests {
             result,
             Err(NamespaceValidationError::Conflict(NamespaceConflict {
                 found_in: NameLocation::Packages,
-                ref paths,
+                claimants: Claimants::Several(ref paths),
                 ..
             })) if *paths == [
                 PathBuf::from("/packages/Existing.yaml"),
@@ -361,15 +501,18 @@ mod tests {
         dotfiles_repo
             .expect_find_package_files()
             .returning(|_| Ok(vec![PathBuf::from("/dotfiles/existing.yaml")]));
+        dotfiles_repo
+            .expect_get_package()
+            .returning(|_| Ok(loaded()));
 
         let result = validate_unique_name("existing", &package_repo, &dotfiles_repo);
         assert!(matches!(
             result,
             Err(NamespaceValidationError::Conflict(NamespaceConflict {
                 found_in: NameLocation::Dotfiles,
-                ref paths,
+                claimants: Claimants::One(ref path, ClaimantKind::Spec),
                 ..
-            })) if *paths == [PathBuf::from("/dotfiles/existing.yaml")]
+            })) if path == Path::new("/dotfiles/existing.yaml")
         ));
     }
 
@@ -408,6 +551,9 @@ mod tests {
         dotfiles_repo
             .expect_find_package_files()
             .returning(|_| Ok(vec![PathBuf::from("/dotfiles/foo.yaml")]));
+        dotfiles_repo
+            .expect_get_package()
+            .returning(|_| Ok(loaded()));
 
         let result = validate_unique_name("foo", &package_repo, &dotfiles_repo);
         assert!(
@@ -636,6 +782,7 @@ mod tests {
                 "/d/Rc.yaml".into(),
                 "/d/rc.yaml".into(),
             ],
+            || ClaimantKind::Spec,
         )
         .expect("three claimants");
 
@@ -650,7 +797,9 @@ mod tests {
     #[test]
     fn a_conflict_needs_a_claimant() {
         assert_eq!(
-            NamespaceConflict::new("starship", NameLocation::Packages, Vec::new()),
+            NamespaceConflict::new("starship", NameLocation::Packages, Vec::new(), || {
+                ClaimantKind::Spec
+            }),
             None
         );
     }
@@ -663,6 +812,7 @@ mod tests {
             "starship",
             NameLocation::Packages,
             vec!["/p/Starship.yaml".into(), "/p/starship.yml".into()],
+            || ClaimantKind::Spec,
         )
         .expect("two claimants");
         assert_eq!(
@@ -674,6 +824,7 @@ mod tests {
             "starship",
             NameLocation::Dotfiles,
             vec!["/d/starship.yaml".into()],
+            || ClaimantKind::Spec,
         )
         .expect("one claimant");
         assert_eq!(

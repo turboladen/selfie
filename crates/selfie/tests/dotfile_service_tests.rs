@@ -25,7 +25,7 @@ use selfie::{
         state::DeployState,
     },
     fs::RealFileSystem,
-    namespace::{NameLocation, NamespaceValidationError},
+    namespace::{NameLocation, NamespaceValidationError, Remedy},
     package::{
         event::{
             Condition, ConflictReport, DryRunCounts, EntryOperation, LinkAtTarget, Location,
@@ -4776,7 +4776,10 @@ async fn track_standalone_reports_a_symlink_loop_dotfiles_directory_as_unknown()
 // nothing is copied.
 #[tokio::test]
 async fn track_standalone_refuses_a_name_a_package_claims() {
-    for body in ["name: bat\n", "name: [unterminated\n"] {
+    for (body, remedy) in [
+        ("name: bat\n", Remedy::UseThePackage),
+        ("name: [unterminated\n", Remedy::FixOrRemoveTheFile),
+    ] {
         let dirs = TestDirs::new();
         let package = dirs.package_dir.join("bat.yaml");
         std::fs::write(&package, body).unwrap();
@@ -4790,12 +4793,38 @@ async fn track_standalone_refuses_a_name_a_package_claims() {
         };
         assert_eq!(conflict.found_in, NameLocation::Packages);
         assert_eq!(conflict.paths(), [package]);
+        assert_eq!(conflict.remedy(), remedy);
         assert_eq!(
             std::fs::read_dir(&dirs.dotfiles_dir).unwrap().count(),
             0,
             "nothing may be written"
         );
     }
+}
+
+// A standalone spec that does not parse holds its name too, and the refusal says
+// which file to fix.
+#[tokio::test]
+async fn track_standalone_over_a_spec_that_does_not_parse_says_to_fix_it() {
+    let dirs = TestDirs::new();
+    let broken = dirs.dotfiles_dir.join("rc.yml");
+    std::fs::write(&broken, "name: [unterminated\n").unwrap();
+    let target = dirs.target_dir.join("config");
+    std::fs::write(&target, "a\n").unwrap();
+
+    let refusal = name_refusal(dirs.service_with_dotfiles(), "rc", &target).await;
+
+    let NamespaceValidationError::Conflict(conflict) = refusal else {
+        panic!("a taken name is a conflict, got {refusal:?}");
+    };
+    assert_eq!(conflict.remedy(), Remedy::FixOrRemoveTheFile);
+    assert_eq!(
+        conflict.to_string(),
+        format!(
+            "The name 'rc' is taken by a dotfile spec that could not be loaded ({}).",
+            broken.display()
+        )
+    );
 }
 
 #[tokio::test]
@@ -16048,7 +16077,7 @@ mod track_entry_points_agree {
             assert_eq!(
                 refusal.to_string(),
                 format!(
-                    "A dotfile spec named 'fresh' already exists ({}).",
+                    "The name 'fresh' is taken by a dotfile spec that could not be loaded ({}).",
                     spec.display()
                 ),
                 "dangling={dangling}"

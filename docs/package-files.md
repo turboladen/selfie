@@ -380,7 +380,9 @@ symlink to nothing, is refused, because the directory cannot be created through 
 Creating a package refuses too when a file is already at that path and selfie cannot read it. Only a
 name with no file behind it is a create; anything else — a file that will not parse, one selfie
 refused to open, two files claiming the same name — is left as it is, and no second file is created
-beside it to claim the same name.
+beside it to claim the same name. When the one file claiming a name could not be loaded, the refusal
+names it and says to fix or remove it, or to choose a different name. `selfie dotfiles track` and
+the MCP tools that check a new name say the same, for a file in `packages/` or `dotfiles/`.
 
 `selfie spec create` and `selfie spec edit` also refuse when the path is already taken, which is not
 the same question as whether the name is. Names are compared ignoring case and extension, so an
