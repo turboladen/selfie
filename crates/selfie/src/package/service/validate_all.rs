@@ -10,7 +10,9 @@ use crate::{
             Collected, collect_all_packages,
             warning::{CollectionRefusal, Finding},
         },
-        event::{EventSender, OperationResult, OperationSuccess, Outcome, ValidationResultData},
+        event::{
+            EventSender, OperationResult, OperationSuccess, Outcome, SpecUse, ValidationResultData,
+        },
         port::PackageRepository,
         service::ProgressTracker,
     },
@@ -38,6 +40,7 @@ where
         findings,
         unrefused_ambiguities,
         set_aside: _,
+        behind_unloadable,
     } = match collect_all_packages(
         repo,
         dotfiles_repo,
@@ -92,9 +95,19 @@ where
     // file, so they are asked of every collected spec and reported on each member.
     let mut across = crate::package::validate::cross_spec_issues(&packages, environment);
 
-    let selected = specs_to_validate(&packages);
-    for package in &selected {
-        let package = *package;
+    // A dotfiles spec behind a package spec that could not be loaded is judged too,
+    // so one run finds what is wrong with both. Apply deploys none of its entries,
+    // so it takes no part in the collisions above.
+    let selected: Vec<(&Package, SpecUse)> = packages
+        .iter()
+        .map(|package| (package, SpecUse::Used))
+        .chain(
+            behind_unloadable
+                .iter()
+                .map(|package| (package, SpecUse::SetAside)),
+        )
+        .collect();
+    for &(package, spec_use) in &selected {
         // A spec is read through the repository that loaded it, which is the one
         // that reads the files it refers to.
         let source = if package.origin() == SpecOrigin::DotfilesDirectory {
@@ -121,7 +134,9 @@ where
         }
 
         let validation_result = ValidationResultData {
-            package_name: package.name().to_string(),
+            package_name: super::validate::result_name(package, spec_use),
+            path: package.path().clone(),
+            spec_use,
             environment: environment.to_string(),
             outcome,
             issues: validation_issues,
@@ -141,11 +156,6 @@ where
         environment.to_string(),
         (progress.current_step(), progress.total_steps()).into(),
     ))
-}
-
-/// The specs `--all` validates, of those collected: every one.
-fn specs_to_validate(packages: &[Package]) -> Vec<&Package> {
-    packages.iter().collect()
 }
 
 #[cfg(test)]

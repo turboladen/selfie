@@ -27,6 +27,9 @@ pub(crate) struct Collected {
     /// Names of dotfiles/ specs left unused because packages/ claims the same
     /// name.
     pub(crate) set_aside: Vec<String>,
+    /// The dotfiles/ specs left unused because the one packages/ file by their name
+    /// could not be loaded. They may be judged, and never deployed.
+    pub(crate) behind_unloadable: Vec<Package>,
 }
 
 impl Collected {
@@ -300,6 +303,7 @@ impl Listed {
         // copy in its place would apply a file the user did not mean. The reason names
         // the first thing to fix in packages/: an ambiguity before a failed parse.
         let mut set_aside = Vec::new();
+        let mut unloadable_claims = HashSet::new();
         for (name, _, claim) in table.dotfiles_claims() {
             if let Claim::SetAside(in_packages) = claim {
                 // The packages/ spec may deploy nothing this one does, so nothing
@@ -314,6 +318,7 @@ impl Listed {
                 let why = if in_packages.len() > 1 {
                     not_using().text("packages/ has more than one spec by that name")
                 } else if !loaded_in_packages.contains(name) {
+                    unloadable_claims.insert(name.to_string());
                     not_using().text("packages/ has a spec by that name that could not be loaded")
                 } else {
                     Parts::new().text("Duplicate name '").name(name).text(
@@ -360,17 +365,23 @@ impl Listed {
                 })
             });
         }
-        dotfiles_packages.retain(|pkg| {
+        let (used, mut behind_unloadable): (Vec<_>, Vec<_>) =
+            dotfiles_packages.into_iter().partition(|pkg| {
+                pkg.spec_name()
+                    .is_none_or(|name| table.uses_dotfiles(&name))
+            });
+        packages.extend(used);
+        behind_unloadable.retain(|pkg| {
             pkg.spec_name()
-                .is_none_or(|name| table.uses_dotfiles(&name))
+                .is_some_and(|name| unloadable_claims.contains(&name))
         });
-        packages.extend(dotfiles_packages);
 
         Collected {
             packages,
             findings,
             unrefused_ambiguities,
             set_aside,
+            behind_unloadable,
         }
     }
 }

@@ -130,6 +130,7 @@ where
         sender,
         SpecWrite::Create,
         &package_name,
+        package.path(),
         config.environment(),
         judged,
     )

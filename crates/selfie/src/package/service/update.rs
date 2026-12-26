@@ -304,6 +304,7 @@ where
         sender,
         SpecWrite::Update,
         package_name,
+        package.path(),
         config.environment(),
         judged,
     )

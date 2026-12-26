@@ -559,7 +559,7 @@ impl<S: ServiceSet> SelfieServer<S> {
 
     #[tool(
         name = "selfie_spec_validate",
-        description = "Validate a single spec file for correctness. The package directory is searched first, then the dotfiles directory for a standalone dotfile spec. A dotfile entry whose `mode` disagrees with its repository file's execute bit is a warning on that entry's `mode`, or a notice when the current environment does not deploy the entry, because only another environment has it or an entry of this one overrides it; apply uses the mode. A `mode` that does not let the owner read the target is judged the same way. So is, on the entry's `source`, an owner-only repository file whose entry has no `mode`, whose target others may then access, except that it is a notice when the umask keeps others out of new files; `suggestion` gives the mode. Returns validation issues at three levels: errors, warnings, and informational notices. An issue's `category` is \"required_field\", \"invalid_value\", \"environment\", \"command_syntax\", \"url_format\", \"path_format\", \"dependency\" or \"advisory\"; branch on it. Each issue carries a `level` field — do not filter on the word 'error' or 'warning' alone, or you will drop the notice reporting that 'selfie apply' executes commands for this package's dotfiles. An issue's place in the file is `line` and `column`, both null when it has none. Each `validation_result` row carries the spec's own `outcome`: \"clean\", \"found\" (warnings) or \"failed\" (errors). A spec with warnings is a successful call with status 'found'; a notice alone leaves it 'success'. A spec with errors is an error result with status 'failed', whose message counts its errors and warnings; its issues are still in the data rows. Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call. The spec is also checked against the other specs, as selfie_spec_validate_all checks them: two specs that deploy one target in an environment are an error on each, naming both, and the call reports the named spec's own entries only. A spec that could not be read takes no part. When the named spec has a dotfile entry in any environment it declares, the call names each place it could not check as a warning row, saying why, and reports a warning about the dotfiles directory, such as one that is not there, as selfie_spec_validate_all does; a spec with no dotfile entry cannot collide and hears neither. For a package spec with such an entry, a dotfiles spec of the same name that does not load is reported as a `spec_skipped` row with `level` \"warning\", which describes that file, not the call: the package spec claims the name, so selfie would not use the file anyway. None of that changes the named spec's result. A package spec is also resolved as 'selfie package install' resolves it, in every environment it declares: a dependency cycle, including one through recommends, a missing dependency, or a dependency that cannot be installed there, such as one with no entry for that environment, is an error in the current environment and a notice in another, and a recommend install would skip is a warning in the current environment and a notice in another, each with category \"dependency\"."
+        description = "Validate a single spec file for correctness. The package directory is searched first, then the dotfiles directory for a standalone dotfile spec. When the package spec of that name could not be loaded, the call fails over it, and a dotfiles spec it keeps out of use is still checked: it has a `validation_result` row, or, when it does not load either, a `spec_skipped` row with `level` \"warning\", `path`, `kind`, `reason`, and `line`/`column` where the kind has a location. A dotfile entry whose `mode` disagrees with its repository file's execute bit is a warning on that entry's `mode`, or a notice when the current environment does not deploy the entry, because only another environment has it or an entry of this one overrides it; apply uses the mode. A `mode` that does not let the owner read the target is judged the same way. So is, on the entry's `source`, an owner-only repository file whose entry has no `mode`, whose target others may then access, except that it is a notice when the umask keeps others out of new files; `suggestion` gives the mode. Returns validation issues at three levels: errors, warnings, and informational notices. An issue's `category` is \"required_field\", \"invalid_value\", \"environment\", \"command_syntax\", \"url_format\", \"path_format\", \"dependency\" or \"advisory\"; branch on it. Each issue carries a `level` field — do not filter on the word 'error' or 'warning' alone, or you will drop the notice reporting that 'selfie apply' executes commands for this package's dotfiles. An issue's place in the file is `line` and `column`, both null when it has none. Each `validation_result` row carries the validated file's `path` and the spec's own `outcome`: \"clean\", \"found\" (warnings) or \"failed\" (errors). A spec with warnings is a successful call with status 'found'; a notice alone leaves it 'success'. A spec with errors is an error result with status 'failed', whose message counts its errors and warnings; its issues are still in the data rows. Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call. The spec is also checked against the other specs, as selfie_spec_validate_all checks them: two specs that deploy one target in an environment are an error on each, naming both, and the call reports the named spec's own entries only. A spec that could not be read takes no part. When the named spec has a dotfile entry in any environment it declares, the call names each place it could not check as a warning row, saying why, and reports a warning about the dotfiles directory, such as one that is not there, as selfie_spec_validate_all does; a spec with no dotfile entry cannot collide and hears neither. For a package spec with such an entry, a dotfiles spec of the same name that does not load is reported as a `spec_skipped` row with `level` \"warning\", which describes that file, not the call: the package spec claims the name, so selfie would not use the file anyway. None of that changes the named spec's result. A package spec is also resolved as 'selfie package install' resolves it, in every environment it declares: a dependency cycle, including one through recommends, a missing dependency, or a dependency that cannot be installed there, such as one with no entry for that environment, is an error in the current environment and a notice in another, and a recommend install would skip is a warning in the current environment and a notice in another, each with category \"dependency\"."
     )]
     async fn spec_validate(
         &self,
@@ -582,7 +582,7 @@ impl<S: ServiceSet> SelfieServer<S> {
 
     #[tool(
         name = "selfie_spec_validate_all",
-        description = "Validate all spec files for correctness: the package specs and the standalone dotfile specs in the dotfiles directory, read as 'selfie apply' reads them. Every spec is validated, whatever environments it declares, and reports what selfie_spec_validate reports for it, including a notice for a package spec with no entry for the current environment. A name several files claim fails the run and is reported as a `package_refused` row with `package`, `paths` (every file claiming the name), `kind` \"ambiguous_name\" and `reason`. A dotfiles directory that cannot be listed fails the run with a warning naming it. Returns per-spec validation issues at three levels: errors, warnings, and informational notices. An issue's `category` is \"required_field\", \"invalid_value\", \"environment\", \"command_syntax\", \"url_format\", \"path_format\", \"dependency\" or \"advisory\"; branch on it. Each issue carries a `level` field — do not filter on the word 'error' or 'warning' alone, or you will drop the notice reporting that 'selfie apply' executes commands for a package's dotfiles. An issue's place in the file is `line` and `column`, both null when it has none. Each `validation_result` row carries the spec's own `outcome`: \"clean\", \"found\" (warnings) or \"failed\" (errors). A spec that could not be loaded is reported as a `spec_skipped` row. Its `level` is \"error\" for a file selfie would use and \"warning\" for a dotfiles spec whose name a package spec claims, which selfie would not use anyway: an \"error\" row fails the run, and a \"warning\" row does not. It also carries `path`, `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching. A dotfiles spec whose name a package spec claims is not validated, whether or not it loads, and a `warning` row names it. A run with warnings but no errors is a successful call with status 'found'. A run with a spec that has errors, a `spec_skipped` row whose `level` is \"error\", or a name several files claim is an error result with status 'failed', whose message counts each. Each package spec is also resolved as 'selfie package install' resolves it, in every environment it declares: a dependency cycle, including one through recommends, a missing dependency, or a dependency that cannot be installed there, such as one with no entry for that environment, is an error in the current environment and a notice in another, and a recommend install would skip is a warning in the current environment and a notice in another, each with category \"dependency\". Fast — no commands executed."
+        description = "Validate all spec files for correctness: the package specs and the standalone dotfile specs in the dotfiles directory, read as 'selfie apply' reads them. Every spec is validated, whatever environments it declares, and reports what selfie_spec_validate reports for it, including a notice for a package spec with no entry for the current environment. A dotfiles spec whose name a package spec claims is not used, and a `warning` row names it; it is validated only when that package spec is the one claiming the name and could not be loaded, and its `validation_result` row then has the package spec's name and its own `path`, or it has a `spec_skipped` row when it does not load either. A name several files claim fails the run and is reported as a `package_refused` row with `package`, `paths` (every file claiming the name), `kind` \"ambiguous_name\" and `reason`. A dotfiles directory that cannot be listed fails the run with a warning naming it. Returns per-spec validation issues at three levels: errors, warnings, and informational notices. An issue's `category` is \"required_field\", \"invalid_value\", \"environment\", \"command_syntax\", \"url_format\", \"path_format\", \"dependency\" or \"advisory\"; branch on it. Each issue carries a `level` field — do not filter on the word 'error' or 'warning' alone, or you will drop the notice reporting that 'selfie apply' executes commands for a package's dotfiles. An issue's place in the file is `line` and `column`, both null when it has none. Each `validation_result` row carries the validated file's `path` and the spec's own `outcome`: \"clean\", \"found\" (warnings) or \"failed\" (errors). A spec that could not be loaded is reported as a `spec_skipped` row. Its `level` is \"error\" for a file selfie would use and \"warning\" for a dotfiles spec whose name a package spec claims, which selfie would not use anyway: an \"error\" row fails the run, and a \"warning\" row does not. It also carries `path`, `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching. A run with warnings but no errors is a successful call with status 'found'. A run with a spec that has errors, a `spec_skipped` row whose `level` is \"error\", or a name several files claim is an error result with status 'failed', whose message counts each. Each package spec is also resolved as 'selfie package install' resolves it, in every environment it declares: a dependency cycle, including one through recommends, a missing dependency, or a dependency that cannot be installed there, such as one with no entry for that environment, is an error in the current environment and a notice in another, and a recommend install would skip is a warning in the current environment and a notice in another, each with category \"dependency\". Fast — no commands executed."
     )]
     async fn spec_validate_all(&self, _: Parameters<NoParams>) -> Result<CallToolResult, McpError> {
         let stream = SpecService::validate_all(&*self.service).await;
@@ -2472,6 +2472,70 @@ mod tests {
             messages.contains("package 'alpha'") && messages.contains("package 'beta'"),
             "got {json}"
         );
+    }
+
+    // A dotfiles spec behind a package spec that does not parse has a row of its
+    // own, whose `path` tells the two files by one name apart.
+    #[tokio::test]
+    async fn a_spec_behind_an_unparsable_one_has_a_row_with_its_path() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let packages = temp.path().join("packages");
+        let dotfiles = temp.path().join("dotfiles");
+        std::fs::create_dir_all(&packages).unwrap();
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        std::fs::write(packages.join("rc.yml"), "name: [unclosed\n").unwrap();
+        // Named by its file, which is the name the package spec claims.
+        std::fs::write(dotfiles.join("rc.yml"), "name: other\n").unwrap();
+        let server = server_over(&packages, Some(&dotfiles));
+        let params: PackageNameParam =
+            serde_json::from_value(serde_json::json!({ "package": "rc" })).unwrap();
+
+        let one = server.spec_validate(Parameters(params)).await.unwrap();
+        let all = server.spec_validate_all(no_params()).await.unwrap();
+
+        let path = dotfiles.join("rc.yml").display().to_string();
+        for result in [one, all] {
+            let json = tool_json(&result);
+            assert_eq!(result.is_error, Some(true), "got {json}");
+            let rows = event_collector::validation_result_rows(&json);
+            assert_eq!(rows.len(), 1, "got {json}");
+            assert_eq!(rows[0]["package"], "rc", "got {json}");
+            assert_eq!(rows[0]["path"], path, "got {json}");
+            assert_eq!(rows[0]["outcome"], "found", "got {json}");
+        }
+    }
+
+    // A dotfiles spec that does not load either has a `spec_skipped` row from both
+    // tools, at the level of a file selfie would not use.
+    #[tokio::test]
+    async fn an_unparsable_spec_behind_an_unparsable_one_has_a_skipped_row() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let packages = temp.path().join("packages");
+        let dotfiles = temp.path().join("dotfiles");
+        for dir in [&packages, &dotfiles] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("rc.yml"), "name: [unclosed\n").unwrap();
+        }
+        let server = server_over(&packages, Some(&dotfiles));
+        let params: PackageNameParam =
+            serde_json::from_value(serde_json::json!({ "package": "rc" })).unwrap();
+
+        let one = server.spec_validate(Parameters(params)).await.unwrap();
+        let all = server.spec_validate_all(no_params()).await.unwrap();
+
+        let path = dotfiles.join("rc.yml").display().to_string();
+        for result in [one, all] {
+            let json = tool_json(&result);
+            assert_eq!(result.is_error, Some(true), "got {json}");
+            let row = json["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["type"] == "spec_skipped" && row["path"] == path)
+                .unwrap_or_else(|| panic!("no row for {path}: {json}"));
+            assert_eq!(row["level"], "warning", "got {json}");
+            assert_eq!(row["kind"], "yaml", "got {json}");
+        }
     }
 
     #[tokio::test]

@@ -10,14 +10,15 @@ use crate::{
     package::{
         Package,
         collect::{
-            UnplacedSpec,
+            UnplacedSpec, collect_all_packages,
             unchecked::{Checking, Others, OthersListing, send_unchecked_warnings},
+            warning::Finding,
         },
         event::{
-            EventSender, OperationFailure, OperationResult, OperationSuccess, Outcome, SpecWrite,
-            ValidationIssueData, ValidationResultData,
+            EventSender, OperationFailure, OperationResult, OperationSuccess, Outcome, SpecUse,
+            SpecWrite, ValidationIssueData, ValidationResultData,
         },
-        port::PackageRepository,
+        port::{LookupKind, PackageRepository},
         service::{ProgressTracker, info::RepoHome},
         validate::{
             CrossSpecCollision, asked_environments, cross_spec_collisions,
@@ -249,6 +250,7 @@ pub(super) async fn refuse_or_report(
     sender: &EventSender,
     action: SpecWrite,
     package_name: &str,
+    path: &Path,
     environment: &str,
     judged: Vec<(ValidationIssue, OnWrite)>,
 ) -> Option<OperationFailure> {
@@ -272,6 +274,8 @@ pub(super) async fn refuse_or_report(
         sender
             .send_validation_result(ValidationResultData {
                 package_name: package_name.to_string(),
+                path: path.to_path_buf(),
+                spec_use: SpecUse::Used,
                 environment: environment.to_string(),
                 outcome: issues.outcome(),
                 issues: issue_payload(&issues),
@@ -426,6 +430,76 @@ async fn report_collection(
     .await;
 }
 
+/// The name a result over every spec gives `package`: the one it declares, or its
+/// file's for one set aside.
+// A package spec claims the file name of a spec set aside, and everything else said
+// about either file uses that name.
+pub(super) fn result_name(package: &Package, spec_use: SpecUse) -> String {
+    match spec_use {
+        SpecUse::Used => None,
+        SpecUse::SetAside => package.spec_name_as_spelled(),
+    }
+    .unwrap_or_else(|| package.name().to_string())
+}
+
+/// Reports each dotfiles-directory spec named `package_name` that the package spec
+/// of that name, which could not be loaded, keeps out of use: the warning that
+/// says so, then a result for each one that loaded and a skipped-spec event for
+/// each one that did not. A dotfiles directory that could not be read draws its
+/// own warning, since it may hold such a spec. Sends nothing when there is none.
+async fn validate_set_aside<PR>(
+    package_name: &str,
+    repo: &PR,
+    dotfiles_repo: &PR,
+    config: &SelfieConfig,
+    sender: &EventSender,
+) where
+    PR: PackageRepository,
+{
+    // Collection decides which specs these are, as it does for `--all`. A listing
+    // that fails here adds nothing to the lookup's own failure, which is reported.
+    let Ok(collected) = collect_all_packages(
+        repo,
+        dotfiles_repo,
+        config.dotfiles_directory_is_expected(),
+        config.environment(),
+    ) else {
+        return;
+    };
+    let name = package_name.to_lowercase();
+    // Asked of the names, since a file that did not parse is in no list of specs.
+    // Without one, a warning that no dotfiles directory is there has no bearing here.
+    let set_aside = collected.set_aside.contains(&name);
+    for finding in &collected.findings {
+        let bears = match finding {
+            Finding::Warning(_) => set_aside && finding.is_warning_for(package_name),
+            Finding::Refusal(refusal) => refusal.is_unreadable_directory(),
+        };
+        if bears {
+            finding.send(sender).await;
+        }
+    }
+    let behind = collected
+        .behind_unloadable
+        .iter()
+        .filter(|package| package.spec_name().as_deref() == Some(name.as_str()));
+    for package in behind {
+        // Compared with no other spec: apply deploys none of its entries, so they
+        // collide with nothing.
+        let issues = spec_issues(package, dotfiles_repo, repo, Vec::new(), config, sender).await;
+        sender
+            .send_validation_result(ValidationResultData {
+                package_name: result_name(package, SpecUse::SetAside),
+                path: package.path().clone(),
+                spec_use: SpecUse::SetAside,
+                environment: config.environment().to_string(),
+                outcome: issues.outcome(),
+                issues: issue_payload(&issues),
+            })
+            .await;
+    }
+}
+
 pub(super) async fn handle_validate<PR>(
     package_name: &str,
     repo: &PR,
@@ -462,6 +536,9 @@ where
             pkg
         }
         Err(err) => {
+            if err.lookup_kind() == Some(LookupKind::Unloadable) {
+                validate_set_aside(package_name, repo, dotfiles_repo, config, sender).await;
+            }
             return OperationResult::Failure(err.into());
         }
     };
@@ -506,6 +583,8 @@ where
     // Send structured validation result
     let validation_result = ValidationResultData {
         package_name: package_name.to_string(),
+        path: package_blob.package.path().clone(),
+        spec_use: SpecUse::Used,
         environment: config.environment().to_string(),
         outcome,
         issues: validation_issues,

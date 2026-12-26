@@ -420,7 +420,8 @@ operation an error result with `"status": "canceled"`. Every result also carries
 `"clean"`, `"found"` or `"failed"`, or `"canceled"` for a canceled operation.
 
 An MCP validation issue gives its place in the file as `line` and `column`, both null when it has
-none. Each `validation_result` row carries its own spec's `outcome`, in the same three words.
+none. Each `validation_result` row carries the `path` of the spec file it is about and that spec's
+own `outcome`, in the same three words.
 
 ## Documentation
 
