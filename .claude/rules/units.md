@@ -40,6 +40,14 @@ fix pass. Run mutation checks before requesting review, not after: a PR that ran
 through review with zero findings, and one that ran them after took six rounds. After a fold, re-run
 only the mutations the fold touched (`testing.md`).
 
+## The OpenRouter review follows Claude's
+
+After `/code-review` findings are fixed, run `or-review <PR#>` and fix what it confirms. A round
+with more than two findings needs another round on the fixed head **before** the merge, up to three
+rounds. Count every finding in the round, including one the lead will fix elsewhere, such as a
+rule-file edit on `main`. A third round whose findings are all ways around a lint, not behavior,
+ends the hardening: state the limits in the ADR and merge.
+
 ## Priority order is fixed
 
 Data loss, then security, then a wrong exit code or a false success, then everything else. A finding
@@ -91,6 +99,11 @@ task needs and how expensive a mistake is:
 
 State the choice in the spawn prompt's first line so the transcript shows it. When unsure between
 two tiers, take the cheaper one for search and the dearer one for review.
+
+## Stop a teammate when its unit merges
+
+An idle author still counts as running work. Stop it once its PR is merged and its worktree is
+removed.
 
 ## What the lead reports at the end of a session
 

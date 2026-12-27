@@ -124,6 +124,8 @@ binaries differ; match CI's version rather than rewording the sentence.
 - **CI's toolchain runs ahead of local.** `main` can go red with no code change. Run
   `rustup update stable`, then check clippy against a pristine `git archive` of `origin/main` to
   tell a toolchain break from your own.
+- **A `failure` on a `main` CI run can be the `macos` job canceled by the next push.** Read
+  `gh run view <id> --json jobs` before treating it as a broken build.
 - **A dep bump needing code migration does not go on the dependabot branch** — it force-pushes over
   you. Open your own branch carrying the bump plus the migration, with `Closes #<N>` in the body.
 
