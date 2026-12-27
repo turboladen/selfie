@@ -29,15 +29,15 @@ use instead of replacing them.
   is a warning, and `--no-recommends` skips them all.
 - `selfie package list`, `status` and `check` report what is installed on this machine.
 - `selfie package installed-by` reports where a package was installed from and flags conflicting
-  sources.
+  installers.
 - Commands run in the package directory through your login shell. A command that asks for a password
   can ask it on your terminal.
 - `selfie spec create`, `edit`, `remove`, `list`, `search`, `info` and `validate` manage the package
   files. Validation reports unknown keys, circular or missing dependencies, and two specs that
   deploy the same file.
 - `--all` stands for every package a command can act on, in place of one named:
-  `spec validate --all` checks every spec file, and `package installed-by --all` checks the sources
-  of every package for the current environment. `spec list` and `package list` take
+  `spec validate --all` checks every spec file, and `package installed-by --all` checks the
+  installers of every package for the current environment. `spec list` and `package list` take
   `--all-environments` to list the other environments too. A gap in another environment, such as a
   blank install command or a dependency with no entry for it, is a notice and blocks nothing.
 

@@ -289,7 +289,7 @@ already passes.
 
 ## Environment Configuration
 
-Each environment must have an `install` command. Everything else is optional: a `check` command, a
+Each environment must have an `install` command. Everything else is optional: a `check` command, an
 `installed_by` command, `dependencies`, `recommends`, and `dotfiles`.
 
 An environment accepts only `install`, `check`, `installed_by`, `dependencies`, `recommends` and
@@ -581,18 +581,18 @@ environments:
       - homebrew
 ```
 
-Each line the command prints on stdout is the name of one source. Blank lines are ignored. selfie
-expects a source to be the package's own name or one of the `dependencies` listed for that
-environment, ignoring case. Any other source is a conflict, even when it is the only one. The
+Each line the command prints on stdout is the name of one installer. Blank lines are ignored. selfie
+expects an installer to be the package's own name or one of the `dependencies` listed for that
+environment, ignoring case. Any other installer is a conflict, even when it is the only one. The
 example is clean when it prints `homebrew`, and a conflict when it prints `cargo`. Without the
 `homebrew` dependency, `homebrew` would be a conflict too.
 
-| The command                          | Result        | Exit code |
-| ------------------------------------ | ------------- | --------- |
-| prints only expected sources         | clean         | `0`       |
-| prints a source that is not expected | conflict      | `3`       |
-| prints nothing and exits 0           | not installed | `3`       |
-| exits non-zero, whatever it printed  | failed        | `1`       |
+| The command                              | Result        | Exit code |
+| ---------------------------------------- | ------------- | --------- |
+| prints only expected installers          | clean         | `0`       |
+| prints an installer that is not expected | conflict      | `3`       |
+| prints nothing and exits 0               | not installed | `3`       |
+| exits non-zero, whatever it printed      | failed        | `1`       |
 
 The final `true` makes the command exit 0 when the package is missing. Without it, a check that
 finds nothing exits non-zero, which reports a failure instead of "not installed".
@@ -836,7 +836,7 @@ stopped it or its output could not be read.
 Where that standard error travels depends on which report carries it. A check failure shows it in
 the terminal only — the value an MCP client receives names the command and its exit code and stops
 there. An install that fails, is stopped by its timeout, or whose check then says it is not
-installed sends its bounded standard output and standard error to a connected MCP client too. A
+installed sends its bounded standard output and standard error to a connected MCP client too. An
 `installed_by` error is different: its message reaches a connected MCP client as well, which is why
 the same limit applies to it. Anything else you see about a failed command reached you through one
 of the channels above, as it ran.
@@ -860,7 +860,7 @@ fatal: could not read Password for 'https://***@github.com': terminal prompts di
 ```
 
 This covers an install's output as the terminal shows it, what a failed install, `check`,
-`installed_by` or dotfile command reports, a passing check's output, the names a `installed_by`
+`installed_by` or dotfile command reports, a passing check's output, the names an `installed_by`
 command prints, a question a command asks on its terminal, and
 [git's own errors](sync.md#credentials-in-git-error-messages) — in the terminal and through the MCP
 server. It does not cover **what a `command` or `vars` dotfile entry prints to standard output**.
@@ -1736,7 +1736,7 @@ file's parent directory — the same base that `source` paths resolve against. T
 shell, so pipes, redirection, and `$(…)` are available.
 
 That shell is your **login shell**. It is the same shell `selfie package install`, `check` and
-`installed_by` use, and the same one the MCP server uses, so a command written in fish or zsh syntax
+`installed-by` use, and the same one the MCP server uses, so a command written in fish or zsh syntax
 behaves identically however you invoke it. Selfie picks the invocation by the file name of `SHELL`:
 
 | `SHELL`                                          | Commands run as     | `vars` and a whole-file `command` run as |

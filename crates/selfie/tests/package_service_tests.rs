@@ -1169,7 +1169,7 @@ mod a_spec_selfie_cannot_read {
     }
 
     #[tokio::test]
-    async fn the_same_spec_without_the_key_still_reports_its_sources() {
+    async fn the_same_spec_without_the_key_still_reports_its_installers() {
         let temp_dir = TempDir::new().unwrap();
         create_test_package_file(&temp_dir, "clean", true);
         let service = create_service_test_service(&temp_dir);

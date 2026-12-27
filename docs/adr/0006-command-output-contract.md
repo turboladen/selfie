@@ -138,7 +138,7 @@ A script that captures stdout gets the answer and nothing else, at any verbosity
 - The library's progress event gains a waiting marker, and the source paths it reports are resolved.
   Both are changes to the event types that every adapter follows.
 - The MCP server reports the same outcome, and its tool descriptions must match section 3.
-- Costs: a script that treated exit 0 from `dotfiles drift`, `package audit` or either validator as
-  "nothing to see" now sees 3 for a finding. Status lines move from stdout to stderr, so a pipeline
-  that read them from stdout no longer sees them. A check command that exits non-zero because it was
-  killed reads as "not installed" rather than as a failure.
+- Costs: a script that treated exit 0 from `dotfiles drift`, `package installed-by` or either
+  validator as "nothing to see" now sees 3 for a finding. Status lines move from stdout to stderr,
+  so a pipeline that read them from stdout no longer sees them. A check command that exits non-zero
+  because it was killed reads as "not installed" rather than as a failure.

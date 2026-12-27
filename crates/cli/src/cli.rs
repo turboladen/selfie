@@ -351,7 +351,7 @@ pub(crate) struct PackageCommands {
 /// Package (runtime) management operations
 ///
 /// These subcommands execute configured commands on the system to install or
-/// check packages, report their sources, list them, or query their status.
+/// check packages, report what installed them, list them, or query their status.
 #[derive(Subcommand, Debug, Clone)]
 pub(crate) enum PackageSubcommands {
     /// Install a package using its configured installation method
@@ -392,7 +392,7 @@ pub(crate) enum PackageSubcommands {
         package_name: String,
     },
 
-    /// Report where a package was installed from and flag conflicting sources
+    /// Report where a package was installed from and flag conflicting installers
     ///
     /// Runs the package's configured installed-by command to detect how it's installed
     /// and whether there are conflicting installations via multiple package managers.

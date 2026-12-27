@@ -1453,9 +1453,14 @@ fn status_fields(status: &EnvironmentStatus) -> serde_json::Map<String, Value> {
 
 fn installed_by_details(result: &InstalledByResult) -> Value {
     match result {
-        InstalledByResult::Clean { sources } => serde_json::json!({ "sources": sources }),
-        InstalledByResult::Conflicts { sources, expected } => {
-            serde_json::json!({ "sources": sources, "expected": expected })
+        InstalledByResult::Clean { installed_by } => {
+            serde_json::json!({ "installed_by": installed_by })
+        }
+        InstalledByResult::Conflicts {
+            installed_by,
+            expected,
+        } => {
+            serde_json::json!({ "installed_by": installed_by, "expected": expected })
         }
         InstalledByResult::NotInstalled | InstalledByResult::NoInstalledByCommand => Value::Null,
         InstalledByResult::Error(error) => serde_json::json!({ "error": error.to_string() }),
@@ -4950,7 +4955,7 @@ mod tests {
                     environment: "macos".to_string(),
                     installed_by_command: Some("installed-by-cmd".to_string()),
                     result: InstalledByResult::Conflicts {
-                        sources: ["bun", "npm"]
+                        installed_by: ["bun", "npm"]
                             .map(selfie::commands::RedactedText::new)
                             .to_vec(),
                         expected: vec!["bun".to_string(), "prettier".to_string()],
@@ -4969,8 +4974,8 @@ mod tests {
         assert!(result.success);
         assert_eq!(result.data["data"][0]["type"], "installed_by_result");
         assert_eq!(result.data["data"][0]["status"], "with conflicts");
-        assert_eq!(result.data["data"][0]["details"]["sources"][0], "bun");
-        assert_eq!(result.data["data"][0]["details"]["sources"][1], "npm");
+        assert_eq!(result.data["data"][0]["details"]["installed_by"][0], "bun");
+        assert_eq!(result.data["data"][0]["details"]["installed_by"][1], "npm");
         assert_eq!(result.data["data"][0]["details"]["expected"][0], "bun");
     }
 

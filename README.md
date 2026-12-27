@@ -342,7 +342,7 @@ A configured command's exit status is all selfie knows about it. Your shell repo
 by a signal as an ordinary non-zero status, so a check that was killed reads as "not installed". A
 check that exits 127 or 126, a POSIX shell's or fish's codes for a command it could not find or
 execute, also reads as "not installed", and says which. An installed-by check reports "not
-installed" when its command exits 0 and prints no source; an installed-by command that exits
+installed" when its command exits 0 and prints no installer; an installed-by command that exits
 non-zero is a failure. An informational note, such as the one saying `apply` runs a spec's commands,
 never makes a run exit `3`.
 

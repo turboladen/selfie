@@ -17,8 +17,8 @@ reports each override as an informational note.
 
 A package's `dotfiles` are deployed to their targets by `selfie apply`. Today `dotfiles` is a single
 top-level list that applies identically in every environment, even though the rest of the package
-model — `install`, `check`, `audit` — is already scoped per environment under `environments.<name>`.
-Dotfiles are the inconsistent exception.
+model — `install`, `check`, `installed_by` — is already scoped per environment under
+`environments.<name>`. Dotfiles are the inconsistent exception.
 
 Two real needs cannot currently be expressed:
 

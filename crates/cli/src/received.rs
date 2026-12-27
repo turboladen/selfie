@@ -130,12 +130,12 @@ pub(crate) struct InstalledBy {
 /// What an installed-by check found.
 pub(crate) enum InstalledByFinding {
     Clean {
-        sources: Vec<Name>,
+        installed_by: Vec<Name>,
     },
     Conflicts {
-        sources: Vec<Name>,
+        installed_by: Vec<Name>,
         expected: Vec<Name>,
-        /// The sources the spec does not expect.
+        /// The installers the spec does not expect.
         unexpected: Vec<Name>,
     },
     NotInstalled,
@@ -151,16 +151,21 @@ fn names(texts: &[impl AsRef<str>]) -> Vec<Name> {
 impl From<&InstalledByResultData> for InstalledBy {
     fn from(data: &InstalledByResultData) -> Self {
         let finding = match &data.result {
-            InstalledByResult::Clean { sources } => InstalledByFinding::Clean {
-                sources: names(sources),
+            InstalledByResult::Clean { installed_by } => InstalledByFinding::Clean {
+                installed_by: names(installed_by),
             },
-            InstalledByResult::Conflicts { sources, expected } => InstalledByFinding::Conflicts {
-                sources: names(sources),
+            InstalledByResult::Conflicts {
+                installed_by,
+                expected,
+            } => InstalledByFinding::Conflicts {
+                installed_by: names(installed_by),
                 expected: names(expected),
-                unexpected: sources
+                unexpected: installed_by
                     .iter()
                     .map(AsRef::as_ref)
-                    .filter(|source| !InstalledByResult::is_expected_source(source, expected))
+                    .filter(|installer| {
+                        !InstalledByResult::is_expected_installer(installer, expected)
+                    })
                     .map(Name::new)
                     .collect(),
             },

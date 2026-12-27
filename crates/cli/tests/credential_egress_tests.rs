@@ -75,9 +75,9 @@ fn an_install_shows_its_output_with_no_url_credential() {
     }
 }
 
-// A successful installed-by check's stdout is its sources, which selfie prints.
+// A successful installed-by check's stdout is its installers, which selfie prints.
 #[test]
-fn a_successful_installed_by_check_shows_its_sources_with_no_url_credential() {
+fn a_successful_installed_by_check_shows_its_installers_with_no_url_credential() {
     let temp = sandbox("cat leaky.txt");
 
     for args in [

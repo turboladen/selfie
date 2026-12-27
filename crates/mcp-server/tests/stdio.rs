@@ -507,7 +507,7 @@ fn holds(value: &serde_json::Value, wanted: &serde_json::Value) -> bool {
         }
 }
 
-// The sources a successful command prints reach the client. A name holding an `@`
+// The installers a successful command prints reach the client. A name holding an `@`
 // is no credential, so it still matches the package it names.
 #[test]
 fn a_successful_installed_by_check_sends_the_client_no_url_credential() {
@@ -537,7 +537,7 @@ fn a_successful_installed_by_check_sends_the_client_no_url_credential() {
     let text = body.to_string();
     assert!(!failed, "{text}");
     assert_eq!(body["result"]["outcome"], "found", "{text}");
-    assert_secret_free(&text, FIXTURE_TOKEN, "the sources");
+    assert_secret_free(&text, FIXTURE_TOKEN, "the installers");
     for line in LEAKY_TEXT_REDACTED {
         assert!(text.contains(line), "no {line:?}: {text}");
     }
@@ -549,7 +549,7 @@ fn a_successful_installed_by_check_sends_the_client_no_url_credential() {
     let text = body.to_string();
     assert!(!failed, "{text}");
     assert_eq!(body["result"]["outcome"], "clean", "{text}");
-    assert!(text.contains(r#""sources":["python@3.14"]"#), "{text}");
+    assert!(text.contains(r#""installed_by":["python@3.14"]"#), "{text}");
 }
 
 // A file's lines reach the client as a diff, which hides whatever stands before an

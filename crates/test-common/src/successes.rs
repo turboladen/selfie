@@ -55,7 +55,7 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
             package_name: package.to_string(),
             environment: environment.to_string(),
             installed_by_result: InstalledByResult::Clean {
-                sources: Vec::new(),
+                installed_by: Vec::new(),
             },
             steps_completed: steps(),
         },

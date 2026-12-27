@@ -290,17 +290,17 @@ pub trait SpecService: Send + Sync {
 /// Port for runtime package operations (Hexagonal Architecture)
 ///
 /// This trait defines the interface for operations that interact with the system
-/// at runtime: checking installation status, installing packages, reporting their sources, and
+/// at runtime: checking installation status, installing packages, reporting what installed them, and
 /// listing. These operations may execute commands.
 #[cfg_attr(any(test, feature = "with_mocks"), mockall::automock)]
 pub trait PackageService: Send + Sync {
     /// Check if a package is already installed
     fn check(&self, package_name: &str) -> impl Future<Output = EventStream> + Send;
 
-    /// Report where a package was installed from and flag conflicting sources
+    /// Report where a package was installed from and flag conflicting installers
     fn installed_by(&self, package_name: &str) -> impl Future<Output = EventStream> + Send;
 
-    /// Report where every package was installed from and flag conflicting sources
+    /// Report where every package was installed from and flag conflicting installers
     fn installed_by_all(&self) -> impl Future<Output = EventStream> + Send;
 
     /// Install a package using its configured installation method

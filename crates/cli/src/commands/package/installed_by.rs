@@ -117,12 +117,12 @@ fn display_installed_by_output_only(
     let installed_by = InstalledBy::from(installed_by_result);
     let name = installed_by.package;
     match installed_by.finding {
-        InstalledByFinding::Clean { sources } => {
-            display.print_success(shown!("{} — clean ({})", name, comma_joined(sources)));
+        InstalledByFinding::Clean { installed_by } => {
+            display.print_success(shown!("{} — clean ({})", name, comma_joined(installed_by)));
         }
         InstalledByFinding::Conflicts { unexpected, .. } => {
             display.print_warning(shown!(
-                "{} — conflicts detected: unexpected source(s): {}",
+                "{} — conflicts detected: unexpected installer(s): {}",
                 name,
                 comma_joined(unexpected)
             ));
@@ -147,11 +147,11 @@ fn display_installed_by_summary_line(
     let installed_by = InstalledBy::from(installed_by_result);
 
     let status = match installed_by.finding {
-        InstalledByFinding::Clean { sources } => {
+        InstalledByFinding::Clean { installed_by } => {
             shown!(
                 "{} ({})",
                 label(lit!("clean"), |s| s.green()),
-                comma_joined(sources)
+                comma_joined(installed_by)
             )
         }
         InstalledByFinding::Conflicts { unexpected, .. } => shown!(
@@ -179,12 +179,12 @@ fn display_installed_by_result_card(
 
     // The status and what the installed-by check found, as fields after the common ones.
     let status: Vec<(Literal, Shown)> = match installed_by.finding {
-        InstalledByFinding::Clean { sources } => vec![
+        InstalledByFinding::Clean { installed_by } => vec![
             (lit!("Status"), status_style::format_installed_by_clean()),
-            (lit!("Sources"), comma_joined(sources)),
+            (lit!("Installed by"), comma_joined(installed_by)),
         ],
         InstalledByFinding::Conflicts {
-            sources,
+            installed_by,
             expected,
             unexpected,
         } => vec![
@@ -192,7 +192,7 @@ fn display_installed_by_result_card(
                 lit!("Status"),
                 status_style::format_installed_by_conflicts(),
             ),
-            (lit!("All sources"), comma_joined(sources)),
+            (lit!("Installed by"), comma_joined(installed_by)),
             (lit!("Expected"), comma_joined(expected)),
             (lit!("Unexpected"), comma_joined(unexpected)),
         ],
@@ -212,7 +212,7 @@ fn display_installed_by_result_card(
     };
 
     display
-        .result_card(lit!("Package Installed By"))
+        .result_card(lit!("Installed By"))
         .field(lit!("Package"), installed_by.package)
         .field(lit!("Environment"), installed_by.environment)
         .command_if(lit!("Command"), installed_by.command)
@@ -227,11 +227,11 @@ mod tests {
     use selfie::commands::{BoundedText, RedactedText};
     use selfie::package::event::{CheckFailure, InstalledByError, InstalledByResult};
 
-    // Every view of an installed-by result shows the package's name and sources as names,
+    // Every view of an installed-by result shows the package's name and installers as names,
     // so an invisible character in one shows as an escape in each, whatever
     // the command found.
     #[test]
-    fn each_installed_by_view_shows_names_and_sources_escaped() {
+    fn each_installed_by_view_shows_names_and_installers_escaped() {
         let failure = CheckFailure::TimedOut(selfie::commands::runner::TimedOut::new(
             "sleep 9",
             std::time::Duration::from_secs(1),
@@ -239,10 +239,10 @@ mod tests {
         ));
         let results = [
             InstalledByResult::Clean {
-                sources: vec![RedactedText::new("brew\u{200B}")],
+                installed_by: vec![RedactedText::new("brew\u{200B}")],
             },
             InstalledByResult::Conflicts {
-                sources: ["brew\u{200B}", "npm"].map(RedactedText::new).to_vec(),
+                installed_by: ["brew\u{200B}", "npm"].map(RedactedText::new).to_vec(),
                 expected: vec!["npm".to_string()],
             },
             InstalledByResult::NotInstalled,
@@ -251,7 +251,7 @@ mod tests {
             InstalledByResult::CouldNotRun(failure),
         ];
         for result in results {
-            let names_sources = matches!(
+            let names_installers = matches!(
                 result,
                 InstalledByResult::Clean { .. } | InstalledByResult::Conflicts { .. }
             );
@@ -276,12 +276,43 @@ mod tests {
                     .collect();
 
                 assert!(text.contains("p\\u{200b}"), "{text:?}");
-                if names_sources {
+                if names_installers {
                     assert!(text.contains("brew\\u{200b}"), "{text:?}");
                 }
                 assert!(!text.contains('\u{200B}'), "{text:?}");
             }
         }
+    }
+
+    // A conflict calls what the command printed installers, in the line and in the card.
+    #[test]
+    fn a_conflict_names_what_it_found_as_installers() {
+        let data = InstalledByResultData {
+            package_name: "p".to_string(),
+            environment: "test".to_string(),
+            installed_by_command: None,
+            result: InstalledByResult::Conflicts {
+                installed_by: ["brew", "npm"].map(RedactedText::new).to_vec(),
+                expected: vec!["npm".to_string()],
+            },
+        };
+        let display = DisplayManager::new(false);
+        display_installed_by_output_only(&data, &display);
+        display_installed_by_result_card(&data, &display);
+        let text: String = display
+            .printed()
+            .into_iter()
+            .map(|(_, line)| line + "\n")
+            .collect();
+
+        for expected in [
+            "unexpected installer(s): brew",
+            "Installed By",
+            "Installed by",
+        ] {
+            assert!(text.contains(expected), "{expected}: {text}");
+        }
+        assert!(!text.to_lowercase().contains("source"), "{text}");
     }
 
     // An installed-by check that could not run shows its command as prose in each of the

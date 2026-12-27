@@ -97,11 +97,11 @@ happened: the install command succeeded and the check says not installed.
 - A package named on the command line that selfie cannot look up or will not read fails the run, in
   every command. It is the request itself that failed, so it is never one of the packages a command
   covers.
-- `package check` and `package audit` keep their rows in 0006. Each one's request is the check or
-  the audit itself, so a command that gives no answer fails what was asked, as a named package that
-  cannot be read does.
-- `package audit --all` scores "a spec left out" as Failed, which this record does not change. It is
-  not a listing, and its row in 0006 stays as it is.
+- `package check` and `package installed-by` keep their rows in 0006. Each one's request is the
+  check or the installed-by check itself, so a command that gives no answer fails what was asked, as
+  a named package that cannot be read does.
+- `package installed-by --all` scores "a spec left out" as Failed, which this record does not
+  change. It is not a listing, and its row in 0006 stays as it is.
 - An install run reports each package under the first graph that settles it, and a later graph
   neither checks nor installs a package that already settled, as
   [0011](0011-an-install-run-settles-each-package-once-and-installs-recommends-in-order.md) decides.

@@ -414,7 +414,7 @@ fn apply_exits_one_without_deploying_when_the_state_directory_refuses_writes() {
 // ── package installed-by ───────────────────────────────────────────────────────────
 
 #[test]
-fn installed_by_exits_clean_when_the_only_source_is_the_package() {
+fn installed_by_exits_clean_when_the_only_installer_is_the_package() {
     let temp = sandbox();
     write_package_with_installed_by(&temp, "tool", "echo tool");
 
@@ -540,49 +540,78 @@ fn installed_by_exits_one_for_a_package_not_declared_here() {
     assert_eq!(code, Some(FAILED), "{output}");
 }
 
-// `audit` is not a key selfie knows, so a spec carrying it is refused like one
-// with any other unknown key. The refusal names the key and lists `installed_by`, the
-// key to write instead, and nothing in the spec runs.
+// `sources` and `audit` are not keys selfie knows, so a spec carrying one is refused
+// like one with any other unknown key. The refusal names the key and lists
+// `installed_by`, the key to write instead, and nothing in the spec runs.
 #[test]
-fn a_spec_with_an_audit_key_is_refused_and_told_which_keys_exist() {
-    let temp = sandbox();
-    let ran = temp.path().join("ran");
-    let touch = format!("touch '{}'", ran.display());
-    write_spec(
-        &temp,
-        "tool",
-        &format!(
-            "name: tool\nenvironments:\n  {SELFIE_ENV}:\n    install: \"{touch}\"\n    audit: \"{touch}\"\n"
-        ),
-    );
+fn a_spec_with_a_sources_or_audit_key_is_refused_and_told_which_keys_exist() {
+    for key in ["sources", "audit"] {
+        let temp = sandbox();
+        let ran = temp.path().join("ran");
+        let touch = format!("touch '{}'", ran.display());
+        write_spec(
+            &temp,
+            "tool",
+            &format!(
+                "name: tool\nenvironments:\n  {SELFIE_ENV}:\n    install: \"{touch}\"\n    {key}: \"{touch}\"\n"
+            ),
+        );
 
-    let told = "unknown field 'audit'; expected one of: install, check, installed_by, dependencies, \
-                recommends, dotfiles";
-    for args in [
-        &["package", "installed-by", "tool"][..],
-        &["package", "installed-by", "--all"],
-        &["package", "install", "tool"],
-        &["spec", "validate", "tool"],
-    ] {
-        let (code, output) = run(&temp, args);
-        assert_eq!(code, Some(FAILED), "{args:?}: {output}");
-        assert!(output.contains(told), "{args:?}: {output}");
+        let told = format!(
+            "unknown field '{key}'; expected one of: install, check, installed_by, dependencies, \
+             recommends, dotfiles"
+        );
+        for args in [
+            &["package", "installed-by", "tool"][..],
+            &["package", "installed-by", "--all"],
+            &["package", "install", "tool"],
+            &["spec", "validate", "tool"],
+        ] {
+            let (code, output) = run(&temp, args);
+            assert_eq!(code, Some(FAILED), "{args:?}: {output}");
+            assert!(output.contains(&told), "{args:?}: {output}");
+        }
+        assert!(!ran.exists(), "a command of the refused spec ran");
     }
-    assert!(!ran.exists(), "a command of the refused spec ran");
 }
 
-// The subcommand has one name. `audit` is a usage error, not an alias.
+// `_sources` misspells no key of an environment, so it is an ordinary key there, and
+// `_installed_by` cannot be told from the key it resembles, so its spec is refused.
 #[test]
-fn package_audit_is_not_a_command() {
+fn an_underscore_key_is_refused_only_when_it_resembles_installed_by() {
+    let spec = |key: &str| {
+        format!(
+            "name: tool\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n    installed_by: \"echo tool\"\n    {key}: \"x\"\n"
+        )
+    };
+    let temp = sandbox();
+    write_spec(&temp, "tool", &spec("_sources"));
+    let (code, output) = run(&temp, &["package", "installed-by", "tool"]);
+    assert_eq!(code, Some(CLEAN), "{output}");
+
+    write_spec(&temp, "tool", &spec("_installed_by"));
+    let (code, output) = run(&temp, &["package", "installed-by", "tool"]);
+    assert_eq!(code, Some(FAILED), "{output}");
+    assert!(
+        output.contains("'_installed_by' cannot be told apart from a misspelling"),
+        "{output}"
+    );
+}
+
+// The subcommand has one name. `sources` and `audit` are usage errors, not aliases.
+#[test]
+fn package_sources_and_package_audit_are_not_commands() {
     let temp = sandbox();
     write_package_with_installed_by(&temp, "tool", "echo tool");
 
-    let (code, output) = run(&temp, &["package", "audit", "tool"]);
-    assert_eq!(code, Some(USAGE), "{output}");
-    assert!(
-        output.contains("unrecognized subcommand 'audit'"),
-        "{output}"
-    );
+    for name in ["sources", "audit"] {
+        let (code, output) = run(&temp, &["package", name, "tool"]);
+        assert_eq!(code, Some(USAGE), "{output}");
+        assert!(
+            output.contains(&format!("unrecognized subcommand '{name}'")),
+            "{output}"
+        );
+    }
 }
 
 // ── package install ─────────────────────────────────────────────────────────

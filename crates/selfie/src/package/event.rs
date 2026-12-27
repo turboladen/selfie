@@ -1337,7 +1337,7 @@ pub enum OperationSuccess {
         installed_by_result: InstalledByResult,
         steps_completed: StepCount,
     },
-    /// Every package with an entry for this environment had its sources checked,
+    /// Every package with an entry for this environment had its installers checked,
     /// and what the checks found.
     AllPackageInstalledByChecked {
         /// Packages checked, including those with no installed-by command.
@@ -3390,8 +3390,8 @@ impl OperationSuccess {
                     InstalledByResult::Conflicts { .. } | InstalledByResult::NotInstalled => {
                         Outcome::Found
                     }
-                    // None of these answers the question: an installed-by check that exited non-zero
-                    // reported an error, one that could not run gave nothing, and a
+                    // None of these answers the question: an installed-by check that exited
+                    // non-zero reported an error, one that could not run gave nothing, and a
                     // package with no installed-by command has nothing to run.
                     InstalledByResult::Error(_)
                     | InstalledByResult::CouldNotRun(_)
@@ -5792,13 +5792,13 @@ pub struct InstalledByResultData {
 /// What a package's installed-by command found
 #[derive(Debug, Clone)]
 pub enum InstalledByResult {
-    /// Every source the installed-by command printed is expected. `sources` holds its
-    /// lines.
+    /// Every installer the installed-by command printed is expected.
+    /// `installed_by` holds its lines.
     Clean {
-        sources: Vec<crate::commands::RedactedText>,
+        installed_by: Vec<crate::commands::RedactedText>,
     },
     Conflicts {
-        sources: Vec<crate::commands::RedactedText>,
+        installed_by: Vec<crate::commands::RedactedText>,
         expected: Vec<String>,
     },
     NotInstalled,
@@ -5827,13 +5827,13 @@ impl InstalledByResult {
         }
     }
 
-    /// Whether `source` is one of `expected`, ignoring ASCII case: an installed-by check
-    /// finding any other source has a conflict.
+    /// Whether `installer` is one of `expected`, ignoring ASCII case: an
+    /// installed-by check finding any other installer has a conflict.
     #[must_use]
-    pub fn is_expected_source(source: &str, expected: &[String]) -> bool {
+    pub fn is_expected_installer(installer: &str, expected: &[String]) -> bool {
         expected
             .iter()
-            .any(|expected| source.eq_ignore_ascii_case(expected))
+            .any(|expected| installer.eq_ignore_ascii_case(expected))
     }
 }
 
@@ -7867,14 +7867,14 @@ mod tests {
             (
                 "installed-by clean",
                 installed_by_checked(InstalledByResult::Clean {
-                    sources: vec![crate::commands::RedactedText::new("brew")],
+                    installed_by: vec![crate::commands::RedactedText::new("brew")],
                 }),
                 Outcome::Clean,
             ),
             (
                 "installed-by conflict",
                 installed_by_checked(InstalledByResult::Conflicts {
-                    sources: vec![crate::commands::RedactedText::new("npm")],
+                    installed_by: vec![crate::commands::RedactedText::new("npm")],
                     expected: vec!["brew".to_string()],
                 }),
                 Outcome::Found,

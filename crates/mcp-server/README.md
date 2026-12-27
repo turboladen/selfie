@@ -182,7 +182,8 @@ schema sets `additionalProperties` to `false`.
 
 With these tools, an AI assistant can:
 
-- **Environment health check** -- check every package's sources, analyze conflicts, recommend fixes
+- **Environment health check** -- check what installed every package, analyze conflicts, recommend
+  fixes
 - **New computer setup** -- list packages, install them sequentially, verify results
 - **Package optimization** -- review definitions, suggest better package manager choices
 - **Migration assistance** -- compare environments, identify gaps, update package files

@@ -268,7 +268,7 @@ impl InstalledByTally {
     }
 }
 
-/// Check the sources of a single package within a bulk operation, and return what it found.
+/// Check the installers of a single package within a bulk operation, and return what it found.
 ///
 /// Errors are emitted as events rather than propagated, so the bulk
 /// operation can continue with remaining packages. `None` when the run was
@@ -445,17 +445,17 @@ where
         Ok(output) => {
             if output.is_success() {
                 // Redacted here, since both the terminal and the MCP client show
-                // the sources. A source that is a package name, `python@3.14`
+                // the installers. An installer that is a package name, `python@3.14`
                 // included, is unchanged, so it still matches the names below.
                 // Trimmed after that, since a line may hold only escape sequences.
                 let stdout = output.stdout_str();
-                let sources: Vec<RedactedText> = stdout
+                let installed_by: Vec<RedactedText> = stdout
                     .lines()
                     .map(|line| RedactedText::new(line).trimmed())
-                    .filter(|source| !source.as_ref().is_empty())
+                    .filter(|installer| !installer.as_ref().is_empty())
                     .collect();
 
-                if sources.is_empty() {
+                if installed_by.is_empty() {
                     InstalledByResultData {
                         package_name: package_name.to_string(),
                         environment: environment.to_string(),
@@ -463,15 +463,15 @@ where
                         result: InstalledByResult::NotInstalled,
                     }
                 } else {
-                    // Cross-reference sources with dependencies + package name
+                    // Cross-reference the installers with dependencies + package name
                     let expected: Vec<String> = dependencies
                         .iter()
                         .chain(std::iter::once(&package_name.to_string()))
                         .cloned()
                         .collect();
 
-                    let has_unexpected = sources.iter().any(|source| {
-                        !InstalledByResult::is_expected_source(source.as_ref(), &expected)
+                    let has_unexpected = installed_by.iter().any(|installer| {
+                        !InstalledByResult::is_expected_installer(installer.as_ref(), &expected)
                     });
 
                     if has_unexpected {
@@ -479,14 +479,17 @@ where
                             package_name: package_name.to_string(),
                             environment: environment.to_string(),
                             installed_by_command: Some(cmd.to_string()),
-                            result: InstalledByResult::Conflicts { sources, expected },
+                            result: InstalledByResult::Conflicts {
+                                installed_by,
+                                expected,
+                            },
                         }
                     } else {
                         InstalledByResultData {
                             package_name: package_name.to_string(),
                             environment: environment.to_string(),
                             installed_by_command: Some(cmd.to_string()),
-                            result: InstalledByResult::Clean { sources },
+                            result: InstalledByResult::Clean { installed_by },
                         }
                     }
                 }
@@ -2025,7 +2028,7 @@ mod tests {
             .environment("test", |b| {
                 b.install("echo install")
                     .check_some("echo check")
-                    .installed_by_some("echo unexpected-source")
+                    .installed_by_some("echo unexpected-installer")
             })
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
@@ -2043,7 +2046,7 @@ mod tests {
 
         let mut mock_runner = MockCommandRunner::new();
         mock_runner.expect_execute().returning(|_, _, _| {
-            Box::pin(async { Ok(mock_command_output("unexpected-source\n", true)) })
+            Box::pin(async { Ok(mock_command_output("unexpected-installer\n", true)) })
         });
 
         let (sender, _rx) = test_sender();
@@ -2075,10 +2078,10 @@ mod tests {
         }
     }
 
-    // A source is what a line shows: one that shows nothing is no source, and
+    // An installer is what a line shows: one that shows nothing is no installer, and
     // spaces inside the color of a name are not part of it.
     #[tokio::test]
-    async fn an_installed_by_check_reads_its_sources_without_their_escape_sequences() {
+    async fn an_installed_by_check_reads_its_installers_without_their_escape_sequences() {
         for (stdout, expected) in [
             ("brew\n\u{1b}[0m", &["brew"][..]),
             ("brew\n\u{1b}[0m \u{1b}[0m\n\u{7}\n", &["brew"]),
@@ -2104,9 +2107,9 @@ mod tests {
             )
             .await;
             match data.result {
-                InstalledByResult::Clean { sources } => {
-                    let sources: Vec<&str> = sources.iter().map(AsRef::as_ref).collect();
-                    assert_eq!(sources, expected, "{stdout:?}");
+                InstalledByResult::Clean { installed_by } => {
+                    let installed_by: Vec<&str> = installed_by.iter().map(AsRef::as_ref).collect();
+                    assert_eq!(installed_by, expected, "{stdout:?}");
                 }
                 InstalledByResult::NotInstalled => assert!(expected.is_empty(), "{stdout:?}"),
                 other => panic!("{stdout:?}: {other:?}"),
@@ -2161,7 +2164,7 @@ mod tests {
                 Ok(crate::commands::runner::CommandOutput {
                     output: std::process::Output {
                         status: std::os::unix::process::ExitStatusExt::from_raw(0),
-                        stdout: b"test-source\n".to_vec(),
+                        stdout: b"test-installer\n".to_vec(),
                         stderr: Vec::new(),
                     },
                     duration: self.delay,
