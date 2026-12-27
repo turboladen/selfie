@@ -106,9 +106,9 @@ pub struct CreateParam {
     /// Optional check command
     #[serde(default)]
     pub check: Option<String>,
-    /// Optional sources command
+    /// Optional installed-by command
     #[serde(default)]
-    pub sources: Option<String>,
+    pub installed_by: Option<String>,
     /// Optional dependencies
     #[serde(default)]
     pub dependencies: Vec<String>,
@@ -140,9 +140,9 @@ pub struct UpdateParam {
     /// Update check command (requires environment). Set to empty string to remove.
     #[serde(default)]
     pub check: Option<String>,
-    /// Update sources command (requires environment). Set to empty string to remove.
+    /// Update installed-by command (requires environment). Set to empty string to remove.
     #[serde(default)]
-    pub sources: Option<String>,
+    pub installed_by: Option<String>,
     /// Update dependencies (requires environment)
     #[serde(default)]
     pub dependencies: Option<Vec<String>>,
@@ -167,9 +167,9 @@ pub struct AddEnvironmentParam {
     /// Optional check command
     #[serde(default)]
     pub check: Option<String>,
-    /// Optional sources command
+    /// Optional installed-by command
     #[serde(default)]
-    pub sources: Option<String>,
+    pub installed_by: Option<String>,
     /// Optional dependencies
     #[serde(default)]
     pub dependencies: Vec<String>,
@@ -368,7 +368,7 @@ impl<S: ServiceSet> SelfieServer<S> {
             EnvironmentConfig::new(
                 params.install,
                 params.check,
-                params.sources,
+                params.installed_by,
                 params.dependencies,
                 Vec::new(),
             ),
@@ -399,18 +399,18 @@ impl<S: ServiceSet> SelfieServer<S> {
 
     #[tool(
         name = "selfie_spec_update",
-        description = "Update fields of an existing spec. Environment-scoped fields (install, check, sources, dependencies) require the environment parameter. A blank install command (empty, or only whitespace, invisible characters or a comment), set or in add_environment, is refused and nothing is saved. The whole updated spec is validated as selfie_spec_validate validates it, against the other specs too. Two specs that deploy one target are an error; one the update brings in, such as by giving a spec with no environment its first or by removing the environment an unknown key had apply refuse it in, writes nothing as below, and one the spec already had is reported and does not stop the update. When the spec has a dotfile entry, each place the check could not read is a warning row in `data`, as selfie_spec_validate reports it, and a dotfiles spec of the same name that does not load is reported as a `spec_skipped` row with `level` \"warning\", which describes that file, not the call: the package spec claims the name, so selfie would not use the file anyway. An error on a field the update wrote, or one the save would refuse whatever the update wrote (an unknown key in the file), writes nothing: the call fails, and the result carries every issue under `issues`, each with `level`, `category`, `field`, `message`, `suggestion`, `line` and `column`, as selfie_spec_create's does; `line` and `column` are null for an issue on a field the update changed, which has no place in the file yet. An error on any other field was already in the spec and does not stop the update. Every other issue the updated spec has, warnings, notices, and such an error on a field the update did not write, is reported as a validation_result entry in `data`, sent before the spec is saved, so it is there even when the save fails. The call's own `result.outcome` says how the update went; the entry's `outcome` is the spec's own, as selfie_spec_validate scores it: \"clean\" for notices alone, \"found\" for warnings, or \"failed\" for an error the update left in place. A save the repository refused carries `kind`: \"changed_since_load\" means the file changed after selfie read it and nothing was written, so the same call can be made again."
+        description = "Update fields of an existing spec. Environment-scoped fields (install, check, installed_by, dependencies) require the environment parameter. A blank install command (empty, or only whitespace, invisible characters or a comment), set or in add_environment, is refused and nothing is saved. The whole updated spec is validated as selfie_spec_validate validates it, against the other specs too. Two specs that deploy one target are an error; one the update brings in, such as by giving a spec with no environment its first or by removing the environment an unknown key had apply refuse it in, writes nothing as below, and one the spec already had is reported and does not stop the update. When the spec has a dotfile entry, each place the check could not read is a warning row in `data`, as selfie_spec_validate reports it, and a dotfiles spec of the same name that does not load is reported as a `spec_skipped` row with `level` \"warning\", which describes that file, not the call: the package spec claims the name, so selfie would not use the file anyway. An error on a field the update wrote, or one the save would refuse whatever the update wrote (an unknown key in the file), writes nothing: the call fails, and the result carries every issue under `issues`, each with `level`, `category`, `field`, `message`, `suggestion`, `line` and `column`, as selfie_spec_create's does; `line` and `column` are null for an issue on a field the update changed, which has no place in the file yet. An error on any other field was already in the spec and does not stop the update. Every other issue the updated spec has, warnings, notices, and such an error on a field the update did not write, is reported as a validation_result entry in `data`, sent before the spec is saved, so it is there even when the save fails. The call's own `result.outcome` says how the update went; the entry's `outcome` is the spec's own, as selfie_spec_validate scores it: \"clean\" for notices alone, \"found\" for warnings, or \"failed\" for an error the update left in place. A save the repository refused carries `kind`: \"changed_since_load\" means the file changed after selfie read it and nothing was written, so the same call can be made again."
     )]
     async fn spec_update(
         &self,
         Parameters(params): Parameters<UpdateParam>,
     ) -> Result<CallToolResult, McpError> {
-        // Map check/sources: empty string means "remove", non-empty means "set"
+        // Map check/installed_by: empty string means "remove", non-empty means "set"
         let check = params
             .check
             .map(|v| if v.is_empty() { None } else { Some(v) });
-        let sources = params
-            .sources
+        let installed_by = params
+            .installed_by
             .map(|v| if v.is_empty() { None } else { Some(v) });
 
         let add_environment =
@@ -420,7 +420,7 @@ impl<S: ServiceSet> SelfieServer<S> {
                     name: ae.name,
                     install: ae.install,
                     check: ae.check,
-                    sources: ae.sources,
+                    installed_by: ae.installed_by,
                     dependencies: ae.dependencies,
                     recommends: ae.recommends,
                 });
@@ -430,7 +430,7 @@ impl<S: ServiceSet> SelfieServer<S> {
             homepage: params.homepage,
             install: params.install,
             check,
-            sources,
+            installed_by,
             dependencies: params.dependencies,
             recommends: params.recommends,
             environment: params.environment,
@@ -458,8 +458,8 @@ impl<S: ServiceSet> SelfieServer<S> {
             let check = update
                 .check
                 .map(|v| if v.is_empty() { None } else { Some(v) });
-            let sources = update
-                .sources
+            let installed_by = update
+                .installed_by
                 .map(|v| if v.is_empty() { None } else { Some(v) });
             let add_environment =
                 update
@@ -468,7 +468,7 @@ impl<S: ServiceSet> SelfieServer<S> {
                         name: ae.name,
                         install: ae.install,
                         check: ae.check,
-                        sources: ae.sources,
+                        installed_by: ae.installed_by,
                         dependencies: ae.dependencies,
                         recommends: ae.recommends,
                     });
@@ -478,7 +478,7 @@ impl<S: ServiceSet> SelfieServer<S> {
                 homepage: update.homepage,
                 install: update.install,
                 check,
-                sources,
+                installed_by,
                 dependencies: update.dependencies,
                 recommends: update.recommends,
                 environment: update.environment,
@@ -604,27 +604,27 @@ impl<S: ServiceSet> SelfieServer<S> {
     }
 
     #[tool(
-        name = "selfie_package_sources",
-        description = "Report where a package was installed from and flag conflicting sources (e.g., installed via both npm and homebrew). A conflict, or a package nothing provides, is a successful call with status 'found'. A sources command that fails, or a package with no sources command, comes back as an ERROR result with status 'failed'; a blank sources command (empty, or only whitespace, invisible characters or a comment) counts as none. A `sources_result` row for a sources check whose command could not run keeps `status` \"with errors\" and adds why: `kind` is \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\" or \"result_unreadable\"; `reason` says it in prose, and `working_directory` names the directory for \"working_directory_unusable\". For a timeout, `timeout_seconds` and `limit` say how long the command ran and which limit stopped it, which here is always \"total\". Each is null otherwise, including a row for a spec selfie could not load or an environment the spec does not configure, whose `details.error` says why; branch on `kind`. Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call."
+        name = "selfie_package_installed_by",
+        description = "Report where a package was installed from and flag conflicting sources (e.g., installed via both npm and homebrew). A conflict, or a package nothing provides, is a successful call with status 'found'. An installed-by command that fails, or a package with no installed-by command, comes back as an ERROR result with status 'failed'; a blank installed-by command (empty, or only whitespace, invisible characters or a comment) counts as none. A `installed_by_result` row for an installed-by check whose command could not run keeps `status` \"with errors\" and adds why: `kind` is \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\" or \"result_unreadable\"; `reason` says it in prose, and `working_directory` names the directory for \"working_directory_unusable\". For a timeout, `timeout_seconds` and `limit` say how long the command ran and which limit stopped it, which here is always \"total\". Each is null otherwise, including a row for a spec selfie could not load or an environment the spec does not configure, whose `details.error` says why; branch on `kind`. Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call."
     )]
-    async fn package_sources(
+    async fn package_installed_by(
         &self,
         Parameters(params): Parameters<PackageNameParam>,
     ) -> Result<CallToolResult, McpError> {
-        let stream = self.service.sources(&params.package).await;
+        let stream = self.service.installed_by(&params.package).await;
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
     }
 
     #[tool(
-        name = "selfie_package_sources_all",
-        description = "Report where every package for the current environment was installed from, and flag conflicting sources. Returns per-package sources results. A package with no sources command is skipped. A `sources_result` row for a sources check whose command could not run keeps `status` \"with errors\" and adds why: `kind` is \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\" or \"result_unreadable\"; `reason` says it in prose, and `working_directory` names the directory for \"working_directory_unusable\". For a timeout, `timeout_seconds` and `limit` say how long the command ran and which limit stopped it, which here is always \"total\". Each is null otherwise, including a row for a spec selfie could not load or an environment the spec does not configure, whose `details.error` says why; branch on `kind`. A conflict, or a package nothing provides, anywhere in the run is a successful call with status 'found'. A sources check that could not run comes back as an ERROR result with status 'failed', and a spec left out (one that could not be loaded, or that selfie will not read) as an ERROR result with status 'refused' and a `refused` count. A spec selfie will not read is reported, before any sources command runs, as a `package_refused` row per package, with `package`, `paths` (its spec file, or every loaded file claiming the name), `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\", for a name several spec files claim where one of them declares this environment, is refused whole or failed to parse; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason` (prose, shared by every package refused for it). Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call. A spec that could not be loaded is reported as a `spec_skipped` row with `level` \"error\", `path`, `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching."
+        name = "selfie_package_installed_by_all",
+        description = "Report where every package for the current environment was installed from, and flag conflicting sources. Returns per-package installed-by results. A package with no installed-by command is skipped. A `installed_by_result` row for an installed-by check whose command could not run keeps `status` \"with errors\" and adds why: `kind` is \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\" or \"result_unreadable\"; `reason` says it in prose, and `working_directory` names the directory for \"working_directory_unusable\". For a timeout, `timeout_seconds` and `limit` say how long the command ran and which limit stopped it, which here is always \"total\". Each is null otherwise, including a row for a spec selfie could not load or an environment the spec does not configure, whose `details.error` says why; branch on `kind`. A conflict, or a package nothing provides, anywhere in the run is a successful call with status 'found'. An installed-by check that could not run comes back as an ERROR result with status 'failed', and a spec left out (one that could not be loaded, or that selfie will not read) as an ERROR result with status 'refused' and a `refused` count. A spec selfie will not read is reported, before any installed-by command runs, as a `package_refused` row per package, with `package`, `paths` (its spec file, or every loaded file claiming the name), `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\", for a name several spec files claim where one of them declares this environment, is refused whole or failed to parse; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason` (prose, shared by every package refused for it). Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call. A spec that could not be loaded is reported as a `spec_skipped` row with `level` \"error\", `path`, `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching."
     )]
-    async fn package_sources_all(
+    async fn package_installed_by_all(
         &self,
         _: Parameters<NoParams>,
     ) -> Result<CallToolResult, McpError> {
-        let stream = self.service.sources_all().await;
+        let stream = self.service.installed_by_all().await;
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
     }
@@ -1459,11 +1459,11 @@ mod tests {
         );
     }
 
-    // Both sources descriptions list exactly the labels a sources check that gave
+    // Both installed-by descriptions list exactly the labels an installed-by check that gave
     // no answer can take: every check failure's but `internal`, which only a check
     // task in `package list` can produce.
     #[test]
-    fn the_sources_descriptions_list_every_failure_label() {
+    fn the_installed_by_descriptions_list_every_failure_label() {
         use selfie::package::event::CheckFailure;
         use strum::VariantNames;
 
@@ -1475,8 +1475,8 @@ mod tests {
             .filter(|label| *label != internal)
             .collect();
         for tool in [
-            LiveServer::package_sources_tool_attr(),
-            LiveServer::package_sources_all_tool_attr(),
+            LiveServer::package_installed_by_tool_attr(),
+            LiveServer::package_installed_by_all_tool_attr(),
         ] {
             let description = tool.description.unwrap_or_default();
             let mut listed = labels_after(&description, "`kind` is \"canceled\"");
@@ -1528,14 +1528,14 @@ mod tests {
             assert!(subject.contains(", not the "), "{}: {subject}", tool.name);
         }
 
-        // A sources check leaves out what it could not load and is refused for it, and
+        // An installed-by check leaves out what it could not load and is refused for it, and
         // a sync status refers to drift's description.
-        let sources = LiveServer::package_sources_all_tool_attr()
+        let installed_by = LiveServer::package_installed_by_all_tool_attr()
             .description
             .unwrap();
         assert!(
-            sources.contains("`spec_skipped` row with `level` \"error\""),
-            "{sources}"
+            installed_by.contains("`spec_skipped` row with `level` \"error\""),
+            "{installed_by}"
         );
         let status = LiveServer::selfie_sync_status_tool_attr()
             .description
@@ -1577,7 +1577,7 @@ mod tests {
                 &every,
             ),
             (
-                LiveServer::package_sources_all_tool_attr(),
+                LiveServer::package_installed_by_all_tool_attr(),
                 "`package_refused` row per package",
                 &every,
             ),
@@ -3458,7 +3458,7 @@ mod tests {
         assert_eq!(warnings(&json), [UNCHECKED_LINE], "got: {json}");
     }
 
-    // A sources check of every package that leaves out a name two files claim is refused,
+    // An installed-by check of every package that leaves out a name two files claim is refused,
     // as the CLI's exit code says.
     #[tokio::test]
     async fn checking_all_sources_over_an_ambiguous_name_is_refused() {
@@ -3466,13 +3466,13 @@ mod tests {
         for file in ["tool.yml", "tool.yaml"] {
             std::fs::write(
                 temp.path().join(file),
-                "name: tool\nenvironments:\n  test:\n    install: \"true\"\n    sources: echo tool\n",
+                "name: tool\nenvironments:\n  test:\n    install: \"true\"\n    installed_by: echo tool\n",
             )
             .unwrap();
         }
         let server = server_with(temp.path(), None, None);
 
-        let result = server.package_sources_all(no_params()).await.unwrap();
+        let result = server.package_installed_by_all(no_params()).await.unwrap();
 
         assert_eq!(result.is_error, Some(true));
         let json = tool_json(&result);

@@ -865,9 +865,9 @@ impl Package {
             for (field, written, runnable) in [
                 ("check", env_config.check.as_deref(), env_config.check()),
                 (
-                    "sources",
-                    env_config.sources.as_deref(),
-                    env_config.sources(),
+                    "installed_by",
+                    env_config.installed_by.as_deref(),
+                    env_config.installed_by(),
                 ),
             ] {
                 // A note, not a warning: a blank optional command means no
@@ -946,10 +946,10 @@ impl Package {
                 ));
             }
 
-            if let Some(sources_cmd) = &env_config.sources {
+            if let Some(installed_by_cmd) = &env_config.installed_by {
                 issues.extend(single_command_issues(
-                    sources_cmd,
-                    &environment_field(env_name, "sources"),
+                    installed_by_cmd,
+                    &environment_field(env_name, "installed_by"),
                 ));
             }
         }
@@ -2794,7 +2794,7 @@ dotfiles:
         let env_config = EnvironmentConfig {
             install: String::new(),
             check: None,
-            sources: None,
+            installed_by: None,
             dependencies: vec![],
             recommends: vec![],
             dotfiles: vec![],
@@ -2814,7 +2814,7 @@ dotfiles:
 
     // Every blank spelling of a command is reported, never as an error: the spec
     // still loads, and spec create's comment-only template has to save. A blank
-    // install is a warning, since install refuses it; a blank check or sources command is a
+    // install is a warning, since install refuses it; a blank check or installed-by command is a
     // note, since it means no command, which is valid.
     #[test]
     fn a_blank_command_is_reported_in_any_spelling() {
@@ -2828,7 +2828,7 @@ dotfiles:
             let package = PackageBuilder::default()
                 .name("test-package")
                 .environment("test-env", |b| {
-                    b.install(blank).check_some(blank).sources_some(blank)
+                    b.install(blank).check_some(blank).installed_by_some(blank)
                 })
                 .build();
 
@@ -2840,7 +2840,7 @@ dotfiles:
                 [
                     "environments.test-env.install",
                     "environments.test-env.check",
-                    "environments.test-env.sources"
+                    "environments.test-env.installed_by"
                 ],
                 "{blank:?}: {issues:?}"
             );
@@ -2896,7 +2896,7 @@ dotfiles:
             .environment("test-env", |b| {
                 b.install("true # note")
                     .check_some("true")
-                    .sources_some("echo 'open")
+                    .installed_by_some("echo 'open")
             })
             .build();
 
@@ -3330,7 +3330,7 @@ dotfiles:
 environments:
   home:
     install: "echo i"
-    sources: "echo a"
+    installed_by: "echo a"
   work:
     install: "echo i"
     surces: "echo a"
@@ -3347,7 +3347,7 @@ environments:
         // compiles, reads as a plausible message and changes no field path.
         assert_eq!(
             issues[0].message(),
-            "unknown field 'surces'; expected one of: install, check, sources, dependencies, \
+            "unknown field 'surces'; expected one of: install, check, installed_by, dependencies, \
              recommends, dotfiles"
         );
     }
@@ -3694,14 +3694,14 @@ environments:
 
     #[test]
     fn known_environment_fields_matches_the_struct() {
-        // `check`, `sources`, `recommends` and `dotfiles` are all
+        // `check`, `installed_by`, `recommends` and `dotfiles` are all
         // `skip_serializing_if`, so every one has to be populated or the reverse
         // direction below cannot see it. Built literally rather than through
         // `new`, which forces `dotfiles` empty and so could not emit that key.
         let full = EnvironmentConfig {
             install: "echo install".to_string(),
             check: Some("echo check".to_string()),
-            sources: Some("echo sources".to_string()),
+            installed_by: Some("echo installed-by".to_string()),
             dependencies: vec!["dep".to_string()],
             recommends: vec!["rec".to_string()],
             dotfiles: vec![DotfileEntry::new("src", "~/.t")],

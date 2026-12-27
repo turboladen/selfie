@@ -792,7 +792,7 @@ mod tests {
     static_assertions::assert_not_impl_any!(crate::commands::CommandError: Word, Cause);
     static_assertions::assert_not_impl_any!(crate::fs::FileSystemError: Word, Cause);
     static_assertions::assert_not_impl_any!(crate::fs::IoFailure: Word, Cause);
-    static_assertions::assert_not_impl_any!(crate::package::event::SourcesResult: Word, Cause);
+    static_assertions::assert_not_impl_any!(crate::package::event::InstalledByResult: Word, Cause);
 
     // Values within an equal share keep their length, and what they leave goes
     // to the longer ones, so the shares never pass the budget.

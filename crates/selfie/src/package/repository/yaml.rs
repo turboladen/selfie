@@ -142,7 +142,7 @@ impl<F: FileSystem> YamlPackageRepository<F> {
     /// the same package directory failing the same way could leave two machines
     /// in different states. For a tool whose purpose is making machines
     /// converge, that is the wrong property to have. It also makes `spec list`,
-    /// `validate --all`, and `sources --all` report in a stable order, and makes
+    /// `validate --all`, and `installed-by --all` report in a stable order, and makes
     /// the "multiple files match this name" error name them predictably.
     fn list_yaml_files(&self, dir: &Path) -> Result<Vec<PathBuf>, PackageListError> {
         let entries = list_spec_directory(&self.fs, dir)?;
@@ -3045,7 +3045,7 @@ environments:
     // hid the guard ordering below entirely.
     //
     // selfie-nr4b, the same laundering one level up. `surces:` is not modeled, so
-    // serializing from the struct drops the user's sources command with no message.
+    // serializing from the struct drops the user's installed-by command with no message.
     //
     // `times(0)` is again the assertion that matters: refusing after the write
     // would already have destroyed the text.
@@ -3102,7 +3102,7 @@ environments:
     }
 
     // The walk covers every environment rather than stopping at the first, so a
-    // truncated walk rewrites the file and destroys the sources command. `alpha` is
+    // truncated walk rewrites the file and destroys the installed-by command. `alpha` is
     // clean, so only a walk reaching `work` refuses.
     //
     // Name order is pinned separately, by
@@ -4019,7 +4019,7 @@ environments:
                 ambiguity.clone(),
                 ambiguity,
                 "selfie will not use the package file: in environment 'w\u{200B}k': unknown field \
-                 'bo\u{200B}gus'; expected one of: install, check, sources, dependencies, recommends, \
+                 'bo\u{200B}gus'; expected one of: install, check, installed_by, dependencies, recommends, \
                  dotfiles"
                     .to_string(),
             ]

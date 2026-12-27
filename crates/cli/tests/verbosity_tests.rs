@@ -33,7 +33,7 @@ fn write_bat(dir: &std::path::Path) {
              \x20 {SELFIE_ENV}:\n\
              \x20   install: \"true\"\n\
              \x20   check: \"true\"\n\
-             \x20   sources: \"echo brew\"\n"
+             \x20   installed_by: \"echo brew\"\n"
         ),
     )
     .unwrap();
@@ -156,8 +156,8 @@ fn a_command_that_waits_says_so_once_on_stderr() {
             "Running the check command for bat",
         ),
         (
-            &["package", "sources", "bat"][..],
-            "Running the sources command for bat",
+            &["package", "installed-by", "bat"][..],
+            "Running the installed-by command for bat",
         ),
     ] {
         let out = run(&temp_dir, args);
@@ -181,25 +181,25 @@ fn a_command_that_waits_says_so_once_on_stderr() {
 }
 
 #[test]
-fn a_sources_check_of_every_package_names_each_one() {
+fn an_installed_by_check_of_every_package_names_each_one() {
     let temp_dir = setup_default_test_config();
     write_bat(temp_dir.path());
     write_spec(
         temp_dir.path(),
         "fd",
-        "    install: \"true\"\n    sources: \"echo brew\"\n",
+        "    install: \"true\"\n    installed_by: \"echo brew\"\n",
     );
 
-    let out = run(&temp_dir, &["package", "sources", "--all"]);
+    let out = run(&temp_dir, &["package", "installed-by", "--all"]);
 
     assert_eq!(
-        count(&out.stderr, "Running the sources command for bat"),
+        count(&out.stderr, "Running the installed-by command for bat"),
         1,
         "{}",
         out.stderr
     );
     assert_eq!(
-        count(&out.stderr, "Running the sources command for fd"),
+        count(&out.stderr, "Running the installed-by command for fd"),
         1,
         "{}",
         out.stderr

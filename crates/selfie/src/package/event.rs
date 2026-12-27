@@ -839,12 +839,15 @@ impl EventSender {
         .await;
     }
 
-    /// Send a package's sources result
-    pub(crate) async fn send_sources_result(&self, sources_result: SourcesResultData) {
+    /// Send a package's installed-by result
+    pub(crate) async fn send_installed_by_result(
+        &self,
+        installed_by_result: InstalledByResultData,
+    ) {
         let operation_info = self.touch_operation_info();
-        self.send(PackageEvent::SourcesResultCompleted {
+        self.send(PackageEvent::InstalledByResultCompleted {
             operation_info,
-            sources_result,
+            installed_by_result,
         })
         .await;
     }
@@ -1299,7 +1302,7 @@ pub enum Outcome {
     /// Did everything it was asked, and found nothing to report.
     Clean,
     /// Finished with something to report: something it was asked to look for,
-    /// such as drift or a sources conflict, or a package it could not answer
+    /// such as drift or an installed-by conflict, or a package it could not answer
     /// for.
     Found,
     /// Did not do everything it was asked: it failed, or refused part of the
@@ -1327,23 +1330,23 @@ pub enum OperationSuccess {
         verdict: CheckVerdict,
         steps_completed: StepCount,
     },
-    /// Package sources operation completed
-    PackageSourcesChecked {
+    /// Package installed-by operation completed
+    PackageInstalledByChecked {
         package_name: String,
         environment: String,
-        sources_result: SourcesResult,
+        installed_by_result: InstalledByResult,
         steps_completed: StepCount,
     },
     /// Every package with an entry for this environment had its sources checked,
     /// and what the checks found.
-    AllPackageSourcesChecked {
-        /// Packages checked, including those with no sources command.
+    AllPackageInstalledByChecked {
+        /// Packages checked, including those with no installed-by command.
         checked_count: usize,
         /// Packages installed from a source they do not expect.
         conflict_count: usize,
         /// Packages nothing provides.
         not_installed_count: usize,
-        /// Packages whose sources check could not run.
+        /// Packages whose installed-by check could not run.
         error_count: usize,
         /// Spec files left out because they could not be loaded or selfie will
         /// not read them.
@@ -1765,7 +1768,7 @@ impl Composed for SpecUpdateRefusal {
             } => (environment, package, "' already exists in package '"),
             Self::EnvironmentNotNamed => {
                 return Parts::new().text(
-                    "Environment-scoped fields (install, check, sources, dependencies, \
+                    "Environment-scoped fields (install, check, installed_by, dependencies, \
                      recommends) require an environment target",
                 );
             }
@@ -2397,7 +2400,7 @@ impl Composed for OperationSuccess {
                 .text(" check completed ")
                 .append(verdict.parts())
                 .append(in_environment(environment)),
-            OperationSuccess::AllPackageSourcesChecked {
+            OperationSuccess::AllPackageInstalledByChecked {
                 checked_count,
                 conflict_count,
                 not_installed_count,
@@ -2406,7 +2409,7 @@ impl Composed for OperationSuccess {
                 environment,
                 ..
             } => Parts::new()
-                .text("Sources check completed for ")
+                .text("Installed-by check completed for ")
                 .word(checked_count)
                 .text(" package(s)")
                 .append(in_environment(environment))
@@ -2419,26 +2422,25 @@ impl Composed for OperationSuccess {
                 .text(" could not be checked, ")
                 .word(refused_count)
                 .text(" spec(s) left out"),
-            OperationSuccess::PackageSourcesChecked {
+            OperationSuccess::PackageInstalledByChecked {
                 package_name,
                 environment,
-                sources_result,
+                installed_by_result,
                 ..
             } => package_named(package_name)
-                .append(match sources_result {
-                    SourcesResult::NotInstalled => {
-                        Parts::new().text(" sources check completed and found it not installed")
+                .append(match installed_by_result {
+                    InstalledByResult::NotInstalled => Parts::new()
+                        .text(" installed-by check completed and found it not installed"),
+                    InstalledByResult::NoInstalledByCommand => {
+                        Parts::new().text(" has no installed-by command defined")
                     }
-                    SourcesResult::NoSourcesCommand => {
-                        Parts::new().text(" has no sources command defined")
-                    }
-                    SourcesResult::Clean { .. }
-                    | SourcesResult::Conflicts { .. }
-                    | SourcesResult::Error(_)
-                    | SourcesResult::CouldNotRun(_)
-                    | SourcesResult::Unconfigured(_) => Parts::new()
-                        .text(" sources check completed ")
-                        .text(sources_result.label()),
+                    InstalledByResult::Clean { .. }
+                    | InstalledByResult::Conflicts { .. }
+                    | InstalledByResult::Error(_)
+                    | InstalledByResult::CouldNotRun(_)
+                    | InstalledByResult::Unconfigured(_) => Parts::new()
+                        .text(" installed-by check completed ")
+                        .text(installed_by_result.label()),
                 })
                 .append(in_environment(environment)),
             OperationSuccess::PackageInstalled {
@@ -2861,18 +2863,18 @@ impl OperationSuccess {
         }
     }
 
-    /// Creates a package sources success result
+    /// Creates a package installed-by success result
     #[must_use]
-    pub fn package_sources_checked(
+    pub fn package_installed_by_checked(
         package_name: String,
         environment: String,
-        sources_result: SourcesResult,
+        installed_by_result: InstalledByResult,
         steps_completed: StepCount,
     ) -> Self {
-        OperationSuccess::PackageSourcesChecked {
+        OperationSuccess::PackageInstalledByChecked {
             package_name,
             environment,
-            sources_result,
+            installed_by_result,
             steps_completed,
         }
     }
@@ -3062,10 +3064,10 @@ impl OperationSuccess {
         matches!(self, OperationSuccess::PackageChecked { .. })
     }
 
-    /// Checks if this is a package sources success
+    /// Checks if this is a package installed-by success
     #[must_use]
-    pub fn is_package_sources(&self) -> bool {
-        matches!(self, OperationSuccess::PackageSourcesChecked { .. })
+    pub fn is_package_installed_by(&self) -> bool {
+        matches!(self, OperationSuccess::PackageInstalledByChecked { .. })
     }
 
     /// Checks if this is a package installation success
@@ -3097,7 +3099,7 @@ impl OperationSuccess {
     pub fn package_name(&self) -> Option<&str> {
         match self {
             OperationSuccess::PackageChecked { package_name, .. }
-            | OperationSuccess::PackageSourcesChecked { package_name, .. }
+            | OperationSuccess::PackageInstalledByChecked { package_name, .. }
             | OperationSuccess::PackageInstalled { package_name, .. }
             | OperationSuccess::PackageValidated { package_name, .. }
             | OperationSuccess::SpecInfoRetrieved { package_name, .. }
@@ -3106,7 +3108,7 @@ impl OperationSuccess {
             | OperationSuccess::PackageUpdated { package_name, .. }
             | OperationSuccess::PackageRemoved { package_name, .. } => Some(package_name),
             OperationSuccess::DotfileTracked { name, .. } => Some(name),
-            OperationSuccess::AllPackageSourcesChecked { .. }
+            OperationSuccess::AllPackageInstalledByChecked { .. }
             | OperationSuccess::PackageListGenerated { .. }
             | OperationSuccess::DotfilesListed { .. }
             | OperationSuccess::SpecListGenerated { .. }
@@ -3157,9 +3159,9 @@ impl OperationSuccess {
         match self {
             OperationSuccess::DotfilesApplied { failed_count, .. } => Some(*failed_count),
             OperationSuccess::DotfileDriftChecked { .. }
-            | OperationSuccess::AllPackageSourcesChecked { .. }
+            | OperationSuccess::AllPackageInstalledByChecked { .. }
             | OperationSuccess::PackageChecked { .. }
-            | OperationSuccess::PackageSourcesChecked { .. }
+            | OperationSuccess::PackageInstalledByChecked { .. }
             | OperationSuccess::PackageInstalled { .. }
             | OperationSuccess::PackageValidated { .. }
             | OperationSuccess::PackageRemoved { .. }
@@ -3185,7 +3187,7 @@ impl OperationSuccess {
     /// `None` where the question does not apply. Four variants answer it:
     /// [`DotfilesApplied`](Self::DotfilesApplied),
     /// [`DotfileDriftChecked`](Self::DotfileDriftChecked),
-    /// [`AllPackageSourcesChecked`](Self::AllPackageSourcesChecked) and
+    /// [`AllPackageInstalledByChecked`](Self::AllPackageInstalledByChecked) and
     /// [`SyncStatusReported`](Self::SyncStatusReported). `Some(0)` is distinct from
     /// `None`, being a run that could have refused something and did not.
     ///
@@ -3201,7 +3203,7 @@ impl OperationSuccess {
         match self {
             OperationSuccess::DotfilesApplied { refused_count, .. }
             | OperationSuccess::DotfileDriftChecked { refused_count, .. }
-            | OperationSuccess::AllPackageSourcesChecked { refused_count, .. } => {
+            | OperationSuccess::AllPackageInstalledByChecked { refused_count, .. } => {
                 Some(*refused_count)
             }
             OperationSuccess::SyncStatusReported { drift_check } => Some(match drift_check {
@@ -3209,7 +3211,7 @@ impl OperationSuccess {
                 DriftCheck::Complete | DriftCheck::Failed => 0,
             }),
             OperationSuccess::PackageChecked { .. }
-            | OperationSuccess::PackageSourcesChecked { .. }
+            | OperationSuccess::PackageInstalledByChecked { .. }
             | OperationSuccess::PackageInstalled { .. }
             | OperationSuccess::PackageValidated { .. }
             | OperationSuccess::PackageRemoved { .. }
@@ -3245,8 +3247,8 @@ impl OperationSuccess {
             // `None`.
             OperationSuccess::DotfilesApplied { .. }
             | OperationSuccess::PackageChecked { .. }
-            | OperationSuccess::PackageSourcesChecked { .. }
-            | OperationSuccess::AllPackageSourcesChecked { .. }
+            | OperationSuccess::PackageInstalledByChecked { .. }
+            | OperationSuccess::AllPackageInstalledByChecked { .. }
             | OperationSuccess::PackageInstalled { .. }
             | OperationSuccess::PackageValidated { .. }
             | OperationSuccess::PackageRemoved { .. }
@@ -3277,8 +3279,8 @@ impl OperationSuccess {
             | OperationSuccess::DotfileDriftChecked { orphan_count, .. } => Some(*orphan_count),
             // Every variant listed, as in `refused_count`.
             OperationSuccess::PackageChecked { .. }
-            | OperationSuccess::PackageSourcesChecked { .. }
-            | OperationSuccess::AllPackageSourcesChecked { .. }
+            | OperationSuccess::PackageInstalledByChecked { .. }
+            | OperationSuccess::AllPackageInstalledByChecked { .. }
             | OperationSuccess::PackageInstalled { .. }
             | OperationSuccess::PackageValidated { .. }
             | OperationSuccess::PackageRemoved { .. }
@@ -3306,8 +3308,8 @@ impl OperationSuccess {
         // Every variant listed, as in `refused_count`.
         match self {
             OperationSuccess::PackageChecked { .. }
-            | OperationSuccess::PackageSourcesChecked { .. }
-            | OperationSuccess::AllPackageSourcesChecked { .. }
+            | OperationSuccess::PackageInstalledByChecked { .. }
+            | OperationSuccess::AllPackageInstalledByChecked { .. }
             | OperationSuccess::PackageValidated { .. }
             | OperationSuccess::PackageRemoved { .. }
             | OperationSuccess::PackageCreated { .. }
@@ -3379,22 +3381,27 @@ impl OperationSuccess {
             // the user and an orphan are reported, and the README promises neither
             // makes the exit code non-zero.
             OperationSuccess::DotfilesApplied { .. } => Outcome::Clean,
-            OperationSuccess::PackageSourcesChecked { sources_result, .. } => {
-                match sources_result {
-                    SourcesResult::Clean { .. } => Outcome::Clean,
-                    SourcesResult::Conflicts { .. } | SourcesResult::NotInstalled => Outcome::Found,
-                    // None of these answers the question: a sources check that exited non-zero
+            OperationSuccess::PackageInstalledByChecked {
+                installed_by_result,
+                ..
+            } => {
+                match installed_by_result {
+                    InstalledByResult::Clean { .. } => Outcome::Clean,
+                    InstalledByResult::Conflicts { .. } | InstalledByResult::NotInstalled => {
+                        Outcome::Found
+                    }
+                    // None of these answers the question: an installed-by check that exited non-zero
                     // reported an error, one that could not run gave nothing, and a
-                    // package with no sources command has nothing to run.
-                    SourcesResult::Error(_)
-                    | SourcesResult::CouldNotRun(_)
-                    | SourcesResult::Unconfigured(_)
-                    | SourcesResult::NoSourcesCommand => Outcome::Failed,
+                    // package with no installed-by command has nothing to run.
+                    InstalledByResult::Error(_)
+                    | InstalledByResult::CouldNotRun(_)
+                    | InstalledByResult::Unconfigured(_)
+                    | InstalledByResult::NoInstalledByCommand => Outcome::Failed,
                 }
             }
-            // A package with no sources command is left out of every count: across
+            // A package with no installed-by command is left out of every count: across
             // many packages, not having one is ordinary.
-            OperationSuccess::AllPackageSourcesChecked {
+            OperationSuccess::AllPackageInstalledByChecked {
                 conflict_count,
                 not_installed_count,
                 error_count,
@@ -3458,8 +3465,8 @@ impl OperationSuccess {
     pub fn environment(&self) -> Option<&str> {
         match self {
             OperationSuccess::PackageChecked { environment, .. }
-            | OperationSuccess::PackageSourcesChecked { environment, .. }
-            | OperationSuccess::AllPackageSourcesChecked { environment, .. }
+            | OperationSuccess::PackageInstalledByChecked { environment, .. }
+            | OperationSuccess::AllPackageInstalledByChecked { environment, .. }
             | OperationSuccess::PackageInstalled { environment, .. }
             | OperationSuccess::PackageValidated { environment, .. }
             | OperationSuccess::SpecInfoRetrieved { environment, .. }
@@ -3489,10 +3496,10 @@ impl OperationSuccess {
             OperationSuccess::PackageChecked {
                 steps_completed, ..
             }
-            | OperationSuccess::PackageSourcesChecked {
+            | OperationSuccess::PackageInstalledByChecked {
                 steps_completed, ..
             }
-            | OperationSuccess::AllPackageSourcesChecked {
+            | OperationSuccess::AllPackageInstalledByChecked {
                 steps_completed, ..
             }
             | OperationSuccess::PackageInstalled {
@@ -3638,8 +3645,8 @@ impl OperationFailure {
     /// The failure of `command`, which ran and exited non-zero with `output`.
     ///
     /// Both pipes arrive bounded, as the runner kept them. The output must be a
-    /// [`StreamedOutput`](crate::commands::StreamedOutput), so a check's, a
-    /// sources check's, a finder's or a provider's output cannot reach a failure this
+    /// [`StreamedOutput`](crate::commands::StreamedOutput), so a check's, an
+    /// installed-by check's, a finder's or a provider's output cannot reach a failure this
     /// way: see [`CommandFailure::ExecutionFailed`].
     #[must_use]
     pub fn command_failed(command: String, output: &crate::commands::StreamedOutput) -> Self {
@@ -3655,7 +3662,7 @@ impl OperationFailure {
     /// what it had printed by then.
     ///
     /// The output must be a [`StreamedTail`](crate::commands::StreamedTail), so
-    /// a check's, a sources check's, a finder's or a provider's output cannot reach a
+    /// a check's, an installed-by check's, a finder's or a provider's output cannot reach a
     /// failure this way: see [`CommandFailure::InstallTimedOut`].
     #[must_use]
     pub fn install_timed_out(timed_out: TimedOut, tail: crate::commands::StreamedTail) -> Self {
@@ -4074,10 +4081,10 @@ pub enum PackageEvent {
         check_result: CheckResultData,
     },
 
-    /// A package's sources result
-    SourcesResultCompleted {
+    /// A package's installed-by result
+    InstalledByResultCompleted {
         operation_info: OperationInfo,
-        sources_result: SourcesResultData,
+        installed_by_result: InstalledByResultData,
     },
 
     /// Validation result completed
@@ -5592,7 +5599,7 @@ pub enum CheckResult {
     CouldNotRun(CheckFailure),
 }
 
-/// Why a check or sources command gave no answer.
+/// Why a check or installed-by command gave no answer.
 ///
 /// [`Display`](fmt::Display) words it for a person. [`kind`](Self::kind) is
 /// its label, the variant's name in snake_case.
@@ -5773,19 +5780,19 @@ impl Composed for CheckVerdict {
     }
 }
 
-/// Structured data for sources results
+/// Structured data for installed-by results
 #[derive(Debug, Clone)]
-pub struct SourcesResultData {
+pub struct InstalledByResultData {
     pub package_name: String,
     pub environment: String,
-    pub sources_command: Option<String>,
-    pub result: SourcesResult,
+    pub installed_by_command: Option<String>,
+    pub result: InstalledByResult,
 }
 
-/// What a package's sources command found
+/// What a package's installed-by command found
 #[derive(Debug, Clone)]
-pub enum SourcesResult {
-    /// Every source the sources command printed is expected. `sources` holds its
+pub enum InstalledByResult {
+    /// Every source the installed-by command printed is expected. `sources` holds its
     /// lines.
     Clean {
         sources: Vec<crate::commands::RedactedText>,
@@ -5795,18 +5802,18 @@ pub enum SourcesResult {
         expected: Vec<String>,
     },
     NotInstalled,
-    NoSourcesCommand,
+    NoInstalledByCommand,
     /// The check failed, for the reason carried.
-    Error(SourcesError),
-    /// The sources command gave no answer, for a reason selfie names.
+    Error(InstalledByError),
+    /// The installed-by command gave no answer, for a reason selfie names.
     CouldNotRun(CheckFailure),
     /// The spec configures nothing for the current environment, so there was
-    /// no sources command to run. The message names the environment and the
+    /// no installed-by command to run. The message names the environment and the
     /// package.
     Unconfigured(Message),
 }
 
-impl SourcesResult {
+impl InstalledByResult {
     /// What the check found, in the words its summary uses, such as "clean" or
     /// "with conflicts". It names none of the values the result holds.
     #[must_use]
@@ -5815,12 +5822,12 @@ impl SourcesResult {
             Self::Clean { .. } => "clean",
             Self::Conflicts { .. } => "with conflicts",
             Self::NotInstalled => "not installed",
-            Self::NoSourcesCommand => "no sources command defined",
+            Self::NoInstalledByCommand => "no installed-by command defined",
             Self::Error(_) | Self::CouldNotRun(_) | Self::Unconfigured(_) => "with errors",
         }
     }
 
-    /// Whether `source` is one of `expected`, ignoring ASCII case: a sources check
+    /// Whether `source` is one of `expected`, ignoring ASCII case: an installed-by check
     /// finding any other source has a conflict.
     #[must_use]
     pub fn is_expected_source(source: &str, expected: &[String]) -> bool {
@@ -5830,31 +5837,31 @@ impl SourcesResult {
     }
 }
 
-/// Why a sources check failed.
+/// Why an installed-by check failed.
 ///
 /// [`Display`](fmt::Display) words it for a person.
 // No variant holds a `String`: what a command printed is a `BoundedText`, so it
 // is redacted and then bounded before it can reach an event.
 #[derive(Debug, Clone)]
-pub enum SourcesError {
-    /// The sources command ended with a failure status.
+pub enum InstalledByError {
+    /// The installed-by command ended with a failure status.
     CommandFailed {
         /// `None` when a signal ended the command.
         exit_code: Option<i32>,
         /// What the command wrote to its stderr.
         stderr: crate::commands::BoundedText,
     },
-    /// The package's spec could not be loaded, so no sources command ran.
+    /// The package's spec could not be loaded, so no installed-by command ran.
     PackageNotLoaded,
 }
 
-crate::parts::display_from_parts!(SourcesError);
+crate::parts::display_from_parts!(InstalledByError);
 
-impl Composed for SourcesError {
+impl Composed for InstalledByError {
     fn parts(&self) -> Parts<'_> {
         match self {
             Self::CommandFailed { exit_code, stderr } => {
-                let failed = Parts::new().text("Sources command failed");
+                let failed = Parts::new().text("Installed-by command failed");
                 let failed = match exit_code {
                     Some(code) => failed.text(" (exit code ").word(code).text(")"),
                     None => failed,
@@ -5963,9 +5970,9 @@ pub struct PackageUpdateFields {
     /// Environment-scoped: update check command (requires environment).
     /// `Option<Option<String>>`: None=unchanged, Some(None)=remove, Some(Some(val))=set.
     pub check: Option<Option<String>>,
-    /// Environment-scoped: update sources command (requires environment).
+    /// Environment-scoped: update installed-by command (requires environment).
     /// `Option<Option<String>>`: None=unchanged, Some(None)=remove, Some(Some(val))=set.
-    pub sources: Option<Option<String>>,
+    pub installed_by: Option<Option<String>>,
     /// Environment-scoped: update dependencies (requires environment)
     pub dependencies: Option<Vec<String>>,
     /// Environment-scoped: update recommends (requires environment)
@@ -5984,7 +5991,7 @@ pub struct AddEnvironment {
     pub name: String,
     pub install: String,
     pub check: Option<String>,
-    pub sources: Option<String>,
+    pub installed_by: Option<String>,
     pub dependencies: Vec<String>,
     pub recommends: Vec<String>,
 }
@@ -6607,7 +6614,7 @@ mod tests {
             (OperationFailure::Canceled, "Operation canceled"),
             (
                 OperationFailure::SpecUpdate(SpecUpdateRefusal::EnvironmentNotNamed),
-                "Environment-scoped fields (install, check, sources, dependencies, recommends) \
+                "Environment-scoped fields (install, check, installed_by, dependencies, recommends) \
                  require an environment target",
             ),
         ];
@@ -7380,7 +7387,7 @@ mod tests {
                 true,
             ),
             (
-                OperationSuccess::AllPackageSourcesChecked {
+                OperationSuccess::AllPackageInstalledByChecked {
                     checked_count: 1,
                     conflict_count: 2,
                     not_installed_count: 3,
@@ -7392,10 +7399,10 @@ mod tests {
                 true,
             ),
             (
-                OperationSuccess::PackageSourcesChecked {
+                OperationSuccess::PackageInstalledByChecked {
                     package_name: name(),
                     environment: env(),
-                    sources_result: SourcesResult::NoSourcesCommand,
+                    installed_by_result: InstalledByResult::NoInstalledByCommand,
                     steps_completed: steps,
                 },
                 true,
@@ -7673,11 +7680,11 @@ mod tests {
         }
     }
 
-    fn sources_checked(result: SourcesResult) -> OperationSuccess {
-        OperationSuccess::PackageSourcesChecked {
+    fn installed_by_checked(result: InstalledByResult) -> OperationSuccess {
+        OperationSuccess::PackageInstalledByChecked {
             package_name: "p".to_string(),
             environment: "test".to_string(),
-            sources_result: result,
+            installed_by_result: result,
             steps_completed: StepCount::new(1, 1),
         }
     }
@@ -7762,13 +7769,13 @@ mod tests {
         );
     }
 
-    fn all_sources_checked(
+    fn all_installed_by_checked(
         conflicts: usize,
         not_installed: usize,
         errors: usize,
         refused: usize,
     ) -> OperationSuccess {
-        OperationSuccess::AllPackageSourcesChecked {
+        OperationSuccess::AllPackageInstalledByChecked {
             checked_count: 4,
             conflict_count: conflicts,
             not_installed_count: not_installed,
@@ -7858,33 +7865,33 @@ mod tests {
                 Outcome::Failed,
             ),
             (
-                "sources clean",
-                sources_checked(SourcesResult::Clean {
+                "installed-by clean",
+                installed_by_checked(InstalledByResult::Clean {
                     sources: vec![crate::commands::RedactedText::new("brew")],
                 }),
                 Outcome::Clean,
             ),
             (
-                "sources conflict",
-                sources_checked(SourcesResult::Conflicts {
+                "installed-by conflict",
+                installed_by_checked(InstalledByResult::Conflicts {
                     sources: vec![crate::commands::RedactedText::new("npm")],
                     expected: vec!["brew".to_string()],
                 }),
                 Outcome::Found,
             ),
             (
-                "sources not installed",
-                sources_checked(SourcesResult::NotInstalled),
+                "installed-by not installed",
+                installed_by_checked(InstalledByResult::NotInstalled),
                 Outcome::Found,
             ),
             (
-                "sources error",
-                sources_checked(SourcesResult::Error(SourcesError::PackageNotLoaded)),
+                "installed-by error",
+                installed_by_checked(InstalledByResult::Error(InstalledByError::PackageNotLoaded)),
                 Outcome::Failed,
             ),
             (
-                "sources that could not run",
-                sources_checked(SourcesResult::CouldNotRun(CheckFailure::TimedOut(
+                "installed-by that could not run",
+                installed_by_checked(InstalledByResult::CouldNotRun(CheckFailure::TimedOut(
                     TimedOut::new(
                         "c",
                         std::time::Duration::from_secs(1),
@@ -7894,8 +7901,8 @@ mod tests {
                 Outcome::Failed,
             ),
             (
-                "sources no command",
-                sources_checked(SourcesResult::NoSourcesCommand),
+                "installed-by no command",
+                installed_by_checked(InstalledByResult::NoInstalledByCommand),
                 Outcome::Failed,
             ),
             ("validated", validated(Outcome::Clean), Outcome::Clean),
@@ -7975,33 +7982,33 @@ mod tests {
                 Outcome::Failed,
             ),
             (
-                "sources all clean",
-                all_sources_checked(0, 0, 0, 0),
+                "installed-by all clean",
+                all_installed_by_checked(0, 0, 0, 0),
                 Outcome::Clean,
             ),
             (
-                "sources all conflict",
-                all_sources_checked(1, 0, 0, 0),
+                "installed-by all conflict",
+                all_installed_by_checked(1, 0, 0, 0),
                 Outcome::Found,
             ),
             (
-                "sources all not installed",
-                all_sources_checked(0, 1, 0, 0),
+                "installed-by all not installed",
+                all_installed_by_checked(0, 1, 0, 0),
                 Outcome::Found,
             ),
             (
-                "sources all error",
-                all_sources_checked(0, 0, 1, 0),
+                "installed-by all error",
+                all_installed_by_checked(0, 0, 1, 0),
                 Outcome::Failed,
             ),
             (
-                "sources all refused",
-                all_sources_checked(0, 0, 0, 1),
+                "installed-by all refused",
+                all_installed_by_checked(0, 0, 0, 1),
                 Outcome::Failed,
             ),
             (
-                "sources all refused and conflicted",
-                all_sources_checked(1, 1, 0, 1),
+                "installed-by all refused and conflicted",
+                all_installed_by_checked(1, 1, 0, 1),
                 Outcome::Failed,
             ),
             (

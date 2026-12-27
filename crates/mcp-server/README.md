@@ -88,7 +88,7 @@ instructions.
 The MCP server handles two common issues with GUI-launched processes:
 
 - **PATH**: Uses a login shell (`$SHELL -l -c`, or `--login` for nu) to source your profile, so
-  tools in `~/.cargo/bin`, homebrew paths, fnm, etc. are available for check/install/sources
+  tools in `~/.cargo/bin`, homebrew paths, fnm, etc. are available for check/install/installed-by
   commands. A `SHELL` that is unset, empty, csh or tcsh runs commands with `/bin/sh -l -c` instead;
   `docs/package-files.md` says which commands nu hands to `/bin/sh`. The server logs one warning
   when it replaces the shell, and `selfie_config_get` reports it as `shell_fallback`.
@@ -128,14 +128,14 @@ field the update wrote or one the save would refuse; nothing is written then. Se
 
 ### Package tools (runtime operations)
 
-| Tool                         | Description                                   |
-| ---------------------------- | --------------------------------------------- |
-| `selfie_package_check`       | Check if a package is installed               |
-| `selfie_package_status`      | Check runtime installation status             |
-| `selfie_package_list`        | List packages with installation status        |
-| `selfie_package_install`     | Install a package                             |
-| `selfie_package_sources`     | Report where a package was installed from     |
-| `selfie_package_sources_all` | Report where every package was installed from |
+| Tool                              | Description                                   |
+| --------------------------------- | --------------------------------------------- |
+| `selfie_package_check`            | Check if a package is installed               |
+| `selfie_package_status`           | Check runtime installation status             |
+| `selfie_package_list`             | List packages with installation status        |
+| `selfie_package_install`          | Install a package                             |
+| `selfie_package_installed_by`     | Report where a package was installed from     |
+| `selfie_package_installed_by_all` | Report where every package was installed from |
 
 ### Dotfile tools
 
@@ -193,7 +193,7 @@ With these tools, an AI assistant can:
 ## Canceling a call
 
 A client that cancels a tool call (`notifications/cancelled`), or disconnects during one, stops the
-commands that call started: install, check, sources and dotfile provider commands. MCP gives a
+commands that call started: install, check, installed-by and dotfile provider commands. MCP gives a
 canceled call no result, so the client receives none. `selfie_sync_push` and `selfie_sync_pull` stop
 their dotfile checks the same way, but not a git operation already under way. After a disconnect the
 server lets a running call finish for up to five seconds before it stops the call's commands.

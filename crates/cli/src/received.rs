@@ -14,8 +14,8 @@ use selfie::config::ConfigLoadError;
 use selfie::fs::FileMode;
 use selfie::package::event::{
     CheckResult, CheckResultData, DependencyStatus, DriftType, EnvironmentStatus,
-    EnvironmentStatusData, ModeDifference, OperationInfo, PackageInfoData, PendingUntil,
-    RefusedSpec, SkipReason, SourcesResult, SourcesResultData, SpecListItem, SpecUse, Uncreatable,
+    EnvironmentStatusData, InstalledByResult, InstalledByResultData, ModeDifference, OperationInfo,
+    PackageInfoData, PendingUntil, RefusedSpec, SkipReason, SpecListItem, SpecUse, Uncreatable,
     ValidationIssueData, ValidationResultData,
 };
 use selfie::package::event::{OperationFailure, OperationSuccess, UncheckedSource, UnknownStatus};
@@ -119,16 +119,16 @@ impl From<&CheckResultData> for Check {
     }
 }
 
-/// A sources check's result, as a command shows it.
-pub(crate) struct InstallSources {
+/// An installed-by check's result, as a command shows it.
+pub(crate) struct InstalledBy {
     pub(crate) package: Name,
     pub(crate) environment: Name,
     pub(crate) command: Option<Command>,
-    pub(crate) finding: SourcesFinding,
+    pub(crate) finding: InstalledByFinding,
 }
 
-/// What a sources check found.
-pub(crate) enum SourcesFinding {
+/// What an installed-by check found.
+pub(crate) enum InstalledByFinding {
     Clean {
         sources: Vec<Name>,
     },
@@ -139,8 +139,8 @@ pub(crate) enum SourcesFinding {
         unexpected: Vec<Name>,
     },
     NotInstalled,
-    NoSourcesCommand,
-    /// The sources command failed, with what it printed, or could not run, with why.
+    NoInstalledByCommand,
+    /// The installed-by command failed, with what it printed, or could not run, with why.
     Error(Shown),
 }
 
@@ -148,35 +148,37 @@ fn names(texts: &[impl AsRef<str>]) -> Vec<Name> {
     texts.iter().map(|text| Name::new(text.as_ref())).collect()
 }
 
-impl From<&SourcesResultData> for InstallSources {
-    fn from(data: &SourcesResultData) -> Self {
+impl From<&InstalledByResultData> for InstalledBy {
+    fn from(data: &InstalledByResultData) -> Self {
         let finding = match &data.result {
-            SourcesResult::Clean { sources } => SourcesFinding::Clean {
+            InstalledByResult::Clean { sources } => InstalledByFinding::Clean {
                 sources: names(sources),
             },
-            SourcesResult::Conflicts { sources, expected } => SourcesFinding::Conflicts {
+            InstalledByResult::Conflicts { sources, expected } => InstalledByFinding::Conflicts {
                 sources: names(sources),
                 expected: names(expected),
                 unexpected: sources
                     .iter()
                     .map(AsRef::as_ref)
-                    .filter(|source| !SourcesResult::is_expected_source(source, expected))
+                    .filter(|source| !InstalledByResult::is_expected_source(source, expected))
                     .map(Name::new)
                     .collect(),
             },
-            SourcesResult::NotInstalled => SourcesFinding::NotInstalled,
-            SourcesResult::NoSourcesCommand => SourcesFinding::NoSourcesCommand,
-            SourcesResult::Error(error) => SourcesFinding::Error(composed(error)),
-            SourcesResult::Unconfigured(message) => SourcesFinding::Error(composed(message)),
+            InstalledByResult::NotInstalled => InstalledByFinding::NotInstalled,
+            InstalledByResult::NoInstalledByCommand => InstalledByFinding::NoInstalledByCommand,
+            InstalledByResult::Error(error) => InstalledByFinding::Error(composed(error)),
+            InstalledByResult::Unconfigured(message) => {
+                InstalledByFinding::Error(composed(message))
+            }
             // selfie's sentence naming the command, so prose: a carriage return
             // or an escape sequence in the command shows as an escape, where a
             // tool's output would keep only what follows the last return.
-            SourcesResult::CouldNotRun(failure) => SourcesFinding::Error(composed(failure)),
+            InstalledByResult::CouldNotRun(failure) => InstalledByFinding::Error(composed(failure)),
         };
         Self {
             package: Name::new(&data.package_name),
             environment: Name::new(&data.environment),
-            command: command(data.sources_command.as_deref()),
+            command: command(data.installed_by_command.as_deref()),
             finding,
         }
     }

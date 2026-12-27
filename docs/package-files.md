@@ -82,8 +82,8 @@ package from another — `Neovim.YML`, `neovim.yml` and `neovim.yaml` all name t
 A directory holding two of them is reported as ambiguous rather than resolved silently, and
 `selfie sync push` refuses to carry it. No command uses either file: `apply` and `dotfiles drift`
 refuse the name when one of its files fails to parse or declares dotfiles for the environment in
-use, `package sources --all` refuses it once and exits 1 when one of its files fails to parse, is
-refused or declares the environment in use, every command naming it fails, `package list`,
+use, `package installed-by --all` refuses it once and exits 1 when one of its files fails to parse,
+is refused or declares the environment in use, every command naming it fails, `package list`,
 `spec list` and `spec search` show each file as a refused row (`package list` exits 3 until one is
 removed), and the interactive pickers do not offer it.
 
@@ -96,8 +96,8 @@ That makes the capitalization half a portability requirement rather than a style
 ### `environments`
 
 A map of environment names to their installation configurations. At least one environment must be
-defined, and `spec validate`, `apply`, `package install`, `package check` and `package sources` all
-refuse a package-directory spec that declares none. A standalone dotfile spec in the dotfiles
+defined, and `spec validate`, `apply`, `package install`, `package check` and `package installed-by`
+all refuse a package-directory spec that declares none. A standalone dotfile spec in the dotfiles
 directory declares none by design — see
 [And a package spec has to declare an environment at all](#and-a-package-spec-has-to-declare-an-environment-at-all).
 
@@ -290,9 +290,9 @@ already passes.
 ## Environment Configuration
 
 Each environment must have an `install` command. Everything else is optional: a `check` command, a
-`sources` command, `dependencies`, `recommends`, and `dotfiles`.
+`installed_by` command, `dependencies`, `recommends`, and `dotfiles`.
 
-An environment accepts only `install`, `check`, `sources`, `dependencies`, `recommends` and
+An environment accepts only `install`, `check`, `installed_by`, `dependencies`, `recommends` and
 `dotfiles`. `selfie spec validate` reports any other key and names the environment it is in, so a
 misspelled optional key such as `audt:` is caught rather than ignored.
 
@@ -475,7 +475,7 @@ A blank command counts as no command at all: one with nothing in it but whitespa
 characters such as a zero-width space, or a comment. `install: ""` is one, and so is the `# TODO`
 placeholder `selfie spec create` writes. A package whose install is blank can be installed only by
 already being installed: `selfie package install` runs its check, and refuses it unless the check
-says it is installed. A blank `check` or `sources` behaves as a missing one does when a command
+says it is installed. A blank `check` or `installed_by` behaves as a missing one does when a command
 runs, and `selfie spec validate` adds a note about it.
 
 `selfie package install` decides this for the package and every dependency before it installs
@@ -483,12 +483,12 @@ anything, and refuses one that cannot be installed, naming it and the package th
 dependency with no entry for the current environment is refused the same way. A recommend that
 cannot be installed is reported as a failed recommend, and none of its dependencies are installed.
 `selfie spec validate` reports a blank install as a warning for the current environment and as a
-note for another, and a blank check or sources command as a note, since leaving one out is valid. A
-command that is only a comment is blank in any shell's syntax, since every shell selfie runs
-commands through reads `#` as a comment.
+note for another, and a blank check or installed-by command as a note, since leaving one out is
+valid. A command that is only a comment is blank in any shell's syntax, since every shell selfie
+runs commands through reads `#` as a comment.
 
-> **Working Directory**: All install, check and sources commands automatically run in the package
-> directory (where the `.yaml` file is located). This means you can use relative paths like
+> **Working Directory**: All install, check and installed-by commands automatically run in the
+> package directory (where the `.yaml` file is located). This means you can use relative paths like
 > `./scripts/install.sh` without needing to manually change directories.
 
 **Multi-step with error handling (recommended):**
@@ -563,17 +563,17 @@ A service-state check like this one can fail right after the install, before the
 started, and so fail the install. Where that can happen, check the installed binary instead, as in
 `check: command -v docker`.
 
-### `sources`
+### `installed_by`
 
 Optional command that reports how the package was installed, so that you can find a tool installed
-by the wrong package manager, or by two of them. `selfie package sources <name>` runs it, and
-`selfie package sources --all` runs every `sources` command for the current environment.
+by the wrong package manager, or by two of them. `selfie package installed-by <name>` runs it, and
+`selfie package installed-by --all` runs every `installed_by` command for the current environment.
 
 ```yaml
 environments:
   macos:
     install: brew install ripgrep
-    sources: |
+    installed_by: |
       brew list ripgrep >/dev/null 2>&1 && echo homebrew
       test -x ~/.cargo/bin/rg && echo cargo
       true
@@ -597,7 +597,8 @@ example is clean when it prints `homebrew`, and a conflict when it prints `cargo
 The final `true` makes the command exit 0 when the package is missing. Without it, a check that
 finds nothing exits non-zero, which reports a failure instead of "not installed".
 
-With no `sources` command, `selfie package sources <name>` fails, and `--all` skips the package.
+With no `installed_by` command, `selfie package installed-by <name>` fails, and `--all` skips the
+package.
 
 ### `dependencies`
 
@@ -682,9 +683,9 @@ one run may not list every environment a missing spec affects. Validate again af
 
 ### Working Directory
 
-All install, check and sources commands automatically run in the **package directory** (where the
-`.yaml` file is located). This means you can use relative paths to reference scripts, configuration
-files, or other resources without needing to manually change directories.
+All install, check and installed-by commands automatically run in the **package directory** (where
+the `.yaml` file is located). This means you can use relative paths to reference scripts,
+configuration files, or other resources without needing to manually change directories.
 
 If selfie cannot enter the package directory, because it is missing, is not a directory, or is not
 searchable, the command fails before any of it runs, and the error names the directory. A directory
@@ -780,17 +781,18 @@ print will be read.**
 
 This is deliberate: watching an install run and reading a check's explanation are the point. But it
 means **a command that prints a credential prints it to the terminal, and can send it to a connected
-MCP client**: in the bounded output of an install that fails, in the names a sources command prints
-or its bounded error output, in a failing dotfile command's bounded error output, and in the text of
-a prompt a command shows when it asks for input. If a command needs a token, pass it through the
-environment or have the command read it directly — do not `echo` it.
+MCP client**: in the bounded output of an install that fails, in the names an installed-by command
+prints or its bounded error output, in a failing dotfile command's bounded error output, and in the
+text of a prompt a command shows when it asks for input. If a command needs a token, pass it through
+the environment or have the command read it directly — do not `echo` it.
 
 Failure reports are narrower. When a command exits non-zero, what selfie reports about the failure
 itself is the command and its exit code — and its standard error, cut to 2000 bytes of what the
 command wrote. A failing install's report also carries its standard output, cut the same way, for an
 MCP client that was shown none of it while it ran; the terminal does not repeat it. A failing check,
-`command` or `vars` dotfile entry, or `sources` command never repeats its standard output, and the
-same limit applies to its standard error and to the message a failing `sources` command produces.
+`command` or `vars` dotfile entry, or `installed_by` command never repeats its standard output, and
+the same limit applies to its standard error and to the message a failing `installed_by` command
+produces.
 
 The cut keeps **both ends** — the first 1000 bytes and the last 1000 — and replaces the middle with
 a marker naming how much went:
@@ -835,9 +837,9 @@ Where that standard error travels depends on which report carries it. A check fa
 the terminal only — the value an MCP client receives names the command and its exit code and stops
 there. An install that fails, is stopped by its timeout, or whose check then says it is not
 installed sends its bounded standard output and standard error to a connected MCP client too. A
-`sources` error is different: its message reaches a connected MCP client as well, which is why the
-same limit applies to it. Anything else you see about a failed command reached you through one of
-the channels above, as it ran.
+`installed_by` error is different: its message reaches a connected MCP client as well, which is why
+the same limit applies to it. Anything else you see about a failed command reached you through one
+of the channels above, as it ran.
 
 #### Credentials in command output
 
@@ -857,9 +859,9 @@ The user name goes too, since a personal access token is usually the _username_:
 fatal: could not read Password for 'https://***@github.com': terminal prompts disabled
 ```
 
-This covers an install's output as the terminal shows it, what a failed install, `check`, `sources`
-or dotfile command reports, a passing check's output, the names a `sources` command prints, a
-question a command asks on its terminal, and
+This covers an install's output as the terminal shows it, what a failed install, `check`,
+`installed_by` or dotfile command reports, a passing check's output, the names a `installed_by`
+command prints, a question a command asks on its terminal, and
 [git's own errors](sync.md#credentials-in-git-error-messages) — in the terminal and through the MCP
 server. It does not cover **what a `command` or `vars` dotfile entry prints to standard output**.
 That is the file's content, and it is deployed byte for byte.
@@ -1624,9 +1626,9 @@ server carries the reason, the line and the column and none of the file's text**
 answer travels further than your terminal does.
 
 `selfie_spec_validate_all`, `selfie_apply_dotfiles`, `selfie_dotfiles_list`,
-`selfie_dotfiles_drift`, `selfie_package_sources_all` and `selfie_spec_remove` report each spec file
-they could not load as a `spec_skipped` row, whose `level` is `error` for a file selfie would use
-and `warning` for a dotfiles spec whose name a package spec claims. `selfie_spec_list` and
+`selfie_dotfiles_drift`, `selfie_package_installed_by_all` and `selfie_spec_remove` report each spec
+file they could not load as a `spec_skipped` row, whose `level` is `error` for a file selfie would
+use and `warning` for a dotfiles spec whose name a package spec claims. `selfie_spec_list` and
 `selfie_package_list` return no such row: they list the file in their summary's `invalid_packages`,
 which has no `level`.
 
@@ -1649,7 +1651,7 @@ Commands that enumerate specs continue with the rest and name the file they skip
 - `selfie spec search`
 - `selfie package list`
 - `selfie spec validate --all`
-- `selfie package sources --all`
+- `selfie package installed-by --all`
 - `selfie dotfiles list`
 - `selfie apply`
 - `selfie dotfiles drift`
@@ -1734,7 +1736,7 @@ file's parent directory — the same base that `source` paths resolve against. T
 shell, so pipes, redirection, and `$(…)` are available.
 
 That shell is your **login shell**. It is the same shell `selfie package install`, `check` and
-`sources` use, and the same one the MCP server uses, so a command written in fish or zsh syntax
+`installed_by` use, and the same one the MCP server uses, so a command written in fish or zsh syntax
 behaves identically however you invoke it. Selfie picks the invocation by the file name of `SHELL`:
 
 | `SHELL`                                          | Commands run as     | `vars` and a whole-file `command` run as |
@@ -1788,9 +1790,9 @@ descriptor **is** the command's stdout, so writing to it is writing to stdout �
 there a command could not already reach.
 
 A command that `cd`s, or a profile that does, still changes the working directory the command ends
-up in. The same holds for install, check and sources commands: they start in the package directory,
-and a shell startup file that `cd`s (a login profile, fish's `config.fish`, zsh's `.zshenv`, or a
-file named by `BASH_ENV`) moves them before they run.
+up in. The same holds for install, check and installed-by commands: they start in the package
+directory, and a shell startup file that `cd`s (a login profile, fish's `config.fish`, zsh's
+`.zshenv`, or a file named by `BASH_ENV`) moves them before they run.
 
 Content is written byte for byte, including any trailing newline. `op read` commonly appends one; if
 your existing target lacks it you will get a conflict on first apply. Strip it in your own command
@@ -2334,7 +2336,7 @@ key, **nothing at all** to deploy, a run that looks completely successful and di
 ```
 
 When several packages are refused for the same reason, `selfie apply`, `selfie dotfiles drift`,
-`selfie package sources --all` and `selfie sync status` print one line naming them all, such as
+`selfie package installed-by --all` and `selfie sync status` print one line naming them all, such as
 `⚠ Skipping 3 packages (a, b, c): unknown field 'version'; …`, so the finding you ran the command
 for is not buried under copies of one sentence. With `--verbose` each package gets its own line.
 Every package refused whole is reported before anything is deployed.
@@ -2345,7 +2347,7 @@ wrote. It counts as a refusal, so [the run exits non-zero](../README.md#a-refusa
 `selfie spec validate` reports the same keys in the same words, and the commands that rewrite a
 package file refuse them too — all three agree on the set.
 
-`selfie package install`, `check` and `sources` refuse the same file rather than skipping it,
+`selfie package install`, `check` and `installed-by` refuse the same file rather than skipping it,
 because each was given one package name and has nothing else to do:
 
 ```
@@ -2385,8 +2387,8 @@ example above depends on it — while `_target:` inside an entry is refused.
 
 ### And to the keys inside an environment
 
-The third list is an environment's own fields — `_install`, `_check`, `_sources`, `_dependencies`,
-`_recommends` or `_dotfiles` inside an `environments.<env>` mapping:
+The third list is an environment's own fields — `_install`, `_check`, `_installed_by`,
+`_dependencies`, `_recommends` or `_dotfiles` inside an `environments.<env>` mapping:
 
 ```yaml
 name: myapp
@@ -2652,7 +2654,8 @@ install: |
 ### 4. Use External Scripts for Complex Installations
 
 For complex multi-step installations, consider using external shell scripts. Install, check and
-sources commands run in the package directory, so you can reference scripts using relative paths:
+installed-by commands run in the package directory, so you can reference scripts using relative
+paths:
 
 ```yaml
 environments:

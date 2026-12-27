@@ -1,11 +1,11 @@
 use selfie::package::{
-    event::{OperationFailure, OperationResult, PackageEvent, SourcesResultData},
+    event::{InstalledByResultData, OperationFailure, OperationResult, PackageEvent},
     port::PackageError,
     service::PackageService,
 };
 
 use crate::formatters::comma_joined;
-use crate::received::{InstallSources, SourcesFinding};
+use crate::received::{InstalledBy, InstalledByFinding};
 use crate::terminal_text::{Literal, Paint, Shown, lit, shown};
 use crate::{
     commands::presentation,
@@ -15,24 +15,27 @@ use crate::{
     status_style,
 };
 
-pub(crate) async fn handle_sources(
+pub(crate) async fn handle_installed_by(
     service: &impl PackageService,
     package_name: &str,
     config: &CliConfig,
     display: &DisplayManager,
 ) -> Exit {
-    tracing::debug!("Running sources command for package: {}", package_name);
+    tracing::debug!("Running installed-by command for package: {}", package_name);
 
-    let event_stream = service.sources(package_name).await;
+    let event_stream = service.installed_by(package_name).await;
 
     let processor = EventProcessor::new(display.clone());
     let result = processor
         .process_events(event_stream, |event| match event {
-            PackageEvent::SourcesResultCompleted { sources_result, .. } => {
+            PackageEvent::InstalledByResultCompleted {
+                installed_by_result,
+                ..
+            } => {
                 if display.is_verbose() {
-                    display_sources_result_card(sources_result, display);
+                    display_installed_by_result_card(installed_by_result, display);
                 } else {
-                    display_sources_output_only(sources_result, display);
+                    display_installed_by_output_only(installed_by_result, display);
                 }
                 true
             }
@@ -52,19 +55,22 @@ pub(crate) async fn handle_sources(
     result.exit
 }
 
-pub(crate) async fn handle_sources_all(
+pub(crate) async fn handle_installed_by_all(
     service: &impl PackageService,
     display: &DisplayManager,
 ) -> Exit {
-    tracing::debug!("Running sources command for all packages");
+    tracing::debug!("Running installed-by command for all packages");
 
-    let event_stream = service.sources_all().await;
+    let event_stream = service.installed_by_all().await;
 
     let processor = EventProcessor::new(display.clone());
     let result = processor
         .process_events(event_stream, |event| match event {
-            PackageEvent::SourcesResultCompleted { sources_result, .. } => {
-                display_sources_summary_line(sources_result, display);
+            PackageEvent::InstalledByResultCompleted {
+                installed_by_result,
+                ..
+            } => {
+                display_installed_by_summary_line(installed_by_result, display);
                 true
             }
             _ => false,
@@ -92,107 +98,124 @@ fn display_environment_error(
             config.environment(),
             available_environments,
             display,
-            presentation::PackageCommand::Sources,
+            presentation::PackageCommand::InstalledBy,
         );
     } else {
         presentation::display_generic_environment_suggestion(
             package_name,
             config.environment(),
             display,
-            presentation::PackageCommand::Sources,
+            presentation::PackageCommand::InstalledBy,
         );
     }
 }
 
-fn display_sources_output_only(sources_result: &SourcesResultData, display: &DisplayManager) {
-    let install_sources = InstallSources::from(sources_result);
-    let name = install_sources.package;
-    match install_sources.finding {
-        SourcesFinding::Clean { sources } => {
+fn display_installed_by_output_only(
+    installed_by_result: &InstalledByResultData,
+    display: &DisplayManager,
+) {
+    let installed_by = InstalledBy::from(installed_by_result);
+    let name = installed_by.package;
+    match installed_by.finding {
+        InstalledByFinding::Clean { sources } => {
             display.print_success(shown!("{} — clean ({})", name, comma_joined(sources)));
         }
-        SourcesFinding::Conflicts { unexpected, .. } => {
+        InstalledByFinding::Conflicts { unexpected, .. } => {
             display.print_warning(shown!(
                 "{} — conflicts detected: unexpected source(s): {}",
                 name,
                 comma_joined(unexpected)
             ));
         }
-        SourcesFinding::NotInstalled => {
+        InstalledByFinding::NotInstalled => {
             display.print_info(shown!("{} — not installed", name));
         }
-        SourcesFinding::NoSourcesCommand => {
-            display.print_info(shown!("{} — no sources command defined", name));
+        InstalledByFinding::NoInstalledByCommand => {
+            display.print_info(shown!("{} — no installed-by command defined", name));
         }
-        SourcesFinding::Error(error) => {
+        InstalledByFinding::Error(error) => {
             display.print_error(shown!("{} — error: {}", name, error));
         }
     }
 }
 
-fn display_sources_summary_line(sources_result: &SourcesResultData, display: &DisplayManager) {
+fn display_installed_by_summary_line(
+    installed_by_result: &InstalledByResultData,
+    display: &DisplayManager,
+) {
     let label = |text: Literal, paint: Paint| Shown::from(text).painted(paint);
-    let install_sources = InstallSources::from(sources_result);
+    let installed_by = InstalledBy::from(installed_by_result);
 
-    let status = match install_sources.finding {
-        SourcesFinding::Clean { sources } => {
+    let status = match installed_by.finding {
+        InstalledByFinding::Clean { sources } => {
             shown!(
                 "{} ({})",
                 label(lit!("clean"), |s| s.green()),
                 comma_joined(sources)
             )
         }
-        SourcesFinding::Conflicts { unexpected, .. } => shown!(
+        InstalledByFinding::Conflicts { unexpected, .. } => shown!(
             "{} — unexpected: {}",
             label(lit!("CONFLICTS"), |s| s.red().bold()),
             comma_joined(unexpected)
         ),
-        SourcesFinding::NotInstalled => label(lit!("not installed"), |s| s.dim()),
-        SourcesFinding::NoSourcesCommand => label(lit!("no sources command"), |s| s.dim()),
-        SourcesFinding::Error(error) => {
+        InstalledByFinding::NotInstalled => label(lit!("not installed"), |s| s.dim()),
+        InstalledByFinding::NoInstalledByCommand => {
+            label(lit!("no installed-by command"), |s| s.dim())
+        }
+        InstalledByFinding::Error(error) => {
             shown!("{}: {}", label(lit!("error"), |s| s.red()), error)
         }
     };
 
-    display.println_after(shown!("  {}: ", install_sources.package), status);
+    display.println_after(shown!("  {}: ", installed_by.package), status);
 }
 
-fn display_sources_result_card(sources_result: &SourcesResultData, display: &DisplayManager) {
-    let install_sources = InstallSources::from(sources_result);
+fn display_installed_by_result_card(
+    installed_by_result: &InstalledByResultData,
+    display: &DisplayManager,
+) {
+    let installed_by = InstalledBy::from(installed_by_result);
 
-    // The status and what the sources check found, as fields after the common ones.
-    let status: Vec<(Literal, Shown)> = match install_sources.finding {
-        SourcesFinding::Clean { sources } => vec![
-            (lit!("Status"), status_style::format_sources_clean()),
+    // The status and what the installed-by check found, as fields after the common ones.
+    let status: Vec<(Literal, Shown)> = match installed_by.finding {
+        InstalledByFinding::Clean { sources } => vec![
+            (lit!("Status"), status_style::format_installed_by_clean()),
             (lit!("Sources"), comma_joined(sources)),
         ],
-        SourcesFinding::Conflicts {
+        InstalledByFinding::Conflicts {
             sources,
             expected,
             unexpected,
         } => vec![
-            (lit!("Status"), status_style::format_sources_conflicts()),
+            (
+                lit!("Status"),
+                status_style::format_installed_by_conflicts(),
+            ),
             (lit!("All sources"), comma_joined(sources)),
             (lit!("Expected"), comma_joined(expected)),
             (lit!("Unexpected"), comma_joined(unexpected)),
         ],
-        SourcesFinding::NotInstalled => {
+        InstalledByFinding::NotInstalled => {
             vec![(lit!("Status"), status_style::format_not_installed(None))]
         }
-        SourcesFinding::NoSourcesCommand => {
-            vec![(lit!("Status"), status_style::format_no_sources_command())]
+        InstalledByFinding::NoInstalledByCommand => {
+            vec![(
+                lit!("Status"),
+                status_style::format_no_installed_by_command(),
+            )]
         }
-        SourcesFinding::Error(error) => vec![
+        InstalledByFinding::Error(error) => vec![
             (lit!("Status"), status_style::format_status_error()),
             (lit!("Details"), error),
         ],
     };
 
     display
-        .result_card(lit!("Package Sources"))
-        .field(lit!("Package"), install_sources.package)
-        .field(lit!("Environment"), install_sources.environment)
-        .command_if(lit!("Command"), install_sources.command)
+        .result_card(lit!("Package Installed By"))
+        .field(lit!("Package"), installed_by.package)
+        .field(lit!("Environment"), installed_by.environment)
+        .command_if(lit!("Command"), installed_by.command)
         .styled_fields(status)
         .print();
 }
@@ -202,46 +225,46 @@ mod tests {
     use super::*;
     use crate::display_manager::column;
     use selfie::commands::{BoundedText, RedactedText};
-    use selfie::package::event::{CheckFailure, SourcesError, SourcesResult};
+    use selfie::package::event::{CheckFailure, InstalledByError, InstalledByResult};
 
-    // Every view of a sources result shows the package's name and sources as names,
+    // Every view of an installed-by result shows the package's name and sources as names,
     // so an invisible character in one shows as an escape in each, whatever
     // the command found.
     #[test]
-    fn each_sources_view_shows_names_and_sources_escaped() {
+    fn each_installed_by_view_shows_names_and_sources_escaped() {
         let failure = CheckFailure::TimedOut(selfie::commands::runner::TimedOut::new(
             "sleep 9",
             std::time::Duration::from_secs(1),
             selfie::commands::runner::TimeLimit::Total,
         ));
         let results = [
-            SourcesResult::Clean {
+            InstalledByResult::Clean {
                 sources: vec![RedactedText::new("brew\u{200B}")],
             },
-            SourcesResult::Conflicts {
+            InstalledByResult::Conflicts {
                 sources: ["brew\u{200B}", "npm"].map(RedactedText::new).to_vec(),
                 expected: vec!["npm".to_string()],
             },
-            SourcesResult::NotInstalled,
-            SourcesResult::NoSourcesCommand,
-            SourcesResult::Error(SourcesError::PackageNotLoaded),
-            SourcesResult::CouldNotRun(failure),
+            InstalledByResult::NotInstalled,
+            InstalledByResult::NoInstalledByCommand,
+            InstalledByResult::Error(InstalledByError::PackageNotLoaded),
+            InstalledByResult::CouldNotRun(failure),
         ];
         for result in results {
             let names_sources = matches!(
                 result,
-                SourcesResult::Clean { .. } | SourcesResult::Conflicts { .. }
+                InstalledByResult::Clean { .. } | InstalledByResult::Conflicts { .. }
             );
-            let data = SourcesResultData {
+            let data = InstalledByResultData {
                 package_name: "p\u{200B}".to_string(),
                 environment: "test".to_string(),
-                sources_command: None,
+                installed_by_command: None,
                 result,
             };
             let views: [&dyn Fn(&DisplayManager); 3] = [
-                &|display| display_sources_output_only(&data, display),
-                &|display| display_sources_summary_line(&data, display),
-                &|display| display_sources_result_card(&data, display),
+                &|display| display_installed_by_output_only(&data, display),
+                &|display| display_installed_by_summary_line(&data, display),
+                &|display| display_installed_by_result_card(&data, display),
             ];
             for view in views {
                 let display = DisplayManager::new(false);
@@ -261,10 +284,10 @@ mod tests {
         }
     }
 
-    // A sources check that could not run shows its command as prose in each of the
-    // three places a sources result is shown.
+    // An installed-by check that could not run shows its command as prose in each of the
+    // three places an installed-by result is shown.
     #[test]
-    fn a_sources_check_that_could_not_run_shows_its_command_escaped_in_every_view() {
+    fn an_installed_by_check_that_could_not_run_shows_its_command_escaped_in_every_view() {
         // A command holding a carriage return and an escape sequence: as prose
         // both show as escapes, where a tool's output would keep only the text
         // after the return and drop the sequence.
@@ -273,16 +296,16 @@ mod tests {
             std::time::Duration::from_secs(1),
             selfie::commands::runner::TimeLimit::Total,
         ));
-        let data = SourcesResultData {
+        let data = InstalledByResultData {
             package_name: "p".to_string(),
             environment: "test".to_string(),
-            sources_command: Some("sleep 9".to_string()),
-            result: SourcesResult::CouldNotRun(failure),
+            installed_by_command: Some("sleep 9".to_string()),
+            result: InstalledByResult::CouldNotRun(failure),
         };
         let display = DisplayManager::new(false);
-        display_sources_output_only(&data, &display);
-        display_sources_summary_line(&data, &display);
-        display_sources_result_card(&data, &display);
+        display_installed_by_output_only(&data, &display);
+        display_installed_by_summary_line(&data, &display);
+        display_installed_by_result_card(&data, &display);
 
         let printed = display.printed();
         let shown = printed
@@ -292,45 +315,45 @@ mod tests {
         assert_eq!(shown, 3, "{printed:?}");
     }
 
-    // A sources check that could not run prints, in each of the three places a
-    // sources result is shown, what a failed sources command prints around its own
+    // An installed-by check that could not run prints, in each of the three places an
+    // installed-by result is shown, what a failed installed-by command prints around its own
     // sentence.
     #[test]
-    fn a_sources_check_that_could_not_run_prints_as_a_sources_check_error() {
+    fn an_installed_by_check_that_could_not_run_prints_as_an_installed_by_check_error() {
         let failure = CheckFailure::TimedOut(selfie::commands::runner::TimedOut::new(
             "sleep 9",
             std::time::Duration::from_secs(1),
             selfie::commands::runner::TimeLimit::Total,
         ));
-        let row = |result| SourcesResultData {
+        let row = |result| InstalledByResultData {
             package_name: "p".to_string(),
             environment: "test".to_string(),
-            sources_command: Some("sleep 9".to_string()),
+            installed_by_command: Some("sleep 9".to_string()),
             result,
         };
         // What each place prints, with `sentence` replaced by one word.
-        let printed = |data: &SourcesResultData, sentence: &str| {
+        let printed = |data: &InstalledByResultData, sentence: &str| {
             let display = DisplayManager::new(false);
-            display_sources_output_only(data, &display);
-            display_sources_summary_line(data, &display);
-            display_sources_result_card(data, &display);
+            display_installed_by_output_only(data, &display);
+            display_installed_by_summary_line(data, &display);
+            display_installed_by_result_card(data, &display);
             display
                 .printed()
                 .into_iter()
                 .map(|(stream, line)| (stream, line.replace(sentence, "SENTENCE")))
                 .collect::<Vec<_>>()
         };
-        let failed = SourcesError::CommandFailed {
+        let failed = InstalledByError::CommandFailed {
             exit_code: Some(3),
             stderr: BoundedText::bound(b"locked"),
         };
 
         let could_not_run = printed(
-            &row(SourcesResult::CouldNotRun(failure.clone())),
+            &row(InstalledByResult::CouldNotRun(failure.clone())),
             &failure.to_string(),
         );
         let error = printed(
-            &row(SourcesResult::Error(failed.clone())),
+            &row(InstalledByResult::Error(failed.clone())),
             &failed.to_string(),
         );
 
@@ -345,26 +368,26 @@ mod tests {
         );
     }
 
-    // A sources error's lines after the first continue under its first: in the
+    // An installed-by error's lines after the first continue under its first: in the
     // summary line under `error`, past the package's name, and in the card
     // under the Details value.
     #[test]
-    fn a_sources_check_error_continues_under_its_text() {
-        let data = SourcesResultData {
+    fn an_installed_by_check_error_continues_under_its_text() {
+        let data = InstalledByResultData {
             package_name: "pkg".to_string(),
             environment: "test".to_string(),
-            sources_command: None,
-            result: SourcesResult::Error(SourcesError::CommandFailed {
+            installed_by_command: None,
+            result: InstalledByResult::Error(InstalledByError::CommandFailed {
                 exit_code: None,
                 stderr: BoundedText::bound(b"e1\ne2"),
             }),
         };
 
         let display = DisplayManager::new(false);
-        display_sources_summary_line(&data, &display);
+        display_installed_by_summary_line(&data, &display);
         let summary = display.written().join("\n");
         assert!(
-            summary.starts_with("  pkg: error: Sources command failed: e1"),
+            summary.starts_with("  pkg: error: Installed-by command failed: e1"),
             "{summary:?}"
         );
         assert_eq!(
@@ -374,7 +397,7 @@ mod tests {
         );
 
         let display = DisplayManager::new(false);
-        display_sources_result_card(&data, &display);
+        display_installed_by_result_card(&data, &display);
         let details = display
             .written()
             .into_iter()
@@ -382,7 +405,7 @@ mod tests {
             .expect("the card has details");
         assert_eq!(
             column(&details, "e2"),
-            column(&details, "Sources command"),
+            column(&details, "Installed-by command"),
             "{details:?}"
         );
     }

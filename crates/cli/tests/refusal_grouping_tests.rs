@@ -28,7 +28,7 @@ fn sandbox() -> tempfile::TempDir {
         fs::write(
             packages.join(format!("{name}.yaml")),
             format!(
-                "name: {name}\nversion: 1\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n    sources: \"echo x\"\n"
+                "name: {name}\nversion: 1\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n    installed_by: \"echo x\"\n"
             ),
         )
         .unwrap();
@@ -88,10 +88,10 @@ fn apply_dry_run_groups_its_refusals() {
 }
 
 #[test]
-fn sources_all_groups_its_refusals() {
+fn installed_by_all_groups_its_refusals() {
     let temp_dir = sandbox();
 
-    let out = run(&temp_dir, &["package", "sources", "--all"]);
+    let out = run(&temp_dir, &["package", "installed-by", "--all"]);
 
     assert_grouped(&out);
 }

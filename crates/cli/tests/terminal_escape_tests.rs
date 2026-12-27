@@ -61,7 +61,7 @@ fn torture() -> tempfile::TempDir {
              \x20 - source: \"x\\n✓ fake\"\n    target: \"~/.fake\"\n\
              environments:\n  {SELFIE_ENV}:\n    install: \"touch installed\"\n\
              \x20   check: \"test -e installed && echo 'k{HOSTILE}' # c{HOSTILE}\"\n\
-             \x20   sources: \"echo 'a{HOSTILE}'\"\n"
+             \x20   installed_by: \"echo 'a{HOSTILE}'\"\n"
         ),
     )
     .unwrap();
@@ -289,7 +289,7 @@ const COMMANDS: &[(&[&str], &str, bool)] = &[
     (&["package", "list"], r"bad\u{1b}[2Jname", false),
     (&["package", "check", "torture"], "torture", false),
     (
-        &["package", "sources", "torture"],
+        &["package", "installed-by", "torture"],
         r"a\u{202e}\u{200b}",
         false,
     ),
@@ -2348,17 +2348,17 @@ fn a_carriage_return_erases_nothing_of_a_failures_reason() {
     }
 }
 
-// A carriage return in what a failing sources command wrote acts on that text
+// A carriage return in what a failing installed-by command wrote acts on that text
 // alone: selfie's own words before it stay, whichever command shows them.
 #[test]
-fn a_sources_commands_stderr_leaves_selfies_words_whole() {
+fn an_installed_by_commands_stderr_leaves_selfies_words_whole() {
     let temp = setup_default_test_config();
     let words = temp.path().join("words");
     fs::write(
         temp.path().join("packages/tool.yml"),
         format!(
             "name: tool\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n    \
-             sources: \"cat '{}' >&2; exit 3\"\n",
+             installed_by: \"cat '{}' >&2; exit 3\"\n",
             words.display()
         ),
     )
@@ -2379,11 +2379,11 @@ fn a_sources_commands_stderr_leaves_selfies_words_whole() {
     ] {
         fs::write(&words, stderr).unwrap();
         for args in [
-            ["package", "sources", "tool"],
-            ["package", "sources", "--all"],
+            ["package", "installed-by", "tool"],
+            ["package", "installed-by", "--all"],
         ] {
             let printed = printed(&temp, &args);
-            let sentence = format!("Sources command failed (exit code 3){first}");
+            let sentence = format!("Installed-by command failed (exit code 3){first}");
             let lines: Vec<&str> = printed.lines().collect();
             let at = lines
                 .iter()

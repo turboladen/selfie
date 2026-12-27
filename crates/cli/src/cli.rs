@@ -148,7 +148,7 @@ pub(crate) enum ClapCommands {
     /// on the YAML files that describe packages, without running any commands.
     Spec(SpecCommands),
 
-    /// Package (runtime) operations — install, check, sources, list, status
+    /// Package (runtime) operations — install, check, installed-by, list, status
     ///
     /// Commands for installing, checking, listing, and querying runtime status
     /// of packages. These execute configured commands on the system.
@@ -394,12 +394,12 @@ pub(crate) enum PackageSubcommands {
 
     /// Report where a package was installed from and flag conflicting sources
     ///
-    /// Runs the package's configured sources command to detect how it's installed
+    /// Runs the package's configured installed-by command to detect how it's installed
     /// and whether there are conflicting installations via multiple package managers.
     ///
-    /// Example: `selfie package sources prettier`
-    /// Example: `selfie package sources --all`
-    Sources {
+    /// Example: `selfie package installed-by prettier`
+    /// Example: `selfie package installed-by --all`
+    InstalledBy {
         /// Name of the package to check (required unless --all is used)
         #[arg(conflicts_with = "all", required_unless_present = "all", add = ArgValueCompleter::new(complete_package_names))]
         package_name: Option<String>,

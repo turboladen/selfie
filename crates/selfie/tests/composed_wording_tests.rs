@@ -8,19 +8,21 @@ use std::sync::Arc;
 
 use selfie::fs::{AbsentReason, IoFailure};
 
-// How a single sources check ended, for each result whose words do not follow
-// "sources check completed" as they are, and one whose words do.
+// How a single installed-by check ended, for each result whose words do not follow
+// "installed-by check completed" as they are, and one whose words do.
 #[test]
-fn a_sources_result_is_worded_whole() {
-    use selfie::package::event::{OperationSuccess, SourcesError, SourcesResult, StepCount};
+fn an_installed_by_result_is_worded_whole() {
+    use selfie::package::event::{
+        InstalledByError, InstalledByResult, OperationSuccess, StepCount,
+    };
 
     let shown = [
-        SourcesResult::NotInstalled,
-        SourcesResult::NoSourcesCommand,
-        SourcesResult::Error(SourcesError::PackageNotLoaded),
+        InstalledByResult::NotInstalled,
+        InstalledByResult::NoInstalledByCommand,
+        InstalledByResult::Error(InstalledByError::PackageNotLoaded),
     ]
     .map(|result| {
-        OperationSuccess::package_sources_checked(
+        OperationSuccess::package_installed_by_checked(
             "tool".to_string(),
             "env".to_string(),
             result,
@@ -32,9 +34,9 @@ fn a_sources_result_is_worded_whole() {
     assert_worded(
         &shown,
         &[
-            "Package 'tool' sources check completed and found it not installed in environment 'env'",
-            "Package 'tool' has no sources command defined in environment 'env'",
-            "Package 'tool' sources check completed with errors in environment 'env'",
+            "Package 'tool' installed-by check completed and found it not installed in environment 'env'",
+            "Package 'tool' has no installed-by command defined in environment 'env'",
+            "Package 'tool' installed-by check completed with errors in environment 'env'",
         ],
     );
 }
@@ -82,8 +84,8 @@ fn assert_worded(shown: &[String], expected: &[&str]) {
 
 const SUCCESSES: &[&str] = &[
     "Package 'tool' check completed successfully in environment 'env'",
-    "Package 'tool' sources check completed clean in environment 'env'",
-    "Sources check completed for 3 package(s) in environment 'env': 1 with conflicts, 1 not installed, 0 could not be checked, 1 spec(s) left out",
+    "Package 'tool' installed-by check completed clean in environment 'env'",
+    "Installed-by check completed for 3 package(s) in environment 'env': 1 with conflicts, 1 not installed, 0 could not be checked, 1 spec(s) left out",
     "Package 'tool' was already installed in environment 'env', at /p/tool.yml",
     "Package 'tool' installed in environment 'env'; could not answer for: tool (refused); selfie failed for: tool (an unexpected lookup error)",
     "Package 'tool' validation failed with 2 error(s) and 1 warning(s) in environment 'env'",

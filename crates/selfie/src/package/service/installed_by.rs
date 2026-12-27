@@ -1,4 +1,4 @@
-//! Helps break down the pieces of running the `package sources` command.
+//! Helps break down the pieces of running the `package installed-by` command.
 
 use super::steps;
 use crate::{
@@ -7,8 +7,8 @@ use crate::{
     package::{
         GetPackage,
         event::{
-            CheckFailure, EventSender, OperationFailure, OperationResult, OperationSuccess,
-            SourcesError, SourcesResult, SourcesResultData, StepEnding,
+            CheckFailure, EventSender, InstalledByError, InstalledByResult, InstalledByResultData,
+            OperationFailure, OperationResult, OperationSuccess, StepEnding,
         },
         port::PackageRepository,
         service::ProgressTracker,
@@ -17,7 +17,7 @@ use crate::{
 };
 use tokio_util::sync::CancellationToken;
 
-pub(super) async fn handle_sources<PR, CR>(
+pub(super) async fn handle_installed_by<PR, CR>(
     package_name: &str,
     repo: &PR,
     config: &SelfieConfig,
@@ -42,8 +42,8 @@ where
         return refusal;
     }
 
-    // Step 2: Get environment-specific sources command
-    let (sources_command, dependencies) = match get_sources_command(
+    // Step 2: Get environment-specific installed-by command
+    let (installed_by_command, dependencies) = match get_installed_by_command(
         package_name,
         &package_blob,
         config.environment(),
@@ -56,11 +56,11 @@ where
         Err(result) => return *result,
     };
 
-    // Step 3: Execute the sources command
-    let sources_result = execute_sources_command(
+    // Step 3: Execute the installed-by command
+    let installed_by_result = execute_installed_by_command(
         package_name,
         config.environment(),
-        sources_command.as_deref(),
+        installed_by_command.as_deref(),
         &dependencies,
         config.package_directory(),
         command_runner,
@@ -70,19 +70,21 @@ where
     )
     .await;
 
-    // Send the sources result event
-    sender.send_sources_result(sources_result.clone()).await;
+    // Send the installed-by result event
+    sender
+        .send_installed_by_result(installed_by_result.clone())
+        .await;
 
     // Return appropriate operation result
-    OperationResult::Success(OperationSuccess::package_sources_checked(
+    OperationResult::Success(OperationSuccess::package_installed_by_checked(
         package_name.to_string(),
         config.environment().to_string(),
-        sources_result.result,
+        installed_by_result.result,
         (progress.current_step(), progress.total_steps()).into(),
     ))
 }
 
-pub(super) async fn handle_sources_all<PR, CR>(
+pub(super) async fn handle_installed_by_all<PR, CR>(
     repo: &PR,
     config: &SelfieConfig,
     command_runner: &CR,
@@ -102,7 +104,7 @@ where
         Err(err) => return OperationResult::Failure(err.into()),
     };
 
-    // `valid_packages` drops a file that could not be loaded, and `sources` is
+    // `valid_packages` drops a file that could not be loaded, and `installed-by` is
     // a command a user runs precisely to be told what selfie found. Reporting
     // nothing would mean an unreadable spec is checked by neither this run nor
     // the user, so it warns per file the way `validate_all` does, and counts it
@@ -123,7 +125,7 @@ where
     // would have been checked or refused: the file declares this environment, is
     // refused whole, or did not parse. A file that did not parse already has its
     // own row and count, so the refusal leaves it out, and a name with such a file
-    // is not counted again. No sources command runs for any file of the name.
+    // is not counted again. No installed-by command runs for any file of the name.
     let environment = config.environment();
     let names = packages.names();
     let loaded: Vec<&crate::package::Package> = packages.valid_packages().collect();
@@ -180,7 +182,7 @@ where
     // A spec whose `environments:` a shadowing key hides parses, so it reaches
     // `valid_packages` and the filter below drops it for declaring nothing about
     // this machine -- indistinguishable from a package that genuinely declares no
-    // environment here, and absent from the run with no diagnostic. `sources <name>`
+    // environment here, and absent from the run with no diagnostic. `installed-by <name>`
     // refuses the same file, so this run has to say it left it out.
     //
     // Counted as a refusal, as an unparsable file is above.
@@ -206,7 +208,7 @@ where
 
     let total_packages = package_names.len();
     let max_concurrent = config.max_concurrency().get();
-    let mut tally = SourcesTally::default();
+    let mut tally = InstalledByTally::default();
 
     // Check packages concurrently in chunks, bounded by max_concurrency.
     // Uses chunks+join_all (not semaphore+spawn) because the function takes
@@ -218,7 +220,9 @@ where
 
         let futures: Vec<_> = chunk
             .iter()
-            .map(|name| check_sources_in_bulk(name, repo, config, command_runner, sender, token))
+            .map(|name| {
+                check_installed_by_in_bulk(name, repo, config, command_runner, sender, token)
+            })
             .collect();
 
         for result in futures::future::join_all(futures)
@@ -230,7 +234,7 @@ where
         }
     }
 
-    OperationResult::Success(OperationSuccess::AllPackageSourcesChecked {
+    OperationResult::Success(OperationSuccess::AllPackageInstalledByChecked {
         checked_count: total_packages,
         conflict_count: tally.conflicts,
         not_installed_count: tally.not_installed,
@@ -241,25 +245,25 @@ where
     })
 }
 
-/// What the sources checks in a bulk run found, counted as they finish.
+/// What the installed-by checks in a bulk run found, counted as they finish.
 #[derive(Default)]
-struct SourcesTally {
+struct InstalledByTally {
     conflicts: usize,
     not_installed: usize,
     errors: usize,
 }
 
-impl SourcesTally {
-    fn count(&mut self, result: &SourcesResult) {
+impl InstalledByTally {
+    fn count(&mut self, result: &InstalledByResult) {
         match result {
-            SourcesResult::Conflicts { .. } => self.conflicts += 1,
-            SourcesResult::NotInstalled => self.not_installed += 1,
-            SourcesResult::Error(_)
-            | SourcesResult::CouldNotRun(_)
-            | SourcesResult::Unconfigured(_) => {
+            InstalledByResult::Conflicts { .. } => self.conflicts += 1,
+            InstalledByResult::NotInstalled => self.not_installed += 1,
+            InstalledByResult::Error(_)
+            | InstalledByResult::CouldNotRun(_)
+            | InstalledByResult::Unconfigured(_) => {
                 self.errors += 1;
             }
-            SourcesResult::Clean { .. } | SourcesResult::NoSourcesCommand => {}
+            InstalledByResult::Clean { .. } | InstalledByResult::NoInstalledByCommand => {}
         }
     }
 }
@@ -269,14 +273,14 @@ impl SourcesTally {
 /// Errors are emitted as events rather than propagated, so the bulk
 /// operation can continue with remaining packages. `None` when the run was
 /// canceled before this package was checked.
-async fn check_sources_in_bulk<PR, CR>(
+async fn check_installed_by_in_bulk<PR, CR>(
     package_name: &str,
     repo: &PR,
     config: &SelfieConfig,
     command_runner: &CR,
     sender: &EventSender,
     token: &CancellationToken,
-) -> Option<SourcesResult>
+) -> Option<InstalledByResult>
 where
     PR: PackageRepository,
     CR: CommandRunner,
@@ -292,19 +296,19 @@ where
         match steps::fetch_package(repo, package_name, sender, &mut pkg_progress).await {
             Ok(pkg) => pkg,
             Err(_) => {
-                let sources_result = SourcesResultData {
+                let installed_by_result = InstalledByResultData {
                     package_name: package_name.to_string(),
                     environment: config.environment().to_string(),
-                    sources_command: None,
-                    result: SourcesResult::Error(SourcesError::PackageNotLoaded),
+                    installed_by_command: None,
+                    result: InstalledByResult::Error(InstalledByError::PackageNotLoaded),
                 };
-                let result = sources_result.result.clone();
-                sender.send_sources_result(sources_result).await;
+                let result = installed_by_result.result.clone();
+                sender.send_installed_by_result(installed_by_result).await;
                 return Some(result);
             }
         };
 
-    let (sources_command, dependencies) = match get_sources_command(
+    let (installed_by_command, dependencies) = match get_installed_by_command(
         package_name,
         &package_blob,
         config.environment(),
@@ -315,11 +319,11 @@ where
     {
         Ok(result) => result,
         Err(_) => {
-            let sources_result = SourcesResultData {
+            let installed_by_result = InstalledByResultData {
                 package_name: package_name.to_string(),
                 environment: config.environment().to_string(),
-                sources_command: None,
-                result: SourcesResult::Unconfigured(
+                installed_by_command: None,
+                result: InstalledByResult::Unconfigured(
                     crate::parts::Parts::new()
                         .text("Environment '")
                         .name(config.environment())
@@ -329,16 +333,16 @@ where
                         .into(),
                 ),
             };
-            let result = sources_result.result.clone();
-            sender.send_sources_result(sources_result).await;
+            let result = installed_by_result.result.clone();
+            sender.send_installed_by_result(installed_by_result).await;
             return Some(result);
         }
     };
 
-    let sources_result = execute_sources_command(
+    let installed_by_result = execute_installed_by_command(
         package_name,
         config.environment(),
-        sources_command.as_deref(),
+        installed_by_command.as_deref(),
         &dependencies,
         config.package_directory(),
         command_runner,
@@ -348,12 +352,12 @@ where
     )
     .await;
 
-    let result = sources_result.result.clone();
-    sender.send_sources_result(sources_result).await;
+    let result = installed_by_result.result.clone();
+    sender.send_installed_by_result(installed_by_result).await;
     Some(result)
 }
 
-async fn get_sources_command(
+async fn get_installed_by_command(
     package_name: &str,
     package_blob: &GetPackage,
     current_env: &str,
@@ -369,20 +373,20 @@ async fn get_sources_command(
 
     let dependencies = env_config.dependencies().to_vec();
 
-    // Get sources command from environment (it's optional)
-    match env_config.sources() {
-        Some(sources_cmd) => {
+    // Get installed-by command from environment (it's optional)
+    match env_config.installed_by() {
+        Some(installed_by_cmd) => {
             sender
                 .send_debug(format!(
-                    "Found sources command for environment '{current_env}': {sources_cmd}"
+                    "Found installed-by command for environment '{current_env}': {installed_by_cmd}"
                 ))
                 .await;
-            Ok((Some(sources_cmd.to_string()), dependencies))
+            Ok((Some(installed_by_cmd.to_string()), dependencies))
         }
         None => {
             sender
                 .send_debug(format!(
-                    "No sources command defined for environment '{current_env}'"
+                    "No installed-by command defined for environment '{current_env}'"
                 ))
                 .await;
             Ok((None, dependencies))
@@ -391,28 +395,28 @@ async fn get_sources_command(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn execute_sources_command<CR>(
+async fn execute_installed_by_command<CR>(
     package_name: &str,
     environment: &str,
-    sources_command: Option<&str>,
+    installed_by_command: Option<&str>,
     dependencies: &[String],
     package_dir: &std::path::Path,
     command_runner: &CR,
     sender: &EventSender,
     progress: &mut ProgressTracker,
     token: &CancellationToken,
-) -> SourcesResultData
+) -> InstalledByResultData
 where
     CR: CommandRunner,
 {
     // Waiting only when a command will actually run.
-    let Some(cmd) = sources_command else {
-        progress.next(sender, "No sources command").await;
-        return SourcesResultData {
+    let Some(cmd) = installed_by_command else {
+        progress.next(sender, "No installed-by command").await;
+        return InstalledByResultData {
             package_name: package_name.to_string(),
             environment: environment.to_string(),
-            sources_command: None,
-            result: SourcesResult::NoSourcesCommand,
+            installed_by_command: None,
+            result: InstalledByResult::NoInstalledByCommand,
         };
     };
 
@@ -420,13 +424,13 @@ where
         .next_waiting(
             sender,
             Parts::new()
-                .text("Running the sources command for ")
+                .text("Running the installed-by command for ")
                 .name(package_name),
         )
         .await;
 
     let result = command_runner.execute(cmd, package_dir, token).await;
-    // A non-zero exit is a sources error, so the step failed.
+    // A non-zero exit is an installed-by error, so the step failed.
     sender
         .send_step_ended(
             step,
@@ -452,11 +456,11 @@ where
                     .collect();
 
                 if sources.is_empty() {
-                    SourcesResultData {
+                    InstalledByResultData {
                         package_name: package_name.to_string(),
                         environment: environment.to_string(),
-                        sources_command: Some(cmd.to_string()),
-                        result: SourcesResult::NotInstalled,
+                        installed_by_command: Some(cmd.to_string()),
+                        result: InstalledByResult::NotInstalled,
                     }
                 } else {
                     // Cross-reference sources with dependencies + package name
@@ -467,31 +471,31 @@ where
                         .collect();
 
                     let has_unexpected = sources.iter().any(|source| {
-                        !SourcesResult::is_expected_source(source.as_ref(), &expected)
+                        !InstalledByResult::is_expected_source(source.as_ref(), &expected)
                     });
 
                     if has_unexpected {
-                        SourcesResultData {
+                        InstalledByResultData {
                             package_name: package_name.to_string(),
                             environment: environment.to_string(),
-                            sources_command: Some(cmd.to_string()),
-                            result: SourcesResult::Conflicts { sources, expected },
+                            installed_by_command: Some(cmd.to_string()),
+                            result: InstalledByResult::Conflicts { sources, expected },
                         }
                     } else {
-                        SourcesResultData {
+                        InstalledByResultData {
                             package_name: package_name.to_string(),
                             environment: environment.to_string(),
-                            sources_command: Some(cmd.to_string()),
-                            result: SourcesResult::Clean { sources },
+                            installed_by_command: Some(cmd.to_string()),
+                            result: InstalledByResult::Clean { sources },
                         }
                     }
                 }
             } else {
-                SourcesResultData {
+                InstalledByResultData {
                     package_name: package_name.to_string(),
                     environment: environment.to_string(),
-                    sources_command: Some(cmd.to_string()),
-                    result: SourcesResult::Error(SourcesError::CommandFailed {
+                    installed_by_command: Some(cmd.to_string()),
+                    result: InstalledByResult::Error(InstalledByError::CommandFailed {
                         exit_code: output.code(),
                         stderr: crate::commands::BoundedText::bound(output.stderr()),
                     }),
@@ -499,11 +503,11 @@ where
             }
         }
         // The command gave no answer, so the result says why as a check does.
-        Err(err) => SourcesResultData {
+        Err(err) => InstalledByResultData {
             package_name: package_name.to_string(),
             environment: environment.to_string(),
-            sources_command: Some(cmd.to_string()),
-            result: SourcesResult::CouldNotRun(CheckFailure::from(&err)),
+            installed_by_command: Some(cmd.to_string()),
+            result: InstalledByResult::CouldNotRun(CheckFailure::from(&err)),
         },
     }
 }
@@ -516,7 +520,7 @@ mod tests {
         config::SelfieConfigBuilder,
         package::{
             GetPackage, PackageBuilder,
-            event::{OperationResult, OperationSuccess, SourcesResult},
+            event::{InstalledByResult, OperationResult, OperationSuccess},
             port::MockPackageRepository,
         },
     };
@@ -551,7 +555,7 @@ mod tests {
         let (tx, rx) = mpsc::channel(256);
         let sender = EventSender::new_with_context(
             tx,
-            crate::package::event::metadata::OperationType::PackageSources,
+            crate::package::event::metadata::OperationType::PackageInstalledBy,
             "test-pkg".to_string(),
             "test".to_string(),
             crate::package::event::OperationContext::default(),
@@ -560,7 +564,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_handle_sources_no_sources_command() {
+    async fn test_handle_installed_by_no_installed_by_command() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = test_config(temp_dir.path());
 
@@ -586,7 +590,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_sources(
+        let result = handle_installed_by(
             "test-pkg",
             &mock_repo,
             &config,
@@ -598,18 +602,21 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
-                sources_result,
+            OperationResult::Success(OperationSuccess::PackageInstalledByChecked {
+                installed_by_result,
                 ..
             }) => {
-                assert!(matches!(sources_result, SourcesResult::NoSourcesCommand));
+                assert!(matches!(
+                    installed_by_result,
+                    InstalledByResult::NoInstalledByCommand
+                ));
             }
-            other => panic!("Expected PackageSourcesChecked success, got: {other:?}"),
+            other => panic!("Expected PackageInstalledByChecked success, got: {other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn test_handle_sources_clean_result() {
+    async fn test_handle_installed_by_clean_result() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = test_config(temp_dir.path());
 
@@ -618,7 +625,7 @@ mod tests {
             .environment("test", |b| {
                 b.install("echo install")
                     .check_some("echo check")
-                    .sources_some("echo test-pkg")
+                    .installed_by_some("echo test-pkg")
             })
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
@@ -643,7 +650,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_sources(
+        let result = handle_installed_by(
             "test-pkg",
             &mock_repo,
             &config,
@@ -655,18 +662,21 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
-                sources_result,
+            OperationResult::Success(OperationSuccess::PackageInstalledByChecked {
+                installed_by_result,
                 ..
             }) => {
-                assert!(matches!(sources_result, SourcesResult::Clean { .. }));
+                assert!(matches!(
+                    installed_by_result,
+                    InstalledByResult::Clean { .. }
+                ));
             }
-            other => panic!("Expected PackageSourcesChecked clean, got: {other:?}"),
+            other => panic!("Expected PackageInstalledByChecked clean, got: {other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn test_handle_sources_empty_output_means_not_installed() {
+    async fn test_handle_installed_by_empty_output_means_not_installed() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = test_config(temp_dir.path());
 
@@ -675,7 +685,7 @@ mod tests {
             .environment("test", |b| {
                 b.install("echo install")
                     .check_some("echo check")
-                    .sources_some("echo ''")
+                    .installed_by_some("echo ''")
             })
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
@@ -700,7 +710,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_sources(
+        let result = handle_installed_by(
             "test-pkg",
             &mock_repo,
             &config,
@@ -712,21 +722,24 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
-                sources_result,
+            OperationResult::Success(OperationSuccess::PackageInstalledByChecked {
+                installed_by_result,
                 ..
             }) => {
-                assert!(matches!(sources_result, SourcesResult::NotInstalled));
+                assert!(matches!(
+                    installed_by_result,
+                    InstalledByResult::NotInstalled
+                ));
             }
-            other => panic!("Expected PackageSourcesChecked NotInstalled, got: {other:?}"),
+            other => panic!("Expected PackageInstalledByChecked NotInstalled, got: {other:?}"),
         }
     }
 
-    // A sources check that gave no answer counts toward the run's errors.
+    // An installed-by check that gave no answer counts toward the run's errors.
     #[test]
-    fn a_sources_check_that_gave_no_answer_counts_as_an_error() {
-        let mut tally = SourcesTally::default();
-        tally.count(&SourcesResult::CouldNotRun(CheckFailure::TimedOut(
+    fn an_installed_by_check_that_gave_no_answer_counts_as_an_error() {
+        let mut tally = InstalledByTally::default();
+        tally.count(&InstalledByResult::CouldNotRun(CheckFailure::TimedOut(
             crate::commands::runner::TimedOut::new(
                 "c",
                 std::time::Duration::from_secs(1),
@@ -750,7 +763,7 @@ mod tests {
             .build();
         let package = PackageBuilder::default()
             .name("test-pkg")
-            .environment("other", |b| b.install("true").sources_some("true"))
+            .environment("other", |b| b.install("true").installed_by_some("true"))
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
         let pkg_path = temp_dir.path().join("test-pkg.yml");
@@ -760,7 +773,7 @@ mod tests {
             .returning(move |_| Ok(GetPackage::from_existing(package.clone(), pkg_path.clone())));
         let (sender, _rx) = test_sender();
 
-        let result = check_sources_in_bulk(
+        let result = check_installed_by_in_bulk(
             "test-pkg",
             &mock_repo,
             &config,
@@ -770,7 +783,7 @@ mod tests {
         )
         .await;
 
-        let Some(SourcesResult::Unconfigured(message)) = result else {
+        let Some(InstalledByResult::Unconfigured(message)) = result else {
             panic!("expected an unconfigured environment, got: {result:?}");
         };
         assert_eq!(
@@ -786,13 +799,13 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["w\u{200B}k", "test-pkg"]);
-        let mut tally = SourcesTally::default();
-        tally.count(&SourcesResult::Unconfigured(message));
+        let mut tally = InstalledByTally::default();
+        tally.count(&InstalledByResult::Unconfigured(message));
         assert_eq!(tally.errors, 1);
     }
 
     #[tokio::test]
-    async fn test_handle_sources_error_on_nonzero_exit() {
+    async fn test_handle_installed_by_error_on_nonzero_exit() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = test_config(temp_dir.path());
 
@@ -801,7 +814,7 @@ mod tests {
             .environment("test", |b| {
                 b.install("echo install")
                     .check_some("echo check")
-                    .sources_some("false")
+                    .installed_by_some("false")
             })
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
@@ -826,7 +839,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_sources(
+        let result = handle_installed_by(
             "test-pkg",
             &mock_repo,
             &config,
@@ -838,20 +851,20 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
-                sources_result,
+            OperationResult::Success(OperationSuccess::PackageInstalledByChecked {
+                installed_by_result,
                 ..
             }) => {
-                assert!(matches!(sources_result, SourcesResult::Error(_)));
+                assert!(matches!(installed_by_result, InstalledByResult::Error(_)));
             }
-            other => panic!("Expected PackageSourcesChecked Error, got: {other:?}"),
+            other => panic!("Expected PackageInstalledByChecked Error, got: {other:?}"),
         }
     }
 
-    // A sources check whose shell ended on a signal names no exit code, and one that
+    // An installed-by check whose shell ended on a signal names no exit code, and one that
     // exited names its code.
     #[tokio::test]
-    async fn a_sources_check_ended_by_a_signal_names_no_exit_code() {
+    async fn an_installed_by_check_ended_by_a_signal_names_no_exit_code() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let (sender, _rx) = test_sender();
         let token = CancellationToken::new();
@@ -873,7 +886,7 @@ mod tests {
                 })
             });
             let mut progress = ProgressTracker::new(3);
-            let data = execute_sources_command(
+            let data = execute_installed_by_command(
                 "test-pkg",
                 "test",
                 Some("a"),
@@ -886,26 +899,26 @@ mod tests {
             )
             .await;
             match data.result {
-                SourcesResult::Error(error) => messages.push(error.to_string()),
-                other => panic!("Expected SourcesResult::Error, got: {other:?}"),
+                InstalledByResult::Error(error) => messages.push(error.to_string()),
+                other => panic!("Expected InstalledByResult::Error, got: {other:?}"),
             }
         }
 
         assert_eq!(
             messages,
             [
-                "Sources command failed",
-                "Sources command failed (exit code 3)"
+                "Installed-by command failed",
+                "Installed-by command failed (exit code 3)"
             ]
         );
     }
 
-    // What a failing sources command wrote is a part of its own, apart from
+    // What a failing installed-by command wrote is a part of its own, apart from
     // selfie's words, so a carriage return in it cannot act on them. A credential
     // in it is gone before the text is cut, so one longer than the bound leaves no
     // piece of itself.
     #[tokio::test]
-    async fn a_failing_sources_commands_stderr_is_an_output_part() {
+    async fn a_failing_installed_by_commands_stderr_is_an_output_part() {
         use crate::parts::{Composed as _, Part};
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -925,7 +938,7 @@ mod tests {
             })
         });
 
-        let data = execute_sources_command(
+        let data = execute_installed_by_command(
             "test-pkg",
             "test",
             Some("a"),
@@ -938,7 +951,7 @@ mod tests {
         )
         .await;
 
-        let SourcesResult::Error(error) = data.result else {
+        let InstalledByResult::Error(error) = data.result else {
             panic!("expected an error, got: {:?}", data.result);
         };
         let (mut words, mut output) = (String::new(), Vec::new());
@@ -949,19 +962,19 @@ mod tests {
                 other => panic!("unexpected part: {other:?}"),
             }
         }
-        assert_eq!(words, "Sources command failed (exit code 3): ");
+        assert_eq!(words, "Installed-by command failed (exit code 3): ");
         assert_eq!(output, ["10%\rno https://***@h/x"]);
     }
 
     #[tokio::test]
-    async fn a_failing_sources_commands_stderr_is_bounded() {
+    async fn a_failing_installed_by_commands_stderr_is_bounded() {
         // The error's sentence is serialized straight into the MCP JSON, so an
         // unbounded stderr here is unbounded egress to an assistant.
         //
         // Counts surviving bytes rather than checking for the marker: an
         // implementation that appends the marker without cutting passes a suffix
         // check, and that is exactly the defect the marker-only tests missed. The
-        // fixture byte is 'Z' because the message prefix "Sources command failed
+        // fixture byte is 'Z' because the message prefix "Installed-by command failed
         // (exit code 1): " contains an 'x' -- counting 'x' reads one too many and
         // measures the prefix as well as the stderr.
         use crate::commands::runner::MAX_BOUNDED_BYTES;
@@ -974,7 +987,7 @@ mod tests {
             .environment("test", |b| {
                 b.install("echo install")
                     .check_some("echo check")
-                    .sources_some("false")
+                    .installed_by_some("false")
             })
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
@@ -1008,7 +1021,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_sources(
+        let result = handle_installed_by(
             "test-pkg",
             &mock_repo,
             &config,
@@ -1020,11 +1033,11 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
-                sources_result,
+            OperationResult::Success(OperationSuccess::PackageInstalledByChecked {
+                installed_by_result,
                 ..
-            }) => match sources_result {
-                SourcesResult::Error(error) => {
+            }) => match installed_by_result {
+                InstalledByResult::Error(error) => {
                     let message = error.to_string();
                     assert!(
                         message.contains("bytes elided"),
@@ -1036,15 +1049,15 @@ mod tests {
                         "exactly the bound should survive"
                     );
                 }
-                other => panic!("Expected SourcesResult::Error, got: {other:?}"),
+                other => panic!("Expected InstalledByResult::Error, got: {other:?}"),
             },
-            other => panic!("Expected PackageSourcesChecked, got: {other:?}"),
+            other => panic!("Expected PackageInstalledByChecked, got: {other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn a_failing_sources_commands_error_message_is_bounded() {
-        // The sibling of the test above, for a sources check that gave no answer. Every
+    async fn a_failing_installed_by_commands_error_message_is_bounded() {
+        // The sibling of the test above, for an installed-by check that gave no answer. Every
         // `CommandError` embeds the package file's own `command:` string, which is
         // unbounded, so the failure it becomes renders untrusted text too.
         use crate::commands::runner::{CommandError, MAX_BOUNDED_BYTES};
@@ -1057,7 +1070,7 @@ mod tests {
             .environment("test", |b| {
                 b.install("echo install")
                     .check_some("echo check")
-                    .sources_some("false")
+                    .installed_by_some("false")
             })
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
@@ -1089,7 +1102,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_sources(
+        let result = handle_installed_by(
             "test-pkg",
             &mock_repo,
             &config,
@@ -1101,12 +1114,12 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
-                sources_result,
+            OperationResult::Success(OperationSuccess::PackageInstalledByChecked {
+                installed_by_result,
                 ..
             }) => {
-                match sources_result {
-                    SourcesResult::CouldNotRun(failure) => {
+                match installed_by_result {
+                    InstalledByResult::CouldNotRun(failure) => {
                         let message = failure.to_string();
                         assert!(
                             message.contains("bytes elided"),
@@ -1122,17 +1135,17 @@ mod tests {
                             "the head and tail together should come to the bound"
                         );
                     }
-                    other => panic!("Expected SourcesResult::CouldNotRun, got: {other:?}"),
+                    other => panic!("Expected InstalledByResult::CouldNotRun, got: {other:?}"),
                 }
             }
-            other => panic!("Expected PackageSourcesChecked, got: {other:?}"),
+            other => panic!("Expected PackageInstalledByChecked, got: {other:?}"),
         }
     }
 
-    // A sources check that gave no answer says why as a check failure, with the label
+    // An installed-by check that gave no answer says why as a check failure, with the label
     // a check gives the same cause, not as a sentence among other errors.
     #[tokio::test]
-    async fn a_sources_check_that_gave_no_answer_is_a_typed_failure() {
+    async fn an_installed_by_check_that_gave_no_answer_is_a_typed_failure() {
         use crate::commands::runner::CommandError;
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1140,7 +1153,7 @@ mod tests {
         let package = PackageBuilder::default()
             .name("test-pkg")
             .environment("test", |b| {
-                b.install("echo install").sources_some("sleep 9")
+                b.install("echo install").installed_by_some("sleep 9")
             })
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
@@ -1195,7 +1208,7 @@ mod tests {
             });
             let (sender, _rx) = test_sender();
 
-            let result = handle_sources(
+            let result = handle_installed_by(
                 "test-pkg",
                 &mock_repo,
                 &config,
@@ -1206,15 +1219,15 @@ mod tests {
             )
             .await;
 
-            let OperationResult::Success(OperationSuccess::PackageSourcesChecked {
-                sources_result,
+            let OperationResult::Success(OperationSuccess::PackageInstalledByChecked {
+                installed_by_result,
                 ..
             }) = result
             else {
-                panic!("Expected PackageSourcesChecked, got: {result:?}");
+                panic!("Expected PackageInstalledByChecked, got: {result:?}");
             };
-            let SourcesResult::CouldNotRun(failure) = sources_result else {
-                panic!("Expected CouldNotRun, got: {sources_result:?}");
+            let InstalledByResult::CouldNotRun(failure) = installed_by_result else {
+                panic!("Expected CouldNotRun, got: {installed_by_result:?}");
             };
             assert_eq!(failure.kind(), kind);
             assert!(failure.to_string().contains("sleep 9"), "{failure}");
@@ -1222,7 +1235,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_handle_sources_case_insensitive_matching() {
+    async fn test_handle_installed_by_case_insensitive_matching() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = test_config(temp_dir.path());
 
@@ -1231,7 +1244,7 @@ mod tests {
             .environment("test", |b| {
                 b.install("echo install")
                     .check_some("echo check")
-                    .sources_some("echo Bun")
+                    .installed_by_some("echo Bun")
                     .dependencies(vec!["bun"])
             })
             .path(temp_dir.path().join("test-pkg.yml"))
@@ -1257,7 +1270,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_sources(
+        let result = handle_installed_by(
             "test-pkg",
             &mock_repo,
             &config,
@@ -1269,22 +1282,22 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
-                sources_result,
+            OperationResult::Success(OperationSuccess::PackageInstalledByChecked {
+                installed_by_result,
                 ..
             }) => {
                 // "Bun" should match dependency "bun" case-insensitively → Clean
                 assert!(
-                    matches!(sources_result, SourcesResult::Clean { .. }),
-                    "Expected Clean for case-insensitive match, got: {sources_result:?}"
+                    matches!(installed_by_result, InstalledByResult::Clean { .. }),
+                    "Expected Clean for case-insensitive match, got: {installed_by_result:?}"
                 );
             }
-            other => panic!("Expected PackageSourcesChecked clean, got: {other:?}"),
+            other => panic!("Expected PackageInstalledByChecked clean, got: {other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn test_handle_sources_all_happy_path() {
+    async fn test_handle_installed_by_all_happy_path() {
         use crate::package::port::ListPackagesOutput;
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1293,7 +1306,7 @@ mod tests {
         let pkg1 = PackageBuilder::default()
             .name("pkg-a")
             .environment("test", |b| {
-                b.install("echo install").sources_some("echo bun")
+                b.install("echo install").installed_by_some("echo bun")
             })
             .path(temp_dir.path().join("pkg-a.yml"))
             .build();
@@ -1330,7 +1343,7 @@ mod tests {
         });
 
         let mut mock_runner = MockCommandRunner::new();
-        // Only pkg-a has a sources command; pkg-b will get NoSourcesCommand
+        // Only pkg-a has an installed-by command; pkg-b will get NoInstalledByCommand
         mock_runner
             .expect_execute()
             .returning(|_, _, _| Box::pin(async { Ok(mock_command_output("bun\n", true)) }));
@@ -1339,7 +1352,7 @@ mod tests {
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
 
-        let result = handle_sources_all(
+        let result = handle_installed_by_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1354,25 +1367,29 @@ mod tests {
             "Expected success, got: {result:?}"
         );
 
-        // Collect sources result events
-        let mut sources_results = Vec::new();
+        // Collect installed-by result events
+        let mut installed_by_results = Vec::new();
         while let Ok(event) = rx.try_recv() {
-            if let crate::package::event::PackageEvent::SourcesResultCompleted {
-                sources_result,
+            if let crate::package::event::PackageEvent::InstalledByResultCompleted {
+                installed_by_result,
                 ..
             } = event
             {
-                sources_results.push(sources_result);
+                installed_by_results.push(installed_by_result);
             }
         }
 
-        assert_eq!(sources_results.len(), 2, "Should have 2 sources results");
+        assert_eq!(
+            installed_by_results.len(),
+            2,
+            "Should have 2 installed-by results"
+        );
     }
 
     // The bulk result counts what each package reported, one package per kind, so a
     // count taken from the wrong kind shows up as a wrong number.
     #[tokio::test]
-    async fn sources_all_counts_what_each_package_reported() {
+    async fn installed_by_all_counts_what_each_package_reported() {
         use crate::package::port::ListPackagesOutput;
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1392,7 +1409,7 @@ mod tests {
                 .environment("test", |b| {
                     let b = b.install("echo install");
                     match command {
-                        Some(cmd) => b.sources_some(cmd),
+                        Some(cmd) => b.installed_by_some(cmd),
                         None => b,
                     }
                 })
@@ -1425,7 +1442,7 @@ mod tests {
 
         let (sender, _rx) = test_sender();
         let mut progress = ProgressTracker::new(1);
-        let result = handle_sources_all(
+        let result = handle_installed_by_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1436,7 +1453,7 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::AllPackageSourcesChecked {
+            OperationResult::Success(OperationSuccess::AllPackageInstalledByChecked {
                 checked_count,
                 conflict_count,
                 not_installed_count,
@@ -1450,14 +1467,14 @@ mod tests {
                 assert_eq!(error_count, 1);
                 assert_eq!(refused_count, 0);
             }
-            other => panic!("expected AllPackageSourcesChecked, got: {other:?}"),
+            other => panic!("expected AllPackageInstalledByChecked, got: {other:?}"),
         }
     }
 
     // `valid_packages` drops a file that could not be loaded, so the warning is
     // the only thing that names it.
     #[tokio::test]
-    async fn test_handle_sources_all_warns_about_invalid_package_files() {
+    async fn test_handle_installed_by_all_warns_about_invalid_package_files() {
         use crate::package::port::{ListPackagesOutput, PackageParseError};
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1466,7 +1483,7 @@ mod tests {
         let good = PackageBuilder::default()
             .name("good-pkg")
             .environment("test", |b| {
-                b.install("echo install").sources_some("echo bun")
+                b.install("echo install").installed_by_some("echo bun")
             })
             .path(temp_dir.path().join("good-pkg.yml"))
             .build();
@@ -1503,7 +1520,7 @@ mod tests {
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
 
-        let result = handle_sources_all(
+        let result = handle_installed_by_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1521,7 +1538,7 @@ mod tests {
         );
 
         let mut warnings = Vec::new();
-        let mut sources_results = 0;
+        let mut installed_by_results = 0;
         while let Ok(event) = rx.try_recv() {
             match event {
                 // The typed event, not a `Warning`: the service reports the
@@ -1531,14 +1548,17 @@ mod tests {
                     warnings
                         .push(crate::package::service::skipped_spec_warning(&error).to_string());
                 }
-                crate::package::event::PackageEvent::SourcesResultCompleted { .. } => {
-                    sources_results += 1;
+                crate::package::event::PackageEvent::InstalledByResultCompleted { .. } => {
+                    installed_by_results += 1;
                 }
                 _ => {}
             }
         }
 
-        assert_eq!(sources_results, 1, "the readable package is still checked");
+        assert_eq!(
+            installed_by_results, 1,
+            "the readable package is still checked"
+        );
 
         let named = warnings
             .iter()
@@ -1549,10 +1569,10 @@ mod tests {
 
     // The guard above this one is only worth its lines if a run can be watched
     // skipping a file. Without this the guard could be deleted and every bulk
-    // sources test would stay green while the command checked a spec selfie had
+    // installed-by test would stay green while the command checked a spec selfie had
     // already decided it would not read.
     #[tokio::test]
-    async fn test_handle_sources_all_skips_a_spec_it_will_not_read() {
+    async fn test_handle_installed_by_all_skips_a_spec_it_will_not_read() {
         use crate::package::port::ListPackagesOutput;
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1561,14 +1581,14 @@ mod tests {
         let good = PackageBuilder::default()
             .name("good-pkg")
             .environment("test", |b| {
-                b.install("echo install").sources_some("echo bun")
+                b.install("echo install").installed_by_some("echo bun")
             })
             .path(temp_dir.path().join("good-pkg.yml"))
             .build();
 
         // Parsed from text rather than built, because the rule reads the file's
         // own top level and a package assembled in memory has none.
-        let shadowed_yaml = "name: shadowed-pkg\n_environments:\n  test:\n    install: \"echo decoy\"\nenvironments:\n  test:\n    install: \"echo install\"\n    sources: \"echo bun\"\n".to_string();
+        let shadowed_yaml = "name: shadowed-pkg\n_environments:\n  test:\n    install: \"echo decoy\"\nenvironments:\n  test:\n    install: \"echo install\"\n    installed_by: \"echo bun\"\n".to_string();
         let mut shadowed: crate::package::Package =
             crate::yaml::parse(&shadowed_yaml).expect("fixture must parse");
         shadowed.set_source(
@@ -1579,7 +1599,7 @@ mod tests {
 
         // A bad key only in another environment is no reason apply refuses the
         // package here, so the run checks it.
-        let elsewhere_yaml = "name: elsewhere-pkg\nenvironments:\n  test:\n    install: \"echo install\"\n    sources: \"echo bun\"\n  work:\n    install: \"echo install\"\n    audt: x\n".to_string();
+        let elsewhere_yaml = "name: elsewhere-pkg\nenvironments:\n  test:\n    install: \"echo install\"\n    installed_by: \"echo bun\"\n  work:\n    install: \"echo install\"\n    audt: x\n".to_string();
         let mut elsewhere: crate::package::Package =
             crate::yaml::parse(&elsewhere_yaml).expect("fixture must parse");
         elsewhere.set_source(
@@ -1614,7 +1634,7 @@ mod tests {
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
 
-        let result = handle_sources_all(
+        let result = handle_installed_by_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1630,7 +1650,7 @@ mod tests {
         );
 
         let mut warnings = Vec::new();
-        let mut sources_results = 0;
+        let mut installed_by_results = 0;
         while let Ok(event) = rx.try_recv() {
             match event {
                 crate::package::event::PackageEvent::Warning { warning, .. } => {
@@ -1643,16 +1663,16 @@ mod tests {
                         warnings.push(format!("{}: {reason}", package.name));
                     }
                 }
-                crate::package::event::PackageEvent::SourcesResultCompleted { .. } => {
-                    sources_results += 1;
+                crate::package::event::PackageEvent::InstalledByResultCompleted { .. } => {
+                    installed_by_results += 1;
                 }
                 _ => {}
             }
         }
 
         assert_eq!(
-            sources_results, 2,
-            "only the packages readable here may produce a sources result"
+            installed_by_results, 2,
+            "only the packages readable here may produce an installed-by result"
         );
         assert!(
             warnings.iter().all(|w| !w.contains("elsewhere-pkg")),
@@ -1681,7 +1701,7 @@ mod tests {
             // Declared elsewhere, so that only the file that did not parse makes
             // the name matter here.
             .environment("elsewhere", |b| {
-                b.install("echo install").sources_some("echo bun")
+                b.install("echo install").installed_by_some("echo bun")
             })
             .path(temp_dir.path().join("foo.yml"))
             .build();
@@ -1708,7 +1728,7 @@ mod tests {
         let (sender, mut rx) = test_sender();
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
-        let result = handle_sources_all(
+        let result = handle_installed_by_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1719,12 +1739,13 @@ mod tests {
         .await;
 
         let OperationResult::Success(
-            crate::package::event::OperationSuccess::AllPackageSourcesChecked {
-                refused_count, ..
+            crate::package::event::OperationSuccess::AllPackageInstalledByChecked {
+                refused_count,
+                ..
             },
         ) = result
         else {
-            panic!("expected AllPackageSourcesChecked, got {result:?}");
+            panic!("expected AllPackageInstalledByChecked, got {result:?}");
         };
         assert_eq!(refused_count, 1);
         let mut refused_paths = Vec::new();
@@ -1749,7 +1770,7 @@ mod tests {
             PackageBuilder::default()
                 .name("bat")
                 .environment(environment, |b| {
-                    b.install("echo install").sources_some("echo bun")
+                    b.install("echo install").installed_by_some("echo bun")
                 })
                 .path(temp_dir.path().join(file))
                 .build()
@@ -1780,7 +1801,7 @@ mod tests {
         let (sender, mut rx) = test_sender();
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
-        let result = handle_sources_all(
+        let result = handle_installed_by_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1791,14 +1812,14 @@ mod tests {
         .await;
 
         let OperationResult::Success(
-            crate::package::event::OperationSuccess::AllPackageSourcesChecked {
+            crate::package::event::OperationSuccess::AllPackageInstalledByChecked {
                 checked_count,
                 refused_count,
                 ..
             },
         ) = result
         else {
-            panic!("expected AllPackageSourcesChecked, got {result:?}");
+            panic!("expected AllPackageInstalledByChecked, got {result:?}");
         };
         assert_eq!((checked_count, refused_count), (0, 1));
         let mut refused = Vec::new();
@@ -1813,7 +1834,7 @@ mod tests {
     // A spec whose `name:` field differs from its file name is checked by the
     // file's name, the one lookup finds it by.
     #[tokio::test]
-    async fn sources_all_checks_a_spec_whose_name_field_differs() {
+    async fn installed_by_all_checks_a_spec_whose_name_field_differs() {
         use crate::package::port::{ListPackagesOutput, PackageError};
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1822,7 +1843,7 @@ mod tests {
         let nvim = PackageBuilder::default()
             .name("neovim")
             .environment("test", |b| {
-                b.install("echo install").sources_some("echo bun")
+                b.install("echo install").installed_by_some("echo bun")
             })
             .path(&path)
             .build();
@@ -1854,7 +1875,7 @@ mod tests {
         let (sender, _rx) = test_sender();
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
-        let result = handle_sources_all(
+        let result = handle_installed_by_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1865,14 +1886,14 @@ mod tests {
         .await;
 
         let OperationResult::Success(
-            crate::package::event::OperationSuccess::AllPackageSourcesChecked {
+            crate::package::event::OperationSuccess::AllPackageInstalledByChecked {
                 checked_count,
                 error_count,
                 ..
             },
         ) = result
         else {
-            panic!("expected AllPackageSourcesChecked, got {result:?}");
+            panic!("expected AllPackageInstalledByChecked, got {result:?}");
         };
         assert_eq!((checked_count, error_count), (1, 0));
     }
@@ -1880,7 +1901,7 @@ mod tests {
     // Two files claiming one name are refused once, counted once, and checked
     // not at all.
     #[tokio::test]
-    async fn sources_all_refuses_an_ambiguous_name_once() {
+    async fn installed_by_all_refuses_an_ambiguous_name_once() {
         use crate::package::port::ListPackagesOutput;
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1890,7 +1911,7 @@ mod tests {
                 .name("bat")
                 .dotfiles(vec![crate::package::DotfileEntry::new("bat/rc", "~/.bat")])
                 .environment("test", |b| {
-                    b.install("echo install").sources_some("echo bun")
+                    b.install("echo install").installed_by_some("echo bun")
                 })
                 .path(temp_dir.path().join(file))
                 .build()
@@ -1905,7 +1926,7 @@ mod tests {
         let (sender, mut rx) = test_sender();
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
-        let result = handle_sources_all(
+        let result = handle_installed_by_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1916,14 +1937,14 @@ mod tests {
         .await;
 
         let OperationResult::Success(
-            crate::package::event::OperationSuccess::AllPackageSourcesChecked {
+            crate::package::event::OperationSuccess::AllPackageInstalledByChecked {
                 checked_count,
                 refused_count,
                 ..
             },
         ) = result
         else {
-            panic!("expected AllPackageSourcesChecked, got {result:?}");
+            panic!("expected AllPackageInstalledByChecked, got {result:?}");
         };
         assert_eq!((checked_count, refused_count), (0, 1));
         let mut refused = Vec::new();
@@ -1936,7 +1957,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_handle_sources_all_skips_packages_for_other_environments() {
+    async fn test_handle_installed_by_all_skips_packages_for_other_environments() {
         use crate::package::port::ListPackagesOutput;
 
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1947,7 +1968,7 @@ mod tests {
             .name("wrong-env-pkg")
             .environment("macos", |b| {
                 b.install("brew install something")
-                    .sources_some("echo brew")
+                    .installed_by_some("echo brew")
             })
             .path(temp_dir.path().join("wrong-env-pkg.yml"))
             .build();
@@ -1963,7 +1984,7 @@ mod tests {
         let mut progress = ProgressTracker::new(1);
         let token = CancellationToken::new();
 
-        let result = handle_sources_all(
+        let result = handle_installed_by_all(
             &mock_repo,
             &config,
             &mock_runner,
@@ -1975,27 +1996,27 @@ mod tests {
 
         assert!(matches!(result, OperationResult::Success(_)));
 
-        // No sources results should be emitted — the package was filtered out
-        let mut sources_results = Vec::new();
+        // No installed-by results should be emitted — the package was filtered out
+        let mut installed_by_results = Vec::new();
         while let Ok(event) = rx.try_recv() {
-            if let crate::package::event::PackageEvent::SourcesResultCompleted {
-                sources_result,
+            if let crate::package::event::PackageEvent::InstalledByResultCompleted {
+                installed_by_result,
                 ..
             } = event
             {
-                sources_results.push(sources_result);
+                installed_by_results.push(installed_by_result);
             }
         }
 
         assert_eq!(
-            sources_results.len(),
+            installed_by_results.len(),
             0,
             "Packages for other environments should be skipped"
         );
     }
 
     #[tokio::test]
-    async fn test_handle_sources_conflicts() {
+    async fn test_handle_installed_by_conflicts() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = test_config(temp_dir.path());
 
@@ -2004,7 +2025,7 @@ mod tests {
             .environment("test", |b| {
                 b.install("echo install")
                     .check_some("echo check")
-                    .sources_some("echo unexpected-source")
+                    .installed_by_some("echo unexpected-source")
             })
             .path(temp_dir.path().join("test-pkg.yml"))
             .build();
@@ -2029,7 +2050,7 @@ mod tests {
         let mut progress = ProgressTracker::new(3);
         let token = CancellationToken::new();
 
-        let result = handle_sources(
+        let result = handle_installed_by(
             "test-pkg",
             &mock_repo,
             &config,
@@ -2041,20 +2062,23 @@ mod tests {
         .await;
 
         match result {
-            OperationResult::Success(OperationSuccess::PackageSourcesChecked {
-                sources_result,
+            OperationResult::Success(OperationSuccess::PackageInstalledByChecked {
+                installed_by_result,
                 ..
             }) => {
-                assert!(matches!(sources_result, SourcesResult::Conflicts { .. }));
+                assert!(matches!(
+                    installed_by_result,
+                    InstalledByResult::Conflicts { .. }
+                ));
             }
-            other => panic!("Expected PackageSourcesChecked conflicts, got: {other:?}"),
+            other => panic!("Expected PackageInstalledByChecked conflicts, got: {other:?}"),
         }
     }
 
     // A source is what a line shows: one that shows nothing is no source, and
     // spaces inside the color of a name are not part of it.
     #[tokio::test]
-    async fn a_sources_check_reads_its_sources_without_their_escape_sequences() {
+    async fn an_installed_by_check_reads_its_sources_without_their_escape_sequences() {
         for (stdout, expected) in [
             ("brew\n\u{1b}[0m", &["brew"][..]),
             ("brew\n\u{1b}[0m \u{1b}[0m\n\u{7}\n", &["brew"]),
@@ -2067,10 +2091,10 @@ mod tests {
                 Box::pin(async { Ok(mock_command_output(stdout, true)) })
             });
             let (sender, _rx) = test_sender();
-            let data = execute_sources_command(
+            let data = execute_installed_by_command(
                 "brew",
                 "test",
-                Some("echo sources"),
+                Some("echo installed-by"),
                 &[],
                 std::path::Path::new("/"),
                 &runner,
@@ -2080,18 +2104,18 @@ mod tests {
             )
             .await;
             match data.result {
-                SourcesResult::Clean { sources } => {
+                InstalledByResult::Clean { sources } => {
                     let sources: Vec<&str> = sources.iter().map(AsRef::as_ref).collect();
                     assert_eq!(sources, expected, "{stdout:?}");
                 }
-                SourcesResult::NotInstalled => assert!(expected.is_empty(), "{stdout:?}"),
+                InstalledByResult::NotInstalled => assert!(expected.is_empty(), "{stdout:?}"),
                 other => panic!("{stdout:?}: {other:?}"),
             }
         }
     }
 
     #[tokio::test]
-    async fn test_sources_all_respects_concurrency_limit() {
+    async fn test_installed_by_all_respects_concurrency_limit() {
         use crate::package::port::ListPackagesOutput;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2161,7 +2185,7 @@ mod tests {
                 _working_dir: &std::path::Path,
                 _token: &CancellationToken,
             ) -> Result<crate::commands::BoundedOutput, crate::commands::CommandError> {
-                unimplemented!("a sources command's output is read whole")
+                unimplemented!("an installed-by command's output is read whole")
             }
 
             async fn execute_streaming(
@@ -2173,7 +2197,7 @@ mod tests {
                 _token: &CancellationToken,
             ) -> Result<crate::commands::runner::StreamedExit, crate::commands::runner::CommandError>
             {
-                unimplemented!("not needed for sources tests")
+                unimplemented!("not needed for installed-by tests")
             }
 
             async fn execute_for_content(
@@ -2184,7 +2208,7 @@ mod tests {
                 _token: &CancellationToken,
             ) -> Result<crate::commands::runner::ContentOutput, crate::commands::runner::CommandError>
             {
-                unimplemented!("package sources runs no content commands")
+                unimplemented!("package installed-by runs no content commands")
             }
         }
 
@@ -2204,7 +2228,7 @@ mod tests {
                     .name(&format!("pkg-{i}"))
                     .environment("test", |b| {
                         b.install("echo install")
-                            .sources_some(format!("echo pkg-{i}"))
+                            .installed_by_some(format!("echo pkg-{i}"))
                     })
                     .path(temp_dir.path().join(format!("pkg-{i}.yml")))
                     .build()
@@ -2240,7 +2264,8 @@ mod tests {
         let token = CancellationToken::new();
 
         let result =
-            handle_sources_all(&mock_repo, &config, &runner, &sender, &mut progress, &token).await;
+            handle_installed_by_all(&mock_repo, &config, &runner, &sender, &mut progress, &token)
+                .await;
 
         assert!(
             matches!(result, OperationResult::Success(_)),
