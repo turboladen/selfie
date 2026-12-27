@@ -2,7 +2,7 @@
 
 use selfie::{
     dotfile_service::DeployStateWarning,
-    package::event::{ComposedWarning, PackageEvent},
+    package::event::{PackageEvent, Warning},
 };
 
 use crate::terminal_text::{Literal, lit};
@@ -12,8 +12,8 @@ use crate::terminal_text::{Literal, lit};
 pub(crate) fn stops_apply(event: &PackageEvent) -> bool {
     matches!(
         event,
-        PackageEvent::ComposedWarning {
-            warning: ComposedWarning::DeployState(
+        PackageEvent::Warning {
+            warning: Warning::DeployState(
                 DeployStateWarning::ReadingPast(_)
                     | DeployStateWarning::ApplyWouldStop(_)
                     | DeployStateWarning::NotThereYet {

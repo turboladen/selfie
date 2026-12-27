@@ -14,10 +14,11 @@ use super::filesystem::OwnerExecute;
 use super::filesystem::{
     AbsentReason, DirectoryState, EnvironmentDirectory, ExecuteBits, FileIdentity, FileSystem,
     FileSystemError, IfPresent, IoFailure, IrregularKind, ModeSet, OpenRefusal, Placed,
-    PrivateMode, Removal, RepositoryRead, TargetRead, WriteMode, parent_dir,
+    PrivateMode, Removal, RepositoryRead, TargetRead, WriteMode, clone_io_error, parent_dir,
 };
 use super::mode::FileMode;
 use super::target::TargetPath;
+use crate::commands::BoundedText;
 
 /// Real file system implementation
 #[derive(Clone, Copy, Debug)]
@@ -43,11 +44,9 @@ fn symlink_refusal(path: &Path) -> Option<FileSystemError> {
 pub(super) const TEMPORARY_PREFIX: &str = ".selfie-";
 
 // The error for a question about `directory` that git could not answer.
-fn git_failure(directory: &Path, error: &impl std::fmt::Display) -> FileSystemError {
-    FileSystemError::IoError(IoFailure::at(
-        directory,
-        io::Error::other(error.to_string()),
-    ))
+fn git_failure(path: &Path, error: BoundedText) -> FileSystemError {
+    let path = path.to_path_buf();
+    FileSystemError::Git { path, error }
 }
 
 /// What `path` is, if it is something selfie must not read from or write to.
@@ -1036,7 +1035,7 @@ fn not_a_file_to_chmod(path: &Path, found: TargetRead) -> FileSystemError {
             parent,
             cause: cause(io::ErrorKind::NotADirectory),
         },
-        TargetRead::Unreadable(e) => failed(io::Error::new(e.kind(), e.to_string())),
+        TargetRead::Unreadable(e) => failed(clone_io_error(&e)),
         // An open never answers with bytes.
         TargetRead::Absent | TargetRead::Bytes { .. } => {
             failed(io::Error::from(io::ErrorKind::NotFound))
@@ -1398,12 +1397,12 @@ impl FileSystem for RealFileSystem {
     // sync commits to.
     fn git_work_tree(&self, directory: &Path) -> Result<Option<PathBuf>, FileSystemError> {
         crate::git::adapter::work_tree_around(directory)
-            .map_err(|error| git_failure(directory, &error))
+            .map_err(|error| git_failure(directory, error))
     }
 
     fn git_could_commit(&self, work_tree: &Path, file: &Path) -> Result<bool, FileSystemError> {
         crate::git::adapter::could_commit(work_tree, file)
-            .map_err(|error| git_failure(work_tree, &error))
+            .map_err(|error| git_failure(work_tree, error))
     }
 
     fn config_dir(&self) -> Result<PathBuf, FileSystemError> {

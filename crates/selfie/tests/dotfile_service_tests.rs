@@ -157,9 +157,7 @@ fn warning_messages(events: &[PackageEvent]) -> Vec<String> {
     events
         .iter()
         .flat_map(|event| match event {
-            PackageEvent::Warning { .. } | PackageEvent::ComposedWarning { .. } => {
-                test_common::warning_text(event).into_iter().collect()
-            }
+            PackageEvent::Warning { .. } => test_common::warning_text(event).into_iter().collect(),
             PackageEvent::DotfileRefused { refusal, .. } => vec![refusal.message.to_string()],
             PackageEvent::DotfileFailed { failure, .. } => vec![failure.message.to_string()],
             PackageEvent::PackagesRefused {
@@ -3820,7 +3818,7 @@ async fn a_name_in_both_directories_differing_in_case_deploys_only_the_packages_
     assert!(
         events.iter().any(|e| matches!(
             e,
-            PackageEvent::ComposedWarning { warning, .. }
+            PackageEvent::Warning { warning, .. }
                 if warning.to_string().contains("Duplicate name 'bat'")
         )),
         "the collision must be reported; events: {events:?}"
@@ -3856,7 +3854,7 @@ async fn an_unparsable_packages_spec_keeps_its_dotfiles_namesake_from_deploying(
     assert!(
         all.iter().any(|e| matches!(
             e,
-            PackageEvent::ComposedWarning { warning, .. }
+            PackageEvent::Warning { warning, .. }
                 if warning.to_string().contains("Not using 'bat' from dotfiles/")
         )),
         "the skipped namesake must be reported; events: {all:?}"
@@ -4924,7 +4922,7 @@ async fn a_canceled_drift_check_stops_between_entries_of_one_package() {
 
     let events = collect_events(service.check_drift().await).await;
 
-    assert_canceled_without_counts(&events, "Drift");
+    assert_canceled_without_counts(&events, selfie::package::event::Cancellation::DriftCheck);
     let examined = events
         .iter()
         .filter(|e| matches!(e, PackageEvent::DotfileDriftDetected { .. }))
@@ -4951,7 +4949,7 @@ async fn a_canceled_drift_check_over_no_packages_reports_the_cancellation() {
 
     let events = collect_events(service.check_drift().await).await;
 
-    assert_canceled_without_counts(&events, "Drift");
+    assert_canceled_without_counts(&events, selfie::package::event::Cancellation::DriftCheck);
 }
 
 // The other guard. A package with no entries for this environment never enters the
@@ -4989,27 +4987,25 @@ async fn a_canceled_drift_check_stops_between_packages() {
 
     // With no guard on the package loop the entry-less packages are walked and the
     // run completes, reporting counts for a run the user interrupted.
-    assert_canceled_without_counts(&events, "Drift");
+    assert_canceled_without_counts(&events, selfie::package::event::Cancellation::DriftCheck);
 }
 
 // Reported as a cancellation, not as a failure carrying prose: that is the event the
 // CLI turns into exit 130, which is what Ctrl+C is supposed to produce. A completion
 // carrying counts must not arrive alongside it.
-// `operation` is the word the cancellation's reason must carry, naming the
-// operation the user ran.
 #[track_caller]
-fn assert_canceled_without_counts(events: &[PackageEvent], operation: &str) {
+fn assert_canceled_without_counts(
+    events: &[PackageEvent],
+    expected: selfie::package::event::Cancellation,
+) {
     let canceled = events
         .iter()
         .find_map(|e| match e {
-            PackageEvent::Canceled { reason, .. } => Some(reason.clone()),
+            PackageEvent::Canceled { reason, .. } => Some(*reason),
             _ => None,
         })
         .unwrap_or_else(|| panic!("no cancellation was reported: {events:?}"));
-    assert!(
-        canceled.contains(operation),
-        "the cancellation must name the operation the user ran: {canceled}"
-    );
+    assert_eq!(canceled, expected);
     assert!(
         !events
             .iter()
@@ -8600,7 +8596,10 @@ mod secret_bearing {
         // Assert the run ended as a cancellation naming apply, with no result.
         #[track_caller]
         fn assert_canceled(events: &[PackageEvent]) {
-            super::super::assert_canceled_without_counts(events, "Apply");
+            super::super::assert_canceled_without_counts(
+                events,
+                selfie::package::event::Cancellation::Apply,
+            );
         }
 
         // ── The token has to reach the runner ────────────────────────────────
@@ -8810,7 +8809,6 @@ mod secret_bearing {
                     PackageEvent::DotfileFailed { .. }
                         | PackageEvent::DotfileRefused { .. }
                         | PackageEvent::Warning { .. }
-                        | PackageEvent::ComposedWarning { .. }
                 )),
                 "the canceled entry must not be reported: {events:?}"
             );
@@ -19370,7 +19368,7 @@ mod collection_findings {
             .iter()
             .position(|e| {
                 matches!(e,
-                PackageEvent::ComposedWarning { warning, .. }
+                PackageEvent::Warning { warning, .. }
                     if warning.to_string().starts_with("Duplicate name 'mmm'"))
             })
             .expect("the duplicate-name warning");
@@ -19423,7 +19421,7 @@ mod collection_findings {
         let notice = carried_on
             .iter()
             .find_map(|event| match event {
-                PackageEvent::ComposedWarning { warning, .. }
+                PackageEvent::Warning { warning, .. }
                     if warning.to_string().starts_with("Not checking") =>
                 {
                     Some(warning.to_string())
@@ -20290,8 +20288,8 @@ mod orphans {
         assert!(
             events.iter().any(|e| matches!(
                 e,
-                PackageEvent::ComposedWarning {
-                    warning: selfie::package::event::ComposedWarning::DeployState(warning),
+                PackageEvent::Warning {
+                    warning: selfie::package::event::Warning::DeployState(warning),
                     ..
                 } if warning.to_string().contains("Could not tidy")
             )),
@@ -20398,8 +20396,8 @@ mod orphans {
         assert!(
             !events.iter().any(|e| matches!(
                 e,
-                PackageEvent::ComposedWarning {
-                    warning: selfie::package::event::ComposedWarning::DeployState(_),
+                PackageEvent::Warning {
+                    warning: selfie::package::event::Warning::DeployState(_),
                     ..
                 }
             )),
@@ -20491,8 +20489,8 @@ mod orphans {
         assert!(
             !events.iter().any(|e| matches!(
                 e,
-                PackageEvent::ComposedWarning {
-                    warning: selfie::package::event::ComposedWarning::DeployState(_),
+                PackageEvent::Warning {
+                    warning: selfie::package::event::Warning::DeployState(_),
                     ..
                 }
             )),
@@ -20812,7 +20810,7 @@ mod orphans {
         let service =
             dirs.service_canceling_on_read(&dirs.target_dir.join("present"), token.clone());
         let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
-        assert_canceled_without_counts(&events, "Apply");
+        assert_canceled_without_counts(&events, selfie::package::event::Cancellation::Apply);
         assert!(recorded(&dirs, &target(&dirs, "gone")));
 
         // Drift writes nothing, but a cancel during its check still makes the
@@ -20821,7 +20819,7 @@ mod orphans {
         let service =
             dirs.service_canceling_on_read(&dirs.target_dir.join("present"), token.clone());
         let events = collect_events(service.check_drift().await).await;
-        assert_canceled_without_counts(&events, "Drift");
+        assert_canceled_without_counts(&events, selfie::package::event::Cancellation::DriftCheck);
     }
 
     // A relative key names no one file, so it is never judged or dropped.
@@ -22282,7 +22280,7 @@ mod an_appearing_target_is_kept {
     // instead is not counted.
     fn left_in_place_warnings(events: &[PackageEvent], opening: &str) -> usize {
         test_common::events::count_events_of_type(events, |event| {
-            matches!(event, PackageEvent::ComposedWarning { warning, .. }
+            matches!(event, PackageEvent::Warning { warning, .. }
                 if warning.to_string().starts_with(opening)
                     && warning.to_string().contains("left in place"))
         })
@@ -25060,8 +25058,8 @@ mod warning_sentences {
             let named: Vec<Vec<String>> = events
                 .iter()
                 .filter_map(|event| match event {
-                    PackageEvent::ComposedWarning {
-                        warning: selfie::package::event::ComposedWarning::Message(message),
+                    PackageEvent::Warning {
+                        warning: selfie::package::event::Warning::Message(message),
                         ..
                     } if message.to_string().contains("'bat'") => {
                         Some(selfie::parts::values_of(message))
@@ -25130,7 +25128,7 @@ mod warning_sentences {
     // from parts, naming the copy as a path. A directory planted where the copies
     // are kept cannot be removed as a file.
     #[tokio::test]
-    async fn a_failed_prune_is_sent_as_a_composed_warning() {
+    async fn a_failed_prune_is_sent_as_a_warning() {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("rc");
         std::fs::write(dirs.package_dir.join("rc"), "from the repo\n").unwrap();
@@ -25170,8 +25168,8 @@ mod warning_sentences {
         let pruned: Vec<Vec<String>> = events
             .iter()
             .filter_map(|event| match event {
-                PackageEvent::ComposedWarning {
-                    warning: selfie::package::event::ComposedWarning::Message(message),
+                PackageEvent::Warning {
+                    warning: selfie::package::event::Warning::Message(message),
                     ..
                 } if message.to_string().starts_with("Kept a copy") => {
                     Some(selfie::parts::values_of(message))

@@ -1348,7 +1348,7 @@ mod tests {
                         context: OperationContext::default(),
                         timestamp: std::time::Instant::now(),
                     },
-                    reason: "Ctrl+C".to_string(),
+                    reason: selfie::package::event::Cancellation::Operation,
                 }];
                 Ok(Box::pin(futures::stream::iter(events)) as EventStream)
             })

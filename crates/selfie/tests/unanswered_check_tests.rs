@@ -455,19 +455,17 @@ fn warnings_starting(events: &[PackageEvent], prefix: &str) -> usize {
         .count()
 }
 
-// The values each warning sent composed names as parts. A warning sent as
-// finished text is not one of them. Its twin for the crate's unit tests is
-// `warning_values` in src/package/event.rs, which panics on a text warning
-// instead; keep the two in step.
+// The values each warning names as parts, for the warnings that name any.
 fn warning_values(events: &[PackageEvent]) -> Vec<Vec<String>> {
     events
         .iter()
         .filter_map(|event| match event {
-            PackageEvent::ComposedWarning { warning, .. } => Some(selfie::parts::values_of(
+            PackageEvent::Warning { warning, .. } => Some(selfie::parts::values_of(
                 &selfie::parts::Message::from(selfie::parts::Composed::parts(warning)),
             )),
             _ => None,
         })
+        .filter(|values| !values.is_empty())
         .collect()
 }
 

@@ -11,8 +11,7 @@ use crate::{
     package::{
         EnvironmentConfig, GetPackage,
         event::{
-            ComposedWarning, ConsoleOutput, EventSender, OperationFailure, OperationResult,
-            StepEnding,
+            ConsoleOutput, EventSender, OperationFailure, OperationResult, StepEnding, Warning,
         },
         port::{PackageError, PackageRepoError, PackageRepository},
         service::ProgressTracker,
@@ -235,11 +234,17 @@ where
                 }
             } else {
                 // A command killed by a signal has no exit code to name.
-                let how = output
-                    .code()
-                    .map_or_else(String::new, |code| format!(" with exit code {code}"));
+                let how = output.code().map_or_else(Parts::new, |code| {
+                    Parts::new().text(" with exit code ").word(code)
+                });
                 sender
-                    .send_warning(format!("The `{command_type}` command failed{how}"))
+                    .send_warning(
+                        Parts::new()
+                            .text("The `")
+                            .text(command_type)
+                            .text("` command failed")
+                            .append(how),
+                    )
                     .await;
             }
             Ok(StreamedOutput::new(output))
@@ -326,7 +331,7 @@ async fn report_relay_end(
         "The task relaying the command's output failed, so some of it may not have been shown"
     };
     sender
-        .send_composed_warning(ComposedWarning::OutputLost(
+        .send_warning(Warning::OutputLost(
             crate::parts::Parts::new().text(message).into(),
         ))
         .await;
@@ -436,8 +441,8 @@ mod tests {
             .filter(|event| {
                 matches!(
                     event,
-                    PackageEvent::ComposedWarning {
-                        warning: ComposedWarning::OutputLost(_),
+                    PackageEvent::Warning {
+                        warning: Warning::OutputLost(_),
                         ..
                     }
                 )
@@ -485,8 +490,8 @@ mod tests {
         assert!(tail.is_none(), "{tail:?}");
         assert!(matches!(
             rx.recv().await,
-            Some(PackageEvent::ComposedWarning {
-                warning: ComposedWarning::OutputLost(_),
+            Some(PackageEvent::Warning {
+                warning: Warning::OutputLost(_),
                 ..
             })
         ));
@@ -661,8 +666,12 @@ mod tests {
         // Check that a warning event was sent
         if let Ok(event) = rx.try_recv() {
             match event {
-                PackageEvent::Warning { message, .. } => {
-                    assert!(message.contains("Multi-line shell command detected"));
+                PackageEvent::Warning { warning, .. } => {
+                    assert!(
+                        warning
+                            .to_string()
+                            .contains("Multi-line shell command detected")
+                    );
                 }
                 _ => panic!("Expected warning event, got: {event:?}"),
             }
@@ -696,8 +705,12 @@ rm -rf package package.tar.gz";
         // Check that a warning event was sent
         if let Ok(event) = rx.try_recv() {
             match event {
-                PackageEvent::Warning { message, .. } => {
-                    assert!(message.contains("Multi-line shell command detected"));
+                PackageEvent::Warning { warning, .. } => {
+                    assert!(
+                        warning
+                            .to_string()
+                            .contains("Multi-line shell command detected")
+                    );
                 }
                 _ => panic!("Expected warning event, got: {event:?}"),
             }

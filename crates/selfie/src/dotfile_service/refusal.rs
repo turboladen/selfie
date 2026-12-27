@@ -217,7 +217,8 @@ pub(super) fn guarded(error: &FileSystemError) -> Condition {
         FileSystemError::IoError(_)
         | FileSystemError::HomeDirNotFound
         | FileSystemError::NotAbsolute { .. }
-        | FileSystemError::CannotCreateIn { .. } => Condition::Undetermined,
+        | FileSystemError::CannotCreateIn { .. }
+        | FileSystemError::Git { .. } => Condition::Undetermined,
     }
 }
 
@@ -304,7 +305,8 @@ pub(super) fn classify_write(
         FileSystemError::IoError(_)
         | FileSystemError::HomeDirNotFound
         | FileSystemError::NotAbsolute { .. }
-        | FileSystemError::CannotCreateIn { .. } => None,
+        | FileSystemError::CannotCreateIn { .. }
+        | FileSystemError::Git { .. } => None,
     }
 }
 
@@ -541,8 +543,7 @@ pub(super) fn unreadable_target_refusal(
         OpenRefusal::Unreadable(_) => Condition::Unreadable,
         OpenRefusal::Undetermined(_) => Condition::Undetermined,
     };
-    // `OpenRefusal` names no path, so its own words enter as one text.
-    let message = unreadable_message(source, target, Parts::new().text(refusal.to_string()));
+    let message = unreadable_message(source, target, refusal.parts());
     let message = if unrun.is_empty() {
         message
     } else {

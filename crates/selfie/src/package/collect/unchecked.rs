@@ -123,19 +123,27 @@ impl Unchecked {
         match self {
             Self::Unloadable { path, base } => could_not_check
                 .append(checking.name(path, *base))
-                .text(format!(" for {subject}: it could not be loaded")),
+                .text(" for ")
+                .text(subject)
+                .text(": it could not be loaded"),
             Self::Ambiguous { name, paths, base } => could_not_check
                 .append(Parts::joined(paths, " and ", |path| {
                     checking.name(path, *base)
                 }))
-                .text(format!(" for {subject}: they all claim the name '"))
+                .text(" for ")
+                .text(subject)
+                .text(": they all claim the name '")
                 .name(name)
                 .text("', so none of them is used"),
             Self::PackageDirectory(error) => could_not_check
-                .text(format!("the package specs for {subject}: "))
+                .text("the package specs for ")
+                .text(subject)
+                .text(": ")
                 .append(error.parts()),
             Self::DotfilesDirectory(error) => could_not_check
-                .text(format!("the standalone dotfiles for {subject}: "))
+                .text("the standalone dotfiles for ")
+                .text(subject)
+                .text(": ")
                 .append(error.parts()),
         }
         .into()
@@ -192,9 +200,7 @@ pub(crate) async fn send_unchecked_warnings(
             continue;
         }
         named.extend(files.into_iter().cloned());
-        sender
-            .send_composed_warning(unchecked.sentence(checking))
-            .await;
+        sender.send_warning(unchecked.sentence(checking)).await;
     }
 }
 

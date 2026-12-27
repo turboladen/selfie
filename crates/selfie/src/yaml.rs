@@ -27,6 +27,9 @@
 
 use serde::de::DeserializeOwned;
 
+mod parser_wording;
+use self::parser_wording::{ParserWording, parser_wording};
+
 /// Write `value` as YAML.
 ///
 /// # Errors
@@ -207,8 +210,8 @@ pub struct ParseFailure {
 /// Where a [`ParseFailure`]'s sentence comes from.
 // Two shapes rather than one `String`, so the audited surface is one variant wide.
 // `Classified` cannot carry file content at all: both halves are `&'static str`.
-// `Parser` can, which is why every value it holds has to come from the gate in
-// `parser_wording` rather than from anywhere a message happens to be available.
+// `Parser` can, which is why it holds a `ParserWording`, which only the gate in
+// `parser_wording` builds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Wording {
     /// Selfie's own vocabulary, optionally followed by a noun the deserializer
@@ -218,7 +221,7 @@ enum Wording {
         detail: Option<&'static str>,
     },
     /// The YAML parser's own sentence.
-    Parser(String),
+    Parser(ParserWording),
 }
 
 impl ParseFailure {
@@ -348,6 +351,15 @@ impl ParseFailure {
         self.location
     }
 
+    /// This failure without its line and column, for a sentence that gives the
+    /// location a place of its own.
+    pub(crate) fn unlocated(&self) -> Self {
+        Self {
+            location: None,
+            ..self.clone()
+        }
+    }
+
     /// What went wrong, without the line and column.
     ///
     /// Use this where the location has a field of its own and the prose would
@@ -359,122 +371,8 @@ impl ParseFailure {
                 Some(detail) => format!("{kind} {detail}"),
                 None => (*kind).to_string(),
             },
-            Wording::Parser(sentence) => sentence.clone(),
+            Wording::Parser(sentence) => sentence.as_str().to_string(),
         }
-    }
-}
-
-// The scanner's own sentence for `scan`, or `None` where that sentence could quote
-// the file. Every kind named writes a fixed string apart from a bracket or the
-// offending character -- the disclosure the column number already makes.
-//
-// Named one by one rather than deducted from a catch-all: `ErrorKind` is
-// `#[non_exhaustive]`, so a catch-all forwards whatever a dependency bump adds.
-// An unnamed kind falls to the classification instead, which quotes nothing.
-//
-// Read from `kind()`, not the `msg` beside it, which appends the include chain
-// when a parser stack has one.
-fn parser_wording(scan: &serde_saphyr::granit_parser::ScanError) -> Option<String> {
-    use serde_saphyr::granit_parser::ErrorKind;
-
-    let kind = scan.kind();
-    match kind {
-        ErrorKind::TooManyComments
-        | ErrorKind::UnexpectedEofFlowSequence
-        | ErrorKind::UnexpectedEofFlowMapping
-        | ErrorKind::UnexpectedEofImplicitFlowMapping
-        | ErrorKind::UnexpectedEofBlockSequence
-        | ErrorKind::UnexpectedEofBlockMapping
-        | ErrorKind::UnexpectedEof
-        | ErrorKind::ExpectedStreamStart
-        | ErrorKind::DuplicateVersionDirective
-        | ErrorKind::UnsupportedYamlMajorVersion
-        | ErrorKind::DuplicateTagDirective
-        | ErrorKind::ExpectedDocumentStart
-        | ErrorKind::MissingDocumentEndBeforeDirective
-        | ErrorKind::AnchorCountOverflow
-        | ErrorKind::UnknownAnchor
-        | ErrorKind::ExpectedNodeContent
-        | ErrorKind::ExpectedBlockMappingKey
-        | ErrorKind::ExpectedFlowMappingSeparator
-        | ErrorKind::ExpectedFlowSequenceSeparator
-        | ErrorKind::ExpectedBlockSequenceEntry
-        | ErrorKind::UndeclaredTagHandle
-        | ErrorKind::MissingIncludeResolver
-        | ErrorKind::MultipleDocumentsUnsupported
-        | ErrorKind::InputOffsetsWithoutSlice
-        | ErrorKind::InputSlicingUnavailable
-        | ErrorKind::ExpectedTagBang
-        | ErrorKind::ExpectedTagDirectiveBang
-        | ErrorKind::InvalidGlobalTagCharacter
-        | ErrorKind::SimpleKeyExpected
-        | ErrorKind::InvalidSimpleKey
-        | ErrorKind::InvalidDocumentEnd
-        | ErrorKind::InvalidIndentation
-        | ErrorKind::BomInsideDocument
-        | ErrorKind::UnexpectedCharacter { .. }
-        | ErrorKind::TabNotAllowed
-        | ErrorKind::TabInBlockIndentation
-        | ErrorKind::CommentInterceptedScalar
-        | ErrorKind::ExpectedWhitespace
-        | ErrorKind::CommentNotSeparated
-        | ErrorKind::InvalidDirectiveTerminator
-        | ErrorKind::MissingYamlVersionSeparator
-        | ErrorKind::MissingDirectiveName
-        | ErrorKind::InvalidDirectiveName
-        | ErrorKind::YamlVersionTooLong
-        | ErrorKind::MissingYamlVersion
-        | ErrorKind::InvalidTagDirectiveTerminator
-        | ErrorKind::InvalidTagTerminator
-        | ErrorKind::MissingTagUri
-        | ErrorKind::UnclosedVerbatimTag
-        | ErrorKind::InvalidTagEscape
-        | ErrorKind::InvalidTagUtf8LeadingByte
-        | ErrorKind::InvalidTagUtf8TrailingByte
-        | ErrorKind::InvalidTagUtf8
-        | ErrorKind::MissingAnchorOrAliasName
-        | ErrorKind::MisplacedFlowCollectionEnd
-        | ErrorKind::MismatchedFlowCollectionEnd { .. }
-        | ErrorKind::UnclosedFlowCollection { .. }
-        | ErrorKind::RecursionLimitExceeded
-        | ErrorKind::BlockEntryInFlowCollection
-        | ErrorKind::BlockSequenceEntryNotAllowed
-        | ErrorKind::InvalidBlockEntryWhitespace
-        | ErrorKind::ZeroBlockScalarIndent
-        | ErrorKind::InvalidBlockScalarHeader
-        | ErrorKind::TabAtBlockScalarStart
-        | ErrorKind::InvalidBlockScalarIndent
-        | ErrorKind::DocumentIndicatorInQuotedScalar
-        | ErrorKind::UnclosedQuotedScalar
-        | ErrorKind::TabInIndentation
-        | ErrorKind::InvalidQuotedScalarIndent
-        | ErrorKind::InvalidTrailingSingleQuotedScalar
-        | ErrorKind::InvalidTrailingDoubleQuotedScalar
-        | ErrorKind::UnknownQuotedScalarEscape
-        | ErrorKind::InvalidQuotedScalarHexEscape
-        | ErrorKind::InvalidLowSurrogateHexEscape
-        | ErrorKind::InvalidLowSurrogate
-        | ErrorKind::MissingLowSurrogate
-        | ErrorKind::UnpairedLowSurrogate
-        | ErrorKind::InvalidUnicodeEscape
-        | ErrorKind::InvalidFlowScalarIndent
-        | ErrorKind::PlainScalarStartsWithDashFlowIndicator
-        | ErrorKind::TabInPlainScalar
-        | ErrorKind::UnexpectedEndOfPlainScalar
-        | ErrorKind::MappingKeyNotAllowed
-        | ErrorKind::FlowMappingValueAdjacentCollection
-        | ErrorKind::InvalidMappingValueWhitespace
-        | ErrorKind::InvalidColonPlacement
-        | ErrorKind::MappingValueNotAllowed => Some(kind.to_string()),
-
-        // `InputIo`, `InputDecoding` and `InputByteLimitExceeded` interpolate what
-        // an input adapter supplied and `Custom` what an include resolver
-        // supplied. Anything else is a kind this list has never seen.
-        //
-        // The allowed struct variants are matched as `{ .. }`, so a field added to
-        // one of them compiles here and is forwarded; a field added to a unit
-        // variant is a compile error, which covers all but three of them.
-        _ => None,
     }
 }
 
@@ -496,7 +394,7 @@ impl std::fmt::Display for ParseFailure {
                     write!(f, " {detail}")?;
                 }
             }
-            Wording::Parser(sentence) => f.write_str(sentence)?,
+            Wording::Parser(sentence) => f.write_str(sentence.as_str())?,
         }
         if let Some(at) = self.location {
             write!(f, " at {at}")?;

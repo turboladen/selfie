@@ -139,7 +139,7 @@ where
     let plan = plan_removal(package_name, shown, repo);
     if let Some(err) = &plan.scan_failure {
         sender
-            .send_composed_warning(Message::from(
+            .send_warning(Message::from(
                 Parts::new()
                     .text("Failed to check for dependent packages: ")
                     .append(err.parts()),

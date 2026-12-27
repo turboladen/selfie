@@ -256,7 +256,7 @@ where
             Err(outcome) => return Err(outcome),
         };
         for warning in std::mem::take(&mut resolved.warnings) {
-            self.sender.send_composed_warning(warning).await;
+            self.sender.send_warning(warning).await;
         }
 
         // Both questions again, immediately before the read, because the answers
@@ -333,7 +333,7 @@ where
         let outcome = self.write(target, resolved).await;
         if matches!(outcome, SecretOutcome::Deployed) {
             self.sender
-                .send_composed_warning(replaced_link_warning(target, link))
+                .send_warning(replaced_link_warning(target, link))
                 .await;
         }
         outcome
@@ -625,7 +625,8 @@ where
                 FileSystemError::IoError(_)
                 | FileSystemError::HomeDirNotFound
                 | FileSystemError::NotAbsolute { .. }
-                | FileSystemError::CannotCreateIn { .. },
+                | FileSystemError::CannotCreateIn { .. }
+                | FileSystemError::Git { .. },
             ) => {
                 self.sender
                     .send_dotfile_skipped(&target.source, target.path.display(), SkipReason::InSync)
@@ -1088,7 +1089,7 @@ where
                 {
                     return outcome;
                 }
-                apply.sender.send_composed_warning(warning).await;
+                apply.sender.send_warning(warning).await;
                 return SecretOutcome::Conflicted;
             }
             Err(outcome) => return outcome,
@@ -1104,7 +1105,7 @@ where
                 .await;
             apply.announce(target, difference).await;
         } else {
-            apply.sender.send_composed_warning(warning).await;
+            apply.sender.send_warning(warning).await;
         }
         SecretOutcome::UpToDate
     }

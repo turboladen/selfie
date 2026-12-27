@@ -163,8 +163,7 @@ pub fn create_test_operation_info(
 #[must_use]
 pub fn warning_text(event: &PackageEvent) -> Option<String> {
     match event {
-        PackageEvent::Warning { message, .. } => Some(message.clone()),
-        PackageEvent::ComposedWarning { warning, .. } => Some(warning.to_string()),
+        PackageEvent::Warning { warning, .. } => Some(warning.to_string()),
         _ => None,
     }
 }

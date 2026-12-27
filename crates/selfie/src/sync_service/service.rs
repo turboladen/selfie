@@ -235,10 +235,7 @@ where
             // warning it explains.
             for relayed in summary.relayed {
                 match relayed {
-                    RelayedDriftEvent::Warning(message) => sender.send_warning(message).await,
-                    RelayedDriftEvent::Composed(warning) => {
-                        sender.send_composed_warning(warning).await;
-                    }
+                    RelayedDriftEvent::Warning(warning) => sender.send_warning(warning).await,
                     RelayedDriftEvent::SkippedSpec { level, error } => {
                         sender.send_spec_skipped(level, error).await;
                     }
@@ -275,7 +272,7 @@ where
             let mut warned = summary.warned;
             if let Some(error) = summary.error {
                 sender
-                    .send_composed_warning(Message::from(
+                    .send_warning(Message::from(
                         Parts::new()
                             .text("Drift check failed: ")
                             .append(error.parts()),
@@ -795,7 +792,7 @@ where
             match fetched {
                 Ok(Fetched::Found) => {}
                 Ok(Fetched::OnlyKeptCommits(gone)) => {
-                    sender.send_composed_warning(gone.parts()).await;
+                    sender.send_warning(gone.parts()).await;
                 }
                 Err(e) => {
                     sender
@@ -844,7 +841,7 @@ where
                         Ok(files) => files,
                         Err(e) => {
                             sender
-                                .send_composed_warning(
+                                .send_warning(
                                     Parts::new()
                                         .text("Failed to compute diff: ")
                                         .append(e.parts())
@@ -870,8 +867,7 @@ where
 
                     if has_dotfile_changes(&changed_files, &owners, &packages_removed) {
                         sender
-                            .send_log(
-                                crate::package::event::LogLevel::Warning,
+                            .send_warning(
                                 "Dotfile sources changed — run 'selfie apply' to deploy updates",
                             )
                             .await;
@@ -1456,21 +1452,21 @@ fn load_spec<F: crate::fs::FileSystem + ?Sized>(
 ) -> Result<crate::package::Package, super::port::PackageValidationIssue> {
     use super::port::{PackageValidationIssue, PushIssueCategory};
 
-    let refusal = |category, message, location| PackageValidationIssue {
+    let refusal = |category, reason: Parts<'_>, location| PackageValidationIssue {
         level: crate::validation::ValidationLevel::Error,
         category,
         field: "-".to_string(),
-        message: crate::validation::IssueMessage::Text(message),
+        message: Message::from(reason).into(),
         location,
         suggestion: None,
     };
     let content = crate::package::repository::yaml::read_spec_file(fs, path)
-        .map_err(|e| refusal(PushIssueCategory::FileError, e.reason(), None))?;
-    // The location is its own field here, so the message must not repeat it.
-    // `ParseFailure` appends it when rendered, so the sentence is built from the
-    // parts rather than rendered and cut back down.
-    let mut package: crate::package::Package = crate::yaml::parse(&content)
-        .map_err(|e| refusal(PushIssueCategory::ParseError, e.reason(), e.location()))?;
+        .map_err(|e| refusal(PushIssueCategory::FileError, e.parts(), None))?;
+    // The location is its own field here, so the message does not repeat it.
+    let mut package: crate::package::Package = crate::yaml::parse(&content).map_err(|e| {
+        let reason = Parts::new().cause(e.unlocated());
+        refusal(PushIssueCategory::ParseError, reason, e.location())
+    })?;
     package.set_source(path.to_path_buf(), content, origin);
     Ok(package)
 }
@@ -1826,8 +1822,7 @@ fn remote_label(name: Option<&str>) -> Parts<'_> {
 /// A drift event `sync status` passes on to its own caller.
 #[derive(Debug)]
 enum RelayedDriftEvent {
-    Warning(String),
-    Composed(crate::package::event::ComposedWarning),
+    Warning(crate::package::event::Warning),
     SkippedSpec {
         level: crate::validation::ValidationLevel,
         error: crate::package::port::PackageParseError,
@@ -1870,7 +1865,7 @@ struct DriftSummary {
     ///
     /// Distinct from `error`: a canceled check did not fail, it did not finish, and
     /// its counts describe only what it reached.
-    canceled: Option<String>,
+    canceled: Option<crate::package::event::Cancellation>,
     /// Warnings, refused packages and entries, and skipped specs, in the order
     /// drift reported them.
     relayed: Vec<RelayedDriftEvent>,
@@ -1912,13 +1907,9 @@ async fn collect_drift_summary(stream: EventStream) -> DriftSummary {
                 drift_type,
                 mode,
             }),
-            PackageEvent::Warning { message, .. } => {
+            PackageEvent::Warning { warning, .. } => {
                 summary.warned += 1;
-                summary.relayed.push(RelayedDriftEvent::Warning(message));
-            }
-            PackageEvent::ComposedWarning { warning, .. } => {
-                summary.warned += 1;
-                summary.relayed.push(RelayedDriftEvent::Composed(warning));
+                summary.relayed.push(RelayedDriftEvent::Warning(warning));
             }
             PackageEvent::SpecSkipped { level, error, .. } => {
                 summary
@@ -2867,7 +2858,7 @@ mod tests {
         let events = vec![
             PackageEvent::Warning {
                 operation_info: test_operation_info(),
-                message: "first warning".to_string(),
+                warning: "first warning".into(),
             },
             PackageEvent::SpecSkipped {
                 operation_info: test_operation_info(),
@@ -2876,7 +2867,7 @@ mod tests {
             },
             PackageEvent::Warning {
                 operation_info: test_operation_info(),
-                message: "second warning".to_string(),
+                warning: "second warning".into(),
             },
             PackageEvent::Completed {
                 operation_info: test_operation_info(),
@@ -2901,7 +2892,7 @@ mod tests {
         assert!(
             matches!(
                 &summary.relayed[0],
-                RelayedDriftEvent::Warning(message) if message == "first warning"
+                RelayedDriftEvent::Warning(warning) if warning.to_string() == "first warning"
             ),
             "{summary:?}"
         );
@@ -2916,7 +2907,7 @@ mod tests {
         assert!(
             matches!(
                 &summary.relayed[2],
-                RelayedDriftEvent::Warning(message) if message == "second warning"
+                RelayedDriftEvent::Warning(warning) if warning.to_string() == "second warning"
             ),
             "{summary:?}"
         );
@@ -2941,7 +2932,7 @@ mod tests {
         let events = vec![
             PackageEvent::Warning {
                 operation_info: test_operation_info(),
-                message: "first warning".to_string(),
+                warning: "first warning".into(),
             },
             PackageEvent::PackagesRefused {
                 operation_info: test_operation_info(),
@@ -2951,7 +2942,7 @@ mod tests {
             },
             PackageEvent::Warning {
                 operation_info: test_operation_info(),
-                message: "second warning".to_string(),
+                warning: "second warning".into(),
             },
         ];
 
@@ -2968,7 +2959,7 @@ mod tests {
             "{summary:?}"
         );
         assert!(
-            matches!(&summary.relayed[2], RelayedDriftEvent::Warning(m) if m == "second warning"),
+            matches!(&summary.relayed[2], RelayedDriftEvent::Warning(w) if w.to_string() == "second warning"),
             "{summary:?}"
         );
     }
@@ -2982,7 +2973,7 @@ mod tests {
         let events = vec![
             PackageEvent::Warning {
                 operation_info: test_operation_info(),
-                message: "first warning".to_string(),
+                warning: "first warning".into(),
             },
             PackageEvent::DotfileRefused {
                 operation_info: test_operation_info(),
@@ -3024,9 +3015,9 @@ mod tests {
         let events = vec![
             PackageEvent::Warning {
                 operation_info: test_operation_info(),
-                message: "first warning".to_string(),
+                warning: "first warning".into(),
             },
-            PackageEvent::ComposedWarning {
+            PackageEvent::Warning {
                 operation_info: test_operation_info(),
                 warning: warning.clone().into(),
             },
@@ -3038,8 +3029,8 @@ mod tests {
         assert!(
             matches!(
                 &summary.relayed[1],
-                RelayedDriftEvent::Composed(
-                    crate::package::event::ComposedWarning::DotfilesDirectory(relayed)
+                RelayedDriftEvent::Warning(
+                    crate::package::event::Warning::DotfilesDirectory(relayed)
                 ) if relayed.to_string() == warning.to_string()
             ),
             "{summary:?}"
@@ -3059,9 +3050,9 @@ mod tests {
         let events = vec![
             PackageEvent::Warning {
                 operation_info: test_operation_info(),
-                message: "first warning".to_string(),
+                warning: "first warning".into(),
             },
-            PackageEvent::ComposedWarning {
+            PackageEvent::Warning {
                 operation_info: test_operation_info(),
                 warning: warning.clone().into(),
             },
@@ -3073,8 +3064,8 @@ mod tests {
         assert!(
             matches!(
                 &summary.relayed[1],
-                RelayedDriftEvent::Composed(
-                    crate::package::event::ComposedWarning::DeployState(relayed)
+                RelayedDriftEvent::Warning(
+                    crate::package::event::Warning::DeployState(relayed)
                 ) if relayed.to_string() == warning.to_string()
             ),
             "{summary:?}"
@@ -3372,7 +3363,7 @@ mod tests {
             // which is exactly what the collector used to drop.
             Box::pin(futures::stream::iter(vec![PackageEvent::Canceled {
                 operation_info: test_operation_info(),
-                reason: "Drift check canceled".to_string(),
+                reason: crate::package::event::Cancellation::DriftCheck,
             }]))
         }
 
@@ -3431,7 +3422,7 @@ mod tests {
             let events = vec![
                 PackageEvent::Warning {
                     operation_info: operation_info.clone(),
-                    message: "first warning".to_string(),
+                    warning: "first warning".into(),
                 },
                 PackageEvent::SpecSkipped {
                     operation_info: operation_info.clone(),
@@ -3440,9 +3431,9 @@ mod tests {
                 },
                 PackageEvent::Warning {
                     operation_info: operation_info.clone(),
-                    message: "second warning".to_string(),
+                    warning: "second warning".into(),
                 },
-                PackageEvent::ComposedWarning {
+                PackageEvent::Warning {
                     operation_info: operation_info.clone(),
                     warning: crate::parts::Message::from(
                         crate::parts::Parts::new().text("a composed warning"),
@@ -3552,14 +3543,11 @@ mod tests {
         let reason = events
             .iter()
             .find_map(|e| match e {
-                PackageEvent::Canceled { reason, .. } => Some(reason.clone()),
+                PackageEvent::Canceled { reason, .. } => Some(*reason),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("status() must report the cancellation: {events:?}"));
-        assert!(
-            reason.contains("canceled"),
-            "the reason must say so: {reason}"
-        );
+        assert_eq!(reason, crate::package::event::Cancellation::DriftCheck);
 
         // Neither of the two things a reader would take for an all-clear.
         assert!(
@@ -3614,9 +3602,7 @@ mod tests {
             .filter(|e| {
                 matches!(
                     e,
-                    PackageEvent::Warning { .. }
-                        | PackageEvent::SpecSkipped { .. }
-                        | PackageEvent::ComposedWarning { .. }
+                    PackageEvent::Warning { .. } | PackageEvent::SpecSkipped { .. }
                 )
             })
             .collect();
@@ -3625,7 +3611,7 @@ mod tests {
         assert!(
             matches!(
                 relayed_before_summary[0],
-                PackageEvent::Warning { message, .. } if message == "first warning"
+                PackageEvent::Warning { warning, .. } if warning.to_string() == "first warning"
             ),
             "{events:?}"
         );
@@ -3636,7 +3622,7 @@ mod tests {
         assert!(
             matches!(
                 relayed_before_summary[2],
-                PackageEvent::Warning { message, .. } if message == "second warning"
+                PackageEvent::Warning { warning, .. } if warning.to_string() == "second warning"
             ),
             "{events:?}"
         );
@@ -3644,8 +3630,8 @@ mod tests {
         assert!(
             matches!(
                 relayed_before_summary[3],
-                PackageEvent::ComposedWarning {
-                    warning: crate::package::event::ComposedWarning::Message(message),
+                PackageEvent::Warning {
+                    warning: crate::package::event::Warning::Message(message),
                     ..
                 } if message.to_string() == "a composed warning"
             ),
@@ -3806,7 +3792,7 @@ mod tests {
             let events = vec![
                 PackageEvent::Warning {
                     operation_info: operation_info.clone(),
-                    message: "a relayed warning".to_string(),
+                    warning: "a relayed warning".into(),
                 },
                 PackageEvent::Completed {
                     operation_info,
@@ -4063,7 +4049,7 @@ mod tests {
             let events = vec![
                 PackageEvent::Warning {
                     operation_info: operation_info.clone(),
-                    message: "a relayed warning".to_string(),
+                    warning: "a relayed warning".into(),
                 },
                 skipped(crate::validation::ValidationLevel::Error, "bat"),
                 skipped(crate::validation::ValidationLevel::Warning, "cat"),
@@ -6941,8 +6927,7 @@ mod git_failure_words {
         events
             .iter()
             .filter_map(|event| match event {
-                PackageEvent::Warning { message, .. } => Some(message.clone()),
-                PackageEvent::ComposedWarning { warning, .. } => Some(warning.to_string()),
+                PackageEvent::Warning { warning, .. } => Some(warning.to_string()),
                 _ => None,
             })
             .collect()
@@ -7132,7 +7117,7 @@ mod git_failure_words {
         let warning = events
             .iter()
             .find_map(|event| match event {
-                PackageEvent::ComposedWarning { warning, .. } => Some(warning),
+                PackageEvent::Warning { warning, .. } => Some(warning),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no composed warning: {events:?}"));

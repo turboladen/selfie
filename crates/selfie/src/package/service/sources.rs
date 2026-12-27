@@ -1633,8 +1633,8 @@ mod tests {
         let mut sources_results = 0;
         while let Ok(event) = rx.try_recv() {
             match event {
-                crate::package::event::PackageEvent::Warning { message, .. } => {
-                    warnings.push(message);
+                crate::package::event::PackageEvent::Warning { warning, .. } => {
+                    warnings.push(warning.to_string());
                 }
                 crate::package::event::PackageEvent::PackagesRefused {
                     reason, packages, ..

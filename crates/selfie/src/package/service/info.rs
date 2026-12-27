@@ -74,9 +74,7 @@ where
     let file_git_status = match git.status_for_directory(config.package_directory()) {
         Ok(dir_status) => Some(dir_status.status_for_file(package_blob.package.path())),
         Err(e) => {
-            sender
-                .send_composed_warning(git_status_unavailable(&e))
-                .await;
+            sender.send_warning(git_status_unavailable(&e)).await;
             None
         }
     };
@@ -282,7 +280,7 @@ where
         gaps
     } else {
         sender
-            .send_composed_warning(Message::from(
+            .send_warning(Message::from(
                 Parts::new()
                     .text("Package '")
                     .name(package_name)
@@ -325,7 +323,7 @@ fn checks_label<'a>(checked: &[&'a str]) -> Parts<'a> {
         .append(names);
     match checked.len().saturating_sub(NAMED) {
         0 => label,
-        more => label.text(format!(" and {more} more")),
+        more => label.text(" and ").word(more).text(" more"),
     }
 }
 
@@ -697,7 +695,7 @@ environments:
                     assert_eq!(package_info.git_status, None);
                     found_info = true;
                 }
-                PackageEvent::ComposedWarning { warning, .. } => {
+                PackageEvent::Warning { warning, .. } => {
                     assert_eq!(
                         warning.to_string(),
                         "Git status unavailable: failed to query git status: simulated failure"
@@ -1311,15 +1309,13 @@ environments:
         let names: Vec<String> = events
             .iter()
             .flat_map(|event| match event {
-                PackageEvent::ComposedWarning { warning, .. } => {
-                    crate::parts::Composed::parts(warning)
-                        .into_iter()
-                        .filter_map(|part| match part {
-                            crate::parts::Part::Name(name) => Some(name.to_string()),
-                            _ => None,
-                        })
-                        .collect()
-                }
+                PackageEvent::Warning { warning, .. } => crate::parts::Composed::parts(warning)
+                    .into_iter()
+                    .filter_map(|part| match part {
+                        crate::parts::Part::Name(name) => Some(name.to_string()),
+                        _ => None,
+                    })
+                    .collect(),
                 _ => Vec::new(),
             })
             .collect();

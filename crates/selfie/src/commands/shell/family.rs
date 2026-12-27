@@ -174,17 +174,21 @@ impl Composed for ShellFallback {
             Parts::new().text("SHELL is ").path(shell)
         }
         match self {
-            Self::Unset => Parts::new().text(format!(
-                "SHELL is unset or empty, so selfie runs commands with {FALLBACK_SHELL} -l."
-            )),
-            Self::Unsupported(shell) => named(shell).text(format!(
-                ", which selfie cannot run commands through, so it runs them with \
-                 {FALLBACK_SHELL} -l instead."
-            )),
-            Self::ContentUnsupported(shell) => named(shell).text(format!(
-                ", which cannot run the commands that produce dotfile content, so selfie \
-                 runs those with {FALLBACK_SHELL} -l instead."
-            )),
+            Self::Unset => Parts::new()
+                .text("SHELL is unset or empty, so selfie runs commands with ")
+                .text(FALLBACK_SHELL)
+                .text(" -l."),
+            Self::Unsupported(shell) => named(shell)
+                .text(", which selfie cannot run commands through, so it runs them with ")
+                .text(FALLBACK_SHELL)
+                .text(" -l instead."),
+            Self::ContentUnsupported(shell) => named(shell)
+                .text(
+                    ", which cannot run the commands that produce dotfile content, so selfie \
+                 runs those with ",
+                )
+                .text(FALLBACK_SHELL)
+                .text(" -l instead."),
         }
     }
 }

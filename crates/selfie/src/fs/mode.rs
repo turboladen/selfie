@@ -113,9 +113,11 @@ pub(crate) fn execute_disagreement(
             .text("The repository file '")
             .path(file)
             .text(is)
-            .text(format!(
-                ", but its entry's mode {mode} makes the target {becomes}. The mode is used."
-            ))
+            .text(", but its entry's mode ")
+            .word(mode)
+            .text(" makes the target ")
+            .text(becomes)
+            .text(". The mode is used.")
             .into(),
     )
 }

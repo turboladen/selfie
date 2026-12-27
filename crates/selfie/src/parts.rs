@@ -308,14 +308,90 @@ impl fmt::Display for SuggestedCommand {
     }
 }
 
+// `Word` and `Cause` require this trait, which only this module can name, so
+// each has all its implementations here.
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// A value that is selfie's own words whatever it holds: a number, a file mode,
+/// or an enum whose every variant has a fixed label.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` may hold a value a sentence has to name as a part",
+    note = "use the builder for what it is: `name`, `path`, `spec_command`, `output` or `cause`"
+)]
+// A type that owns run-time text cannot be `Copy`, so one that gains a field for
+// some no longer compiles as a `Word`, whatever its `Display` writes.
+pub(crate) trait Word: fmt::Display + Copy + sealed::Sealed {}
+
+/// An error whose text describes a failure and names no value, so a sentence
+/// can quote it as words.
+// An operating system's error, through std, is a description and a number.
+// `ParseFailure` holds selfie's vocabulary and what its gate lets through of the
+// parser's. Those two can own text, so they are listed apart, and the list holds
+// every other one to `Copy`, which rules that out. An error that names a path or
+// a name, or wraps one of these, is `Composed` instead, so the sentence takes its
+// parts.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not known to name no value",
+    note = "word it from parts and `append` those"
+)]
+pub(crate) trait Cause: fmt::Display + sealed::Sealed {}
+
+// `owns_text` lists the types that can own text written at run time, each for a
+// reason the trait gives. Any other has to be `Copy`, which such a type cannot be.
+macro_rules! impl_sealed {
+    ($trait:ident: $($type:ty),* $(,)? ; owns_text: $($audited:ty),* $(,)?) => {
+        const _: () = {
+            const fn owns_no_text<T: Copy>() {}
+            $(owns_no_text::<$type>();)*
+        };
+        impl_sealed!($trait: $($type,)* $($audited,)*);
+    };
+    ($trait:ident: $($type:ty),* $(,)?) => {
+        $(impl sealed::Sealed for $type {} impl $trait for $type {})*
+        impl<T: $trait + ?Sized> $trait for &T {}
+    };
+}
+impl<T: sealed::Sealed + ?Sized> sealed::Sealed for &T {}
+impl_sealed!(
+    Word:
+    u32,
+    u64,
+    usize,
+    i32,
+    std::num::NonZero<usize>,
+    crate::commands::OutputStream,
+    crate::dotfile_service::Recorded,
+    crate::fs::FileMode,
+    crate::package::event::SpecStatus,
+    crate::package::port::RefusedChange,
+);
+impl_sealed!(
+    Cause:
+    std::str::Utf8Error,
+    crate::yaml::SerializeFailure,
+    url::ParseError;
+    owns_text:
+    std::io::Error,
+    crate::yaml::ParseFailure,
+);
+
 // A cause's own text, without the line breaks at its end, for a sentence that
 // goes on after it.
-pub(crate) fn cause_words(cause: &impl fmt::Display) -> String {
-    let text = cause.to_string();
-    let trimmed = text.trim_end_matches(['\r', '\n']).len();
-    let mut text = text;
-    text.truncate(trimmed);
-    text
+pub(crate) fn cause_words(cause: &impl Cause) -> CauseWords {
+    let mut text = cause.to_string();
+    text.truncate(text.trim_end_matches(['\r', '\n']).len());
+    CauseWords(text)
+}
+
+/// What [`cause_words`] took from a cause, to be measured and then bounded.
+pub(crate) struct CauseWords(String);
+
+impl CauseWords {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
 }
 
 // Splits `budget` bytes among values of these lengths, for a sentence that
@@ -343,20 +419,39 @@ impl<'a> Parts<'a> {
         Self::default()
     }
 
+    // selfie's words, which are in the source. A value a sentence is given at run
+    // time enters through the builder for what it is, so the compiler refuses a
+    // `String` here. This stops a value formatted in by accident. Text given a
+    // static lifetime on purpose, as from a `static` cell, still passes.
+    //
     // An empty text adds nothing, so a clause said only when it applies can be
     // appended unconditionally.
-    pub(crate) fn text(mut self, text: impl Into<Cow<'a, str>>) -> Self {
-        let text = text.into();
+    pub(crate) fn text(mut self, text: &'static str) -> Self {
         if !text.is_empty() {
-            self.0.push(Part::Text(text));
+            self.0.push(Part::Text(Cow::Borrowed(text)));
         }
         self
     }
 
+    // A count, a mode or one of a closed set of labels, which selfie words
+    // itself but cannot spell out in the source.
+    pub(crate) fn word(self, word: impl Word) -> Self {
+        self.told(word.to_string())
+    }
+
     // A cause's own text, embedded in a sentence, without the line breaks at
     // its end: the sentence goes on after it.
-    pub(crate) fn cause(self, cause: impl fmt::Display) -> Self {
-        self.text(cause_words(&cause))
+    pub(crate) fn cause(self, cause: impl Cause) -> Self {
+        self.told(cause_words(&cause).0)
+    }
+
+    // Text composed at run time, by a builder that knows it names no value.
+    // Private, so each such builder is in this file.
+    fn told(mut self, text: String) -> Self {
+        if !text.is_empty() {
+            self.0.push(Part::Text(Cow::Owned(text)));
+        }
+        self
     }
 
     pub(crate) fn name(mut self, name: impl Into<Cow<'a, str>>) -> Self {
@@ -395,10 +490,10 @@ impl<'a> Parts<'a> {
         }
     }
 
-    // `cause` is `cause_words`' text, measured for its share as it is.
-    pub(crate) fn cause_within(self, cause: &str, share: usize) -> Self {
-        let bounded = crate::commands::BoundedText::text_within(cause, share);
-        self.text(bounded.into_string())
+    // `cause` was measured for its share as it is.
+    pub(crate) fn cause_within(self, cause: &CauseWords, share: usize) -> Self {
+        let bounded = crate::commands::BoundedText::text_within(&cause.0, share);
+        self.told(bounded.into_string())
     }
 
     // Git's own text, which `BoundedText` has already redacted and bounded. It is
@@ -430,7 +525,7 @@ impl<'a> Parts<'a> {
     // two of them.
     pub(crate) fn joined<T>(
         items: impl IntoIterator<Item = T>,
-        separator: &'a str,
+        separator: &'static str,
         part: impl Fn(T) -> Parts<'a>,
     ) -> Self {
         items
@@ -687,6 +782,18 @@ mod tests {
         parts.into_iter().cloned().collect()
     }
 
+    // Text that can hold a value enters a sentence as neither a word nor a
+    // cause, and an error that names a path or a name enters through its parts.
+    static_assertions::assert_not_impl_any!(String: Word, Cause);
+    static_assertions::assert_not_impl_any!(str: Word, Cause);
+    static_assertions::assert_not_impl_any!(Cow<'static, str>: Word, Cause);
+    static_assertions::assert_not_impl_any!(Message: Word, Cause);
+    static_assertions::assert_not_impl_any!(crate::commands::BoundedText: Word, Cause);
+    static_assertions::assert_not_impl_any!(crate::commands::CommandError: Word, Cause);
+    static_assertions::assert_not_impl_any!(crate::fs::FileSystemError: Word, Cause);
+    static_assertions::assert_not_impl_any!(crate::fs::IoFailure: Word, Cause);
+    static_assertions::assert_not_impl_any!(crate::package::event::SourcesResult: Word, Cause);
+
     // Values within an equal share keep their length, and what they leave goes
     // to the longer ones, so the shares never pass the budget.
     #[test]
@@ -707,7 +814,7 @@ mod tests {
         for value in [&straddling_head, &straddling_tail] {
             let parts = Parts::new()
                 .spec_command_within(value, 20)
-                .cause_within(value, 20);
+                .cause_within(&CauseWords(value.clone()), 20);
             let written = parts.to_string();
 
             assert!(written.contains("bytes elided"), "{written}");
@@ -838,7 +945,7 @@ mod tests {
     // An empty text adds no part, so an absent clause leaves no trace.
     #[test]
     fn an_empty_text_adds_no_part() {
-        let parts = Parts::new().text("").name("n").text(String::new());
+        let parts = Parts::new().text("").name("n").text("");
 
         assert_eq!(listed(&parts), [Part::Name("n".into())]);
     }
@@ -854,7 +961,7 @@ mod tests {
             .text("Skipping '")
             .path(path.as_path())
             .text("' in package '")
-            .text(String::from(""))
+            .text("")
             .name(name.as_str())
             .text("'")
             .text(".");

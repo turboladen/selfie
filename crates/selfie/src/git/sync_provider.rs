@@ -202,7 +202,7 @@ impl Composed for GitSyncError {
                      delete it or add it to .gitignore first",
                 ),
             Self::OperationFailed { operation, message } => {
-                Parts::new().text(*operation).text(": ").git(message)
+                Parts::new().text(operation).text(": ").git(message)
             }
         }
     }

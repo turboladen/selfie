@@ -221,7 +221,8 @@ impl Composed for NamespaceConflict {
         // that looks the name up refuses it until all but one are gone.
         let claimed_by = |specs| {
             Parts::new()
-                .text(format!("{} ", self.paths().len()))
+                .word(self.paths().len())
+                .text(" ")
                 .text(specs)
                 .text(" claim the name '")
                 .name(name)

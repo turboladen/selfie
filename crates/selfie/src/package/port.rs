@@ -419,10 +419,11 @@ impl Composed for PackageRepoError {
                 " while selfie was writing the spec there; nothing was written over it. Run \
                      the command again to see what is there.",
             ),
-            Self::ChangedSinceLoad { path, refused } => Parts::new().path(path).text(format!(
-                " changed after selfie read it, so {refused}. Run the command again, which \
-                     reads the file as it is now."
-            )),
+            Self::ChangedSinceLoad { path, refused } => Parts::new()
+                .path(path)
+                .text(" changed after selfie read it, so ")
+                .word(refused)
+                .text(". Run the command again, which reads the file as it is now."),
             Self::NotLoaded { path } => Parts::new()
                 .text("refusing to change ")
                 .path(path)
@@ -454,7 +455,7 @@ impl Composed for UnwritableReason {
     fn parts(&self) -> Parts<'_> {
         match self {
             Self::Symlink(reason) => reason.parts(),
-            Self::Irregular(kind) => Parts::new().text(format!("it is a {}", kind.label())),
+            Self::Irregular(kind) => Parts::new().text("it is a ").text(kind.label()),
         }
     }
 }
@@ -1120,7 +1121,11 @@ impl UntrustedLevel {
                 } else {
                     ("is not a file mode", "the mode")
                 };
-                return names.text(format!(" {are}. Saving would delete {modes}"));
+                return names
+                    .text(" ")
+                    .text(are)
+                    .text(". Saving would delete ")
+                    .text(modes);
             }
             Self::TopLevelFields(_) if several => "everything under them",
             Self::TopLevelFields(_) => "everything under it",
@@ -1128,17 +1133,20 @@ impl UntrustedLevel {
             Self::EnvironmentFields(_) => "whatever it was set to",
             Self::UncheckedTopLevel(_) => {
                 let other = if after_keys { "other " } else { "" };
-                return Parts::new().text(format!(
-                    "its top level could not be read back, so any {other}key selfie does not \
-                     model would be dropped without warning"
-                ));
+                return Parts::new()
+                    .text("its top level could not be read back, so any ")
+                    .text(other)
+                    .text("key selfie does not model would be dropped without warning");
             }
         };
         let key = if several { "keys" } else { "key" };
         Parts::new()
             .text("unrecognized ")
             .append(names)
-            .text(format!(". Saving would delete the {key} and {harm}"))
+            .text(". Saving would delete the ")
+            .text(key)
+            .text(" and ")
+            .text(harm)
     }
 }
 
@@ -1157,11 +1165,14 @@ fn untrusted_keys_parts<'a>(path: &'a Path, levels: &'a [UntrustedLevel]) -> Par
         [UntrustedLevel::UncheckedTopLevel(_)] => {
             edit.text(" directly, or simplify it until selfie can read it.")
         }
-        [_, .., UntrustedLevel::UncheckedTopLevel(_)] => edit.text(format!(
-            " directly to correct or remove the {keys}, and simplify it until selfie can read \
-             it."
-        )),
-        _ => edit.text(format!(" directly to correct or remove the {keys}.")),
+        [_, .., UntrustedLevel::UncheckedTopLevel(_)] => edit
+            .text(" directly to correct or remove the ")
+            .text(keys)
+            .text(", and simplify it until selfie can read it."),
+        _ => edit
+            .text(" directly to correct or remove the ")
+            .text(keys)
+            .text("."),
     };
     let failure = match levels.last() {
         Some(UntrustedLevel::UncheckedTopLevel(error)) => {
@@ -1397,7 +1408,7 @@ fn package_named(name: &str) -> Parts<'_> {
 // This words a spec file that answers to `name` and could not be loaded, as
 // `<prefix>package `<name>` from <file>: <cause>`.
 fn unloadable_parts<'a>(
-    prefix: &'a str,
+    prefix: &'static str,
     name: &'a str,
     failed_file: &'a Path,
     cause: &'a PackageParseError,
@@ -1751,20 +1762,20 @@ crate::parts::display_from_parts!(error PackageParseKind);
 impl Composed for PackageParseKind {
     fn parts(&self) -> Parts<'_> {
         match self {
-            Self::Yaml { cause } => Parts::new()
-                .text("YAML parsing error: ")
-                .text(cause.to_string()),
+            Self::Yaml { cause } => Parts::new().text("YAML parsing error: ").cause(cause),
             Self::Io { cause } => Parts::new()
                 .text("I/O error reading the package file: ")
                 .append(cause.parts()),
             Self::Unreadable(reason) => Parts::new()
                 .text("the package file could not be read: ")
                 .append(reason.parts()),
-            Self::IrregularFile { kind } => Parts::new().text(format!(
-                "the package file is a {}, not a regular file. Replace it with a regular \
-                 file or remove it from the package directory.",
-                kind.label()
-            )),
+            Self::IrregularFile { kind } => Parts::new()
+                .text("the package file is a ")
+                .text(kind.label())
+                .text(
+                    ", not a regular file. Replace it with a regular file or remove it from \
+                 the package directory.",
+                ),
             Self::Refused(reason) => Parts::new()
                 .text("selfie will not use the package file: ")
                 .append(reason.parts()),
@@ -1790,6 +1801,13 @@ pub enum UnreadableSpecFile {
         /// Why it refused.
         cause: Arc<std::io::Error>,
     },
+    /// Git could not answer a question about `path`.
+    Git {
+        /// What the question was about.
+        path: PathBuf,
+        /// Git's own text.
+        error: crate::commands::BoundedText,
+    },
 }
 
 crate::parts::display_from_parts!(UnreadableSpecFile);
@@ -1802,6 +1820,7 @@ impl Composed for UnreadableSpecFile {
             Self::CannotCreateIn { directory, cause } => {
                 Parts::new().path(directory).text(": ").cause(&**cause)
             }
+            Self::Git { path, error } => Parts::new().path(path).text(": ").git(error),
         }
     }
 }
@@ -2445,6 +2464,13 @@ mod conflicting_path_tests {
                     cause: Arc::new(std::io::Error::other("the cause")),
                 }),
                 vec!["/p\u{200B}k"],
+            ),
+            (
+                PackageParseKind::Unreadable(UnreadableSpecFile::Git {
+                    path: directory.clone(),
+                    error: crate::commands::BoundedText::of(&"git's words"),
+                }),
+                vec!["/p\u{200B}k", "git's words"],
             ),
             (
                 PackageParseKind::Io {
