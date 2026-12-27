@@ -152,6 +152,11 @@ build:
         exit 1
     fi
 
+# Install the CLI and the MCP server, built with the tested Cargo.lock
+install:
+    cargo install --path crates/cli --locked
+    cargo install --path crates/mcp-server --locked
+
 # The release workflow (`.github/workflows/release.yml`) runs this once per
 # target, each on a runner of that target's own architecture, because the recipe
 # runs the `selfie` it built. One build makes both binaries. The archive names
