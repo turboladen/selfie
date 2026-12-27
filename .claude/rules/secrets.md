@@ -2,7 +2,7 @@
 paths:
   - "crates/selfie/src/dotfile_service/**/*.rs"
   - "crates/selfie/src/package/event.rs"
-  - "crates/selfie/src/package/service/sources.rs"
+  - "crates/selfie/src/package/service/installed_by.rs"
   - "crates/selfie/src/package/service/install.rs"
   - "crates/selfie/src/package/service/steps.rs"
   - "crates/selfie/src/commands/clean.rs"
@@ -111,16 +111,16 @@ Test egress at the **boundary**, not by listing known paths:
     `OperationFailure::not_installed_after_install(.., &StreamedOutput)` and
     `OperationFailure::install_timed_out(.., StreamedTail)` build them, from an install's output.**
     `StreamedOutput` and `StreamedTail` have private fields, and only the streaming install step
-    (`execute_command_streaming`) builds either, so a check's, a sources command's, a finder's or a
-    provider's output cannot be passed to any of them from any crate. `execute_streaming` itself
-    returns a `StreamedExit`, which no failure constructor takes, so streaming some other command
-    through the public trait does not produce forwardable output either; the `compile_fail` doctests
-    on `StreamedOutput` hold that. Neither the runner nor the relay holds more than the two ends of
-    each pipe: each keeps them in a `TailWindows`, which holds at most about 12 KB per pipe however
-    long the command runs. `execute_bounded`, which runs the check commands, keeps the same windows
-    and returns a `BoundedOutput`, which no failure constructor takes. The redaction runs ahead of
-    the windows, on the bytes as they arrive, because a window's edge can fall inside a URL and drop
-    its `@`. The runner's windows take the command's bytes before any decoding, so
+    (`execute_command_streaming`) builds either, so a check's, an installed-by command's, a finder's
+    or a provider's output cannot be passed to any of them from any crate. `execute_streaming`
+    itself returns a `StreamedExit`, which no failure constructor takes, so streaming some other
+    command through the public trait does not produce forwardable output either; the `compile_fail`
+    doctests on `StreamedOutput` hold that. Neither the runner nor the relay holds more than the two
+    ends of each pipe: each keeps them in a `TailWindows`, which holds at most about 12 KB per pipe
+    however long the command runs. `execute_bounded`, which runs the check commands, keeps the same
+    windows and returns a `BoundedOutput`, which no failure constructor takes. The redaction runs
+    ahead of the windows, on the bytes as they arrive, because a window's edge can fall inside a URL
+    and drop its `@`. The runner's windows take the command's bytes before any decoding, so
     `ExecutionFailed`'s bound counts those bytes as the redaction leaves them. Three gaps remain:
     `StreamedOutput::from_output` is `pub` but compiled only under `with_mocks`, which `just build`
     keeps out of the binaries; `StreamedOutput::new` and `StreamedTail::new` are `pub(crate)`, so a
@@ -147,10 +147,8 @@ Test egress at the **boundary**, not by listing known paths:
     `BoundedText`, whose fields are private, so no struct-variant literal — library, adapter, or
     test — can put raw or unbounded text there. A runner error on the resolve path stays a
     `CommandError`, whose parts bound each value it names.
-  - **`SourcesResult::Error` is a `String`.** It builds a `BoundedText` at the construction site and
-    renders it into its sentence, because it is a rendered sentence rather than a stderr field. The
-    redaction and the bound there are still something a person has to remember (selfie-k4gb); it is
-    the site to check when adding a failure exit.
+  - **`InstalledByError::CommandFailed`'s `stderr` is compiler-enforced the same way.** It is a
+    `BoundedText`, and no variant of `InstalledByError` holds a `String`.
   - **Each path's bound counts what that path was given, never the length of the string it
     returns.** `BoundedText::bound` (`ExecutionFailed`, `NotInstalledAfterInstall`,
     `RunFailure::Exited`) counts the command's bytes after cleaning and redaction and before
@@ -167,8 +165,8 @@ Test egress at the **boundary**, not by listing known paths:
   - **It bounds forwarded output, not every string in a failure.** `ExecutionFailed`'s `command` is
     a plain unbounded `String`, user-authored package-file text rather than process output. Its
     sentence and the MCP failure's `command` field carry it bounded, through `command_bounded`. A
-    check or list row's `command` and `SourcesResultData`'s `sources_command` reach the MCP JSON raw
-    — do not read the bullet above as a claim that they are bounded.
+    check or list row's `command` and `InstalledByResultData`'s `installed_by_command` reach the MCP
+    JSON raw — do not read the bullet above as a claim that they are bounded.
 - **Streamed command output reaches every adapter's event stream raw, and each adapter decides who
   sees it.** `execute_command_streaming` sends every chunk of an install command's stdout **and**
   stderr as `PackageEvent::Info`, on success and on failure alike, unbounded and unredacted. A chunk
@@ -213,7 +211,7 @@ Neither list is repeated here: change the rule, the table and the ADR together.
     `Display` value, git's included.
   - `BoundedText::of_diff` for a unified diff of a dotfile, and only for that. It escapes control
     characters where the others remove them.
-  - `RedactedText::new` for one whole line that is not bounded, such as a line of a sources
+  - `RedactedText::new` for one whole line that is not bounded, such as a line of an installed-by
     command's output.
   - `TerminalPrompt::new` for a question a command asks on its terminal.
   - `redact_urls` for a `String` that no type protects. Prefer the types.

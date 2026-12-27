@@ -24,7 +24,8 @@ Package operations:
 
 - **Validate**: Check that a package file follows the spec.
 - **Check**: Run the user-defined check command to see if a package is installed.
-- **Sources**: Run the user-defined sources command to detect installation sources and conflicts.
+- **Installed by**: Run the user-defined `installed_by` command to report which package managers
+  installed the package, and flag conflicts.
 - **List**: List all YAML files in the configured package directory.
 - **Create / Edit / Info / Update / Remove**: CRUD for package files in `package_directory`.
 - **Apply**: Deploy dotfiles defined in a package's `dotfiles` field to their target locations.
