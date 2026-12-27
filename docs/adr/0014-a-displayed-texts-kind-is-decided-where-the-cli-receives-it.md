@@ -393,10 +393,10 @@ writer escapes every escape sequence (§1.8).
      and bounded it.
    - `Output` is what a command the user wrote printed, relayed as that command's output. The
      cleaning §1.5 gives a tool's output is what makes it readable; the strict escape would show a
-     colored tool's escape sequences as escapes. The stderr of a failed dotfile or sources command,
-     and the prompt of a command nothing answered, enter their sentences as an `Output` part, built
-     only from a `BoundedText`. It is a part apart from selfie's words, so a carriage return in it
-     cannot erase them.
+     colored tool's escape sequences as escapes. The stderr of a failed dotfile or installed-by
+     command, and the prompt of a command nothing answered, enter their sentences as an `Output`
+     part, built only from a `BoundedText`. It is a part apart from selfie's words, so a carriage
+     return in it cannot erase them.
 
    A library added later is sorted by the same test.
 2. A `Composed` type's sentence is its `parts`, and its `Display` writes those parts and nothing
@@ -470,18 +470,18 @@ writer escapes every escape sequence (§1.8).
    the `CommandFailure` an operation fails with when a command did; the `CommandError` a check's
    command fails with, the `CheckFailure` a check gives no answer with, with the `Message` its cause
    is, and the `UnknownStatus` a dependency's status is when selfie could not answer for it; the
-   `OperationFailure` an operation fails with, with `Uncreatable`'s refusal; the `SourcesError` a
-   sources check fails with, and its `Message` for an environment not configured; the `Message` that
-   words an unknown key, naming it as a `Name`; and a validation issue's message, `IssueMessage`,
-   which is a `Message` naming values as parts, the deploy state's notice or a `DirectoryIssue`, and
-   which the issue's event payload carries; the `Message` a refused spec's reason is: a refused row,
-   a `PackagesRefused` event, `spec info`'s refusals and the reason of the failure for a spec selfie
-   will not use; the `Message` the warning that a run skips a spec file is; the `NamespaceConflict`
-   that says a name is taken, naming each file that claims it; the sentence of a not-found failure,
-   which names its hint's `name:` value as a `Name`; the `ConfigLoadError` loading the configuration
-   gives; the `Message` that warns a run did not check collisions with sources it could not use,
-   naming each `UncheckedSource`; and the `SkipReason` an entry row gives, naming a secret dry run's
-   link destination as a path.
+   `OperationFailure` an operation fails with, with `Uncreatable`'s refusal; the `InstalledByError`
+   an installed-by check fails with, and its `Message` for an environment not configured; the
+   `Message` that words an unknown key, naming it as a `Name`; and a validation issue's message,
+   `IssueMessage`, which is a `Message` naming values as parts, the deploy state's notice or a
+   `DirectoryIssue`, and which the issue's event payload carries; the `Message` a refused spec's
+   reason is: a refused row, a `PackagesRefused` event, `spec info`'s refusals and the reason of the
+   failure for a spec selfie will not use; the `Message` the warning that a run skips a spec file
+   is; the `NamespaceConflict` that says a name is taken, naming each file that claims it; the
+   sentence of a not-found failure, which names its hint's `name:` value as a `Name`; the
+   `ConfigLoadError` loading the configuration gives; the `Message` that warns a run did not check
+   collisions with sources it could not use, naming each `UncheckedSource`; and the `SkipReason` an
+   entry row gives, naming a secret dry run's link destination as a path.
 8. A new library sentence that names a value the CLI shows elsewhere as a `Name` or a `DisplayPath`
    is `Composed`. The CLI does not compose a new one from the value's fields. A refusal, a failure
    or a warning an event carries is a `Message` or another `Composed` type, not a `String`. An event

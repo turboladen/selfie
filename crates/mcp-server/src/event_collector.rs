@@ -4,8 +4,9 @@ use selfie::package::PrivateBecause;
 use selfie::package::SpecOrigin;
 use selfie::package::event::{
     CheckFailure, CollectionRefusal, CommandFailure, ConflictReport, Coverage, DotfileSource,
-    EnvironmentStatus, EventStream, Gap, LinkAtTarget, NoSuchPackageReason, OperationFailure,
-    OperationInfo, OperationResult, Outcome, PackageEvent, RefusalKind, SkipReason, SourcesResult,
+    EnvironmentStatus, EventStream, Gap, InstalledByResult, LinkAtTarget, NoSuchPackageReason,
+    OperationFailure, OperationInfo, OperationResult, Outcome, PackageEvent, RefusalKind,
+    SkipReason,
 };
 use selfie::parts::SuggestedCommand;
 use selfie::validation::{ValidationErrorCategory, ValidationLevel};
@@ -284,7 +285,7 @@ pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
                     "message": format!("{s}"),
                 }),
             ),
-            // A result that ran and could not answer, such as a sources check whose
+            // A result that ran and could not answer, such as an installed-by check whose
             // command failed.
             Outcome::Failed => (
                 false,
@@ -603,17 +604,20 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
                 check_failure_fields(&status),
             ))
         }
-        PackageEvent::SourcesResultCompleted { sources_result, .. } => Some(with_fields(
+        PackageEvent::InstalledByResultCompleted {
+            installed_by_result,
+            ..
+        } => Some(with_fields(
             serde_json::json!({
-                "type": "sources_result",
-                "package": &sources_result.package_name,
-                "environment": &sources_result.environment,
-                "command": &sources_result.sources_command,
-                "status": sources_result.result.label(),
-                "details": sources_details(&sources_result.result),
+                "type": "installed_by_result",
+                "package": &installed_by_result.package_name,
+                "environment": &installed_by_result.environment,
+                "command": &installed_by_result.installed_by_command,
+                "status": installed_by_result.result.label(),
+                "details": installed_by_details(&installed_by_result.result),
             }),
-            failure_fields(match &sources_result.result {
-                SourcesResult::CouldNotRun(failure) => Some(failure),
+            failure_fields(match &installed_by_result.result {
+                InstalledByResult::CouldNotRun(failure) => Some(failure),
                 _ => None,
             }),
         )),
@@ -1323,7 +1327,7 @@ fn exit_code_json(status: &EnvironmentStatus) -> Value {
     }
 }
 
-/// Renders why a check or sources command gave no answer as `kind`, `reason`,
+/// Renders why a check or installed-by command gave no answer as `kind`, `reason`,
 /// `working_directory`, and for a timeout `timeout_seconds` and `limit`, each
 /// null where it does not apply.
 fn failure_fields(
@@ -1447,16 +1451,25 @@ fn status_fields(status: &EnvironmentStatus) -> serde_json::Map<String, Value> {
     fields
 }
 
-fn sources_details(result: &SourcesResult) -> Value {
+fn installed_by_details(result: &InstalledByResult) -> Value {
     match result {
-        SourcesResult::Clean { sources } => serde_json::json!({ "sources": sources }),
-        SourcesResult::Conflicts { sources, expected } => {
-            serde_json::json!({ "sources": sources, "expected": expected })
+        InstalledByResult::Clean { installed_by } => {
+            serde_json::json!({ "installed_by": installed_by })
         }
-        SourcesResult::NotInstalled | SourcesResult::NoSourcesCommand => Value::Null,
-        SourcesResult::Error(error) => serde_json::json!({ "error": error.to_string() }),
-        SourcesResult::CouldNotRun(failure) => serde_json::json!({ "error": failure.to_string() }),
-        SourcesResult::Unconfigured(message) => serde_json::json!({ "error": message.to_string() }),
+        InstalledByResult::Conflicts {
+            installed_by,
+            expected,
+        } => {
+            serde_json::json!({ "installed_by": installed_by, "expected": expected })
+        }
+        InstalledByResult::NotInstalled | InstalledByResult::NoInstalledByCommand => Value::Null,
+        InstalledByResult::Error(error) => serde_json::json!({ "error": error.to_string() }),
+        InstalledByResult::CouldNotRun(failure) => {
+            serde_json::json!({ "error": failure.to_string() })
+        }
+        InstalledByResult::Unconfigured(message) => {
+            serde_json::json!({ "error": message.to_string() })
+        }
     }
 }
 
@@ -1466,8 +1479,8 @@ mod tests {
     use crate::test_samples::{ambiguous, directory_unreadable, not_found, unloadable};
     use futures::stream;
     use selfie::package::event::{
-        CheckResult, CheckResultData, DriftType, OperationContext, OperationFailure, OperationInfo,
-        OperationSuccess, RefusalKind, RepoPath, SourcesResultData, StepCount,
+        CheckResult, CheckResultData, DriftType, InstalledByResultData, OperationContext,
+        OperationFailure, OperationInfo, OperationSuccess, RefusalKind, RepoPath, StepCount,
         metadata::OperationType,
     };
     use selfie::package::event::{ConflictDiff, PrivateDiff};
@@ -2713,9 +2726,9 @@ mod tests {
     // that came with no operation, name no command.
     #[test]
     fn an_operation_without_a_command_of_its_own_names_none() {
-        let sources_all = operation(OperationType::PackageSources, "");
+        let installed_by_all = operation(OperationType::PackageInstalledBy, "");
 
-        for operation in [Some(&sources_all), None] {
+        for operation in [Some(&installed_by_all), None] {
             let payload = failure_json(&asked_for_input(), operation);
 
             assert_eq!(payload["kind"], "input_required");
@@ -3161,28 +3174,28 @@ mod tests {
         assert_eq!(result.data["result"]["outcome"], "found");
     }
 
-    // A sources check whose command failed, and one that could not run, are each a
+    // An installed-by check whose command failed, and one that could not run, are each a
     // success value that cannot answer the question and refused nothing: an
     // error result, with a status of its own.
     #[tokio::test]
-    async fn a_sources_check_that_could_not_run_is_an_error_result_with_a_failed_status() {
-        use selfie::package::event::{CheckFailure, OperationSuccess, SourcesError, StepCount};
+    async fn an_installed_by_check_that_could_not_run_is_an_error_result_with_a_failed_status() {
+        use selfie::package::event::{CheckFailure, InstalledByError, OperationSuccess, StepCount};
 
-        for sources_result in [
-            SourcesResult::Error(SourcesError::CommandFailed {
+        for installed_by_result in [
+            InstalledByResult::Error(InstalledByError::CommandFailed {
                 exit_code: Some(1),
                 stderr: selfie::commands::BoundedText::bound(b""),
             }),
-            SourcesResult::CouldNotRun(CheckFailure::CouldNotStart {
+            InstalledByResult::CouldNotRun(CheckFailure::CouldNotStart {
                 message: test_common::message("spawn failed"),
             }),
         ] {
             let events = vec![PackageEvent::Completed {
                 operation_info: test_op_info(),
-                result: OperationResult::Success(OperationSuccess::PackageSourcesChecked {
+                result: OperationResult::Success(OperationSuccess::PackageInstalledByChecked {
                     package_name: "p".to_string(),
                     environment: "test".to_string(),
-                    sources_result,
+                    installed_by_result,
                     steps_completed: StepCount::new(1, 1),
                 }),
             }];
@@ -3195,27 +3208,27 @@ mod tests {
         }
     }
 
-    // A sources check that gave no answer keeps its published status and says why
+    // An installed-by check that gave no answer keeps its published status and says why
     // with the fields a check row carries.
     #[tokio::test]
-    async fn a_sources_check_that_gave_no_answer_says_why_as_a_check_does() {
+    async fn an_installed_by_check_that_gave_no_answer_says_why_as_a_check_does() {
         use selfie::commands::runner::{CommandError, UnusableDirectory};
-        use selfie::package::event::{CheckFailure, SourcesResultData};
+        use selfie::package::event::{CheckFailure, InstalledByResultData};
 
         let failure = CheckFailure::from(&CommandError::WorkingDirectoryUnusable(
             UnusableDirectory::new(
-                "sources-p",
+                "installed-by-p",
                 "/gone",
                 std::sync::Arc::new(std::io::Error::other("missing")),
             ),
         ));
-        let events = vec![PackageEvent::SourcesResultCompleted {
+        let events = vec![PackageEvent::InstalledByResultCompleted {
             operation_info: test_op_info(),
-            sources_result: SourcesResultData {
+            installed_by_result: InstalledByResultData {
                 package_name: "p".to_string(),
                 environment: "test".to_string(),
-                sources_command: Some("sources-p".to_string()),
-                result: SourcesResult::CouldNotRun(failure.clone()),
+                installed_by_command: Some("installed-by-p".to_string()),
+                result: InstalledByResult::CouldNotRun(failure.clone()),
             },
         }];
 
@@ -4933,16 +4946,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_collect_sources_result() {
+    async fn test_collect_installed_by_result() {
         let events = vec![
-            PackageEvent::SourcesResultCompleted {
+            PackageEvent::InstalledByResultCompleted {
                 operation_info: test_op_info(),
-                sources_result: SourcesResultData {
+                installed_by_result: InstalledByResultData {
                     package_name: "prettier".to_string(),
                     environment: "macos".to_string(),
-                    sources_command: Some("sources-cmd".to_string()),
-                    result: SourcesResult::Conflicts {
-                        sources: ["bun", "npm"]
+                    installed_by_command: Some("installed-by-cmd".to_string()),
+                    result: InstalledByResult::Conflicts {
+                        installed_by: ["bun", "npm"]
                             .map(selfie::commands::RedactedText::new)
                             .to_vec(),
                         expected: vec!["bun".to_string(), "prettier".to_string()],
@@ -4959,10 +4972,10 @@ mod tests {
         let result = collect_events(stream).await;
 
         assert!(result.success);
-        assert_eq!(result.data["data"][0]["type"], "sources_result");
+        assert_eq!(result.data["data"][0]["type"], "installed_by_result");
         assert_eq!(result.data["data"][0]["status"], "with conflicts");
-        assert_eq!(result.data["data"][0]["details"]["sources"][0], "bun");
-        assert_eq!(result.data["data"][0]["details"]["sources"][1], "npm");
+        assert_eq!(result.data["data"][0]["details"]["installed_by"][0], "bun");
+        assert_eq!(result.data["data"][0]["details"]["installed_by"][1], "npm");
         assert_eq!(result.data["data"][0]["details"]["expected"][0], "bun");
     }
 

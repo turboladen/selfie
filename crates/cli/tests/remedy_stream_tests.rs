@@ -27,10 +27,10 @@ fn an_unsupported_environment_is_explained_on_stderr_alone() {
     write_spec(
         &temp_dir,
         "elsewhere",
-        "name: elsewhere\nenvironments:\n  other-env:\n    install: \"true\"\n    check: \"true\"\n    sources: \"echo brew\"\n",
+        "name: elsewhere\nenvironments:\n  other-env:\n    install: \"true\"\n    check: \"true\"\n    installed_by: \"echo brew\"\n",
     );
 
-    for command in ["check", "sources"] {
+    for command in ["check", "installed-by"] {
         let out = run_sandboxed(&temp_dir, &["package", command, "elsewhere"]);
 
         assert_eq!(out.code, Some(FAILED), "{command}: {}", out.stderr);

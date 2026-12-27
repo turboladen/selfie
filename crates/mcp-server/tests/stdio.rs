@@ -34,9 +34,9 @@ const TOOLS: [&str; 23] = [
     "selfie_dotfiles_track",
     "selfie_package_check",
     "selfie_package_install",
+    "selfie_package_installed_by",
+    "selfie_package_installed_by_all",
     "selfie_package_list",
-    "selfie_package_sources",
-    "selfie_package_sources_all",
     "selfie_package_status",
     "selfie_package_track_dotfile",
     "selfie_spec_create",
@@ -423,7 +423,7 @@ fn a_failing_command_sends_the_client_no_url_credential() {
         packages.join("leaky.yaml"),
         format!(
             "name: leaky\nenvironments:\n  sandbox:\n    install: \"{command}\"\n    \
-             sources: \"{command}\"\ndotfiles:\n  - command: \"{command}\"\n    \
+             installed_by: \"{command}\"\ndotfiles:\n  - command: \"{command}\"\n    \
              target: \"~/deployed\"\n"
         ),
     )
@@ -435,7 +435,7 @@ fn a_failing_command_sends_the_client_no_url_credential() {
     for (tool, arguments, copies) in [
         // Both pipes of an install are forwarded.
         ("selfie_package_install", &named, 2),
-        ("selfie_package_sources", &named, 1),
+        ("selfie_package_installed_by", &named, 1),
         ("selfie_apply_dotfiles", &json!({}), 1),
     ] {
         let (body, failed) = server.call_with(tool, arguments);
@@ -455,16 +455,16 @@ fn a_failing_command_sends_the_client_no_url_credential() {
     assert_secret_free(&logged, FIXTURE_TOKEN, "the server's log");
 }
 
-// Both sources tools give a failing command's error as one string: selfie's
+// Both installed-by tools give a failing command's error as one string: selfie's
 // words, then what the command wrote, its escape sequences removed.
 #[test]
-fn a_failing_sources_commands_error_keeps_selfies_words() {
+fn a_failing_installed_by_commands_error_keeps_selfies_words() {
     let (_temp, home) = sandbox();
     let packages = home.join("packages");
     std::fs::write(
         packages.join("tool.yaml"),
         "name: tool\nenvironments:\n  sandbox:\n    install: \"true\"\n    \
-         sources: \"cat words >&2; exit 3\"\n",
+         installed_by: \"cat words >&2; exit 3\"\n",
     )
     .unwrap();
     let mut server = Server::spawn(&home);
@@ -485,10 +485,10 @@ fn a_failing_sources_commands_error_keeps_selfies_words() {
         (&buried, &cut(1008)),
     ] {
         std::fs::write(packages.join("words"), stderr).unwrap();
-        let expected = json!(format!("Sources command failed (exit code 3){wrote}"));
+        let expected = json!(format!("Installed-by command failed (exit code 3){wrote}"));
         for (tool, arguments) in [
-            ("selfie_package_sources", json!({ "package": "tool" })),
-            ("selfie_package_sources_all", json!({})),
+            ("selfie_package_installed_by", json!({ "package": "tool" })),
+            ("selfie_package_installed_by_all", json!({})),
         ] {
             let (body, failed) = server.call_with(tool, &arguments);
             assert!(failed, "{tool}: {body}");
@@ -507,10 +507,10 @@ fn holds(value: &serde_json::Value, wanted: &serde_json::Value) -> bool {
         }
 }
 
-// The sources a successful command prints reach the client. A name holding an `@`
+// The installers a successful command prints reach the client. A name holding an `@`
 // is no credential, so it still matches the package it names.
 #[test]
-fn a_successful_sources_check_sends_the_client_no_url_credential() {
+fn a_successful_installed_by_check_sends_the_client_no_url_credential() {
     let (_temp, home) = sandbox();
     let packages = home.join("packages");
     std::fs::write(packages.join("leaky.txt"), leaky_text()).unwrap();
@@ -522,7 +522,7 @@ fn a_successful_sources_check_sends_the_client_no_url_credential() {
             packages.join(format!("{name}.yaml")),
             format!(
                 "name: \"{name}\"\nenvironments:\n  sandbox:\n    install: \"true\"\n    \
-                 sources: \"{command}\"\n"
+                 installed_by: \"{command}\"\n"
             ),
         )
         .unwrap();
@@ -530,23 +530,26 @@ fn a_successful_sources_check_sends_the_client_no_url_credential() {
     let mut server = Server::spawn(&home);
     server.initialize();
 
-    let (body, failed) = server.call_with("selfie_package_sources", &json!({ "package": "leaky" }));
+    let (body, failed) = server.call_with(
+        "selfie_package_installed_by",
+        &json!({ "package": "leaky" }),
+    );
     let text = body.to_string();
     assert!(!failed, "{text}");
     assert_eq!(body["result"]["outcome"], "found", "{text}");
-    assert_secret_free(&text, FIXTURE_TOKEN, "the sources");
+    assert_secret_free(&text, FIXTURE_TOKEN, "the installers");
     for line in LEAKY_TEXT_REDACTED {
         assert!(text.contains(line), "no {line:?}: {text}");
     }
 
     let (body, failed) = server.call_with(
-        "selfie_package_sources",
+        "selfie_package_installed_by",
         &json!({ "package": "python@3.14" }),
     );
     let text = body.to_string();
     assert!(!failed, "{text}");
     assert_eq!(body["result"]["outcome"], "clean", "{text}");
-    assert!(text.contains(r#""sources":["python@3.14"]"#), "{text}");
+    assert!(text.contains(r#""installed_by":["python@3.14"]"#), "{text}");
 }
 
 // A file's lines reach the client as a diff, which hides whatever stands before an

@@ -138,7 +138,7 @@ where
     // Check if environment-scoped fields are present without an environment target
     let has_env_scoped_fields = fields.install.is_some()
         || fields.check.is_some()
-        || fields.sources.is_some()
+        || fields.installed_by.is_some()
         || fields.dependencies.is_some()
         || fields.recommends.is_some();
 
@@ -159,9 +159,9 @@ where
                 env_config.check = check;
                 written.environment_field(env_name, "check");
             }
-            if let Some(sources) = fields.sources {
-                env_config.sources = sources;
-                written.environment_field(env_name, "sources");
+            if let Some(installed_by) = fields.installed_by {
+                env_config.installed_by = installed_by;
+                written.environment_field(env_name, "installed_by");
             }
             if let Some(dependencies) = fields.dependencies {
                 env_config.dependencies = dependencies;
@@ -199,7 +199,7 @@ where
             EnvironmentConfig::new(
                 add_env.install,
                 add_env.check,
-                add_env.sources,
+                add_env.installed_by,
                 add_env.dependencies,
                 add_env.recommends,
             ),
@@ -378,7 +378,7 @@ mod tests {
             .environment("test-env", |b| {
                 b.install("brew install test")
                     .check_some("which test")
-                    .sources_some("brew info test")
+                    .installed_by_some("brew info test")
                     .dependencies(vec!["dep1"])
             })
             .path("/test/packages/test-pkg.yml")
@@ -498,14 +498,14 @@ mod tests {
             let env = pkg.environments().get("test-env").unwrap();
             assert_eq!(env.install(), Some("npm install test"));
             assert_eq!(env.check(), None);
-            assert_eq!(env.sources(), Some("npm sources test"));
+            assert_eq!(env.installed_by(), Some("npm installed-by test"));
             Ok(())
         });
 
         let fields = PackageUpdateFields {
             install: Some("npm install test".to_string()),
             check: Some(None), // Remove check command
-            sources: Some(Some("npm sources test".to_string())),
+            installed_by: Some(Some("npm installed-by test".to_string())),
             environment: Some("test-env".to_string()),
             ..Default::default()
         };
@@ -552,7 +552,7 @@ mod tests {
                 name: "new-env".to_string(),
                 install: "apt install test".to_string(),
                 check: Some("dpkg -l test".to_string()),
-                sources: None,
+                installed_by: None,
                 dependencies: vec![],
                 recommends: vec![],
             }),
@@ -758,7 +758,7 @@ mod tests {
                 name: "test-env".to_string(),
                 install: "true".to_string(),
                 check: None,
-                sources: None,
+                installed_by: None,
                 dependencies: Vec::new(),
                 recommends: Vec::new(),
             }),
@@ -906,7 +906,7 @@ mod tests {
                 name: "linux".to_string(),
                 install: String::new(),
                 check: None,
-                sources: None,
+                installed_by: None,
                 dependencies: vec![],
                 recommends: vec![],
             }),
@@ -917,7 +917,7 @@ mod tests {
                 name: "new-env".to_string(),
                 install: "# TODO".to_string(),
                 check: None,
-                sources: None,
+                installed_by: None,
                 dependencies: vec![],
                 recommends: vec![],
             }),
@@ -1389,7 +1389,7 @@ mod tests {
                 name: "added".to_string(),
                 install: "true".to_string(),
                 check: None,
-                sources: None,
+                installed_by: None,
                 dependencies: vec![String::new()],
                 recommends: Vec::new(),
             }),
