@@ -392,3 +392,77 @@ async fn an_install_its_check_cannot_confirm_is_found_and_serves_its_dependents(
     assert_eq!(report.outcome, Outcome::Found);
     assert_eq!(outcomes(&events), ["a Unconfirmed", "b Installed"]);
 }
+
+// A dependency is looked up without regard to case, so each spelling names the
+// one package and it is still tried once.
+#[tokio::test]
+async fn a_dependency_spelled_in_another_case_is_the_same_package() {
+    let temp = TempDir::new().unwrap();
+    missing(temp.path(), "a", &needs(&["ZLIB", "Zlib"]));
+    missing(temp.path(), "b", &needs(&["zLib"]));
+    broken(temp.path(), "zlib");
+    missing(temp.path(), "c", &needs(&["GOOD", "good"]));
+    missing(temp.path(), "good", "");
+
+    let report = report(&run(&temp, false).await);
+
+    assert_eq!(log(&temp), ["zlib", "good", "c"]);
+    assert_eq!(report.failed, ["zlib"]);
+    assert_eq!(report.not_tried, ["a", "b"]);
+    assert_eq!(report.installed, ["good", "c"]);
+    assert!(report.dependencies.is_empty(), "{:?}", report.dependencies);
+}
+
+// `a.yml` says it is `b`, whose own file says it is installed. That answer is
+// not one about `a.yml`.
+#[tokio::test]
+async fn an_unanswered_package_named_like_an_installed_one_is_still_a_gap() {
+    let temp = TempDir::new().unwrap();
+    std::fs::write(
+        temp.path().join("a.yml"),
+        "name: b\nenvironments:\n  test:\n    install: install-a\n    check: slow-check\n",
+    )
+    .unwrap();
+    write_spec(temp.path(), "b", "install-b", Some("true"), "");
+    let runner = FakeCommandRunner::new().succeeding("true", b"").erroring(
+        "slow-check",
+        selfie::commands::runner::CommandError::StdoutSpawn {
+            command: "slow-check".to_string(),
+        },
+    );
+
+    let service = create_service_test_service_with_runner(&temp, runner);
+    let report = report(&collect_events(service.install_all(false).await).await);
+
+    assert_eq!(report.gaps, [("b".to_string(), Coverage::Unanswered)]);
+    assert_eq!(report.outcome, Outcome::Found);
+}
+
+// A package with a blank install command can only be found installed. The scan
+// got no such answer, so a dry run refuses what needs it, as a real run does.
+#[tokio::test]
+async fn a_dry_run_refuses_what_only_an_unanswered_check_could_allow() {
+    let temp = TempDir::new().unwrap();
+    write_spec(
+        temp.path(),
+        "a",
+        "install-a",
+        Some("check-a"),
+        &needs(&["blank"]),
+    );
+    write_spec(temp.path(), "blank", "# TODO", Some("slow-check"), "");
+    let runner = FakeCommandRunner::new().failing("check-a", b"").erroring(
+        "slow-check",
+        selfie::commands::runner::CommandError::StdoutSpawn {
+            command: "slow-check".to_string(),
+        },
+    );
+
+    for dry_run in [true, false] {
+        let service = create_service_test_service_with_runner(&temp, runner.clone());
+        let report = report(&collect_events(service.install_all(dry_run).await).await);
+        assert_eq!(report.failed, ["blank"], "dry run {dry_run}");
+        assert_eq!(report.not_tried, ["a"], "dry run {dry_run}");
+        assert!(report.installed.is_empty(), "dry run {dry_run}");
+    }
+}

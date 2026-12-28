@@ -41,7 +41,9 @@ Options considered and rejected:
 2. **Each package is tried at most once, failures included.** A package that needs a failed one is
    not tried, and names the package that failed. A run goes on past a failure to every package that
    does not need it.
-3. **Recommends are not followed.** `--no-recommends` with `--all` is a usage error.
+3. **Recommends are not followed.** `--no-recommends` with `--all` is a usage error. A circular
+   dependency that runs through a recommend still fails its packages, since an install of any one of
+   them by name refuses it and `spec validate` reports it as an error.
 4. **A package the checks did not find missing installs only as a dependency.** That is one with no
    check command, or one whose check gave no answer. It is treated as an install of one package
    treats it, and reported apart from the packages the run was asked for.

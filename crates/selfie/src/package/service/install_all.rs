@@ -10,7 +10,7 @@ use crate::{
     config::SelfieConfig,
     package::{
         event::{
-            BulkOutcome, EnvironmentStatus, EventSender, ListCounts, OperationFailure,
+            BulkOutcome, EnvironmentStatus, EventSender, Gap, ListCounts, OperationFailure,
             OperationResult, OperationSuccess, Settled, UnknownStatus,
         },
         port::PackageRepository,
@@ -59,12 +59,18 @@ where
         Err(failure) => return OperationResult::Failure(*failure),
     };
 
-    let mut gaps = list::listing_gaps(
-        scan.packages.iter().map(|package| &package.item),
-        &scan.invalid,
-        &scan.refused,
-        config.package_directory(),
-    );
+    // Kept with the name each spec is looked up by. A gap names the package's
+    // `name:` field, which can be another package's.
+    let scan_gaps: Vec<(&str, Gap)> = scan
+        .packages
+        .iter()
+        .filter_map(|package| {
+            let gap = package.item.status.gap(&package.item.name)?;
+            Some((package.spec_name.as_str(), gap))
+        })
+        .collect();
+    let unusable_gaps =
+        list::listing_gaps([], &scan.invalid, &scan.refused, config.package_directory());
     let named = |wanted: fn(&EnvironmentStatus) -> bool| {
         scan.packages
             .iter()
@@ -90,6 +96,11 @@ where
         token,
         dry_run,
         targets: targets.iter().cloned().collect(),
+        spellings: scan
+            .packages
+            .iter()
+            .map(|package| (package.spec_name.to_lowercase(), package.spec_name.clone()))
+            .collect(),
         // What the scan found installed is neither checked again nor asked
         // whether it can be installed.
         settled: named(|status| matches!(status, EnvironmentStatus::Installed))
@@ -118,10 +129,13 @@ where
     // after the scan, so what the scan could not answer stays unanswered.
     let reached = |name: &str| run.settled.contains_key(name) || run.unsettled.contains_key(name);
     no_check.retain(|name| !reached(name));
-    if !dry_run {
-        gaps.retain(|gap| !reached(gap.package_name()));
-    }
-    gaps.extend(run.gaps);
+    let gaps = scan_gaps
+        .into_iter()
+        .filter(|(spec_name, _)| dry_run || !reached(spec_name))
+        .map(|(_, gap)| gap)
+        .chain(unusable_gaps)
+        .chain(run.gaps)
+        .collect();
 
     OperationResult::Success(OperationSuccess::AllPackagesInstalled {
         dry_run,
@@ -147,6 +161,8 @@ struct Run<'a, PR, CR> {
     dry_run: bool,
     /// The packages the scan found not installed.
     targets: HashSet<String>,
+    /// Each package's name as its file spells it, by that name in lower case.
+    spellings: HashMap<String, String>,
     /// Packages no later package's graph checks or installs again. A dry run
     /// records here what it has reported it would install.
     settled: SettledPackages,
@@ -157,7 +173,7 @@ struct Run<'a, PR, CR> {
     dependencies: Vec<String>,
     failed: Vec<String>,
     not_tried: Vec<String>,
-    gaps: Vec<crate::package::event::Gap>,
+    gaps: Vec<Gap>,
 }
 
 impl<PR, CR> Run<'_, PR, CR>
@@ -182,6 +198,7 @@ where
             Ok(graph) => graph,
             Err(failure) => return self.fail(target, failure).await,
         };
+        self.respell(&mut graph);
         // A package that failed is never tried again in a bulk run, unlike in
         // one package's install. Most packages share a few dependencies, such
         // as a package manager, and a failing one would run its installer once
@@ -215,6 +232,33 @@ where
         }
     }
 
+    /// Name each package in `graph` as its file spells it, once.
+    // A dependency is looked up without regard to case, and the graph keeps
+    // the spelling of the spec that asked for it. Every record of the run is by
+    // name, so two spellings of one package would be two packages to it.
+    fn respell(&self, graph: &mut DependencyGraph) {
+        let spelled = |name: String| {
+            self.spellings
+                .get(&name.to_lowercase())
+                .cloned()
+                .unwrap_or(name)
+        };
+        let mut seen = HashSet::new();
+        graph.install_order = std::mem::take(&mut graph.install_order)
+            .into_iter()
+            .map(spelled)
+            .filter(|name| seen.insert(name.clone()))
+            .collect();
+        graph.installability = std::mem::take(&mut graph.installability)
+            .into_iter()
+            .map(|(name, verdict)| (spelled(name), verdict))
+            .collect();
+        graph.required_by = std::mem::take(&mut graph.required_by)
+            .into_iter()
+            .map(|(name, by)| (spelled(name), spelled(by)))
+            .collect();
+    }
+
     /// Report each package in `graph` a real run would install.
     ///
     /// # Errors
@@ -224,11 +268,10 @@ where
         for name in &graph.install_order {
             let failure = match graph.installability.get(name) {
                 Some(Installability::Refused(failure)) => failure,
-                // Its check decides, and the scan ran it for a target. One the
-                // scan got no answer from is among the gaps.
-                Some(Installability::CheckFirst(_, failure)) if self.targets.contains(name) => {
-                    failure
-                }
+                // Only its check could allow it, by saying it is installed, and
+                // the scan ran that check. What the scan found installed has
+                // already left the graph.
+                Some(Installability::CheckFirst(_, failure)) => failure,
                 _ => continue,
             };
             return Err(Refusal {
