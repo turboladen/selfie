@@ -508,8 +508,18 @@ install: |
 > script exits immediately if any command fails. This prevents subsequent commands from running
 > after a failure, which is critical for package installation integrity. Selfie will warn you if it
 > detects multi-line commands without error handling to help you write safer installation scripts.
-> fish has no equivalent: there `set -e` prints an error and the script carries on, so join commands
-> with `&&` on one line if your login shell is fish.
+> fish has no equivalent: there `set -e` prints an error and the script carries on. If your login
+> shell is fish, give the script to bash, which works under every login shell:
+
+```yaml
+install: |
+  /bin/bash -c 'set -e
+    brew install fnm
+    mkdir -p "$HOME/.config/fish/completions"
+    fnm completions --shell fish > "$HOME/.config/fish/completions/fnm.fish"'
+```
+
+The script sits between single quotes, so it cannot contain one.
 
 ### `check`
 
@@ -738,6 +748,9 @@ install: |
   command2
   echo "Installation complete"
 ```
+
+If your login shell is fish, wrap the script in `/bin/bash -c 'set -e ...'`, as
+[`install`](#install) shows.
 
 ### Commands that ask for a password
 

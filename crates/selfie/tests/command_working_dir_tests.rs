@@ -717,6 +717,10 @@ impl CommandRunner for CancelAware {
         self.inner.is_command_available(command).await
     }
 
+    fn honors_set_e(&self) -> bool {
+        self.inner.honors_set_e()
+    }
+
     async fn execute(
         &self,
         command: &str,

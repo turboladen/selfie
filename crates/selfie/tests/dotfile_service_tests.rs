@@ -8519,6 +8519,10 @@ mod secret_bearing {
                 true
             }
 
+            fn honors_set_e(&self) -> bool {
+                true
+            }
+
             async fn execute(
                 &self,
                 command: &str,
