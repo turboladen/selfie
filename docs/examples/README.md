@@ -26,6 +26,7 @@ own first and follow its note, because the other packages need `brew` on your PA
 selfie runs a command through your login shell. The longer install scripts here are written for bash
 and zsh, so with fish as your login shell, wrap the ones that use `set -e`, `if` or variables in
 `/bin/bash -c '...'`, and write each single quote inside the script as `'\''`.
+[`install`](../package-files.md#install) covers the quoting.
 
 ## Environment Support
 

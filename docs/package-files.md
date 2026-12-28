@@ -519,7 +519,9 @@ install: |
     fnm completions --shell fish > "$HOME/.config/fish/completions/fnm.fish"'
 ```
 
-The script sits between single quotes, so write each single quote inside it as `'\''`.
+The script sits between single quotes, so write each single quote inside it as `'\''`. fish also
+reads `\\` between single quotes as one backslash, so under fish write `\\\\` where the script needs
+`\\`.
 
 ### `check`
 
