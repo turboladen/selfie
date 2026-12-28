@@ -27,6 +27,9 @@ use instead of replacing them.
 - `selfie package install` installs a package and its dependencies, skips what is already installed,
   and runs the check again afterward to confirm the install took. A recommended package that fails
   is a warning, and `--no-recommends` skips them all.
+- `selfie package install --all` installs every package whose check says it is not installed. It
+  goes on past a failure, tries each package once, and lists what failed at the end. Adding
+  `--dry-run` shows what it would install.
 - `selfie package list`, `status` and `check` report what is installed on this machine.
   `package list --not-installed` lists only the packages that are not installed.
 - `selfie package installed-by` reports where a package was installed from and flags conflicting

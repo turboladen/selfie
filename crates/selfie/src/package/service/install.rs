@@ -78,7 +78,7 @@ where
     .await
     {
         Ok(confirmed) => confirmed,
-        Err(failure) => return OperationResult::Failure(*failure),
+        Err(refusal) => return OperationResult::Failure(*refusal.failure),
     };
 
     // Install each package in dependency order.
@@ -157,10 +157,10 @@ where
 /// A package that its install installed, or found already installed, with the
 /// gap its check left when it gave no answer.
 #[derive(Debug, Clone)]
-struct Installed {
+pub(super) struct Installed {
     was_already_installed: bool,
     executable_path: Option<String>,
-    gap: Option<Gap>,
+    pub(super) gap: Option<Gap>,
 }
 
 impl From<&Installed> for Settled {
@@ -178,11 +178,11 @@ impl From<&Installed> for Settled {
 /// The packages that settled earlier in an install run, by name. Only a
 /// success is recorded, so a package that failed is tried again by the next
 /// graph that needs it.
-type SettledPackages = HashMap<String, Settled>;
+pub(super) type SettledPackages = HashMap<String, Settled>;
 
 /// Remove from `graph`'s install order every package in `settled`, and return
 /// those packages with how each settled, in install order.
-fn drop_settled(
+pub(super) fn drop_settled(
     graph: &mut deps::DependencyGraph,
     settled: &SettledPackages,
 ) -> Vec<(String, Settled)> {
@@ -200,6 +200,12 @@ fn drop_settled(
     reused
 }
 
+/// A package that failed, or that cannot be installed here, and why.
+pub(super) struct Refusal {
+    pub(super) package: String,
+    pub(super) failure: Box<OperationFailure>,
+}
+
 /// Refuse a package in `graph` that cannot be installed here, before any install
 /// command runs, and run the check of each package that can be installed only by
 /// already being installed.
@@ -211,23 +217,30 @@ fn drop_settled(
 ///
 /// The first refusal in install order, or the refusal of a package whose check
 /// does not say it is installed, naming that package.
-async fn confirm_installable<CR: CommandRunner>(
+pub(super) async fn confirm_installable<CR: CommandRunner>(
     graph: &deps::DependencyGraph,
     config: &SelfieConfig,
     command_runner: &CR,
     sender: &EventSender,
     progress: &mut ProgressTracker,
     token: &CancellationToken,
-) -> Result<HashMap<String, CheckResultData>, Box<OperationFailure>> {
+) -> Result<HashMap<String, CheckResultData>, Refusal> {
     let verdict = |name: &String| graph.installability.get(name);
-    if let Some((_, failure)) = graph.refusals().next() {
-        return Err(Box::new(failure.clone()));
+    if let Some((name, failure)) = graph.refusals().next() {
+        return Err(Refusal {
+            package: name.to_string(),
+            failure: Box::new(failure.clone()),
+        });
     }
 
     // The check is the step the package's own turn would take first, taken
     // earlier rather than added, so the step count is unchanged.
     let mut confirmed = HashMap::new();
     for name in &graph.install_order {
+        let refused = |failure: Box<OperationFailure>| Refusal {
+            package: name.clone(),
+            failure,
+        };
         let Some(Installability::CheckFirst(check, otherwise)) = verdict(name) else {
             continue;
         };
@@ -243,17 +256,17 @@ async fn confirm_installable<CR: CommandRunner>(
             token,
         )
         .await
-        .map_err(|err| Box::new(OperationFailure::from(err)))?;
+        .map_err(|err| refused(Box::new(err.into())))?;
         // A check that ran and said "not installed" leaves no way to install the
         // package. One that could not answer says why, so the user is not sent to
         // write an install command when the fix is elsewhere.
         match &result.result {
             CheckResult::Success { .. } => {}
             CheckResult::CouldNotRun(failure) => {
-                return Err(Box::new(OperationFailure::from(failure)));
+                return Err(refused(Box::new(OperationFailure::from(failure))));
             }
             CheckResult::Failed { .. } | CheckResult::NoCheckCommand => {
-                return Err(otherwise.clone());
+                return Err(refused(otherwise.clone()));
             }
         }
         confirmed.insert(name.clone(), result);
@@ -267,7 +280,7 @@ async fn confirm_installable<CR: CommandRunner>(
 /// which case it is not run again.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::result_large_err)] // OperationFailure is the standard error type across the service layer
-async fn install_single_package<PR, CR>(
+pub(super) async fn install_single_package<PR, CR>(
     package_name: &str,
     repo: &PR,
     config: &SelfieConfig,
@@ -896,7 +909,7 @@ where
     let mut confirmed =
         confirm_installable(&dep_graph, config, command_runner, sender, progress, token)
             .await
-            .map_err(RecommendError::Failed)?;
+            .map_err(|refusal| RecommendError::Failed(refusal.failure))?;
     // Only now, since a refused recommend reused nothing.
     for (name, how) in reused {
         sender.send_settled_earlier(name, recommend_name, how).await;

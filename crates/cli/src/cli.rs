@@ -360,20 +360,42 @@ pub(crate) enum PackageSubcommands {
     /// If the package's check command says it is already installed, the install
     /// command is not run.
     ///
+    /// With --all, installs every package in the current environment whose
+    /// check command says it is not installed, and goes on past a failure.
+    ///
     /// Example: `selfie package install node`
+    /// Example: `selfie package install --all --dry-run`
     Install {
-        /// Name of the package to install
+        /// Name of the package to install (required unless --all is used)
         ///
         /// Must correspond to a package definition file in the package directory.
         /// The package name should match the filename (without extension).
-        #[arg(add = ArgValueCompleter::new(complete_package_names))]
-        package_name: String,
+        #[arg(conflicts_with = "all", required_unless_present = "all", add = ArgValueCompleter::new(complete_package_names))]
+        package_name: Option<String>,
+
+        /// Install every package that is not installed, in place of one named
+        ///
+        /// A package with no check command is left out, since selfie cannot
+        /// tell whether it is installed. Each package is tried once, so one
+        /// that needs a failed package is not tried. A recommended package is
+        /// installed only when it is itself not installed.
+        #[arg(long)]
+        all: bool,
+
+        /// Show what --all would install, and install nothing
+        ///
+        /// Runs the check commands, and no install command.
+        // `requires` alone lets a name through: clap drops a requirement on an
+        // argument that conflicts with one given, and the package installs.
+        #[arg(long, requires = "all", conflicts_with = "package_name")]
+        dry_run: bool,
 
         /// Skip installing recommended (soft) dependencies
         ///
         /// By default, selfie installs a package's recommended dependencies after
-        /// the main install succeeds. Use this flag to skip them.
-        #[arg(long)]
+        /// the main install succeeds. Use this flag to skip them. --all never
+        /// follows recommendations, so the two cannot be combined.
+        #[arg(long, conflicts_with = "all")]
         no_recommends: bool,
     },
 

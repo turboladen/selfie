@@ -88,6 +88,7 @@ const SUCCESSES: &[&str] = &[
     "Installed-by check completed for 3 package(s) in environment 'env': 1 with conflicts, 1 not installed, 0 could not be checked, 1 spec(s) left out",
     "Package 'tool' was already installed in environment 'env', at /p/tool.yml",
     "Package 'tool' installed in environment 'env'; could not answer for: tool (refused); selfie failed for: tool (an unexpected lookup error)",
+    "Installed 1 of 3 packages in environment 'env'; needed by them: tool; failed: tool; not tried: tool; left out with no check command: tool; could not answer for: tool (refused); selfie failed for: tool (an unexpected lookup error)",
     "Package 'tool' validation failed with 2 error(s) and 1 warning(s) in environment 'env'",
     "Package 'tool' spec info retrieved successfully",
     "Package 'tool' status checked in environment 'env'; could not answer for: tool (refused); selfie failed for: tool (an unexpected lookup error)",

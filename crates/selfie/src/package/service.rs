@@ -16,6 +16,7 @@ mod create;
 mod deps;
 mod info;
 mod install;
+mod install_all;
 mod installed_by;
 mod list;
 mod remove;
@@ -309,6 +310,12 @@ pub trait PackageService: Send + Sync {
         package_name: &str,
         options: InstallOptions,
     ) -> impl Future<Output = EventStream> + Send;
+
+    /// Install every package in the current environment whose check says it is
+    /// not installed, going on past a failure, or with `dry_run` report what
+    /// that would install. A dry run runs the check commands and no install
+    /// command.
+    fn install_all(&self, dry_run: bool) -> impl Future<Output = EventStream> + Send;
 
     /// List the packages `scope` names, each with its installation status
     fn list(&self, scope: ListScope) -> impl Future<Output = EventStream> + Send;
@@ -787,6 +794,28 @@ where
                     &mut progress,
                     &token,
                     &options,
+                )
+                .await
+            },
+        )
+    }
+
+    #[instrument]
+    async fn install_all(&self, dry_run: bool) -> EventStream {
+        self.execute_operation_with_deps(
+            OperationType::PackageInstall,
+            "",
+            OperationContext::default(),
+            2, // Load packages + check status
+            move |repo, command_runner, config, sender, mut progress, token| async move {
+                install_all::handle_install_all(
+                    &repo,
+                    &config,
+                    &command_runner,
+                    &sender,
+                    &mut progress,
+                    dry_run,
+                    &token,
                 )
                 .await
             },

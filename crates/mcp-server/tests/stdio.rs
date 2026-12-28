@@ -26,7 +26,7 @@ const RESPONSE_DEADLINE: Duration = Duration::from_secs(30);
 const EXIT_DEADLINE: Duration = Duration::from_secs(10);
 
 // Every tool the server registers, sorted.
-const TOOLS: [&str; 23] = [
+const TOOLS: [&str; 24] = [
     "selfie_apply_dotfiles",
     "selfie_config_get",
     "selfie_dotfiles_drift",
@@ -34,6 +34,7 @@ const TOOLS: [&str; 23] = [
     "selfie_dotfiles_track",
     "selfie_package_check",
     "selfie_package_install",
+    "selfie_package_install_all",
     "selfie_package_installed_by",
     "selfie_package_installed_by_all",
     "selfie_package_list",

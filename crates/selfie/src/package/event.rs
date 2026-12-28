@@ -925,6 +925,37 @@ impl EventSender {
         .await;
     }
 
+    /// Report what became of `package_name` in an install over every package.
+    pub(crate) async fn send_bulk_install_outcome(
+        &self,
+        package_name: impl fmt::Display,
+        outcome: BulkOutcome,
+    ) {
+        let operation_info = self.touch_operation_info();
+        self.send(PackageEvent::BulkInstallOutcome {
+            operation_info,
+            package_name: package_name.to_string(),
+            outcome,
+        })
+        .await;
+    }
+
+    /// Report that an install over every package would install `package_name`,
+    /// because `required_by` needs it unless that is `None`.
+    pub(crate) async fn send_install_planned(
+        &self,
+        package_name: impl fmt::Display,
+        required_by: Option<String>,
+    ) {
+        let operation_info = self.touch_operation_info();
+        self.send(PackageEvent::InstallPlanned {
+            operation_info,
+            package_name: package_name.to_string(),
+            required_by,
+        })
+        .await;
+    }
+
     /// Send individual spec list item data (for streaming)
     pub(crate) async fn send_spec_list_item(&self, spec_item: SpecListItem) {
         let operation_info = self.touch_operation_info();
@@ -1363,6 +1394,33 @@ pub enum OperationSuccess {
         /// Each package in the run, this one or a dependency, that installed and
         /// whose check then gave no answer. Recommends are never covered.
         gaps: Vec<Gap>,
+        steps_completed: StepCount,
+    },
+    /// An install of every package not installed completed, or a dry run of one.
+    ///
+    /// Each list holds package names in the order the run reached them.
+    AllPackagesInstalled {
+        /// Whether nothing was installed, and the lists say what would be.
+        dry_run: bool,
+        /// What the checks said before anything installed.
+        counts: ListCounts,
+        /// The packages that were not installed and now are.
+        installed: Vec<String>,
+        /// Other packages whose install ran because one of those needs them,
+        /// such as a dependency with no check command.
+        dependencies: Vec<String>,
+        /// Packages that failed, or that cannot be installed here.
+        failed: Vec<String>,
+        /// Packages nothing ran for, because one they need failed.
+        not_tried: Vec<String>,
+        /// Packages left alone because they have no check command to say
+        /// whether they are installed.
+        no_check: Vec<String>,
+        /// Each package left out because selfie could not tell whether it is
+        /// installed, and each that installed and whose check then gave no
+        /// answer.
+        gaps: Vec<Gap>,
+        environment: String,
         steps_completed: StepCount,
     },
     /// Package validation operation completed
@@ -2405,6 +2463,18 @@ fn no_check_clause(count: usize) -> Parts<'static> {
         .text(" no check command)")
 }
 
+// "; failed: a, b", for packages a summary names only when there are some.
+fn names_clause<'a>(lead: &'static str, names: &'a [String]) -> Parts<'a> {
+    if names.is_empty() {
+        return Parts::new();
+    }
+    Parts::new()
+        .text("; ")
+        .text(lead)
+        .text(": ")
+        .append(Parts::joined(names, ", ", |name| Parts::new().name(name)))
+}
+
 // ", 3 orphaned", for a count a summary names only when there is one.
 fn clause_unless_zero(count: usize, what: &'static str) -> Parts<'static> {
     if count == 0 {
@@ -2497,6 +2567,52 @@ impl Composed for OperationSuccess {
                     .text(status)
                     .append(in_environment(environment))
                     .append(at)
+                    .append(gap_clauses(gaps))
+            }
+            OperationSuccess::AllPackagesInstalled {
+                dry_run,
+                counts,
+                installed,
+                dependencies,
+                failed,
+                not_tried,
+                no_check,
+                gaps,
+                environment,
+                ..
+            } => {
+                let packages = |count| crate::pluralize(count, "package", "packages");
+                let lead = if counts.not_installed == 0 {
+                    Parts::new()
+                        .text("Nothing to install among ")
+                        .word(counts.listed)
+                        .text(" ")
+                        .text(packages(counts.listed))
+                } else {
+                    let of = if installed.len() == counts.not_installed {
+                        Parts::new()
+                    } else {
+                        Parts::new().text(" of ").word(counts.not_installed)
+                    };
+                    Parts::new()
+                        .text(if *dry_run {
+                            "Would install "
+                        } else {
+                            "Installed "
+                        })
+                        .word(installed.len())
+                        .append(of)
+                        .text(" ")
+                        .text(packages(counts.not_installed))
+                };
+                lead.append(in_environment(environment))
+                    .append(names_clause("needed by them", dependencies))
+                    .append(names_clause(
+                        if *dry_run { "cannot install" } else { "failed" },
+                        failed,
+                    ))
+                    .append(names_clause("not tried", not_tried))
+                    .append(names_clause("left out with no check command", no_check))
                     .append(gap_clauses(gaps))
             }
             OperationSuccess::PackageValidated {
@@ -3152,6 +3268,7 @@ impl OperationSuccess {
             | OperationSuccess::PackageRemoved { package_name, .. } => Some(package_name),
             OperationSuccess::DotfileTracked { name, .. } => Some(name),
             OperationSuccess::AllPackageInstalledByChecked { .. }
+            | OperationSuccess::AllPackagesInstalled { .. }
             | OperationSuccess::PackageListGenerated { .. }
             | OperationSuccess::DotfilesListed { .. }
             | OperationSuccess::SpecListGenerated { .. }
@@ -3194,13 +3311,18 @@ impl OperationSuccess {
 
     /// How many parts of its work this success tried and failed, for operations
     /// that count them apart from refusals. `None` where the question does not
-    /// apply; only [`DotfilesApplied`](Self::DotfilesApplied) answers it.
+    /// apply; [`DotfilesApplied`](Self::DotfilesApplied) and
+    /// [`AllPackagesInstalled`](Self::AllPackagesInstalled) answer it. The second
+    /// counts its packages not tried too.
     #[must_use]
     pub fn failed_count(&self) -> Option<usize> {
         // Every variant listed, as in `refused_count`, so an operation that gains
         // failures has to say so here rather than reach an adapter reporting none.
         match self {
             OperationSuccess::DotfilesApplied { failed_count, .. } => Some(*failed_count),
+            OperationSuccess::AllPackagesInstalled {
+                failed, not_tried, ..
+            } => Some(failed.len() + not_tried.len()),
             OperationSuccess::DotfileDriftChecked { .. }
             | OperationSuccess::AllPackageInstalledByChecked { .. }
             | OperationSuccess::PackageChecked { .. }
@@ -3254,6 +3376,7 @@ impl OperationSuccess {
                 DriftCheck::Complete | DriftCheck::Failed => 0,
             }),
             OperationSuccess::PackageChecked { .. }
+            | OperationSuccess::AllPackagesInstalled { .. }
             | OperationSuccess::PackageInstalledByChecked { .. }
             | OperationSuccess::PackageInstalled { .. }
             | OperationSuccess::PackageValidated { .. }
@@ -3292,6 +3415,7 @@ impl OperationSuccess {
             | OperationSuccess::PackageChecked { .. }
             | OperationSuccess::PackageInstalledByChecked { .. }
             | OperationSuccess::AllPackageInstalledByChecked { .. }
+            | OperationSuccess::AllPackagesInstalled { .. }
             | OperationSuccess::PackageInstalled { .. }
             | OperationSuccess::PackageValidated { .. }
             | OperationSuccess::PackageRemoved { .. }
@@ -3324,6 +3448,7 @@ impl OperationSuccess {
             OperationSuccess::PackageChecked { .. }
             | OperationSuccess::PackageInstalledByChecked { .. }
             | OperationSuccess::AllPackageInstalledByChecked { .. }
+            | OperationSuccess::AllPackagesInstalled { .. }
             | OperationSuccess::PackageInstalled { .. }
             | OperationSuccess::PackageValidated { .. }
             | OperationSuccess::PackageRemoved { .. }
@@ -3371,6 +3496,7 @@ impl OperationSuccess {
             OperationSuccess::PackageStatusChecked { gaps, .. }
             | OperationSuccess::PackageListGenerated { gaps, .. }
             | OperationSuccess::DotfilesListed { gaps, .. }
+            | OperationSuccess::AllPackagesInstalled { gaps, .. }
             | OperationSuccess::PackageInstalled { gaps, .. } => Some(gaps),
         }
     }
@@ -3481,6 +3607,7 @@ impl OperationSuccess {
                 }
             }
             OperationSuccess::PackageInstalled { .. }
+            | OperationSuccess::AllPackagesInstalled { .. }
             | OperationSuccess::SpecInfoRetrieved { .. }
             | OperationSuccess::PackageStatusChecked { .. }
             | OperationSuccess::PackageListGenerated { .. }
@@ -3510,6 +3637,7 @@ impl OperationSuccess {
             OperationSuccess::PackageChecked { environment, .. }
             | OperationSuccess::PackageInstalledByChecked { environment, .. }
             | OperationSuccess::AllPackageInstalledByChecked { environment, .. }
+            | OperationSuccess::AllPackagesInstalled { environment, .. }
             | OperationSuccess::PackageInstalled { environment, .. }
             | OperationSuccess::PackageValidated { environment, .. }
             | OperationSuccess::SpecInfoRetrieved { environment, .. }
@@ -3543,6 +3671,9 @@ impl OperationSuccess {
                 steps_completed, ..
             }
             | OperationSuccess::AllPackageInstalledByChecked {
+                steps_completed, ..
+            }
+            | OperationSuccess::AllPackagesInstalled {
                 steps_completed, ..
             }
             | OperationSuccess::PackageInstalled {
@@ -3938,6 +4069,21 @@ pub enum Settled {
     Unconfirmed,
 }
 
+/// What became of one package in an install over every package.
+#[derive(Debug, Clone)]
+pub enum BulkOutcome {
+    /// It is installed now, or its check gave no answer after its install.
+    Settled(Settled),
+    /// It could not be installed.
+    Failed(Box<OperationFailure>),
+    /// Nothing of it ran, because the package `needs` failed and it depends on
+    /// that one.
+    NotTried {
+        /// The package that failed.
+        needs: String,
+    },
+}
+
 /// Something a command goes on past, as its sentence.
 // A kind has a variant of its own only when an adapter tells it apart from the
 // others; every other warning is its `Message`.
@@ -4267,6 +4413,23 @@ pub enum PackageEvent {
         package_name: String,
         recommend_name: String,
         settled: Settled,
+    },
+
+    /// What became of one package in an install over every package, sent as
+    /// soon as it is known.
+    BulkInstallOutcome {
+        operation_info: OperationInfo,
+        package_name: String,
+        outcome: BulkOutcome,
+    },
+
+    /// A package a dry run of an install over every package would install.
+    InstallPlanned {
+        operation_info: OperationInfo,
+        package_name: String,
+        /// The package that needs it, when it is there only as a dependency:
+        /// the checks did not say it is missing.
+        required_by: Option<String>,
     },
 
     /// A config file is about to be deployed
@@ -4937,12 +5100,13 @@ pub struct ListCounts {
 impl ListCounts {
     /// Count `items`, which must be every package listed.
     #[must_use]
-    pub fn of(items: &[PackageListItem]) -> Self {
+    pub fn of<'a>(items: impl IntoIterator<Item = &'a PackageListItem>) -> Self {
+        let statuses: Vec<_> = items.into_iter().map(|item| &item.status).collect();
         let count = |wanted: fn(&EnvironmentStatus) -> bool| {
-            items.iter().filter(|item| wanted(&item.status)).count()
+            statuses.iter().filter(|status| wanted(status)).count()
         };
         Self {
-            listed: items.len(),
+            listed: statuses.len(),
             not_installed: count(|status| matches!(status, EnvironmentStatus::NotInstalled { .. })),
             no_check: count(|status| {
                 matches!(

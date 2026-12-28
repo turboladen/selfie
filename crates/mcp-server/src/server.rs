@@ -97,6 +97,14 @@ pub struct InstallParam {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct InstallAllParam {
+    /// Report what would be installed, and install nothing
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CreateParam {
     /// Name of the new package
     pub package: String,
@@ -650,6 +658,19 @@ impl<S: ServiceSet> SelfieServer<S> {
         _: Parameters<NoParams>,
     ) -> Result<CallToolResult, McpError> {
         let stream = self.service.installed_by_all().await;
+        let result = event_collector::collect_events(stream).await;
+        Ok(tool_result(result))
+    }
+
+    #[tool(
+        name = "selfie_package_install_all",
+        description = "Install every package in the current environment whose check command says it is not installed, each with its dependencies first, one at a time. Call it with dry_run=true first and show the user what it would install: a dry run runs the check commands and no install command, and gives an `install_planned` row per package in install order, with `required_by` naming the package that needs it when it is there only as a dependency. A real run can take many minutes and returns nothing until it ends. It goes on past a failure, and tries each package once: a package that needs one that failed is not tried. Recommended packages are not followed; one that is not installed is installed as a package of its own. A real run gives a row per package: `install_settled` with `settled` \"installed\", \"already_installed\" (an earlier install in the run provided it) or \"unconfirmed\" (its install command succeeded and its check gave no answer); `install_failed` with `error` and the fields a failed selfie_package_install result carries, such as `kind`, `stderr` and `run_in_terminal`; and `install_not_tried` with `needs`, the package that failed. A dry run gives an `install_failed` row for a package that cannot be installed here. The result lists package names in `installed` (in a dry run, what would be), `dependencies` (others installed because one of those needs them), `failed`, `not_tried` and `no_check` (left out because they have no check command), and carries `dry_run` and `not_installed_count`, how many the checks said were missing. `unanswered` lists `{package, kind, reason}` for a package left out because its check gave no answer or its spec could not be used, and for one that installed and whose check then gave no answer; any such row makes `status` \"found\". Any package failed or not tried makes the call an ERROR result with status 'failed'; the others are still installed, and calling it again tries only what is still missing. Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call."
+    )]
+    async fn package_install_all(
+        &self,
+        Parameters(params): Parameters<InstallAllParam>,
+    ) -> Result<CallToolResult, McpError> {
+        let stream = self.service.install_all(params.dry_run).await;
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
     }
@@ -3569,6 +3590,75 @@ mod tests {
         assert_eq!(json["result"]["status"], "refused", "got: {json}");
         assert_eq!(json["result"]["outcome"], "failed", "got: {json}");
         assert_eq!(json["result"]["refused"], 1, "got: {json}");
+    }
+
+    // An install of every package names each one under what became of it, a dry
+    // run installs none of them, and a failure is an error result.
+    #[tokio::test]
+    async fn installing_all_names_each_package_under_its_outcome() {
+        let temp = tempfile::tempdir().unwrap();
+        for (name, install, check, needs) in [
+            ("bad", "false", "    check: \"false\"\n", ""),
+            (
+                "blocked",
+                "true",
+                "    check: \"false\"\n",
+                "    dependencies: [bad]\n",
+            ),
+            (
+                "good",
+                "touch good.ok",
+                "    check: test -e good.ok\n",
+                "    dependencies: [helper]\n",
+            ),
+            ("helper", "touch helper.ok", "", ""),
+            ("unchecked", "touch unchecked.ok", "", ""),
+        ] {
+            std::fs::write(
+                temp.path().join(format!("{name}.yml")),
+                format!(
+                    "name: {name}\nenvironments:\n  test:\n    install: \"{install}\"\n{check}{needs}"
+                ),
+            )
+            .unwrap();
+        }
+        let server = server_with(temp.path(), None, None);
+        let install_all =
+            |dry_run| server.package_install_all(Parameters(InstallAllParam { dry_run }));
+
+        let planned = install_all(true).await.unwrap();
+        assert_eq!(planned.is_error, Some(false));
+        let json = tool_json(&planned);
+        assert_eq!(json["result"]["dry_run"], true, "got: {json}");
+        assert_eq!(
+            json["result"]["installed"],
+            serde_json::json!(["bad", "blocked", "good"]),
+            "got: {json}"
+        );
+        assert!(!temp.path().join("good.ok").exists());
+
+        let result = install_all(false).await.unwrap();
+        assert_eq!(result.is_error, Some(true));
+        let json = tool_json(&result);
+        let fields = &json["result"];
+        assert_eq!(fields["status"], "failed", "got: {json}");
+        assert_eq!(fields["dry_run"], false);
+        assert_eq!(fields["not_installed_count"], 3);
+        for (field, names) in [
+            ("installed", ["good"]),
+            ("dependencies", ["helper"]),
+            ("failed", ["bad"]),
+            ("not_tried", ["blocked"]),
+            ("no_check", ["unchecked"]),
+        ] {
+            assert_eq!(fields[field], serde_json::json!(names), "{field}: {json}");
+        }
+        let rows = json["data"].as_array().unwrap();
+        let row = |kind: &str| rows.iter().find(|row| row["type"] == kind).unwrap();
+        assert_eq!(row("install_failed")["package"], "bad");
+        assert_eq!(row("install_failed")["kind"], "execution_failed");
+        assert_eq!(row("install_not_tried")["needs"], "bad");
+        assert_eq!(row("install_settled")["settled"], "installed");
     }
 
     // Sync status relays drift's warnings, but not that one: it counts what the

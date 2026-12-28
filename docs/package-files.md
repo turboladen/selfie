@@ -657,6 +657,10 @@ keeps installation predictable and avoids deep recursive recommend chains.
 
 Recommends install after the parent, one at a time, in the order listed.
 
+`selfie package install --all` does not follow recommends. A recommended package that is not
+installed is installed as a package of its own, if it has an entry for the environment and a check
+command.
+
 A package that settled earlier in the same run, under the parent or an earlier recommend, is not
 checked or installed again. selfie prints one line naming it and saying how it settled, such as
 `dep: installed earlier in this run`, and reports its outcome once, under the first of the parent

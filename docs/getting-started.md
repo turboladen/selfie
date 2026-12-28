@@ -242,6 +242,10 @@ selfie package list
 # List only the packages that are not installed
 selfie package list --not-installed
 
+# Show what installing every missing package would do, then install them
+selfie package install --all --dry-run
+selfie package install --all
+
 # Create a new package
 selfie spec create my-tool
 

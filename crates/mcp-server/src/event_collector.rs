@@ -3,10 +3,10 @@ use selfie::git::{PushTarget, Upstream, Waiting};
 use selfie::package::PrivateBecause;
 use selfie::package::SpecOrigin;
 use selfie::package::event::{
-    CheckFailure, CollectionRefusal, CommandFailure, ConflictReport, Coverage, DotfileSource,
-    EnvironmentStatus, EventStream, Gap, InstalledByResult, LinkAtTarget, NoSuchPackageReason,
-    OperationFailure, OperationInfo, OperationResult, Outcome, PackageEvent, RefusalKind,
-    SkipReason,
+    BulkOutcome, CheckFailure, CollectionRefusal, CommandFailure, ConflictReport, Coverage,
+    DotfileSource, EnvironmentStatus, EventStream, Gap, InstalledByResult, LinkAtTarget,
+    NoSuchPackageReason, OperationFailure, OperationInfo, OperationResult, Outcome, PackageEvent,
+    RefusalKind, SkipReason,
 };
 use selfie::parts::SuggestedCommand;
 use selfie::validation::{ValidationErrorCategory, ValidationLevel};
@@ -347,6 +347,27 @@ pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
         };
         result_data["unanswered"] = rows(Coverage::Unanswered).into();
         result_data["errors"] = rows(Coverage::Error).into();
+    }
+    if let Some(OperationResult::Success(
+        selfie::package::event::OperationSuccess::AllPackagesInstalled {
+            dry_run,
+            counts,
+            installed,
+            dependencies,
+            failed,
+            not_tried,
+            no_check,
+            ..
+        },
+    )) = &final_result
+    {
+        result_data["dry_run"] = (*dry_run).into();
+        result_data["not_installed_count"] = counts.not_installed.into();
+        result_data["installed"] = serde_json::json!(installed);
+        result_data["dependencies"] = serde_json::json!(dependencies);
+        result_data["failed"] = serde_json::json!(failed);
+        result_data["not_tried"] = serde_json::json!(not_tried);
+        result_data["no_check"] = serde_json::json!(no_check);
     }
     // What made a drift check with no drift and no orphan a finding.
     if let Some(OperationResult::Success(
@@ -816,6 +837,46 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
             "package": package_name,
             "recommend": recommend_name,
             "settled": label(*settled),
+        })),
+        PackageEvent::BulkInstallOutcome {
+            operation_info,
+            package_name,
+            outcome,
+        } => Some(match outcome {
+            BulkOutcome::Settled(settled) => serde_json::json!({
+                "type": "install_settled",
+                "package": package_name,
+                "settled": label(*settled),
+            }),
+            BulkOutcome::Failed(failure) => {
+                // The operation names no package, and a command to run in a
+                // terminal installs this one.
+                let package = OperationInfo {
+                    package_name: package_name.clone(),
+                    ..operation_info.clone()
+                };
+                let mut row = failure_json(failure, Some(&package));
+                if let Value::Object(map) = &mut row {
+                    map.remove("status");
+                }
+                row["type"] = "install_failed".into();
+                row["package"] = package_name.as_str().into();
+                row
+            }
+            BulkOutcome::NotTried { needs } => serde_json::json!({
+                "type": "install_not_tried",
+                "package": package_name,
+                "needs": needs,
+            }),
+        }),
+        PackageEvent::InstallPlanned {
+            package_name,
+            required_by,
+            ..
+        } => Some(serde_json::json!({
+            "type": "install_planned",
+            "package": package_name,
+            "required_by": required_by,
         })),
         // Only a canceled install sends it, and this server never cancels one;
         // rendered so that a server that can will report it.

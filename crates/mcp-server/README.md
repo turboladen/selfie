@@ -128,14 +128,15 @@ field the update wrote or one the save would refuse; nothing is written then. Se
 
 ### Package tools (runtime operations)
 
-| Tool                              | Description                                   |
-| --------------------------------- | --------------------------------------------- |
-| `selfie_package_check`            | Check if a package is installed               |
-| `selfie_package_status`           | Check runtime installation status             |
-| `selfie_package_list`             | List packages with installation status        |
-| `selfie_package_install`          | Install a package                             |
-| `selfie_package_installed_by`     | Report where a package was installed from     |
-| `selfie_package_installed_by_all` | Report where every package was installed from |
+| Tool                              | Description                                                |
+| --------------------------------- | ---------------------------------------------------------- |
+| `selfie_package_check`            | Check if a package is installed                            |
+| `selfie_package_status`           | Check runtime installation status                          |
+| `selfie_package_list`             | List packages with installation status                     |
+| `selfie_package_install`          | Install a package                                          |
+| `selfie_package_install_all`      | Install every package that is not installed, or preview it |
+| `selfie_package_installed_by`     | Report where a package was installed from                  |
+| `selfie_package_installed_by_all` | Report where every package was installed from              |
 
 ### Dotfile tools
 
