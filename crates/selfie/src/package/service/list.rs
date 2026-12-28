@@ -14,10 +14,10 @@ use crate::{
     package::{
         event::{
             CheckFailure, CheckFault, EnvironmentStatus, EventSender, Gap, ListCounts, ListScope,
-            OperationResult, OperationSuccess, PackageListData, PackageListItem, RefusedSpec,
-            StepEnding, UnknownStatus,
+            OperationFailure, OperationResult, OperationSuccess, PackageListData, PackageListItem,
+            RefusedSpec, StepEnding, UnknownStatus,
         },
-        port::PackageRepository,
+        port::{PackageParseError, PackageRepository},
         service::ProgressTracker,
     },
     parts::Parts,
@@ -37,25 +37,58 @@ fn fault_of(join_error: &tokio::task::JoinError) -> CheckFault {
 /// A package's identity, kept beside its check task's handle so a task that
 /// panics is still listed under its own name.
 struct PackageMetadata {
+    spec_name: String,
     name: String,
     environments: Vec<String>,
     check_command: Option<String>,
 }
 
-pub(super) async fn handle_list<PR, CR>(
+/// Every spec a command over all packages reads, with the status of each
+/// package.
+pub(super) struct Scan {
+    /// Each package selfie can read, in alphabetical order.
+    pub packages: Vec<ScannedPackage>,
+    /// Spec files that did not parse.
+    pub invalid: Vec<PackageParseError>,
+    /// Specs selfie refuses whole.
+    pub refused: Vec<RefusedSpec>,
+    /// How many readable packages declare each environment.
+    pub environment_stats: HashMap<String, usize>,
+}
+
+/// A package a [`Scan`] read, and what its check said.
+pub(super) struct ScannedPackage {
+    /// The name its spec file is looked up by, which its `name:` field may
+    /// not match.
+    #[expect(dead_code, reason = "read by the bulk install")]
+    pub spec_name: String,
+    pub item: PackageListItem,
+}
+
+/// Read every spec and run the check of each package in the current
+/// environment, up to `max_concurrency` at a time.
+///
+/// With `reported`, the names to be checked and each package that scope shows
+/// are sent as events, and [`ListScope::AllEnvironments`] reads every
+/// environment's packages. With `None`, no package is sent.
+///
+/// # Errors
+///
+/// The failure of reading the package directory.
+pub(super) async fn scan_packages<PR, CR>(
     repo: &PR,
     config: &SelfieConfig,
     command_runner: &CR,
     sender: &EventSender,
     progress: &mut ProgressTracker,
-    scope: ListScope,
+    reported: Option<ListScope>,
     token: &CancellationToken,
-) -> OperationResult
+) -> Result<Scan, Box<OperationFailure>>
 where
     PR: PackageRepository,
     CR: CommandRunner + Clone + 'static,
 {
-    let show_all = scope == ListScope::AllEnvironments;
+    let show_all = reported == Some(ListScope::AllEnvironments);
 
     // Step 1: Load, process, sort, filter packages and emit ready event
     progress.next(sender, "Loading packages").await;
@@ -66,7 +99,7 @@ where
             output
         }
         Err(err) => {
-            return OperationResult::Failure(err.into());
+            return Err(Box::new(err.into()));
         }
     };
 
@@ -74,7 +107,10 @@ where
     // refused row, and one that did not parse keeps its own failure row.
     let names = list_output.names();
     let valid_packages = names.usable;
-    let invalid_packages: Vec<_> = list_output.invalid_packages().collect();
+    // The failures themselves, not a path and a rendered sentence beside them:
+    // both of those are derived from this value, so carrying them separately keeps
+    // a duplicate nothing enforces.
+    let invalid: Vec<PackageParseError> = list_output.invalid_packages().cloned().collect();
 
     // Sort packages alphabetically by name before processing
     let mut sorted_packages: Vec<_> = valid_packages.into_iter().collect();
@@ -113,11 +149,13 @@ where
         .collect();
 
     // Name every package to be checked before any check begins.
-    let ready_names: Vec<String> = packages_to_process
-        .iter()
-        .map(|package| package.name().to_string())
-        .collect();
-    sender.send_package_list_ready(ready_names).await;
+    if reported.is_some() {
+        let ready_names: Vec<String> = packages_to_process
+            .iter()
+            .map(|package| package.name().to_string())
+            .collect();
+        sender.send_package_list_ready(ready_names).await;
+    }
 
     // Step 2: Check package status in parallel. Waiting when some package's
     // check command will run.
@@ -173,6 +211,9 @@ where
             let token = token.clone();
             let semaphore = semaphore.clone();
             let metadata = PackageMetadata {
+                spec_name: package
+                    .spec_name_as_spelled()
+                    .unwrap_or_else(|| package_name.clone()),
                 name: package_name.clone(),
                 environments: package_environments.clone(),
                 check_command: check_command.clone(),
@@ -213,7 +254,7 @@ where
 
                 // Stream the individual result immediately. One the scope leaves
                 // out is not sent, since the final listing holds every item sent.
-                if scope.shows(&package_item.status) {
+                if reported.is_some_and(|scope| scope.shows(&package_item.status)) {
                     sender.send_package_list_item(package_item.clone()).await;
                 }
 
@@ -224,10 +265,11 @@ where
         .collect();
 
     // Wait for all tasks and collect results in original order
-    let mut results: Vec<(usize, PackageListItem)> = Vec::new();
+    let mut results: Vec<(usize, ScannedPackage)> = Vec::new();
     for (i, (metadata, handle)) in check_futures.into_iter().enumerate() {
+        let spec_name = metadata.spec_name;
         match handle.await {
-            Ok(result) => results.push(result),
+            Ok((index, item)) => results.push((index, ScannedPackage { spec_name, item })),
             Err(join_error) => {
                 // Named from the metadata that travels with the handle, so the CLI
                 // resolves the right spinner.
@@ -239,8 +281,16 @@ where
                         CheckFailure::Internal(fault_of(&join_error)),
                     )),
                 };
-                sender.send_package_list_item(package_item.clone()).await;
-                results.push((i, package_item));
+                if reported.is_some() {
+                    sender.send_package_list_item(package_item.clone()).await;
+                }
+                results.push((
+                    i,
+                    ScannedPackage {
+                        spec_name,
+                        item: package_item,
+                    },
+                ));
             }
         }
     }
@@ -258,39 +308,73 @@ where
 
     // Sort by original index to maintain alphabetical order for final summary
     results.sort_by_key(|(index, _)| *index);
+    Ok(Scan {
+        packages: results.into_iter().map(|(_, package)| package).collect(),
+        invalid,
+        refused,
+        environment_stats,
+    })
+}
+
+pub(super) async fn handle_list<PR, CR>(
+    repo: &PR,
+    config: &SelfieConfig,
+    command_runner: &CR,
+    sender: &EventSender,
+    progress: &mut ProgressTracker,
+    scope: ListScope,
+    token: &CancellationToken,
+) -> OperationResult
+where
+    PR: PackageRepository,
+    CR: CommandRunner + Clone + 'static,
+{
+    let scan = match scan_packages(
+        repo,
+        config,
+        command_runner,
+        sender,
+        progress,
+        Some(scope),
+        token,
+    )
+    .await
+    {
+        Ok(scan) => scan,
+        Err(failure) => return OperationResult::Failure(*failure),
+    };
+    let Scan {
+        packages,
+        invalid,
+        refused,
+        environment_stats,
+    } = scan;
     let mut valid_package_items: Vec<PackageListItem> =
-        results.into_iter().map(|(_, item)| item).collect();
+        packages.into_iter().map(|package| package.item).collect();
 
     // Counted before the scope leaves any package out, so a summary can say how
     // many were checked.
     let counts = ListCounts::of(&valid_package_items);
     valid_package_items.retain(|item| scope.shows(&item.status));
 
-    // The failures themselves, not a path and a rendered sentence beside them:
-    // both of those are derived from this value, so carrying them separately keeps
-    // a duplicate nothing enforces.
-    let invalid_package_items: Vec<crate::package::port::PackageParseError> = invalid_packages
-        .iter()
-        .map(|invalid| (*invalid).clone())
-        .collect();
-
     // Every row the listing prints is covered, and each one selfie did not
     // answer for is a gap, classified by the one rule every command uses.
     let gaps = listing_gaps(
         &valid_package_items,
-        &invalid_package_items,
+        &invalid,
         &refused,
         config.package_directory(),
     );
 
     // Counted before the vector moves
     let refused_count = refused.len();
+    let invalid_count = invalid.len();
 
     let package_list_data = PackageListData {
         scope,
         counts,
         valid_packages: valid_package_items,
-        invalid_packages: invalid_package_items,
+        invalid_packages: invalid,
         refused,
         current_environment: config.environment().to_string(),
         package_directory: config.package_directory().display().to_string(),
@@ -307,7 +391,7 @@ where
     OperationResult::Success(OperationSuccess::package_list_generated(
         scope,
         counts,
-        invalid_packages.len(),
+        invalid_count,
         refused_count,
         gaps,
         config.environment().to_string(),
@@ -318,13 +402,13 @@ where
 /// Returns the gaps among a listing's rows. A valid row is judged by its
 /// status, a spec that does not parse by its lookup failure, and a refused spec
 /// by its refusal.
-fn listing_gaps(
-    valid: &[PackageListItem],
-    invalid: &[crate::package::port::PackageParseError],
+pub(super) fn listing_gaps<'a>(
+    valid: impl IntoIterator<Item = &'a PackageListItem>,
+    invalid: &[PackageParseError],
     refused: &[RefusedSpec],
     package_directory: &std::path::Path,
 ) -> Vec<Gap> {
-    let valid_rows = valid.iter().map(|item| item.status.gap(&item.name));
+    let valid_rows = valid.into_iter().map(|item| item.status.gap(&item.name));
     let invalid_rows = invalid
         .iter()
         .map(|failure| Gap::unparsable(&failure.display_name(), failure, package_directory));
