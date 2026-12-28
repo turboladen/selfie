@@ -47,8 +47,8 @@ use tracing::instrument;
 
 use super::{
     event::{
-        EventSender, EventStream, OperationContext, OperationResult, PackageEvent, StepId,
-        StepKind, metadata::OperationType,
+        EventSender, EventStream, ListScope, OperationContext, OperationResult, PackageEvent,
+        StepId, StepKind, metadata::OperationType,
     },
     git::GitStatusProvider,
     port::PackageRepository,
@@ -310,8 +310,8 @@ pub trait PackageService: Send + Sync {
         options: InstallOptions,
     ) -> impl Future<Output = EventStream> + Send;
 
-    /// List all available packages in the package directory
-    fn list(&self, show_all: bool) -> impl Future<Output = EventStream> + Send;
+    /// List the packages `scope` names, each with its installation status
+    fn list(&self, scope: ListScope) -> impl Future<Output = EventStream> + Send;
 
     /// Check installation status for a package in the current environment
     fn status(&self, package_name: &str) -> impl Future<Output = EventStream> + Send;
@@ -793,7 +793,7 @@ where
         )
     }
 
-    async fn list(&self, show_all: bool) -> EventStream {
+    async fn list(&self, scope: ListScope) -> EventStream {
         self.execute_operation_with_deps(
             OperationType::PackageList,
             "",
@@ -806,7 +806,7 @@ where
                     &command_runner,
                     &sender,
                     &mut progress,
-                    show_all,
+                    scope,
                     &token,
                 )
                 .await

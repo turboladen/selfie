@@ -1,7 +1,7 @@
 use crate::tables::{Cell, SafeTable};
 use crate::terminal_text::DisplayPath;
 use crate::terminal_text::{Name, Shown, lit, shown};
-use selfie::package::{event, service::PackageService};
+use selfie::package::{ListScope, event, service::PackageService};
 
 use crate::source_paths::base_directory_line;
 use crate::{
@@ -27,32 +27,34 @@ struct ListState {
     buffered_rows: Vec<ListRow>,
     total_packages: usize,
     checked_count: usize,
+    /// How many packages are not installed, once the list loads.
+    not_installed: usize,
 }
 
 pub(crate) struct ListCommand<'a> {
     config: &'a CliConfig,
     display: DisplayManager,
-    show_all: bool,
+    scope: ListScope,
 }
 
 impl<'a> ListCommand<'a> {
-    pub(crate) fn new(config: &'a CliConfig, display: DisplayManager, show_all: bool) -> Self {
+    pub(crate) fn new(config: &'a CliConfig, display: DisplayManager, scope: ListScope) -> Self {
         Self {
             config,
             display,
-            show_all,
+            scope,
         }
     }
 }
 
 impl ListCommand<'_> {
     pub(crate) async fn handle_command(&self, service: &impl PackageService) -> Exit {
-        let event_stream = service.list(self.show_all).await;
+        let event_stream = service.list(self.scope).await;
 
         let processor = crate::event_processor::EventProcessor::new(self.display.clone());
         let config = self.config;
         let display = &self.display;
-        let show_all = self.show_all;
+        let show_all = self.scope == ListScope::AllEnvironments;
 
         let mut state = ListState::default();
 
@@ -61,6 +63,12 @@ impl ListCommand<'_> {
                 handle_list_event(event, config, display, show_all, &mut state)
             })
             .await;
+
+        // Advice about the run, so on stderr, and after the summary, where a long
+        // table does not scroll it away.
+        if self.scope == ListScope::CurrentEnvironment && state.not_installed > 0 {
+            suggest_not_installed(state.not_installed, display);
+        }
         result.exit
     }
 }
@@ -220,7 +228,11 @@ fn handle_list_event(
                 display.println(shown!("{}", table));
             }
 
-            let valid = package_list.valid_packages.len();
+            state.not_installed = package_list.counts.not_installed;
+
+            // Every package listed, not only the rows a scope shows: a directory
+            // whose packages are all installed is not an empty one.
+            let valid = package_list.counts.listed;
             let invalid = package_list.invalid_packages.len();
             let refused = package_list.refused.len();
 
@@ -242,6 +254,25 @@ fn handle_list_event(
 
         _ => false,
     }
+}
+
+/// Name the flag that lists only the packages that are not installed.
+fn suggest_not_installed(count: usize, display: &DisplayManager) {
+    // The flag alone, and not a whole command: a command written here would drop
+    // the `--environment` or `--package-directory` this run was given.
+    let flag = Shown::from(lit!("--not-installed")).painted(|s| s.yellow());
+    display.print_suggestion(if count == 1 {
+        shown!(
+            "1 package is not installed. Add {} to list only that one.",
+            flag
+        )
+    } else {
+        shown!(
+            "{} packages are not installed. Add {} to list only those.",
+            count,
+            flag
+        )
+    });
 }
 
 fn display_environment_stats(
@@ -317,10 +348,10 @@ mod tests {
         let config = CliConfig::wrap_for_test(test_common::test_config());
         let display = DisplayManager::new(false);
 
-        let command = ListCommand::new(&config, display, false);
+        let command = ListCommand::new(&config, display, ListScope::CurrentEnvironment);
         // Just test that construction doesn't panic
         assert_eq!(command.config.environment(), "test-env");
-        assert!(!command.show_all);
+        assert_eq!(command.scope, ListScope::CurrentEnvironment);
     }
 
     #[test]
@@ -388,6 +419,8 @@ mod tests {
     fn test_handle_list_event_empty_packages_and_stats() {
         let config = CliConfig::wrap_for_test(test_common::test_config());
         let package_list = selfie::package::event::PackageListData {
+            scope: ListScope::CurrentEnvironment,
+            counts: event::ListCounts::default(),
             valid_packages: vec![],
             invalid_packages: vec![],
             refused: vec![],
@@ -414,6 +447,8 @@ mod tests {
         environment_stats.insert("ubuntu".to_string(), 2);
 
         let package_list = selfie::package::event::PackageListData {
+            scope: ListScope::CurrentEnvironment,
+            counts: event::ListCounts::default(),
             valid_packages: vec![],
             invalid_packages: vec![],
             refused: vec![],
@@ -447,6 +482,11 @@ mod tests {
         environment_stats.insert(TEST_ENV.to_string(), 1);
 
         let package_list = selfie::package::event::PackageListData {
+            scope: ListScope::CurrentEnvironment,
+            counts: event::ListCounts {
+                listed: 1,
+                ..event::ListCounts::default()
+            },
             valid_packages: vec![package_item],
             invalid_packages: vec![],
             refused: vec![],
@@ -481,6 +521,8 @@ mod tests {
         );
 
         let package_list = selfie::package::event::PackageListData {
+            scope: ListScope::CurrentEnvironment,
+            counts: event::ListCounts::default(),
             valid_packages: vec![],
             invalid_packages: vec![invalid_package],
             refused: vec![],
@@ -527,6 +569,11 @@ mod tests {
         environment_stats.insert("other-env".to_string(), 2);
 
         let package_list = selfie::package::event::PackageListData {
+            scope: ListScope::CurrentEnvironment,
+            counts: event::ListCounts {
+                listed: 1,
+                ..event::ListCounts::default()
+            },
             valid_packages: vec![package_item],
             invalid_packages: vec![invalid_package],
             refused: vec![],
@@ -613,6 +660,11 @@ mod tests {
         event::PackageEvent::PackageListLoaded {
             operation_info: test_common::create_test_operation_info("package_list", "", TEST_ENV),
             package_list: selfie::package::event::PackageListData {
+                scope: ListScope::CurrentEnvironment,
+                counts: event::ListCounts {
+                    listed: names.len(),
+                    ..event::ListCounts::default()
+                },
                 valid_packages: names
                     .iter()
                     .map(|name| PackageListItem {

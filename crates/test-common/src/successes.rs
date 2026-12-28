@@ -5,15 +5,17 @@ use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
 use selfie::package::event::{
-    DriftCheck, EnvironmentStatus, InstalledByResult, OperationFailure, OperationSuccess,
-    RefusalKind, UnknownStatus,
+    DriftCheck, EnvironmentStatus, InstalledByResult, ListCounts, ListScope, OperationFailure,
+    OperationSuccess, RefusalKind, UnknownStatus,
 };
 use selfie::package::port::PackageRepoError;
 
 /// One success of every [`OperationSuccess`] variant, each naming
 /// `environment`, `package` and `path` wherever its variant names one, with
 /// gaps for the variants that carry them. `PackageInstalled` appears twice:
-/// once already installed at `path`, once installed with gaps.
+/// once already installed at `path`, once installed with gaps. So does
+/// `PackageListGenerated`: once for the current environment, once for the
+/// packages not installed.
 ///
 /// # Panics
 ///
@@ -104,7 +106,24 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
             steps_completed: steps(),
         },
         OperationSuccess::PackageListGenerated {
-            valid_count: 2,
+            scope: ListScope::CurrentEnvironment,
+            counts: ListCounts {
+                listed: 2,
+                ..ListCounts::default()
+            },
+            invalid_count: 1,
+            refused_specs: 1,
+            gaps: gaps(),
+            environment: environment.to_string(),
+            steps_completed: steps(),
+        },
+        OperationSuccess::PackageListGenerated {
+            scope: ListScope::NotInstalled,
+            counts: ListCounts {
+                listed: 5,
+                not_installed: 2,
+                no_check: 1,
+            },
             invalid_count: 1,
             refused_specs: 1,
             gaps: gaps(),

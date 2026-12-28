@@ -23,6 +23,7 @@ use test_common::{
 };
 
 use selfie::package::{
+    ListScope,
     event::{DependencyFailure, OperationFailure, OperationResult, PackageEvent},
     service::{InstallOptions, PackageService, SpecService},
 };
@@ -145,7 +146,7 @@ async fn test_service_list_packages() {
     let service = create_service_test_service(&temp_dir);
 
     // Act
-    let stream = PackageService::list(&service, false).await;
+    let stream = PackageService::list(&service, ListScope::CurrentEnvironment).await;
     let events = collect_events(stream).await;
 
     // Assert
@@ -493,7 +494,7 @@ async fn test_package_list_ready_emitted_before_item_completed() {
     let _ = create_service_test_package_file(&temp_dir, "beta-pkg", true);
 
     let service = create_service_test_service(&temp_dir);
-    let mut stream = PackageService::list(&service, false).await;
+    let mut stream = PackageService::list(&service, ListScope::CurrentEnvironment).await;
 
     let mut saw_ready = false;
     let mut saw_item_before_ready = false;
@@ -772,7 +773,12 @@ mod a_spec_selfie_cannot_read {
             create_test_package_file(&temp_dir, "clean", true);
             let service = create_service_test_service(&temp_dir);
 
-            let events = collect_events(PackageService::list(&service, show_all).await).await;
+            let scope = if show_all {
+                ListScope::AllEnvironments
+            } else {
+                ListScope::CurrentEnvironment
+            };
+            let events = collect_events(PackageService::list(&service, scope).await).await;
 
             assert_successful_operation(&events);
             let data = events
@@ -894,7 +900,12 @@ mod a_spec_selfie_cannot_read {
         let service = create_service_test_service(&temp_dir);
 
         for (show_all, expected) in [(false, &["noenv"][..]), (true, &["noenv", "partial"])] {
-            let events = collect_events(PackageService::list(&service, show_all).await).await;
+            let scope = if show_all {
+                ListScope::AllEnvironments
+            } else {
+                ListScope::CurrentEnvironment
+            };
+            let events = collect_events(PackageService::list(&service, scope).await).await;
             let data = events
                 .iter()
                 .find_map(|event| match event {
@@ -1147,7 +1158,9 @@ mod a_spec_selfie_cannot_read {
             Some(reason)
         );
 
-        let events = collect_events(PackageService::list(&service, false).await).await;
+        let events =
+            collect_events(PackageService::list(&service, ListScope::CurrentEnvironment).await)
+                .await;
         let data = events
             .iter()
             .find_map(|event| match event {
@@ -4411,8 +4424,10 @@ mod checks_that_gave_no_answer {
         let runner = canceled("check-app");
         let service = create_service_test_service_with_runner(&dir, runner);
 
-        let events =
-            collect_events(selfie::package::PackageService::list(&service, false).await).await;
+        let events = collect_events(
+            selfie::package::PackageService::list(&service, ListScope::CurrentEnvironment).await,
+        )
+        .await;
 
         let status = events
             .iter()

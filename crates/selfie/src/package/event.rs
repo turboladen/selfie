@@ -1394,7 +1394,10 @@ pub enum OperationSuccess {
     },
     /// Package list generation operation completed
     PackageListGenerated {
-        valid_count: usize,
+        /// Which packages the listing was asked for.
+        scope: ListScope,
+        /// Counted over every package checked, shown or not.
+        counts: ListCounts,
         invalid_count: usize,
         /// Specs the listing reported as refused. Each is also a gap, which makes
         /// the listing Found; none is counted by
@@ -2375,6 +2378,33 @@ fn listing_counts(
         })
 }
 
+// "8 of 133 packages are not installed".
+fn not_installed_counts(counts: ListCounts) -> Parts<'static> {
+    Parts::new()
+        .word(counts.not_installed)
+        .text(" of ")
+        .word(counts.listed)
+        .text(" ")
+        .text(crate::pluralize(counts.listed, "package", "packages"))
+        .text(" ")
+        .text(crate::pluralize(counts.not_installed, "is", "are"))
+        .text(" not installed")
+}
+
+// " (2 have no check command)", for packages the listing leaves out although
+// they may not be installed.
+fn no_check_clause(count: usize) -> Parts<'static> {
+    if count == 0 {
+        return Parts::new();
+    }
+    Parts::new()
+        .text(" (")
+        .word(count)
+        .text(" ")
+        .text(crate::pluralize(count, "has", "have"))
+        .text(" no check command)")
+}
+
 // ", 3 orphaned", for a count a summary names only when there is one.
 fn clause_unless_zero(count: usize, what: &'static str) -> Parts<'static> {
     if count == 0 {
@@ -2515,7 +2545,18 @@ impl Composed for OperationSuccess {
                     .append(gap_clauses(gaps))
             }
             OperationSuccess::PackageListGenerated {
-                valid_count,
+                scope: ListScope::NotInstalled,
+                counts,
+                gaps,
+                environment,
+                ..
+            } => not_installed_counts(*counts)
+                .append(in_environment(environment))
+                .append(no_check_clause(counts.no_check))
+                .append(gap_clauses(gaps)),
+            OperationSuccess::PackageListGenerated {
+                scope: ListScope::CurrentEnvironment | ListScope::AllEnvironments,
+                counts,
                 invalid_count,
                 refused_specs,
                 gaps,
@@ -2523,7 +2564,7 @@ impl Composed for OperationSuccess {
                 ..
             } => {
                 let status =
-                    listing_counts(*valid_count, *invalid_count, *refused_specs, "package");
+                    listing_counts(counts.listed, *invalid_count, *refused_specs, "package");
                 Parts::new()
                     .text("Package listing completed with ")
                     .append(status)
@@ -2993,7 +3034,8 @@ impl OperationSuccess {
     /// Create a `PackageListGenerated` success variant
     #[must_use]
     pub fn package_list_generated(
-        valid_count: usize,
+        scope: ListScope,
+        counts: ListCounts,
         invalid_count: usize,
         refused_specs: usize,
         gaps: Vec<Gap>,
@@ -3001,7 +3043,8 @@ impl OperationSuccess {
         steps_completed: StepCount,
     ) -> Self {
         OperationSuccess::PackageListGenerated {
-            valid_count,
+            scope,
+            counts,
             invalid_count,
             refused_specs,
             gaps,
@@ -4850,10 +4893,76 @@ pub struct DependencyStatus {
     pub status: EnvironmentStatus,
 }
 
+/// Which packages a package listing shows
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ListScope {
+    /// Every package that supports the current environment.
+    #[default]
+    CurrentEnvironment,
+    /// Every package, whatever environments it supports.
+    AllEnvironments,
+    /// The current environment's packages that are not installed, with those
+    /// selfie could not answer for. A package with no check command is left out.
+    NotInstalled,
+}
+
+impl ListScope {
+    /// Whether a listing of this scope shows a package with `status`.
+    pub(crate) fn shows(self, status: &EnvironmentStatus) -> bool {
+        match self {
+            ListScope::CurrentEnvironment | ListScope::AllEnvironments => true,
+            // A package selfie could not answer for may be missing, and it
+            // decides the run's outcome, so its row has to be there.
+            ListScope::NotInstalled => {
+                matches!(status, EnvironmentStatus::NotInstalled { .. })
+                    || matches!(status, EnvironmentStatus::Unknown(reason)
+                        if reason.coverage() != Coverage::Answered)
+            }
+        }
+    }
+}
+
+/// How many packages a listing checked, and how many of them had each status a
+/// summary counts
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ListCounts {
+    /// Every package listed, before a scope leaves any out.
+    pub listed: usize,
+    /// Packages whose check says they are not installed.
+    pub not_installed: usize,
+    /// Packages with no check command.
+    pub no_check: usize,
+}
+
+impl ListCounts {
+    /// Count `items`, which must be every package listed.
+    #[must_use]
+    pub fn of(items: &[PackageListItem]) -> Self {
+        let count = |wanted: fn(&EnvironmentStatus) -> bool| {
+            items.iter().filter(|item| wanted(&item.status)).count()
+        };
+        Self {
+            listed: items.len(),
+            not_installed: count(|status| matches!(status, EnvironmentStatus::NotInstalled { .. })),
+            no_check: count(|status| {
+                matches!(
+                    status,
+                    EnvironmentStatus::Unknown(UnknownStatus::NoCheckCommand)
+                )
+            }),
+        }
+    }
+}
+
 /// Structured data for package list
 #[derive(Debug, Clone)]
 pub struct PackageListData {
-    /// Sorted by package name.
+    /// Which packages the listing was asked for.
+    pub scope: ListScope,
+    /// Counted over every package checked, including those `scope` leaves out of
+    /// `valid_packages`.
+    pub counts: ListCounts,
+    /// The packages `scope` shows, sorted by package name.
     pub valid_packages: Vec<PackageListItem>,
     pub invalid_packages: Vec<crate::package::port::PackageParseError>,
     /// Packages that parsed and that selfie will not read in the environments the
@@ -7471,7 +7580,11 @@ mod tests {
             ),
             (
                 OperationSuccess::PackageListGenerated {
-                    valid_count: 1,
+                    scope: ListScope::CurrentEnvironment,
+                    counts: ListCounts {
+                        listed: 1,
+                        ..ListCounts::default()
+                    },
                     invalid_count: 2,
                     refused_specs: 3,
                     gaps: Vec::new(),

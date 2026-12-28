@@ -236,6 +236,12 @@ selfie spec info ripgrep
 # Check if a package is installed
 selfie package check ripgrep
 
+# List every package with its installation status
+selfie package list
+
+# List only the packages that are not installed
+selfie package list --not-installed
+
 # Create a new package
 selfie spec create my-tool
 

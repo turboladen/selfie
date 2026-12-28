@@ -274,7 +274,12 @@ async fn a_listing_waits_on_its_check_commands_and_counts_them() {
     write_spec(&dir, "fd", "    install: \"true\"\n");
     let service = create_service_test_service(&dir);
 
-    let events = collect_events(service.list(false).await).await;
+    let events = collect_events(
+        service
+            .list(selfie::package::ListScope::CurrentEnvironment)
+            .await,
+    )
+    .await;
 
     assert_eq!(waiting(&events), vec!["Checking 1 package".to_string()]);
 }
@@ -286,7 +291,12 @@ async fn a_listing_with_no_check_commands_does_not_wait() {
     write_spec(&dir, "fd", "    install: \"true\"\n");
     let service = create_service_test_service(&dir);
 
-    let events = collect_events(service.list(false).await).await;
+    let events = collect_events(
+        service
+            .list(selfie::package::ListScope::CurrentEnvironment)
+            .await,
+    )
+    .await;
 
     assert!(waiting(&events).is_empty(), "{events:#?}");
 }

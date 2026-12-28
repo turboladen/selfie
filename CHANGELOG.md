@@ -28,6 +28,7 @@ use instead of replacing them.
   and runs the check again afterward to confirm the install took. A recommended package that fails
   is a warning, and `--no-recommends` skips them all.
 - `selfie package list`, `status` and `check` report what is installed on this machine.
+  `package list --not-installed` lists only the packages that are not installed.
 - `selfie package installed-by` reports where a package was installed from and flags conflicting
   installers.
 - Commands run in the package directory through your login shell. A command that asks for a password

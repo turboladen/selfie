@@ -17,6 +17,7 @@ pub(crate) mod validation_display;
 
 use common::create_package_service;
 use package::list::ListCommand;
+use selfie::package::ListScope;
 use selfie::sync_service::PushMode;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
@@ -159,8 +160,19 @@ async fn dispatch_package_command(
                 package::installed_by::handle_installed_by(&service, name, config, &display).await
             }
         }
-        PackageSubcommands::List { all_environments } => {
-            ListCommand::new(config, display, *all_environments)
+        PackageSubcommands::List {
+            all_environments,
+            not_installed,
+        } => {
+            // clap refuses the two flags together.
+            let scope = if *not_installed {
+                ListScope::NotInstalled
+            } else if *all_environments {
+                ListScope::AllEnvironments
+            } else {
+                ListScope::CurrentEnvironment
+            };
+            ListCommand::new(config, display, scope)
                 .handle_command(&service)
                 .await
         }

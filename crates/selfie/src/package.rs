@@ -22,6 +22,7 @@ pub mod git_adapter {
 }
 
 pub use self::builder::{EnvironmentConfigBuilder, PackageBuilder};
+pub use self::event::ListScope;
 pub(crate) use self::refusal::{RefusalReason, SpecRefusal, UnknownEntryKey};
 pub use self::service::{InstallOptions, PackageService, SpecService};
 pub use self::spelled_path::SpelledPath;

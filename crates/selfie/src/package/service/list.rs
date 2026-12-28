@@ -13,9 +13,9 @@ use crate::{
     config::SelfieConfig,
     package::{
         event::{
-            CheckFailure, CheckFault, EnvironmentStatus, EventSender, Gap, OperationResult,
-            OperationSuccess, PackageListData, PackageListItem, RefusedSpec, StepEnding,
-            UnknownStatus,
+            CheckFailure, CheckFault, EnvironmentStatus, EventSender, Gap, ListCounts, ListScope,
+            OperationResult, OperationSuccess, PackageListData, PackageListItem, RefusedSpec,
+            StepEnding, UnknownStatus,
         },
         port::PackageRepository,
         service::ProgressTracker,
@@ -48,13 +48,15 @@ pub(super) async fn handle_list<PR, CR>(
     command_runner: &CR,
     sender: &EventSender,
     progress: &mut ProgressTracker,
-    show_all: bool,
+    scope: ListScope,
     token: &CancellationToken,
 ) -> OperationResult
 where
     PR: PackageRepository,
     CR: CommandRunner + Clone + 'static,
 {
+    let show_all = scope == ListScope::AllEnvironments;
+
     // Step 1: Load, process, sort, filter packages and emit ready event
     progress.next(sender, "Loading packages").await;
 
@@ -209,8 +211,11 @@ where
                     status,
                 };
 
-                // Stream the individual result immediately
-                sender.send_package_list_item(package_item.clone()).await;
+                // Stream the individual result immediately. One the scope leaves
+                // out is not sent, since the final listing holds every item sent.
+                if scope.shows(&package_item.status) {
+                    sender.send_package_list_item(package_item.clone()).await;
+                }
 
                 (index, package_item)
             });
@@ -253,8 +258,13 @@ where
 
     // Sort by original index to maintain alphabetical order for final summary
     results.sort_by_key(|(index, _)| *index);
-    let valid_package_items: Vec<PackageListItem> =
+    let mut valid_package_items: Vec<PackageListItem> =
         results.into_iter().map(|(_, item)| item).collect();
+
+    // Counted before the scope leaves any package out, so a summary can say how
+    // many were checked.
+    let counts = ListCounts::of(&valid_package_items);
+    valid_package_items.retain(|item| scope.shows(&item.status));
 
     // The failures themselves, not a path and a rendered sentence beside them:
     // both of those are derived from this value, so carrying them separately keeps
@@ -273,11 +283,12 @@ where
         config.package_directory(),
     );
 
-    // Calculate the counts before moving the vectors
-    let valid_count = valid_package_items.len();
+    // Counted before the vector moves
     let refused_count = refused.len();
 
     let package_list_data = PackageListData {
+        scope,
+        counts,
         valid_packages: valid_package_items,
         invalid_packages: invalid_package_items,
         refused,
@@ -294,7 +305,8 @@ where
         .await;
 
     OperationResult::Success(OperationSuccess::package_list_generated(
-        valid_count,
+        scope,
+        counts,
         invalid_packages.len(),
         refused_count,
         gaps,
@@ -510,7 +522,7 @@ mod tests {
             &runner,
             &sender,
             &mut progress,
-            false,
+            ListScope::CurrentEnvironment,
             &CancellationToken::new(),
         )
         .await;
@@ -520,7 +532,7 @@ mod tests {
             matches!(
                 &result,
                 OperationResult::Success(OperationSuccess::PackageListGenerated {
-                    valid_count: 1,
+                    counts: ListCounts { listed: 1, .. },
                     gaps,
                     ..
                 }) if matches!(
@@ -599,7 +611,7 @@ mod tests {
             &runner,
             &sender,
             &mut progress,
-            false,
+            ListScope::CurrentEnvironment,
             &token,
         )
         .await;
@@ -677,7 +689,7 @@ mod tests {
             &runner,
             &sender,
             &mut progress,
-            false,
+            ListScope::CurrentEnvironment,
             &token,
         )
         .await;
@@ -694,5 +706,89 @@ mod tests {
             "Expected some parallelism (peak was {peak_value}), \
              suggests semaphore might be too restrictive"
         );
+    }
+
+    // Each status decides whether `NotInstalled` shows the row. Every other scope
+    // shows them all.
+    #[test]
+    fn not_installed_shows_what_is_missing_or_unanswered() {
+        let unknown = |failure| EnvironmentStatus::Unknown(UnknownStatus::CheckFailed(failure));
+        for (status, shown) in [
+            (EnvironmentStatus::Installed, false),
+            (EnvironmentStatus::NotInstalled { exit_code: Some(1) }, true),
+            (EnvironmentStatus::NotInstalled { exit_code: None }, true),
+            (
+                EnvironmentStatus::Unknown(UnknownStatus::NoCheckCommand),
+                false,
+            ),
+            (
+                unknown(CheckFailure::ResultUnreadable {
+                    message: Parts::new().text("unreadable").into(),
+                }),
+                true,
+            ),
+            (
+                unknown(CheckFailure::Internal(CheckFault::TaskPanicked)),
+                true,
+            ),
+        ] {
+            assert_eq!(ListScope::NotInstalled.shows(&status), shown, "{status:?}");
+            assert!(ListScope::CurrentEnvironment.shows(&status), "{status:?}");
+            assert!(ListScope::AllEnvironments.shows(&status), "{status:?}");
+        }
+    }
+
+    // A package the scope leaves out is counted, and is neither sent nor listed.
+    #[tokio::test]
+    async fn a_package_left_out_is_counted_and_not_sent() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config = SelfieConfigBuilder::default()
+            .environment("test")
+            .package_directory(temp_dir.path())
+            .build();
+        let package = PackageBuilder::default()
+            .name("installed")
+            .environment("test", |b| {
+                b.install("echo install").check_some("echo check")
+            })
+            .path(temp_dir.path().join("installed.yml"))
+            .build();
+        let mut mock_repo = MockPackageRepository::new();
+        mock_repo.expect_list_packages().returning(move || {
+            Ok(crate::package::port::ListPackagesOutput(vec![Ok(
+                package.clone()
+            )]))
+        });
+        let (sender, mut rx) = test_sender();
+
+        let result = handle_list(
+            &mock_repo,
+            &config,
+            &ConcurrencyTrackingRunner::new(std::time::Duration::ZERO),
+            &sender,
+            &mut ProgressTracker::new(2),
+            ListScope::NotInstalled,
+            &CancellationToken::new(),
+        )
+        .await;
+        drop(sender);
+
+        assert_eq!(result.outcome(), crate::package::event::Outcome::Clean);
+        let mut listed = None;
+        while let Some(event) = rx.recv().await {
+            match event {
+                crate::package::event::PackageEvent::PackageListItemCompleted {
+                    package_item,
+                    ..
+                } => panic!("an installed package was sent: {package_item:?}"),
+                crate::package::event::PackageEvent::PackageListLoaded { package_list, .. } => {
+                    listed = Some(package_list);
+                }
+                _ => {}
+            }
+        }
+        let listed = listed.expect("the summary must be sent");
+        assert!(listed.valid_packages.is_empty(), "{listed:?}");
+        assert_eq!(listed.counts.listed, 1);
     }
 }

@@ -764,7 +764,9 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
                 "type": "package_list_summary",
                 "environment": &package_list.current_environment,
                 "package_directory": &package_list.package_directory,
-                "total_packages": package_list.valid_packages.len(),
+                "total_packages": package_list.counts.listed,
+                "not_installed_count": package_list.counts.not_installed,
+                "no_check_count": package_list.counts.no_check,
                 "invalid_packages": invalid,
                 "refused": refused_json(&package_list.refused),
             });
@@ -2814,7 +2816,11 @@ mod tests {
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),
             result: OperationResult::Success(OperationSuccess::PackageListGenerated {
-                valid_count: 2,
+                scope: selfie::package::ListScope::CurrentEnvironment,
+                counts: selfie::package::event::ListCounts {
+                    listed: 2,
+                    ..Default::default()
+                },
                 invalid_count: 0,
                 refused_specs: 0,
                 gaps,
@@ -3871,6 +3877,8 @@ mod tests {
         PackageEvent::PackageListLoaded {
             operation_info: test_op_info(),
             package_list: selfie::package::event::PackageListData {
+                scope: selfie::package::ListScope::CurrentEnvironment,
+                counts: selfie::package::event::ListCounts::of(&items),
                 valid_packages: items,
                 invalid_packages: vec![],
                 refused: vec![],
@@ -4573,6 +4581,8 @@ mod tests {
         let stream: EventStream = Box::pin(stream::iter(vec![PackageEvent::PackageListLoaded {
             operation_info: test_op_info(),
             package_list: selfie::package::event::PackageListData {
+                scope: selfie::package::ListScope::CurrentEnvironment,
+                counts: selfie::package::event::ListCounts::default(),
                 valid_packages: vec![],
                 invalid_packages: vec![error],
                 refused: vec![],
@@ -4603,6 +4613,8 @@ mod tests {
         let stream: EventStream = Box::pin(stream::iter(vec![PackageEvent::PackageListLoaded {
             operation_info: test_op_info(),
             package_list: selfie::package::event::PackageListData {
+                scope: selfie::package::ListScope::CurrentEnvironment,
+                counts: selfie::package::event::ListCounts::default(),
                 valid_packages: vec![],
                 invalid_packages: vec![],
                 refused: vec![selfie::package::event::RefusedSpec {

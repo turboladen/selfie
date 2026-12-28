@@ -196,7 +196,12 @@ async fn every_check_route_is_asked_to_run_in_the_package_directory() {
     let service = || service(temp.path(), temp.path(), runner.clone());
 
     collect_events(service().check("pkg").await).await;
-    collect_events(service().list(false).await).await;
+    collect_events(
+        service()
+            .list(selfie::package::ListScope::CurrentEnvironment)
+            .await,
+    )
+    .await;
     collect_events(service().status("pkg").await).await;
     // The dependency and the recommend each report themselves present.
     collect_events(service().install("pkg", InstallOptions::default()).await).await;
