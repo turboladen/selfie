@@ -86,6 +86,22 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
             gaps: gaps(),
             steps_completed: steps(),
         },
+        OperationSuccess::AllPackagesInstalled {
+            dry_run: false,
+            counts: ListCounts {
+                listed: 9,
+                not_installed: 3,
+                no_check: 1,
+            },
+            installed: vec![package.to_string()],
+            dependencies: vec![package.to_string()],
+            failed: vec![package.to_string()],
+            not_tried: vec![package.to_string()],
+            no_check: vec![package.to_string()],
+            gaps: gaps(),
+            environment: environment.to_string(),
+            steps_completed: steps(),
+        },
         OperationSuccess::PackageValidated {
             package_name: package.to_string(),
             environment: environment.to_string(),
@@ -231,7 +247,7 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
 }
 
 // The number of `OperationSuccess` variants, one for each arm of `variant`.
-const VARIANTS: usize = 22;
+const VARIANTS: usize = 23;
 
 // Which variant `success` is, as a number below `VARIANTS`. No arm is a
 // wildcard, so a variant the library adds fails to compile here until it is
@@ -260,6 +276,7 @@ fn variant(success: &OperationSuccess) -> usize {
         OperationSuccess::SyncPullUpToDate { .. } => 19,
         OperationSuccess::SyncNothingToPush { .. } => 20,
         OperationSuccess::SyncStatusReported { .. } => 21,
+        OperationSuccess::AllPackagesInstalled { .. } => 22,
     }
 }
 

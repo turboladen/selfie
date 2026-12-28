@@ -11,9 +11,9 @@ use futures::StreamExt;
 use selfie::commands::{LONGEST_WORD, LineCut};
 use selfie::package::{
     event::{
-        CollectionRefusal, ConflictReport, ConsoleOutput, DotfileSource, DriftType, EventStream,
-        OperationInfo, OperationResult, OperationType, Outcome, PackageEvent, RefusedPackage,
-        Settled, SkipReason, StepId, StepKind, Warning,
+        BulkOutcome, CollectionRefusal, ConflictReport, ConsoleOutput, DotfileSource, DriftType,
+        EventStream, OperationInfo, OperationResult, OperationType, Outcome, PackageEvent,
+        RefusedPackage, Settled, SkipReason, StepId, StepKind, Warning,
     },
     port::{PackageError, PackageParseKind},
 };
@@ -613,6 +613,55 @@ impl EventProcessor {
             } => {
                 self.display
                     .print_progress(settled_earlier_line(&package_name, settled));
+            }
+
+            PackageEvent::BulkInstallOutcome {
+                package_name,
+                outcome,
+                ..
+            } => {
+                let name = Name::new(&package_name);
+                match outcome {
+                    BulkOutcome::Settled(Settled::Installed) => {
+                        self.display.print_success(shown!("{} installed", name));
+                    }
+                    BulkOutcome::Settled(Settled::AlreadyInstalled) => {
+                        self.display
+                            .print_success(shown!("{} already installed", name));
+                    }
+                    BulkOutcome::Settled(Settled::Unconfirmed) => {
+                        self.display.print_warning(shown!(
+                            "{} installed, unconfirmed: its check gave no answer",
+                            name
+                        ));
+                    }
+                    BulkOutcome::Failed(failure) => {
+                        self.display.print_error(shown!(
+                            "{} failed: {}",
+                            name,
+                            received::failure(&failure)
+                        ));
+                    }
+                    BulkOutcome::NotTried { needs } => {
+                        self.display.print_warning(shown!(
+                            "{} not tried: needs {}, which failed",
+                            name,
+                            Name::new(&needs)
+                        ));
+                    }
+                }
+            }
+
+            PackageEvent::InstallPlanned {
+                package_name,
+                required_by,
+                ..
+            } => {
+                let name = Name::new(&package_name);
+                self.display.println(match &required_by {
+                    Some(by) => shown!("  {} (needed by {})", name, Name::new(by)),
+                    None => shown!("  {}", name),
+                });
             }
 
             PackageEvent::RecommendsUntried { names, .. } => {

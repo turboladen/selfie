@@ -6,7 +6,9 @@ Date: 2026-10-22
 
 Accepted. Refines [0006](0006-command-output-contract.md) §5, adding one line that prints at default
 verbosity, and [0010](0010-a-package-selfie-could-not-answer-for-makes-the-run-found.md), deciding
-how often an install run checks and installs a package and under which graph it is reported.
+how often an install run checks and installs a package and under which graph it is reported. Refined
+by [0023](0023-a-bulk-install-tries-each-package-once-and-follows-no-recommends.md), which records
+failures too in an install of every package.
 
 ## Context
 

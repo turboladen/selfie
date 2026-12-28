@@ -52,6 +52,7 @@ These do the same thing under different names:
 | `package list --all-environments`                                         | `all_environments` on `selfie_package_list`                                     |
 | `package list --not-installed`                                            | `not_installed` on `selfie_package_list`                                        |
 | `spec validate --all`, `package installed-by --all`                       | `selfie_spec_validate_all`, `selfie_package_installed_by_all`                   |
+| `package install --all`, with `--dry-run`                                 | `selfie_package_install_all`, with `dry_run`                                    |
 | `track`, `dotfiles track`, `package track-dotfile`: `--mode`, `--no-mode` | `mode`, `no_mode` on `selfie_dotfiles_track` and `selfie_package_track_dotfile` |
 | `sync push --batch`, `--message`, `--push-waiting`                        | `batch`, `message`, `push_waiting`                                              |
 

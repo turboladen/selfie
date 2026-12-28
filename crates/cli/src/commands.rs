@@ -140,8 +140,15 @@ async fn dispatch_package_command(
     match command {
         PackageSubcommands::Install {
             package_name,
+            all,
+            dry_run,
             no_recommends,
         } => {
+            if *all {
+                return package::install::handle_install_all(&service, *dry_run, &display).await;
+            }
+            // clap enforces: package_name is required unless --all
+            let package_name = package_name.as_ref().unwrap();
             let options = selfie::package::service::InstallOptions {
                 skip_recommends: *no_recommends,
             };

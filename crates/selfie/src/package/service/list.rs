@@ -60,7 +60,6 @@ pub(super) struct Scan {
 pub(super) struct ScannedPackage {
     /// The name its spec file is looked up by, which its `name:` field may
     /// not match.
-    #[expect(dead_code, reason = "read by the bulk install")]
     pub spec_name: String,
     pub item: PackageListItem,
 }

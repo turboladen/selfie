@@ -5,14 +5,16 @@ Date: 2026-10-21
 ## Status
 
 Accepted. Refines [0006](0006-command-output-contract.md). It does not change what any exit code
-means. It decides, once for the three commands §2 names, which packages count as "part of what it
-was asked to cover" that "was not covered", the clause in 0006's definition of Found. It refines
+means. It decides, once for the commands §2 names, which packages count as "part of what it was
+asked to cover" that "was not covered", the clause in 0006's definition of Found. It refines
 [0009](0009-a-status-selfie-cannot-judge-names-why-in-one-type.md), using the reasons it types.
 Refined by
 [0011](0011-an-install-run-settles-each-package-once-and-installs-recommends-in-order.md), which
 decides how often an install run checks and installs a package, and by
 [0012](0012-which-spec-files-are-packages-is-decided-once-from-the-files-names.md), which makes "two
-files claim the name" reachable from every listing.
+files claim the name" reachable from every listing, and by
+[0023](0023-a-bulk-install-tries-each-package-once-and-follows-no-recommends.md), which adds the
+packages an install of every package covers.
 
 ## Context
 
@@ -54,11 +56,12 @@ the results; none of them matches on a check result or a status to decide it aga
 
 ### 2. Which packages a command covers
 
-| command           | covers                                                                           |
-| ----------------- | -------------------------------------------------------------------------------- |
-| `package list`    | every row it prints, including specs it cannot parse                             |
-| `package status`  | the package, once it loads and selfie will read it, and each of its dependencies |
-| `package install` | the package and each dependency it installed this run                            |
+| command                 | covers                                                                                                                                            |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `package list`          | every row it prints, including specs it cannot parse                                                                                              |
+| `package status`        | the package, once it loads and selfie will read it, and each of its dependencies                                                                  |
+| `package install`       | the package and each dependency it installed this run                                                                                             |
+| `package install --all` | every row `package list` prints, and each package it installed ([0023](0023-a-bulk-install-tries-each-package-once-and-follows-no-recommends.md)) |
 
 A recommendation is never covered. A recommended package that fails or gives no answer is warned
 about, and the run's verdict does not change, as 0006 already says for a failed recommendation.

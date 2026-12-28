@@ -45,6 +45,44 @@ pub(crate) async fn handle_install(
     result.exit
 }
 
+/// Install every package that is not installed, or show what that would do.
+pub(crate) async fn handle_install_all(
+    service: &impl PackageService,
+    dry_run: bool,
+    display: &DisplayManager,
+) -> Exit {
+    info!("Installing every package not installed, dry run: {dry_run}");
+
+    let event_stream = service.install_all(dry_run).await;
+
+    let mut notes = Vec::new();
+    let processor = EventProcessor::new(display.clone());
+    let result = processor
+        .process_events(event_stream, |event| {
+            if let PackageEvent::PostInstallNote {
+                package_name, note, ..
+            } = event
+            {
+                notes.push((package_name.clone(), note.clone()));
+            }
+            false
+        })
+        .await;
+
+    // Each note printed when its package installed, and the installs after it
+    // may have scrolled it away.
+    for (package_name, note) in &notes {
+        display.println(lit!(""));
+        display.print_info(shown!(
+            "📋 {}: {}",
+            Name::new(package_name),
+            crate::sentence::message(note)
+        ));
+    }
+
+    result.exit
+}
+
 /// Display environment error with helpful suggestions from the typed failure data
 ///
 /// The failure names the package it is about, which may be a dependency or a
