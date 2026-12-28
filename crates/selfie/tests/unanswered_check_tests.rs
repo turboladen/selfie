@@ -11,6 +11,7 @@ use selfie::{
     config::SelfieConfigBuilder,
     fs::real::RealFileSystem,
     package::{
+        ListScope,
         event::{
             Coverage, OperationFailure, OperationResult, OperationSuccess, Outcome, PackageEvent,
             Settled,
@@ -69,8 +70,8 @@ fn gaps(success: &OperationSuccess) -> Vec<(String, Coverage)> {
         .collect()
 }
 
-async fn list(temp: &TempDir, runner: FakeCommandRunner, all: bool) -> OperationSuccess {
-    let events = collect_events(PackageService::list(&service(temp, runner), all).await).await;
+async fn list(temp: &TempDir, runner: FakeCommandRunner, scope: ListScope) -> OperationSuccess {
+    let events = collect_events(PackageService::list(&service(temp, runner), scope).await).await;
     completed(&events).clone()
 }
 
@@ -79,7 +80,12 @@ async fn list_with_spec(name: &str, yaml: &str) -> OperationSuccess {
     let temp = TempDir::new().unwrap();
     write_spec(temp.path(), "fine", "");
     std::fs::write(temp.path().join(format!("{name}.yml")), yaml).unwrap();
-    list(&temp, FakeCommandRunner::new(), false).await
+    list(
+        &temp,
+        FakeCommandRunner::new(),
+        ListScope::CurrentEnvironment,
+    )
+    .await
 }
 
 #[tokio::test]
@@ -91,7 +97,7 @@ async fn a_list_with_one_check_timed_out_is_found() {
         .erroring("check-slow", timed_out("check-slow"))
         .succeeding("check-fast", b"");
 
-    let success = list(&temp, runner, false).await;
+    let success = list(&temp, runner, ListScope::CurrentEnvironment).await;
 
     assert_eq!(gaps(&success), [("slow".to_string(), Coverage::Unanswered)]);
     assert_eq!(success.outcome(), Outcome::Found);
@@ -114,7 +120,7 @@ async fn a_list_where_every_check_answered_is_clean() {
         .succeeding("check-present", b"")
         .failing("check-absent", b"");
 
-    let success = list(&temp, runner, false).await;
+    let success = list(&temp, runner, ListScope::CurrentEnvironment).await;
 
     assert!(gaps(&success).is_empty(), "{success:?}");
     assert_eq!(success.outcome(), Outcome::Clean);
@@ -146,9 +152,13 @@ async fn a_list_summary_names_each_broken_spec_in_brief() {
         .unwrap();
     }
 
-    let summary = list(&temp, FakeCommandRunner::new(), false)
-        .await
-        .to_string();
+    let summary = list(
+        &temp,
+        FakeCommandRunner::new(),
+        ListScope::CurrentEnvironment,
+    )
+    .await
+    .to_string();
 
     assert!(summary.contains("first (does not parse)"), "{summary}");
     assert!(summary.contains("second (does not parse)"), "{summary}");
@@ -179,7 +189,7 @@ async fn a_list_all_with_a_row_not_in_this_environment_is_clean() {
     )
     .unwrap();
 
-    let success = list(&temp, FakeCommandRunner::new(), true).await;
+    let success = list(&temp, FakeCommandRunner::new(), ListScope::AllEnvironments).await;
 
     assert!(gaps(&success).is_empty(), "{success:?}");
     assert_eq!(success.outcome(), Outcome::Clean);
@@ -771,7 +781,7 @@ fn endless() -> Vec<(String, Coverage)> {
 #[test]
 fn a_list_stops_checks_that_never_stop_writing_and_hears_the_rest() {
     let success = beside_endless_checks(|service| async move {
-        collect_events(PackageService::list(&service, false).await).await
+        collect_events(PackageService::list(&service, ListScope::CurrentEnvironment).await).await
     });
 
     assert_eq!(gaps(&success), endless());

@@ -940,3 +940,114 @@ fn a_listing_has_no_all_flag() {
         assert!(every.stdout.contains("away"), "{group}: {}", shown(&every));
     }
 }
+
+// Adds one package per `(name, check)`, each for the current environment.
+fn add_checked(temp_dir: &tempfile::TempDir, packages: &[(&str, Option<&str>)]) {
+    for (name, check) in packages {
+        let package = PackageBuilder::default()
+            .name(name)
+            .environment(SELFIE_ENV, |b| b.install("true").check(*check))
+            .build();
+        add_package(temp_dir, &package);
+    }
+}
+
+// Runs `selfie package list` with `flags`, and returns its stdout and stderr
+// once it exits with `code`.
+fn list(temp_dir: &tempfile::TempDir, flags: &[&str], code: i32) -> (String, String) {
+    let mut cmd = sandboxed_command(temp_dir);
+    cmd.args(["package", "list"]).args(flags);
+    let assert = cmd.assert().code(code);
+    let output = assert.get_output();
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+const SUGGESTED: &str = "Add --not-installed to list only";
+
+// Packages that are not installed are the answer, so finding some is clean.
+#[test]
+fn not_installed_lists_only_those_and_counts_the_rest() {
+    let temp_dir = setup_default_test_config();
+    add_checked(
+        &temp_dir,
+        &[
+            ("absent-tool", Some("false")),
+            ("present-tool", Some("true")),
+            ("unchecked-tool", None),
+        ],
+    );
+
+    let (stdout, stderr) = list(&temp_dir, &["--not-installed"], CLEAN);
+
+    assert!(stdout.contains("absent-tool"), "{stdout}");
+    assert!(!stdout.contains("present-tool"), "{stdout}");
+    assert!(!stdout.contains("unchecked-tool"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "1 of 3 packages is not installed in environment 'test-env' (1 has no check command)"
+        ),
+        "{stdout}"
+    );
+    assert!(!stderr.contains(SUGGESTED), "{stderr}");
+}
+
+// A directory whose packages are all installed is not an empty one.
+#[test]
+fn not_installed_with_nothing_missing_says_so() {
+    let temp_dir = setup_default_test_config();
+    add_checked(&temp_dir, &[("a", Some("true")), ("b", Some("true"))]);
+
+    let (stdout, _) = list(&temp_dir, &["--not-installed"], CLEAN);
+
+    assert!(
+        stdout.contains("0 of 2 packages are not installed in environment 'test-env'"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("No packages found"), "{stdout}");
+    assert!(!stdout.contains("check command"), "{stdout}");
+}
+
+// A spec selfie could not read may be for a package that is not installed.
+#[test]
+fn not_installed_keeps_a_spec_it_could_not_read() {
+    let temp_dir = setup_default_test_config();
+    add_checked(&temp_dir, &[("present-tool", Some("true"))]);
+    fs::write(temp_dir.path().join("packages/broken.yml"), "name: [").unwrap();
+
+    let (stdout, _) = list(&temp_dir, &["--not-installed"], FOUND);
+
+    assert!(stdout.contains("unparsable"), "{stdout}");
+    assert!(stdout.contains("could not answer for: broken"), "{stdout}");
+    assert!(!stdout.contains("present-tool"), "{stdout}");
+}
+
+#[test]
+fn not_installed_is_refused_with_all_environments() {
+    let temp_dir = setup_default_test_config();
+
+    let (_, stderr) = list(&temp_dir, &["--not-installed", "--all-environments"], USAGE);
+
+    assert!(stderr.contains("cannot be used with"), "{stderr}");
+}
+
+// The suggestion is advice, so it goes to stderr, and only the plain listing of
+// a package that is not installed gives it.
+#[test]
+fn a_plain_listing_suggests_the_flag_when_something_is_not_installed() {
+    let temp_dir = setup_default_test_config();
+    add_checked(&temp_dir, &[("present-tool", Some("true"))]);
+    let (_, stderr) = list(&temp_dir, &[], CLEAN);
+    assert!(!stderr.contains(SUGGESTED), "{stderr}");
+
+    add_checked(&temp_dir, &[("absent-tool", Some("false"))]);
+    let (stdout, stderr) = list(&temp_dir, &[], CLEAN);
+    assert!(stderr.contains("1 package is not installed."), "{stderr}");
+    assert!(stderr.contains(SUGGESTED), "{stderr}");
+    assert!(!stdout.contains(SUGGESTED), "{stdout}");
+
+    let (_, stderr) = list(&temp_dir, &["--all-environments"], CLEAN);
+    assert!(!stderr.contains(SUGGESTED), "{stderr}");
+}

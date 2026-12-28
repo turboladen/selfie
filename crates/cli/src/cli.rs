@@ -417,6 +417,7 @@ pub(crate) enum PackageSubcommands {
     /// packages for all environments.
     ///
     /// Example: `selfie package list`
+    /// Example: `selfie package list --not-installed`
     /// Example: `selfie package list --all-environments`
     List {
         /// List packages for all environments, not only the current one
@@ -424,6 +425,14 @@ pub(crate) enum PackageSubcommands {
         /// Adds a column naming the environments each package supports.
         #[arg(long)]
         all_environments: bool,
+
+        /// List only the packages that are not installed
+        ///
+        /// Also lists each package selfie could not answer for, such as one whose
+        /// check timed out. A package with no check command is left out, and the
+        /// summary counts it.
+        #[arg(long, conflicts_with = "all_environments")]
+        not_installed: bool,
     },
 
     /// Show runtime status for a package in the current environment

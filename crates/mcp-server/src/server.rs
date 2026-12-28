@@ -19,7 +19,8 @@ use selfie::{
     dotfile_service::port::{ApplyOptions, TrackMode},
     fs::{FileMode, RealFileSystem},
     package::{
-        EnvironmentConfig, Package, PackageService, SpecService, event::PackageUpdateFields,
+        EnvironmentConfig, ListScope, Package, PackageService, SpecService,
+        event::PackageUpdateFields,
     },
     sync_service::{
         ConfirmedCommit, PrepareResult, PushFate, PushMode, PushOptions, PushWarning, SyncError,
@@ -198,6 +199,30 @@ pub struct ListParam {
     /// List packages for all environments, not only the current one
     #[serde(default)]
     pub all_environments: bool,
+    /// List only the packages that are not installed in the current environment, and those selfie could not answer for. A package with no check command is left out and counted in `no_check_count`. Cannot be combined with `all_environments`
+    #[serde(default)]
+    pub not_installed: bool,
+}
+
+impl ListParam {
+    /// The scope these parameters name.
+    ///
+    /// # Errors
+    ///
+    /// `invalid_params` when both are set, as the CLI refuses the two flags
+    /// together: checks run only for the current environment.
+    fn scope(&self) -> Result<ListScope, McpError> {
+        match (self.all_environments, self.not_installed) {
+            (true, true) => Err(McpError::invalid_params(
+                "`not_installed` cannot be combined with `all_environments`: checks run only for \
+                 the current environment",
+                None,
+            )),
+            (true, false) => Ok(ListScope::AllEnvironments),
+            (false, true) => Ok(ListScope::NotInstalled),
+            (false, false) => Ok(ListScope::CurrentEnvironment),
+        }
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -647,7 +672,8 @@ impl<S: ServiceSet> SelfieServer<S> {
 
     #[tool(
         name = "selfie_package_list",
-        description = "List packages with installation status. Set all_environments=true to list packages for all environments, not only the current one. \
+        description = "List packages with installation status. Set all_environments=true to list packages for all environments, not only the current one. Set not_installed=true to list only the packages that are not installed, with those selfie could not answer for; it cannot be combined with all_environments. It leaves out each package with no check command, whose installation state is unknown: when `no_check_count` is not 0, list without not_installed to see which they are. \
+The summary's `total_packages`, `not_installed_count` and `no_check_count` (packages with no check command) cover every package listed, including rows not_installed=true leaves out. \
 Each `package_list_item` row's `status` is \"installed\", \"not installed\", \"no check command defined\", \"error\" or \"timed out\". For \"not installed\", `exit_code` is the check's exit code (null when it ended on a signal, and on every other status); 127 and 126 are the shell's codes for a command in the check it could not find or execute, which is also the expected answer for a check such as `~/.local/bin/jq --version` before the tool is installed. For \"error\" and \"timed out\", `kind` says why the check gave no answer: \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\", \"result_unreadable\" or \"internal\" (a fault in selfie, not in the check command); `reason` says it in prose, and `working_directory` names the directory for \"working_directory_unusable\". For a timeout, `timeout_seconds` and `limit` say how long the check ran and which limit stopped it, which here is always \"total\". Each is null otherwise. A package with no entry in this environment, listed under all_environments=true, has a null `status`, `kind` and `reason`. A row's `command` is its check command, null when it has none. \
 `unanswered` and `errors` list `{package, kind, reason}`. `unanswered` holds each package selfie could not answer for (a check with no answer, a spec that does not parse or is refused) and makes `status` \"found\"; `errors` holds selfie's own failures (`kind` \"internal\") and fails the call. \
 A spec that could not be loaded is reported in the summary's invalid_packages, with its kind, reason and location. \
@@ -660,7 +686,7 @@ Rows are in package-name order, as `selfie package list` prints them."
         &self,
         Parameters(params): Parameters<ListParam>,
     ) -> Result<CallToolResult, McpError> {
-        let stream = PackageService::list(&*self.service, params.all_environments).await;
+        let stream = PackageService::list(&*self.service, params.scope()?).await;
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
     }
@@ -2408,6 +2434,70 @@ mod tests {
             .err()
             .expect("`all` is not a parameter");
         assert!(refused.to_string().contains("`all`"), "{refused}");
+    }
+
+    // `not_installed` lists the packages that are not installed, and the summary
+    // still counts the ones left out.
+    #[tokio::test]
+    async fn package_list_not_installed_leaves_out_the_rest_and_counts_them() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let packages = temp.path().join("packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        for (name, check) in [
+            ("absent", "    check: 'false'\n"),
+            ("present", "    check: 'true'\n"),
+            ("unchecked", ""),
+        ] {
+            std::fs::write(
+                packages.join(format!("{name}.yml")),
+                format!("name: {name}\nenvironments:\n  test:\n    install: 'true'\n{check}"),
+            )
+            .unwrap();
+        }
+        let server = server_over(&packages, None);
+        let params: ListParam =
+            serde_json::from_value(serde_json::json!({ "not_installed": true })).unwrap();
+
+        let json = tool_json(&server.package_list(Parameters(params)).await.unwrap());
+
+        let rows = json["data"].as_array().unwrap();
+        let names: Vec<_> = rows
+            .iter()
+            .filter(|row| row["type"] == "package_list_item")
+            .map(|row| row["name"].clone())
+            .collect();
+        assert_eq!(
+            serde_json::json!(names),
+            serde_json::json!(["absent"]),
+            "{json}"
+        );
+        let summary = rows
+            .iter()
+            .find(|row| row["type"] == "package_list_summary")
+            .unwrap();
+        assert_eq!(summary["total_packages"], 3, "{json}");
+        assert_eq!(summary["not_installed_count"], 1, "{json}");
+        assert_eq!(summary["no_check_count"], 1, "{json}");
+    }
+
+    // The CLI refuses its two flags together, and so does the tool.
+    #[tokio::test]
+    async fn package_list_refuses_not_installed_with_all_environments() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let server = server_over(temp.path(), None);
+        let params: ListParam = serde_json::from_value(
+            serde_json::json!({ "not_installed": true, "all_environments": true }),
+        )
+        .unwrap();
+
+        let refused = server.package_list(Parameters(params)).await.unwrap_err();
+
+        assert_eq!(refused.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert!(refused.message.contains("`not_installed`"), "{refused:?}");
+        assert!(
+            refused.message.contains("`all_environments`"),
+            "{refused:?}"
+        );
     }
 
     // A warning does not stop the create: the spec is written and the warning is
