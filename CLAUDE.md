@@ -32,7 +32,7 @@ just clean-scratch [days]                      # Delete scratch idle for that ma
 
 CI runs these same recipes (`.github/workflows/ci.yml`, and `deps-check.yml` for `just deps-check`),
 so `Justfile` is the one place a gate's command is written. Change a gate there, never in the
-workflow. Four gate commands come with a catch:
+workflow. Five gate commands come with a catch:
 
 - `cargo clippy --all-targets` **does not fail on warnings**, so it lets work pass locally that CI
   rejects. CI runs `cargo clippy --workspace --all-targets -- -D warnings`, and without
@@ -53,6 +53,9 @@ workflow. Four gate commands come with a catch:
   test recipes build into a `test` directory under cargo's target directory, so that the test build,
   which does use `with_mocks`, never overwrites the binaries in `target/debug`. A bare `cargo test`
   does, so use the `just test-*` recipes.
+- **`just hack` edits the `Cargo.toml` files while it runs** (`--no-dev-deps`), so any other cargo
+  command in the same tree fails with "unlinked crate" errors. To run gates in parallel, give `hack`
+  its own copy of the tree, and give each lane its own `CARGO_TARGET_DIR`.
 - **Any cargo command in this repo waits on `target/`'s lock.** A `cargo-watch` the maintainer is
   running, or another agent's build, holds it — and `just check` then stalls silently rather than
   failing, so a ten-minute wait is indistinguishable from a slow compile. Point `CARGO_TARGET_DIR`
@@ -159,6 +162,9 @@ console. Use the `tracing` crate for logging. Use `clap` for CLI and argument pa
 (`split`, `try_quote`) for shell words and quoting; do not hand-roll either. Use `anyhow` and
 `thiserror` for error handling. Use `assert_cmd` and `mockall` for testing. Always use the latest
 versions of Rust and libraries.
+
+clap drops `requires = "x"` when `x` conflicts with an argument already given, so the flag is
+accepted without `x`. Add `conflicts_with` for that argument too, and test the refused combination.
 
 Read prompt keys with `console`'s `read_key_raw` under `typed_line`'s `RawInput` guard. crossterm
 buffers keys ahead of the next prompt and blocks mid-sequence; rustyline and crossterm retry the

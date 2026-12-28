@@ -29,6 +29,9 @@ decide how to display information about that event to the user in the current UI
   emits events via `EventSender`; the CLI consumes them via `EventProcessor` with custom handlers;
   the MCP server consumes them via `event_collector::collect_events`, which converts a stream into
   an `EventCollectorResult` for structured JSON.
+- **A package's identity is its spec file name, compared without case**, never its `name:` field,
+  which can match another package's. Key maps and sets by `Package::spec_name()`, and show
+  `spec_name_as_spelled()`. Dependency names keep the spelling of the spec that lists them.
 - **Progress:** `ProgressTracker` emits `Progress` events, each marked `Local` or `Waiting`
   (`StepKind`); the step numbers are the event's `step` and `total_steps` fields, never part of its
   message.
