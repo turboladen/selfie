@@ -24,7 +24,9 @@ Homebrew, `homebrew.yaml` finds it and installs nothing. If you do not, install 
 own first and follow its note, because the other packages need `brew` on your PATH.
 
 selfie runs a command through your login shell. The longer install scripts here are written for bash
-and zsh, so with fish as your login shell, rewrite the ones that use `set -e`, `if` or variables.
+and zsh, so with fish as your login shell, wrap the ones that use `set -e`, `if` or variables in
+`/bin/bash -c '...'`, and write each single quote inside the script as `'\''`.
+[`install`](../package-files.md#install) covers the quoting.
 
 ## Environment Support
 

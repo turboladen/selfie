@@ -354,6 +354,10 @@ impl CommandRunner for ShellCommandRunner {
         which::which(command).is_ok()
     }
 
+    fn honors_set_e(&self) -> bool {
+        family::honors_set_e(&self.shell)
+    }
+
     // The trait leaves the default timeout to the implementation; this one uses
     // whatever the runner was built with.
     async fn execute(

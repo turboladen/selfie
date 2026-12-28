@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, path::Path};
 
 use tokio_util::sync::CancellationToken;
 
@@ -157,7 +157,7 @@ where
     use tokio::sync::mpsc;
 
     // Check for potentially unsafe multi-line scripts and send warning if needed
-    check_command_safety(cmd, sender).await;
+    check_command_safety(command_runner, cmd, sender).await;
 
     let is_final_execution = progress.current_step() + 1 == progress.total_steps();
 
@@ -355,48 +355,88 @@ pub(crate) fn ending_of<T>(
     }
 }
 
-/// Checks shell commands for potential safety issues and sends warnings via events
+/// Warn when `command` has several lines and nothing stops it at the first line
+/// that fails.
 ///
-/// For multi-line commands without proper error handling, this function sends
-/// a warning event suggesting the user add `set -e` or similar error handling to
-/// ensure the script exits immediately if any command fails.
-///
-/// This helps users write safer package installation scripts without
-/// automatically modifying their commands.
-async fn check_command_safety(command: &str, sender: &EventSender) {
-    let trimmed = command.trim();
+/// Sends at most one warning, and never changes the command.
+async fn check_command_safety<CR>(command_runner: &CR, command: &str, sender: &EventSender)
+where
+    CR: CommandRunner,
+{
+    let command = command.trim();
+    if !command.contains('\n') || wrapped_script_stops_on_failure(command) {
+        return;
+    }
 
-    // Check if this is a multi-line command (contains newlines after trimming)
-    if trimmed.contains('\n') {
-        // Check if the command already has error handling
-        let lines: Vec<&str> = trimmed.lines().collect();
-        let first_meaningful_line = lines
-            .iter()
-            .find(|line| !line.trim().is_empty() && !line.trim().starts_with('#'))
-            .map(|line| line.trim());
+    if !command_runner.honors_set_e() {
+        sender
+            .send_warning(
+                "Multi-line shell command detected without error handling. \
+                    Your login shell does not stop at the first failure when a script \
+                    says 'set -e'. Consider wrapping the script in \
+                    /bin/bash -c 'set -e ...'. This prevents subsequent commands from \
+                    running after a failure.",
+            )
+            .await;
+    } else if !turns_on_errexit(command) {
+        sender
+            .send_warning(
+                "Multi-line shell command detected without error handling. \
+                    Consider adding 'set -e' at the beginning of your script to \
+                    ensure it exits on the first command failure. This prevents \
+                    subsequent commands from running after a failure.",
+            )
+            .await;
+    }
+}
 
-        let has_error_handling = if let Some(first_line) = first_meaningful_line {
-            first_line.starts_with("set -e")
-                || first_line.starts_with("set -o errexit")
-                || lines.iter().any(|line| {
-                    let trimmed_line = line.trim();
-                    trimmed_line == "set -e" || trimmed_line == "set -o errexit"
-                })
-        } else {
-            false
+/// Whether a POSIX shell given `script` is told to exit at the first failure.
+fn turns_on_errexit(script: &str) -> bool {
+    let mut lines = script
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    first.starts_with("set -e")
+        || first.starts_with("set -o errexit")
+        || lines.any(|line| line == "set -e" || line == "set -o errexit")
+}
+
+/// Whether `command` is nothing but a POSIX shell's `-c` with a script that
+/// exits at the first failure, such as `/bin/bash -c 'set -e ...'`.
+// The login shell only starts such a command, so what it makes of `set -e` does
+// not matter. A word after the script is refused, because it can be a further
+// command on its own line, which the script's errexit does not cover.
+fn wrapped_script_stops_on_failure(command: &str) -> bool {
+    let Some(words) = shlex::split(command) else {
+        return false;
+    };
+    let mut words = words.iter().map(String::as_str);
+    let is_posix_shell = words
+        .next()
+        .and_then(|program| Path::new(program).file_name()?.to_str())
+        .is_some_and(|name| matches!(name, "sh" | "bash" | "zsh" | "dash" | "ksh"));
+    if !is_posix_shell {
+        return false;
+    }
+
+    let mut errexit = false;
+    while let Some(word) = words.next() {
+        let Some(flags) = word.strip_prefix('-').filter(|f| !f.starts_with('-')) else {
+            return false;
         };
-
-        if !has_error_handling {
-            sender
-                .send_warning(
-                    "Multi-line shell command detected without error handling. \
-                        Consider adding 'set -e' at the beginning of your script to \
-                        ensure it exits on the first command failure. This prevents \
-                        subsequent commands from running after a failure.",
-                )
-                .await;
+        errexit |= flags.contains('e');
+        if flags.contains('o') {
+            errexit |= words.next() == Some("errexit");
+        }
+        if flags.contains('c') {
+            let script = words.next().unwrap_or_default();
+            return words.next().is_none() && (errexit || turns_on_errexit(script));
         }
     }
+    false
 }
 
 #[cfg(test)]
@@ -581,75 +621,11 @@ mod tests {
         assert_eq!(tail.stderr().as_str(), "err-b\n");
     }
 
-    #[tokio::test]
-    async fn test_check_command_safety_single_line() {
-        let (tx, _rx) = mpsc::channel::<PackageEvent>(10);
-        let sender = EventSender::new_with_context(
-            tx,
-            OperationType::PackageInstall,
-            "test".to_string(),
-            "test".to_string(),
-            OperationContext::default(),
-        );
-
-        // Single line commands should not trigger warnings
-        check_command_safety("echo hello", &sender).await;
-        // This test just ensures no panic occurs
-    }
-
-    #[tokio::test]
-    async fn test_check_command_safety_multiline_with_set_e() {
-        let (tx, _rx) = mpsc::channel::<PackageEvent>(10);
-        let sender = EventSender::new_with_context(
-            tx,
-            OperationType::PackageInstall,
-            "test".to_string(),
-            "test".to_string(),
-            OperationContext::default(),
-        );
-
-        // Multi-line commands with set -e should not trigger warnings
-        let command = "set -e\necho hello\necho world";
-        check_command_safety(command, &sender).await;
-        // This test just ensures no panic occurs
-    }
-
-    #[tokio::test]
-    async fn test_check_command_safety_multiline_with_set_o_errexit() {
-        let (tx, _rx) = mpsc::channel::<PackageEvent>(10);
-        let sender = EventSender::new_with_context(
-            tx,
-            OperationType::PackageInstall,
-            "test".to_string(),
-            "test".to_string(),
-            OperationContext::default(),
-        );
-
-        // Multi-line commands with set -o errexit should not trigger warnings
-        let command = "set -o errexit\necho hello\necho world";
-        check_command_safety(command, &sender).await;
-        // This test just ensures no panic occurs
-    }
-
-    #[tokio::test]
-    async fn test_check_command_safety_multiline_set_e_in_middle() {
-        let (tx, _rx) = mpsc::channel::<PackageEvent>(10);
-        let sender = EventSender::new_with_context(
-            tx,
-            OperationType::PackageInstall,
-            "test".to_string(),
-            "test".to_string(),
-            OperationContext::default(),
-        );
-
-        // Multi-line commands with set -e in the middle should not trigger warnings
-        let command = "echo start\nset -e\necho hello\necho world";
-        check_command_safety(command, &sender).await;
-        // This test just ensures no panic occurs
-    }
-
-    #[tokio::test]
-    async fn test_check_command_safety_multiline_without_error_handling() {
+    // The sentence `check_command_safety` warns with for a login shell that
+    // honors `set -e` or does not, or `None` when it sends no event.
+    async fn safety_warning(command: &str, honors_set_e: bool) -> Option<String> {
+        let mut runner = crate::commands::runner::MockCommandRunner::new();
+        runner.expect_honors_set_e().return_const(honors_set_e);
         let (tx, mut rx) = mpsc::channel::<PackageEvent>(10);
         let sender = EventSender::new_with_context(
             tx,
@@ -659,63 +635,87 @@ mod tests {
             OperationContext::default(),
         );
 
-        // Multi-line commands without error handling should trigger warnings
-        let command = "echo hello\necho world\necho goodbye";
-        check_command_safety(command, &sender).await;
+        check_command_safety(&runner, command, &sender).await;
 
-        // Check that a warning event was sent
-        if let Ok(event) = rx.try_recv() {
-            match event {
-                PackageEvent::Warning { warning, .. } => {
-                    assert!(
-                        warning
-                            .to_string()
-                            .contains("Multi-line shell command detected")
-                    );
-                }
-                _ => panic!("Expected warning event, got: {event:?}"),
-            }
-        } else {
-            panic!("Expected warning event to be sent");
+        match rx.try_recv() {
+            Ok(PackageEvent::Warning { warning, .. }) => Some(warning.to_string()),
+            Ok(event) => panic!("expected a warning event, got: {event:?}"),
+            Err(_) => None,
         }
     }
 
     #[tokio::test]
-    async fn test_check_command_safety_complex_multiline() {
-        let (tx, mut rx) = mpsc::channel::<PackageEvent>(10);
-        let sender = EventSender::new_with_context(
-            tx,
-            OperationType::PackageInstall,
-            "test".to_string(),
-            "test".to_string(),
-            OperationContext::default(),
-        );
+    async fn a_single_line_command_gives_no_warning() {
+        for honors_set_e in [true, false] {
+            assert_eq!(safety_warning("echo hello\n", honors_set_e).await, None);
+        }
+    }
 
-        // Complex multi-line script without error handling
-        let command = r"#!/bin/bash
-# Install some package
-curl -o package.tar.gz https://example.com/package.tar.gz
-tar -xzf package.tar.gz
-cd package
-./install.sh
-cd ..
-rm -rf package package.tar.gz";
-        check_command_safety(command, &sender).await;
-
-        // Check that a warning event was sent
-        if let Ok(event) = rx.try_recv() {
-            match event {
-                PackageEvent::Warning { warning, .. } => {
-                    assert!(
-                        warning
-                            .to_string()
-                            .contains("Multi-line shell command detected")
-                    );
-                }
-                _ => panic!("Expected warning event, got: {event:?}"),
+    #[tokio::test]
+    async fn a_multi_line_command_without_errexit_warns() {
+        for command in [
+            "echo hello\necho world",
+            "#!/bin/bash\n# Install it\ncurl -o a.tar.gz https://example.com/a\ntar -xzf a.tar.gz",
+        ] {
+            for honors_set_e in [true, false] {
+                let warning = safety_warning(command, honors_set_e).await.expect(command);
+                assert!(
+                    warning.contains("Multi-line shell command detected"),
+                    "{warning}"
+                );
             }
-        } else {
-            panic!("Expected warning event to be sent");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bare_set_e_counts_only_in_a_shell_that_honors_it() {
+        for command in [
+            "set -e\necho hello",
+            "set -euo pipefail\necho hello",
+            "set -o errexit\necho hello",
+            "# Install it\nset -e\necho hello",
+            "echo start\nset -e\necho hello",
+        ] {
+            assert_eq!(safety_warning(command, true).await, None, "{command}");
+
+            let warning = safety_warning(command, false).await.expect(command);
+            assert!(warning.contains("/bin/bash -c"), "{warning}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wrapped_script_with_errexit_gives_no_warning_in_any_shell() {
+        for command in [
+            "/bin/bash -c 'set -e\n  brew install bat\n  echo \"done\"'\n",
+            "bash -c '\n  set -e\n  brew install bat'",
+            "# Install it\nsh -c 'set -o errexit\nbrew install bat'",
+            "/bin/bash -ec 'brew install bat\necho done'",
+            "/bin/bash -e -c 'brew install bat\necho done'",
+            "zsh -o errexit -c 'brew install bat\necho done'",
+        ] {
+            for honors_set_e in [true, false] {
+                assert_eq!(
+                    safety_warning(command, honors_set_e).await,
+                    None,
+                    "{command}"
+                );
+            }
+        }
+    }
+
+    // Each of these mentions `set -e` or a wrapper, and still runs on past a
+    // failure in fish.
+    #[tokio::test]
+    async fn a_wrapper_that_does_not_cover_the_whole_command_warns() {
+        for command in [
+            "/bin/bash -c 'brew install bat\necho done'",
+            "/bin/bash -c 'set -e; brew install bat'\necho done",
+            "brew install bat\n/bin/bash -c 'set -e; echo done'",
+            "fish -c 'set -e\nbrew install bat'",
+            "/bin/bash install.sh -c 'set -e\nbrew install bat'",
+            "/bin/bash -c 'set -e\nbrew install bat",
+        ] {
+            assert!(safety_warning(command, false).await.is_some(), "{command}");
         }
     }
 

@@ -55,8 +55,9 @@ pub enum OutputChunk {
 /// each pipe than [`BoundedText::bound`] keeps of the whole pipe, however long
 /// the command runs.
 ///
-/// [`is_command_available`](CommandRunner::is_command_available) is the
-/// exception to both: it runs no command.
+/// [`is_command_available`](CommandRunner::is_command_available) and
+/// [`honors_set_e`](CommandRunner::honors_set_e) are the exceptions to both:
+/// they run no command.
 #[cfg_attr(any(test, feature = "with_mocks"), mockall::automock)]
 pub trait CommandRunner: Send + Sync {
     /// Whether `command` exists as a filesystem executable on `PATH`.
@@ -64,6 +65,10 @@ pub trait CommandRunner: Send + Sync {
     /// Shell builtins are not detected. Use it to confirm a package manager is
     /// present — `brew`, `npm`, `apt` — before trying to install with it.
     fn is_command_available(&self, command: &str) -> impl Future<Output = bool> + Send;
+
+    /// Whether a script that says `set -e` stops at its first failing command
+    /// when this runner runs it.
+    fn honors_set_e(&self) -> bool;
 
     /// Run a command in `working_dir` to completion, buffering its output.
     ///

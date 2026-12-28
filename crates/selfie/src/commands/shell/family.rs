@@ -63,6 +63,16 @@ impl Family {
     }
 }
 
+/// Whether `set -e` makes `shell` exit at the first command that fails.
+// In fish `set -e` erases a variable, and with no name it prints an error and
+// the script goes on. nu has no `set` command.
+pub(super) fn honors_set_e(shell: &Path) -> bool {
+    match Family::of(shell) {
+        Family::Posix => true,
+        Family::Fish | Family::Nu | Family::Csh => false,
+    }
+}
+
 // No program is installed under its login name, so `-zsh` runs `zsh`, found on
 // PATH, and `/bin/-zsh` runs `/bin/zsh`.
 fn without_login_dash(shell: PathBuf) -> PathBuf {
@@ -263,6 +273,25 @@ mod tests {
             assert_eq!(login.content, Path::new(shell), "{shell}");
             assert_eq!(login.login_flag, "-l", "{shell}");
             assert_eq!(login.fallback, None, "{shell}");
+        }
+    }
+
+    #[test]
+    fn only_a_posix_shell_honors_set_e() {
+        use crate::commands::CommandRunner as _;
+
+        for (shell, honors) in [
+            ("/bin/bash", true),
+            ("/bin/zsh", true),
+            ("-zsh", true),
+            ("/opt/homebrew/bin/fish", false),
+            ("-fish", false),
+            ("/usr/local/bin/nu", false),
+            // csh is replaced by /bin/sh, which honors it.
+            ("/bin/tcsh", true),
+        ] {
+            let runner = ShellCommandRunner::resolving_login_shell(Some(shell.into()), TIMEOUT);
+            assert_eq!(runner.honors_set_e(), honors, "{shell}");
         }
     }
 

@@ -2149,6 +2149,10 @@ mod tests {
                 true
             }
 
+            fn honors_set_e(&self) -> bool {
+                true
+            }
+
             async fn execute(
                 &self,
                 _command: &str,
