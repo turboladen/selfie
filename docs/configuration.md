@@ -248,8 +248,9 @@ setting out.
 Two states refuse instead, because in both of them selfie cannot say what the directory holds. A
 directory that **exists and cannot be listed** may have standalone dotfiles in it. A path selfie
 **cannot classify at all** — a symlink loop is the ordinary way to get one — may be anything.
-`dotfiles list` fails. `dotfiles deploy` with no package name, and `dotfiles drift`, carry on with
-the package dotfiles and count one refusal, so they exit non-zero. See
+`dotfiles list` fails. `dotfiles deploy` and `dotfiles drift` carry on with the package dotfiles and
+count one refusal, so they exit non-zero. Given the name of a package that selfie found, all three
+warn about the directory and do what they were asked. See
 [A refusal is not a success](../README.md#a-refusal-is-not-a-success).
 
 Whether the path was configured decides only whether an **absence** is worth mentioning. It never

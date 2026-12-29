@@ -21,10 +21,11 @@ use crate::{
 
 /// Handle the `selfie dotfiles drift` command
 ///
-/// Creates a `DotfileServiceImpl` and calls `check_drift()`, which walks all
-/// dotfile entries across packages and the standalone dotfiles directory,
-/// comparing current file contents against stored deploy-state checksums.
+/// Drives a `DotfileServiceImpl`, which compares current file contents against
+/// stored deploy-state checksums: for the spec `name` names, or for every dotfile
+/// entry across packages and the standalone dotfiles directory without one.
 pub(crate) async fn handle_drift(
+    name: Option<&str>,
     config: &CliConfig,
     display: &DisplayManager,
     cancellation_token: CancellationToken,
@@ -32,7 +33,10 @@ pub(crate) async fn handle_drift(
     info!("Checking dotfile drift");
 
     let service = create_dotfile_service(config, cancellation_token);
-    let event_stream = service.check_drift().await;
+    let event_stream = match name {
+        Some(name) => service.check_drift_of(name).await,
+        None => service.check_drift().await,
+    };
 
     // The default rendering prints the summary at the level of the library's
     // verdict: drift or an orphan found is a warning, a refusal an error.
@@ -63,7 +67,7 @@ pub(crate) async fn handle_drift(
             false
         })
         .await;
-    for advice in deploy_advice(found) {
+    for advice in deploy_advice(found, name) {
         display.print_suggestion(advice);
     }
 

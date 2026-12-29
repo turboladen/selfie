@@ -5,7 +5,8 @@ use selfie::{
     package::event::{PackageEvent, Warning},
 };
 
-use crate::terminal_text::{Literal, lit};
+use crate::received::deploy_command;
+use crate::terminal_text::{Command, Shown, lit, noted, shown};
 
 /// Whether `event` reports a deploy state that makes `selfie dotfiles deploy` refuse to
 /// run, so that advice to run it would be wrong.
@@ -38,20 +39,68 @@ pub(crate) struct ForDeploy {
 
 /// The advice for what a check found, one sentence for what a deploy would write
 /// and one for what it would only record. Empty when there is nothing to deploy.
-pub(crate) fn deploy_advice(found: ForDeploy) -> impl Iterator<Item = Literal> {
+///
+/// `name` is the one spec the check covered, if it covered one, and the advice is
+/// then to deploy that spec alone.
+pub(crate) fn deploy_advice(found: ForDeploy, name: Option<&str>) -> Vec<Shown> {
+    let deploy = match name {
+        None => DeployCommand::All,
+        // A name no shell word can carry has no command to suggest.
+        Some(name) => match deploy_command(name) {
+            Some(command) => DeployCommand::Spec(command),
+            None => return Vec::new(),
+        },
+    };
     let write = match (found.new > 0, found.drifted > 0) {
-        (true, true) => Some(lit!(
-            "Run 'selfie dotfiles deploy' to deploy the new ones and redeploy the drifted ones; it asks \
-             before it overwrites a file you changed."
+        (true, true) => Some(shown!(
+            "Run {} to deploy the new ones and redeploy the drifted ones; it asks \
+             before it overwrites a file you changed.",
+            deploy.quoted()
         )),
-        (true, false) => Some(lit!("Run 'selfie dotfiles deploy' to deploy them.")),
-        (false, true) => Some(lit!(
-            "Run 'selfie dotfiles deploy' to redeploy; it asks before it overwrites a file you changed."
+        (true, false) => Some(shown!("Run {} to deploy them.", deploy.quoted())),
+        (false, true) => Some(shown!(
+            "Run {} to redeploy; it asks before it overwrites a file you changed.",
+            deploy.quoted()
         )),
         (false, false) => None,
     };
-    let record = (found.matches_not_recorded > 0).then_some(lit!(
-        "'selfie dotfiles deploy' records the ones that match, without changing those files."
-    ));
-    write.into_iter().chain(record)
+    let record = (found.matches_not_recorded > 0).then(|| {
+        shown!(
+            "{} records the ones that match, without changing those files.",
+            deploy.quoted()
+        )
+    });
+    write
+        .into_iter()
+        .chain(record)
+        .map(|advice| deploy.noted(advice))
+        .collect()
+}
+
+/// The deploy an advice names.
+enum DeployCommand {
+    All,
+    /// A deploy of one spec.
+    Spec(Command),
+}
+
+impl DeployCommand {
+    /// The command set off from the sentence around it.
+    // A spec's name can hold single quotes of its own once it is quoted for a
+    // shell, so a command naming one stands between backticks.
+    fn quoted(&self) -> Shown {
+        match self {
+            Self::All => lit!("'selfie dotfiles deploy'").into(),
+            Self::Spec(command) => shown!("`{}`", command),
+        }
+    }
+
+    /// `advice`, which holds this command, followed by the command's note if it
+    /// has one.
+    fn noted(&self, advice: Shown) -> Shown {
+        match self {
+            Self::All => advice,
+            Self::Spec(command) => noted(advice, command),
+        }
+    }
 }

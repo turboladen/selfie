@@ -359,6 +359,14 @@ for the current environment; a set that would deploy nothing here is left to
 `selfie package install` to refuse. A named package that declares no dotfiles for the current
 environment says so and exits `0`: there is nothing to deploy on this machine.
 
+`selfie dotfiles drift <name>` and `selfie dotfiles list <name>` match a name the same way, and fail
+the same way for one they cannot use. A drift check of one spec exits by what it found in that spec
+alone: another spec selfie could not use, or refuses whole, is named in a warning and not counted.
+When the spec has no dotfiles for the current environment, the check says so. It then exits `0`,
+unless a target last deployed from that spec is now an orphan, or the check could not tell, which
+exits `3`. A listing covers every environment, so it says a spec has no dotfiles only when it
+declares none at all.
+
 ### A refusal is not a success
 
 `selfie dotfiles deploy` exits `1` when it declines to deploy an entry, even though the rest of the
@@ -395,12 +403,12 @@ symlink, a fifo, socket or device node, a directory, below something that is not
 that it cannot read are refusals, and the check exits `1`. A secret-bearing entry is not a refusal:
 drift reports it as not verifiable, since checking it would run its commands, and counts it apart.
 That includes one whose target is a symlink. A dotfiles directory that exists but cannot be listed
-counts as one refusal for `selfie dotfiles deploy` with no package name, and for
-`selfie dotfiles drift`. Every standalone dotfile in it was part of the run and none could be read,
-while the package dotfiles still deploy or are still checked. A package file that cannot be loaded
-counts the same way, one refusal each, since nothing it declares was deployed or checked: every such
-file in the package directory, and one in the dotfiles directory unless the package directory
-already has a spec of that name, which it only warns about.
+counts as one refusal for `selfie dotfiles deploy` and `selfie dotfiles drift` without a name. Every
+standalone dotfile in it was part of the run and none could be read, while the package dotfiles
+still deploy or are still checked. A package file that cannot be loaded counts the same way, one
+refusal each, since nothing it declares was deployed or checked: every such file in the package
+directory, and one in the dotfiles directory unless the package directory already has a spec of that
+name, which it only warns about.
 
 Two things are deliberately **not** refusals, and neither of them makes the exit code non-zero:
 

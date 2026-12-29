@@ -19,7 +19,11 @@ use common::{CLEAN, config_dir_with_fifo, sandboxed_command};
 const PREFIX: &str = "pkg-";
 
 // Every command whose operand names a package or a standalone dotfile spec.
-const DOTFILE_COMMANDS: [&[&str]; 1] = [&["dotfiles", "deploy"]];
+const DOTFILE_COMMANDS: [&[&str]; 3] = [
+    &["dotfiles", "deploy"],
+    &["dotfiles", "drift"],
+    &["dotfiles", "list"],
+];
 
 // Writes `config.yaml` into `config_dir`, creating the directory.
 fn write_config(config_dir: &Path, yaml: &str) {
