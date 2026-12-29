@@ -6,6 +6,7 @@
 
 use std::{
     borrow::Cow,
+    collections::HashMap,
     future::Future,
     path::{Path, PathBuf},
     process::Output,
@@ -16,6 +17,7 @@ use std::{
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use super::programs::ProgramCopy;
 use super::redact::{Redactor, Sink, redact, redact_diff_line};
 use crate::dotfile_service::diff::diff_lines;
 
@@ -171,6 +173,20 @@ pub trait CommandRunner: Send + Sync {
         timeout: Duration,
         token: &CancellationToken,
     ) -> impl Future<Output = Result<ContentOutput, CommandError>> + Send;
+
+    /// Find every copy of each of `programs` on this machine, in the folders
+    /// the user's commands would find them in and the usual install folders.
+    /// A program with no copy is left out of the answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandError`] when the folders to search could not be read, so
+    /// that nothing can be said about any program.
+    fn locate_programs(
+        &self,
+        programs: &[String],
+        token: &CancellationToken,
+    ) -> impl Future<Output = Result<HashMap<String, Vec<ProgramCopy>>, CommandError>> + Send;
 }
 
 /// Result of executing a command

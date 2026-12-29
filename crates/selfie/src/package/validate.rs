@@ -615,6 +615,7 @@ impl Package {
         issues.extend(self.validate_required_fields());
         issues.extend(self.save_refusal_issues());
         issues.extend(self.validate_urls());
+        issues.extend(self.validate_executables());
         issues.extend(self.validate_environments_contents(current_env));
         issues.extend(self.validate_command_syntax());
         issues.extend(self.validate_dotfiles());
@@ -911,6 +912,43 @@ impl Package {
                 SourceLocation::from_location(&homepage.defined),
             )
         })
+    }
+
+    /// Flag a name in `executables:` that is a path or a repeat.
+    pub(crate) fn validate_executables(&self) -> Vec<ValidationIssue> {
+        let Some(executables) = &self.executables else {
+            return Vec::new();
+        };
+        let mut issues = Vec::new();
+        for (at, executable) in executables.iter().enumerate() {
+            let name = &executable.value;
+            let problem = if !crate::package::is_program_name(name) {
+                Some((
+                    " is not a program's name",
+                    "Give the file name alone, such as 'rg', with no folder or outer spaces.",
+                ))
+            } else if executables[..at].iter().any(|seen| seen.value == *name) {
+                Some((" is listed twice", "List each program once."))
+            } else {
+                None
+            };
+            if let Some((problem, suggestion)) = problem {
+                issues.push(ValidationIssue::error_at(
+                    ValidationErrorCategory::InvalidValue,
+                    "executables",
+                    Message::from(
+                        Parts::new()
+                            .text("Executable '")
+                            .name(name.as_str())
+                            .text("'")
+                            .text(problem),
+                    ),
+                    Some(suggestion),
+                    SourceLocation::from_location(&executable.defined),
+                ));
+            }
+        }
+        issues
     }
 
     /// Basic command syntax validation that doesn't require external dependencies
@@ -3656,6 +3694,39 @@ environments:
     // Serializes a fully populated Package to YAML, re-parses as a raw map,
     // and asserts every key has a variant. If this test fails, a field was added
     // to Package without a matching `PackageField` variant.
+    // Each name is a bare file name, listed once. An empty list is allowed: it
+    // says that the package installs no program.
+    #[test]
+    fn executables_are_bare_names_listed_once() {
+        let messages = |names: &[&str]| -> Vec<String> {
+            PackageBuilder::default()
+                .name("p")
+                .executables(names)
+                .build()
+                .validate_executables()
+                .iter()
+                .map(|issue| {
+                    assert_eq!(issue.field(), "executables");
+                    assert_eq!(issue.level(), ValidationLevel::Error);
+                    issue.message().to_string()
+                })
+                .collect()
+        };
+
+        assert!(messages(&["node", "npm", "g++", "[", "x.y"]).is_empty());
+        assert!(messages(&[]).is_empty());
+        for bad in ["", " ", ".", "..", "/usr/bin/rg", "bin/rg", "rg/", " rg"] {
+            assert_eq!(
+                messages(&[bad]),
+                [format!("Executable '{bad}' is not a program's name")]
+            );
+        }
+        assert_eq!(
+            messages(&["rg", "fd", "rg"]),
+            ["Executable 'rg' is listed twice"]
+        );
+    }
+
     #[test]
     fn test_known_fields_matches_package_struct() {
         // Every optional field populated. Most are `skip_serializing_if`, so a
@@ -3666,6 +3737,7 @@ environments:
             .homepage("https://example.com")
             .description("A test")
             .post_install_note("note")
+            .executables(&["sync"])
             .dotfiles(vec![DotfileEntry::new("src", "~/.target")])
             .environment("test-env", |b| b.install("echo hi"))
             .build();

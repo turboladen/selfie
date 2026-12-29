@@ -3,8 +3,12 @@
 //! Pure formatting functions that produce styled text strings for use in
 //! table cells and status displays. No spinner or progress bar dependency.
 
-use crate::terminal_text::{Literal, Paint, Shown, lit, shown, width};
-use selfie::package::event::EnvironmentStatus;
+use crate::formatters::comma_joined;
+use crate::terminal_text::{DisplayPath, Literal, Name, Paint, Shown, lit, shown, width};
+use selfie::package::{
+    event::EnvironmentStatus,
+    installer::{InstalledBy, InstalledFrom, Installer},
+};
 
 /// Holds a status in the parts its line is built from: a fixed label, with a
 /// marker before it when it has one, and any free text after it.
@@ -145,6 +149,79 @@ pub(crate) fn format_list_status(status: &EnvironmentStatus) -> Shown {
         EnvironmentStatus::Unknown(reason) => {
             let msg = shown!("Error: {}", crate::received::unknown_status(reason));
             styled_text(msg, |s| s.red())
+        }
+    }
+}
+
+/// An installer's label, or the folder of a program selfie cannot place.
+fn installed_from(place: &InstalledFrom) -> Shown {
+    match place {
+        InstalledFrom::Installer(installer) => shown!("{}", Name::new(installer.label())),
+        InstalledFrom::Elsewhere(path) => shown!("{}", DisplayPath::of(path)),
+    }
+}
+
+/// The lines of a `package status` card that say where the package was
+/// installed from. `None` when no program of it was found.
+pub(crate) fn installed_by_lines(installed_by: &InstalledBy) -> Option<Vec<Shown>> {
+    let installation = match installed_by {
+        InstalledBy::NothingFound => return None,
+        InstalledBy::Unknown(failure) => {
+            let reason = shown!("Unknown: {}", crate::received::composed(failure));
+            return Some(vec![reason.painted(|s| s.yellow().italic())]);
+        }
+        InstalledBy::Found(installation) => installation,
+    };
+
+    let mut lines = Vec::new();
+    if installation.is_conflict() {
+        let expected = installation.expected().iter().copied();
+        let expected: Vec<Name> = expected.map(Installer::label).map(Name::new).collect();
+        let found = installation
+            .programs()
+            .iter()
+            .filter(|program| !program.from.is_empty());
+        let named = installation.programs().len() > 1;
+        for program in found {
+            let from = comma_joined(program.from.iter().map(installed_from));
+            let line = if named {
+                shown!("{}: {}", Name::new(&program.name), from)
+            } else {
+                from
+            };
+            lines.push(shown!("⚠ {}", line).painted(|s| s.yellow()));
+        }
+        if !expected.is_empty() {
+            lines.push(shown!("(expected {})", comma_joined(expected)));
+        }
+    } else {
+        let from = installation.from().into_iter().map(installed_from);
+        lines.push(comma_joined(from));
+    }
+    let missing: Vec<Name> = installation
+        .programs()
+        .iter()
+        .filter(|program| program.from.is_empty())
+        .map(|program| Name::new(&program.name))
+        .collect();
+    if !missing.is_empty() {
+        lines.push(shown!("(not found: {})", comma_joined(missing)));
+    }
+    Some(lines)
+}
+
+/// The installer cell of a `package list` row.
+pub(crate) fn format_list_installed_by(installed_by: &InstalledBy) -> Shown {
+    match installed_by {
+        InstalledBy::NothingFound => styled_text(lit!("-"), |s| s.dim()),
+        InstalledBy::Unknown(_) => styled_text(lit!("Unknown"), |s| s.yellow()),
+        InstalledBy::Found(installation) => {
+            let from = comma_joined(installation.from().into_iter().map(installed_from));
+            if installation.is_conflict() {
+                shown!("⚠ {}", from).painted(|s| s.yellow())
+            } else {
+                from
+            }
         }
     }
 }

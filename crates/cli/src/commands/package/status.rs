@@ -11,7 +11,7 @@ use crate::{
     event_processor::{EventProcessor, Exit},
     formatters::format_key,
     received,
-    status_style::StatusText,
+    status_style::{StatusText, installed_by_lines},
 };
 
 pub(crate) async fn handle_status(
@@ -68,6 +68,9 @@ fn environment_table_in(mut env_table: SafeTable, env_status: &EnvironmentStatus
     if env_status.is_current {
         let status_text = StatusText::of(&env_status.status).shown();
         env_table.add_row([format_env_key(lit!("Status")), status_text.into()]);
+        if let Some(lines) = installed_by_lines(&env_status.installed_by) {
+            env_table.add_row([format_env_key(lit!("Installed by")), Cell::list(lines)]);
+        }
     }
 
     // Add environment detail rows
@@ -181,6 +184,7 @@ mod tests {
         recommend_statuses: Vec<DependencyStatus>,
     ) -> EnvironmentStatusData {
         EnvironmentStatusData {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             environment_name: TEST_ENV.to_string(),
             is_current: true,
             install_command: None,
@@ -221,6 +225,7 @@ mod tests {
     #[test]
     fn unchecked_dependencies_are_listed_as_names() {
         let env_status = EnvironmentStatusData {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             environment_name: TEST_ENV.to_string(),
             is_current: false,
             install_command: None,
@@ -252,6 +257,7 @@ mod tests {
     #[test]
     fn checked_dependencies_are_listed_one_to_a_line() {
         let mut env_status = EnvironmentStatusData {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             environment_name: TEST_ENV.to_string(),
             is_current: true,
             install_command: None,
@@ -519,6 +525,7 @@ mod tests {
     #[test]
     fn a_command_hiding_a_character_gets_an_escaped_row() {
         let env_status = EnvironmentStatusData {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             environment_name: TEST_ENV.to_string(),
             is_current: false,
             install_command: Some("echo a\u{200B}b\n\tdone".to_string()),
@@ -562,6 +569,7 @@ mod tests {
     #[test]
     fn a_block_scalar_command_shows_no_empty_row() {
         let env_status = EnvironmentStatusData {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             environment_name: TEST_ENV.to_string(),
             is_current: false,
             install_command: Some("echo a\u{200B}b\n\necho c\n".to_string()),

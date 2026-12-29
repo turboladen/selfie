@@ -718,6 +718,17 @@ impl CancelAware {
 }
 
 impl CommandRunner for CancelAware {
+    async fn locate_programs(
+        &self,
+        programs: &[String],
+        token: &tokio_util::sync::CancellationToken,
+    ) -> Result<
+        std::collections::HashMap<String, Vec<selfie::commands::ProgramCopy>>,
+        selfie::commands::CommandError,
+    > {
+        self.inner.locate_programs(programs, token).await
+    }
+
     async fn is_command_available(&self, command: &str) -> bool {
         self.inner.is_command_available(command).await
     }

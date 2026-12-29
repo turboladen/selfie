@@ -8522,6 +8522,17 @@ mod secret_bearing {
         }
 
         impl CommandRunner for TokenObservingRunner {
+            async fn locate_programs(
+                &self,
+                _programs: &[String],
+                _token: &tokio_util::sync::CancellationToken,
+            ) -> Result<
+                std::collections::HashMap<String, Vec<selfie::commands::ProgramCopy>>,
+                CommandError,
+            > {
+                Ok(std::collections::HashMap::new())
+            }
+
             async fn is_command_available(&self, _command: &str) -> bool {
                 true
             }

@@ -618,6 +618,7 @@ mod tests {
 
     fn environment(dependencies: &[&str]) -> EnvironmentStatusData {
         EnvironmentStatusData {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             environment_name: "env".to_string(),
             is_current: true,
             install_command: None,

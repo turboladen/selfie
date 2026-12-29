@@ -40,6 +40,10 @@ use instead of replacing them.
   install tools take `deploy_dotfiles`.
 - `selfie package list`, `status` and `check` report what is installed on this machine.
   `package list --not-installed` lists only the packages that are not installed.
+- `selfie package list` and `status` show what installed each package, such as Homebrew or Cargo,
+  and warn when a tool has two copies or came from another installer than the spec uses.
+  `package list --conflicts` lists only those. A spec's `executables` names its programs when they
+  differ from the package's name.
 - `selfie package installed-by` reports where a package was installed from and flags conflicting
   installers.
 - Commands run in the package directory through your login shell. A command that asks for a password

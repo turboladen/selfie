@@ -219,6 +219,9 @@ pub struct ListParam {
     /// List only the packages that are not installed in the current environment, and those selfie could not answer for. A package with no check command is left out and counted in `no_check_count`. Cannot be combined with `all_environments`
     #[serde(default)]
     pub not_installed: bool,
+    /// List only the packages in the current environment with conflicting installers, and those whose installer selfie could not look up. Cannot be combined with `all_environments` or `not_installed`
+    #[serde(default)]
+    pub conflicts: bool,
 }
 
 impl ListParam {
@@ -226,18 +229,19 @@ impl ListParam {
     ///
     /// # Errors
     ///
-    /// `invalid_params` when both are set, as the CLI refuses the two flags
+    /// `invalid_params` when more than one is set, as the CLI refuses the flags
     /// together: checks run only for the current environment.
     fn scope(&self) -> Result<ListScope, McpError> {
-        match (self.all_environments, self.not_installed) {
-            (true, true) => Err(McpError::invalid_params(
-                "`not_installed` cannot be combined with `all_environments`: checks run only for \
-                 the current environment",
+        match (self.all_environments, self.not_installed, self.conflicts) {
+            (false, false, false) => Ok(ListScope::CurrentEnvironment),
+            (true, false, false) => Ok(ListScope::AllEnvironments),
+            (false, true, false) => Ok(ListScope::NotInstalled),
+            (false, false, true) => Ok(ListScope::Conflicts),
+            _ => Err(McpError::invalid_params(
+                "`all_environments`, `not_installed` and `conflicts` cannot be combined: checks \
+                 run only for the current environment, and each names which packages to list",
                 None,
             )),
-            (true, false) => Ok(ListScope::AllEnvironments),
-            (false, true) => Ok(ListScope::NotInstalled),
-            (false, false) => Ok(ListScope::CurrentEnvironment),
         }
     }
 }
@@ -709,8 +713,9 @@ impl<S: ServiceSet> SelfieServer<S> {
 
     #[tool(
         name = "selfie_package_list",
-        description = "List packages with installation status. Set all_environments=true to list packages for all environments, not only the current one. Set not_installed=true to list only the packages that are not installed, with those selfie could not answer for; it cannot be combined with all_environments. It leaves out each package with no check command, whose installation state is unknown: when `no_check_count` is not 0, list without not_installed to see which they are. \
-The summary's `total_packages`, `not_installed_count` and `no_check_count` (packages with no check command) cover every package listed, including rows not_installed=true leaves out. \
+        description = "List packages with installation status. Set all_environments=true to list packages for all environments, not only the current one. Set not_installed=true to list only the packages that are not installed, with those selfie could not answer for; it cannot be combined with all_environments. It leaves out each package with no check command, whose installation state is unknown: when `no_check_count` is not 0, list without not_installed to see which they are. Set conflicts=true to list only the packages with conflicting installers, with those whose installer selfie could not look up, which it also lists in `unanswered`; it cannot be combined with either. \
+The summary's `total_packages`, `not_installed_count`, `no_check_count` (packages with no check command) and `conflicts_count` cover every package listed, including rows not_installed=true or conflicts=true leaves out. \
+`installed_by` says where the package's programs (its spec's `executables`, or the package's own name) were installed from. It is null when none was found, as for an app or a font. Otherwise its `state` is \"clean\", \"conflict\" (a program has copies from two installers, one came from an installer the install command does not name, or the programs came from different ones) or \"unknown\" (selfie could not read the login shell's PATH; `kind` and `reason` say why). When known, `programs` lists each program's `name` and `from`, empty when it was not found; each entry of `from` has an `installer`, or a null `installer` and the `folder` selfie does not recognize. `expected` lists the installers the install command names. \
 Each `package_list_item` row's `status` is \"installed\", \"not installed\", \"no check command defined\", \"error\" or \"timed out\". For \"not installed\", `exit_code` is the check's exit code (null when it ended on a signal, and on every other status); 127 and 126 are the shell's codes for a command in the check it could not find or execute, which is also the expected answer for a check such as `~/.local/bin/jq --version` before the tool is installed. For \"error\" and \"timed out\", `kind` says why the check gave no answer: \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\", \"result_unreadable\" or \"internal\" (a fault in selfie, not in the check command); `reason` says it in prose, and `working_directory` names the directory for \"working_directory_unusable\". For a timeout, `timeout_seconds` and `limit` say how long the check ran and which limit stopped it, which here is always \"total\". Each is null otherwise. A package with no entry in this environment, listed under all_environments=true, has a null `status`, `kind` and `reason`. A row's `command` is its check command, null when it has none. \
 `unanswered` and `errors` list `{package, kind, reason}`. `unanswered` holds each package selfie could not answer for (a check with no answer, a spec that does not parse or is refused) and makes `status` \"found\"; `errors` holds selfie's own failures (`kind` \"internal\") and fails the call. \
 A spec that could not be loaded is reported in the summary's invalid_packages, with its kind, reason and location. \
@@ -730,7 +735,7 @@ Rows are in package-name order, as `selfie package list` prints them."
 
     #[tool(
         name = "selfie_package_status",
-        description = "Check runtime installation status for a specific package in the current environment. Fails, naming the reason, when selfie will not read the package's spec. The package's own row and each `dependency_statuses` and `recommend_statuses` row carry `status` (\"installed\", \"not installed\" or \"unknown\"), `exit_code` (the check's exit code for \"not installed\", where 127 and 126 are the shell's codes for a command it could not find or execute; null when the check ended on a signal, and on every other status), and for an unknown one `kind`, `reason` and the fields its kind adds; branch on `kind`; `reason` is prose. `kind` is \"not_found\" (no spec has the name), \"unloadable\" (a spec has it and could not be loaded; `failure` carries the parse failure's `kind`, `reason` and `line`/`column`), \"ambiguous_name\" (several files claim the name; `conflicting_paths` lists them), \"package_directory_unreadable\", \"refused\" (`refusal` is `{kind, reason}`: the refusal's kind, labeled as a `package_refused` row labels it, and its reason), \"not_in_environment\", \"no_check_command\", or why the check gave no answer: \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\" or \"result_unreadable\". An unknown row whose lookup returned an error no lookup is expected to return has a null `kind`, and its `reason` is that error's sentence. For \"working_directory_unusable\", `working_directory` names the directory, and for a timeout `timeout_seconds` and `limit` say how long the check ran and which limit stopped it. Each field that does not apply is null. `unanswered` and `errors` (each `{package, kind, reason}`) cover the package and its dependencies, not its recommends. Every unknown row except \"no_check_command\" and \"not_in_environment\" goes in `unanswered` and makes `status` \"found\"; an unexpected lookup error (`kind` null) goes in `errors` and fails the call."
+        description = "Check runtime installation status for a specific package in the current environment. Fails, naming the reason, when selfie will not read the package's spec. The package's own row and each `dependency_statuses` and `recommend_statuses` row carry `status` (\"installed\", \"not installed\" or \"unknown\"), `exit_code` (the check's exit code for \"not installed\", where 127 and 126 are the shell's codes for a command it could not find or execute; null when the check ended on a signal, and on every other status), and for an unknown one `kind`, `reason` and the fields its kind adds; branch on `kind`; `reason` is prose. `kind` is \"not_found\" (no spec has the name), \"unloadable\" (a spec has it and could not be loaded; `failure` carries the parse failure's `kind`, `reason` and `line`/`column`), \"ambiguous_name\" (several files claim the name; `conflicting_paths` lists them), \"package_directory_unreadable\", \"refused\" (`refusal` is `{kind, reason}`: the refusal's kind, labeled as a `package_refused` row labels it, and its reason), \"not_in_environment\", \"no_check_command\", or why the check gave no answer: \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\" or \"result_unreadable\". An unknown row whose lookup returned an error no lookup is expected to return has a null `kind`, and its `reason` is that error's sentence. For \"working_directory_unusable\", `working_directory` names the directory, and for a timeout `timeout_seconds` and `limit` say how long the check ran and which limit stopped it. Each field that does not apply is null. `installed_by` says where the package's programs (its spec's `executables`, or the package's own name) were installed from. It is null when none was found, as for an app or a font. Otherwise its `state` is \"clean\", \"conflict\" (a program has copies from two installers, one came from an installer the install command does not name, or the programs came from different ones) or \"unknown\" (selfie could not read the login shell's PATH; `kind` and `reason` say why). When known, `programs` lists each program's `name` and `from`, empty when it was not found; each entry of `from` has an `installer`, or a null `installer` and the `folder` selfie does not recognize. `expected` lists the installers the install command names. `unanswered` and `errors` (each `{package, kind, reason}`) cover the package and its dependencies, not its recommends. Every unknown row except \"no_check_command\" and \"not_in_environment\" goes in `unanswered` and makes `status` \"found\"; an unexpected lookup error (`kind` null) goes in `errors` and fails the call."
     )]
     async fn package_status(
         &self,
@@ -1400,6 +1405,7 @@ mod tests {
             // below, or have none.
             UnknownStatus::LookupFailed(_)
             | UnknownStatus::CheckFailed(_)
+            | UnknownStatus::InstallerUnknown(_)
             | UnknownStatus::Error(_) => None,
         })
         .collect();
@@ -2564,6 +2570,22 @@ mod tests {
             refused.message.contains("`all_environments`"),
             "{refused:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn package_list_refuses_conflicts_with_either_other_scope() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let server = server_over(temp.path(), None);
+        for other in ["not_installed", "all_environments"] {
+            let params: ListParam =
+                serde_json::from_value(serde_json::json!({ "conflicts": true, other: true }))
+                    .unwrap();
+
+            let refused = server.package_list(Parameters(params)).await.unwrap_err();
+
+            assert_eq!(refused.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert!(refused.message.contains("`conflicts`"), "{refused:?}");
+        }
     }
 
     // A warning does not stop the create: the spec is written and the warning is

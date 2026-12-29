@@ -1,6 +1,7 @@
 mod builder;
 pub(crate) mod collect;
 pub mod event;
+pub mod installer;
 pub mod port;
 pub(crate) mod refusal;
 pub mod repository;
@@ -1125,6 +1126,7 @@ pub(crate) enum PackageField {
     Name,
     Homepage,
     Description,
+    Executables,
     Dotfiles,
     PostInstallNote,
     Environments,
@@ -1614,6 +1616,12 @@ pub struct Package {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) description: Option<Spanned<String>>,
 
+    /// The programs the package installs, for finding where it was installed
+    /// from. Without it, that is the package's own name; an empty list says that
+    /// it installs none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) executables: Option<Vec<Spanned<String>>>,
+
     /// Dotfile mappings (source → target); applies regardless of environment
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) dotfiles: Vec<DotfileEntry>,
@@ -1696,6 +1704,8 @@ impl PartialEq for Package {
             && self.description.as_ref().map(|s| &s.value)
                 == other.description.as_ref().map(|s| &s.value)
             && self.dotfiles == other.dotfiles
+            && self.executables().eq(other.executables())
+            && self.executables.is_some() == other.executables.is_some()
             && self.post_install_note.as_ref().map(|s| &s.value)
                 == other.post_install_note.as_ref().map(|s| &s.value)
             && self.environments.value == other.environments.value
@@ -1745,6 +1755,17 @@ pub struct EnvironmentConfig {
     /// the raw YAML in hand.
     #[serde(skip)]
     pub(crate) unknown_keys: Vec<UnknownKey>,
+}
+
+/// Whether `name` is a file's name alone, with no folder before it.
+pub(crate) fn is_file_name(name: &str) -> bool {
+    !name.contains('/') && !matches!(name, "" | "." | "..")
+}
+
+/// Whether `name` can name a program in a folder: a file name with no space at
+/// either end.
+pub(crate) fn is_program_name(name: &str) -> bool {
+    is_file_name(name) && name.trim() == name
 }
 
 /// Whether `command` counts as no command: nothing in it shows once whitespace
@@ -1932,6 +1953,7 @@ impl Package {
             name: unspanned(name),
             homepage: homepage.map(unspanned),
             description: description.map(unspanned),
+            executables: None,
             dotfiles,
             post_install_note: post_install_note.map(unspanned),
             environments: unspanned(environments),
@@ -1964,6 +1986,7 @@ impl Package {
             name: unspanned(name.to_string()),
             homepage: None,
             description: None,
+            executables: None,
             dotfiles: Vec::new(),
             post_install_note: None,
             environments: unspanned(environments),
@@ -2324,6 +2347,25 @@ impl Package {
     /// duplicate a target checks first.
     pub fn add_dotfile(&mut self, entry: DotfileEntry) {
         self.dotfiles.push(entry);
+    }
+
+    /// The programs the spec lists, in its order. Empty when it has no list, as
+    /// when the list is empty.
+    pub fn executables(&self) -> impl Iterator<Item = &str> {
+        self.executables
+            .iter()
+            .flatten()
+            .map(|name| name.value.as_str())
+    }
+
+    /// The programs to look for to tell where the package was installed from:
+    /// those the spec lists, or the package's own name when it has no list. A spec
+    /// can list a name that [`is_program_name`] refuses.
+    pub(crate) fn programs(&self) -> Vec<String> {
+        if self.executables.is_none() {
+            return vec![self.name().to_string()];
+        }
+        self.executables().map(str::to_string).collect()
     }
 
     /// Get the optional post-install note for this package

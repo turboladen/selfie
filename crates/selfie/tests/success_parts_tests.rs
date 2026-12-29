@@ -81,7 +81,7 @@ fn every_value_a_success_summary_names_is_its_kind() {
     // or a fixture added or lost, changes a count here.
     assert_eq!(
         (kinds.names, kinds.paths, kinds.commands, kinds.foreign),
-        (44, 4, 0, 0),
+        (47, 4, 0, 0),
         "names, paths, commands and git's texts"
     );
 }

@@ -2141,6 +2141,17 @@ mod tests {
         }
 
         impl crate::commands::runner::CommandRunner for ConcurrencyTrackingRunner {
+            async fn locate_programs(
+                &self,
+                _programs: &[String],
+                _token: &tokio_util::sync::CancellationToken,
+            ) -> Result<
+                std::collections::HashMap<String, Vec<crate::commands::ProgramCopy>>,
+                crate::commands::CommandError,
+            > {
+                Ok(std::collections::HashMap::new())
+            }
+
             async fn is_command_available(&self, _command: &str) -> bool {
                 true
             }

@@ -456,6 +456,15 @@ pub(crate) enum PackageSubcommands {
         /// summary counts it.
         #[arg(long, conflicts_with = "all_environments")]
         not_installed: bool,
+
+        /// List only the packages with conflicting installers
+        ///
+        /// A package conflicts when a program it installs has copies from two
+        /// installers, or came from an installer its install command does not
+        /// name. Also lists each package whose installer selfie could not look
+        /// up.
+        #[arg(long, conflicts_with_all = ["all_environments", "not_installed"])]
+        conflicts: bool,
     },
 
     /// Show runtime status for a package in the current environment

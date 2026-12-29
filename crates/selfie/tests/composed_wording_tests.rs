@@ -94,6 +94,7 @@ const SUCCESSES: &[&str] = &[
     "Package 'tool' status checked in environment 'env'; could not answer for: tool (refused); selfie failed for: tool (an unexpected lookup error)",
     "Package listing completed with 2 valid package(s), 1 invalid package(s) and 1 refused package(s) in environment 'env'; could not answer for: tool (refused); selfie failed for: tool (an unexpected lookup error)",
     "2 of 5 packages are not installed in environment 'env' (1 has no check command); could not answer for: tool (refused); selfie failed for: tool (an unexpected lookup error)",
+    "2 of 5 packages have conflicting installers in environment 'env'; could not answer for: tool (refused); selfie failed for: tool (an unexpected lookup error)",
     "Listed dotfiles across 2 package(s); could not answer for: tool (refused); selfie failed for: tool (an unexpected lookup error)",
     "Package 'tool' created at /p/tool.yml",
     "Package 'tool' updated successfully",

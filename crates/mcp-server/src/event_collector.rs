@@ -9,6 +9,7 @@ use selfie::package::event::{
     NoSuchPackageReason, OperationFailure, OperationInfo, OperationResult, OperationSuccess,
     OperationType, Outcome, PackageEvent, RefusalKind, SkipReason,
 };
+use selfie::package::installer::{InstalledBy, InstalledFrom};
 use selfie::parts::SuggestedCommand;
 use selfie::validation::{ValidationErrorCategory, ValidationLevel};
 use serde_json::Value;
@@ -670,6 +671,43 @@ pub(crate) fn paths_json(paths: &[std::path::PathBuf]) -> Value {
         .into()
 }
 
+/// Where a package was installed from: null when none of its programs was found,
+/// and otherwise an object whose `state` says which other fields it has.
+fn installed_by_json(installed_by: &InstalledBy) -> Value {
+    let place = |from: &InstalledFrom| match from {
+        InstalledFrom::Installer(installer) => serde_json::json!({
+            "installer": installer.label(),
+        }),
+        InstalledFrom::Elsewhere(folder) => serde_json::json!({
+            "installer": null,
+            "folder": folder.display().to_string(),
+        }),
+    };
+    match installed_by {
+        InstalledBy::NothingFound => Value::Null,
+        InstalledBy::Unknown(failure) => with_fields(
+            serde_json::json!({ "state": "unknown" }),
+            failure_fields(Some(failure)),
+        ),
+        InstalledBy::Found(installation) => serde_json::json!({
+            "state": if installation.is_conflict() { "conflict" } else { "clean" },
+            "programs": installation
+                .programs()
+                .iter()
+                .map(|program| serde_json::json!({
+                    "name": &program.name,
+                    "from": program.from.iter().map(place).collect::<Vec<_>>(),
+                }))
+                .collect::<Vec<_>>(),
+            "expected": installation
+                .expected()
+                .iter()
+                .map(|installer| installer.label())
+                .collect::<Vec<_>>(),
+        }),
+    }
+}
+
 /// Builds one package's row of a package listing.
 fn package_list_item_json(item: &selfie::package::event::PackageListItem) -> Value {
     with_fields(
@@ -679,6 +717,7 @@ fn package_list_item_json(item: &selfie::package::event::PackageListItem) -> Val
             "environments": &item.environments,
             "command": &item.check_command,
             "status": check_status_label(&item.status),
+            "installed_by": installed_by_json(&item.installed_by),
         }),
         check_failure_fields(&item.status),
     )
@@ -838,6 +877,7 @@ fn event_to_json(event: &PackageEvent, package: Option<&str>) -> Vec<Value> {
                     "dependency_statuses": dep_statuses,
                     "recommends": &environment_status.recommends,
                     "recommend_statuses": rec_statuses,
+                    "installed_by": installed_by_json(&environment_status.installed_by),
                 }),
                 status_fields(&environment_status.status),
             ))
@@ -940,6 +980,7 @@ fn event_to_json(event: &PackageEvent, package: Option<&str>) -> Vec<Value> {
                 "total_packages": package_list.counts.listed,
                 "not_installed_count": package_list.counts.not_installed,
                 "no_check_count": package_list.counts.no_check,
+                "conflicts_count": package_list.counts.conflicts,
                 "invalid_packages": invalid,
                 "refused": refused_json(&package_list.refused),
             });
@@ -1660,7 +1701,9 @@ fn status_fields(status: &EnvironmentStatus) -> serde_json::Map<String, Value> {
     };
     fields.insert("refusal".to_string(), refusal);
     let check = match unknown {
-        Some(UnknownStatus::CheckFailed(check)) => Some(check),
+        Some(UnknownStatus::CheckFailed(check) | UnknownStatus::InstallerUnknown(check)) => {
+            Some(check)
+        }
         _ => None,
     };
     let working_directory = match check {
@@ -4334,6 +4377,7 @@ mod tests {
         use selfie::package::event::PackageListItem;
 
         let item = |name: &str| PackageListItem {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             check_command: None,
             name: name.to_string(),
             environments: vec!["test".to_string()],
@@ -4367,6 +4411,7 @@ mod tests {
         use selfie::package::event::PackageListItem;
 
         let mut events = listing(vec![PackageListItem {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             check_command: Some("sleep 5".to_string()),
             name: "slow".to_string(),
             environments: vec!["test".to_string()],
@@ -4396,6 +4441,7 @@ mod tests {
         use selfie::package::event::{PackageListItem, UnknownStatus};
 
         let row = |name: &str, status| PackageListItem {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             check_command: None,
             name: name.to_string(),
             environments: vec!["other".to_string()],
@@ -4432,6 +4478,7 @@ mod tests {
         use selfie::package::event::{CheckFailure, PackageListItem, UnknownStatus};
 
         let events = listing(vec![PackageListItem {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             check_command: Some("sleep 5".to_string()),
             name: "slow".to_string(),
             environments: vec!["test".to_string()],
@@ -4479,6 +4526,7 @@ mod tests {
             },
         }];
         events.extend(listing(vec![PackageListItem {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             check_command: Some("check-p".to_string()),
             name: "p".to_string(),
             environments: vec!["test".to_string()],
@@ -4534,6 +4582,7 @@ mod tests {
                 },
             }];
             events.extend(listing(vec![PackageListItem {
+                installed_by: selfie::package::installer::InstalledBy::NothingFound,
                 check_command: Some("c".to_string()),
                 name: "p".to_string(),
                 environments: vec!["test".to_string()],
@@ -5431,12 +5480,14 @@ mod tests {
 
         let mut events = listing(vec![
             PackageListItem {
+                installed_by: selfie::package::installer::InstalledBy::NothingFound,
                 check_command: None,
                 name: "ripgrep".to_string(),
                 environments: vec!["macos".to_string()],
                 status: EnvironmentStatus::Installed,
             },
             PackageListItem {
+                installed_by: selfie::package::installer::InstalledBy::NothingFound,
                 check_command: None,
                 name: "missing-pkg".to_string(),
                 environments: vec!["macos".to_string()],
@@ -5659,6 +5710,7 @@ mod tests {
         let events = vec![PackageEvent::EnvironmentStatusChecked {
             operation_info: test_op_info(),
             environment_status: EnvironmentStatusData {
+                installed_by: selfie::package::installer::InstalledBy::NothingFound,
                 environment_name: "test".to_string(),
                 is_current: true,
                 install_command: Some("true".to_string()),
@@ -5687,6 +5739,7 @@ mod tests {
             PackageEvent::EnvironmentStatusChecked {
                 operation_info: test_op_info(),
                 environment_status: EnvironmentStatusData {
+                    installed_by: selfie::package::installer::InstalledBy::NothingFound,
                     environment_name: "macos".to_string(),
                     is_current: true,
                     install_command: Some("brew install git".to_string()),

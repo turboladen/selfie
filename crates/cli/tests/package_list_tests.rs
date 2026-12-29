@@ -674,7 +674,7 @@ mod table {
         assert_eq!(bat[1], "bat", "{bat:?}");
         assert_eq!(bat[2], "Installed", "{bat:?}");
         assert!(
-            bat[3].contains("*test-env") && bat[3].contains("other-env"),
+            bat[4].contains("*test-env") && bat[4].contains("other-env"),
             "{bat:?}"
         );
         assert!(!stdout.contains("Installed ("), "{stdout}");
@@ -686,7 +686,7 @@ mod table {
         let stdout = listing(&["package", "list"]);
 
         assert!(!stdout.contains("Environments"), "{stdout}");
-        assert_eq!(row(&stdout, "bat").len(), 3, "{stdout}");
+        assert_eq!(row(&stdout, "bat").len(), 4, "{stdout}");
     }
 
     #[test]
@@ -963,6 +963,72 @@ fn list(temp_dir: &tempfile::TempDir, flags: &[&str], code: i32) -> (String, Str
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     )
+}
+
+// Writes a spec whose install command is `brew`, never run here, and puts its
+// program where `folder` says, under the sandbox's home directory.
+fn add_program(temp_dir: &tempfile::TempDir, name: &str, folder: &str) {
+    let spec = format!(
+        "name: {name}\nenvironments:\n  test-env:\n    install: \"brew install {name}\"\n    check: \"true\"\n"
+    );
+    fs::create_dir_all(temp_dir.path().join("packages")).unwrap();
+    fs::write(temp_dir.path().join(format!("packages/{name}.yml")), spec).unwrap();
+    let folder = temp_dir.path().join(folder);
+    fs::create_dir_all(&folder).unwrap();
+    test_common::write_executable(&folder.join(name), "");
+}
+
+// A conflict is an answer, so finding one is clean.
+#[test]
+fn conflicts_lists_only_the_packages_from_another_installer() {
+    let temp_dir = setup_default_test_config();
+    add_program(&temp_dir, "sandbox-stray", ".cargo/bin");
+    add_program(&temp_dir, "sandbox-placed", ".local/bin");
+
+    let (stdout, _) = list(&temp_dir, &["--conflicts"], CLEAN);
+    assert!(stdout.contains("┆ ⚠ cargo "), "{stdout}");
+    assert!(!stdout.contains("sandbox-placed"), "{stdout}");
+    assert!(
+        stdout.contains("1 of 2 packages has conflicting installers in environment 'test-env'"),
+        "{stdout}"
+    );
+
+    // Control: a plain listing shows both, the second with its folder, which
+    // names no installer and so is no conflict.
+    let (stdout, _) = list(&temp_dir, &[], CLEAN);
+    assert!(stdout.contains("┆ ⚠ cargo "), "{stdout}");
+    assert!(stdout.contains("/.local/bin "), "{stdout}");
+}
+
+#[test]
+fn conflicts_is_refused_with_either_other_flag() {
+    let temp_dir = setup_default_test_config();
+
+    for other in ["--not-installed", "--all-environments"] {
+        let (_, stderr) = list(&temp_dir, &["--conflicts", other], USAGE);
+        assert!(stderr.contains("cannot be used with"), "{other}: {stderr}");
+    }
+}
+
+#[test]
+fn a_status_card_says_what_installed_the_package() {
+    let temp_dir = setup_default_test_config();
+    add_program(&temp_dir, "sandbox-stray", ".cargo/bin");
+    add_checked(&temp_dir, &[("sandbox-absent", Some("true"))]);
+    let card = |name: &str| {
+        let mut command = sandboxed_command(&temp_dir);
+        let assert = command.args(["package", "status", name]).assert();
+        let output = assert.code(CLEAN).get_output().stdout.clone();
+        String::from_utf8(output).unwrap()
+    };
+
+    let stray = card("sandbox-stray");
+    assert!(stray.contains("⚠ cargo"), "{stray}");
+    assert!(stray.contains("(expected homebrew)"), "{stray}");
+
+    // Control: with no program found there is nothing to say.
+    let absent = card("sandbox-absent");
+    assert!(!absent.contains("Installed by"), "{absent}");
 }
 
 const SUGGESTED: &str = "Add --not-installed to list only";

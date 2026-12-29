@@ -975,8 +975,8 @@ environments: {}
             )
             .as_deref(),
             Some(
-                "unknown field 'chk'; expected one of: name, homepage, description, dotfiles, \
-                 post_install_note, environments"
+                "unknown field 'chk'; expected one of: name, homepage, description, executables, \
+                 dotfiles, post_install_note, environments"
             )
         );
         assert_eq!(

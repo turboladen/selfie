@@ -830,3 +830,74 @@ fn a_quote_in_a_directory_does_not_end_a_listed_path() {
         );
     }
 }
+
+// A status and a listing say which program came from where, and what the install
+// command names. `conflicts` leaves out the package whose folder names no
+// installer, and still counts it.
+#[test]
+fn a_package_from_another_installer_is_a_conflict() {
+    let (_temp, home) = sandbox();
+    for (name, folder) in [
+        ("sandbox-stray", ".cargo/bin"),
+        ("sandbox-placed", ".local/bin"),
+    ] {
+        std::fs::write(
+            home.join(format!("packages/{name}.yaml")),
+            format!(
+                "name: {name}\nexecutables: [{name}, sandbox-missing]\nenvironments:\n  sandbox:\n    install: \"brew install {name}\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir_all(home.join(folder)).unwrap();
+        test_common::write_executable(&home.join(folder).join(name), "");
+    }
+    let stray = json!({
+        "state": "conflict",
+        "programs": [
+            { "name": "sandbox-stray", "from": [{ "installer": "cargo" }] },
+            { "name": "sandbox-missing", "from": [] },
+        ],
+        "expected": ["homebrew"],
+    });
+    let mut server = Server::spawn(&home);
+    server.initialize();
+
+    let (status, _) = server.call_with(
+        "selfie_package_status",
+        &json!({ "package": "sandbox-stray" }),
+    );
+    assert_eq!(status["data"][0]["installed_by"], stray, "{status}");
+
+    let rows = |body: &Value| -> Vec<(Value, Value)> {
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["type"] == "package_list_item")
+            .map(|row| (row["name"].clone(), row["installed_by"].clone()))
+            .collect()
+    };
+    let (conflicts, _) = server.call_with("selfie_package_list", &json!({ "conflicts": true }));
+    assert_eq!(rows(&conflicts), [(json!("sandbox-stray"), stray)]);
+    let summary = conflicts["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["type"] == "package_list_summary")
+        .unwrap();
+    assert_eq!(summary["conflicts_count"], 1, "{conflicts}");
+    assert_eq!(summary["total_packages"], 3, "{conflicts}");
+
+    let (all, _) = server.call_with("selfie_package_list", &json!({}));
+    let named = |name: &str| {
+        let rows = rows(&all);
+        rows.into_iter().find(|(row, _)| row == name).unwrap().1
+    };
+    assert_eq!(named("sandbox-sentinel"), Value::Null);
+    let placed = named("sandbox-placed");
+    assert_eq!(placed["state"], "clean", "{placed}");
+    assert_eq!(
+        placed["programs"][0]["from"],
+        json!([{ "installer": null, "folder": home.join(".local/bin") }])
+    );
+}

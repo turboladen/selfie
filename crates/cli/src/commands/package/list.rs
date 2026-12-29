@@ -16,6 +16,7 @@ struct ListRow {
     name: String,
     result: RowResult,
     status: Shown,
+    installed_by: Shown,
     /// The environments cell, filled under `--all-environments`.
     environments: Option<Shown>,
 }
@@ -106,6 +107,7 @@ fn format_list_item(
         name: package_item.name.clone(),
         result,
         status,
+        installed_by: status_style::format_list_installed_by(&package_item.installed_by),
         environments,
     }
 }
@@ -157,18 +159,28 @@ fn handle_list_event(
             // One table, the answer: each package's status, and its environments
             // under `--all-environments`, in their own columns.
             let mut table = SafeTable::new();
-            let mut header = vec![lit!(""), lit!("Package"), lit!("Status")];
+            let mut header = vec![
+                lit!(""),
+                lit!("Package"),
+                lit!("Status"),
+                lit!("Installed by"),
+            ];
             if show_all {
                 header.push(lit!("Environments"));
             }
             table.set_header(header);
             let package_dir = std::path::Path::new(&package_list.package_directory);
             let failed = |text: Shown| Cell::from(status_style::styled_text(text, |s| s.red()));
-            let mut add = |result: &RowResult, name: &str, status: Cell, envs: Option<Shown>| {
+            let mut add = |result: &RowResult,
+                           name: &str,
+                           status: Cell,
+                           installed_by: Option<Shown>,
+                           envs: Option<Shown>| {
                 let mut row = vec![
                     row_marker(result).into(),
                     crate::terminal_text::Name::new(name).into(),
                     status,
+                    installed_by.map_or_else(|| lit!("-").into(), Cell::from),
                 ];
                 if show_all {
                     row.push(
@@ -182,6 +194,7 @@ fn handle_list_event(
                     &row.result,
                     &row.name,
                     row.status.clone().into(),
+                    Some(row.installed_by.clone()),
                     row.environments.clone(),
                 );
             }
@@ -195,6 +208,7 @@ fn handle_list_event(
                     &RowResult::Failure,
                     &filename,
                     failed(shown!("unparsable: {}", crate::received::composed(invalid))),
+                    None,
                     None,
                 );
             }
@@ -213,6 +227,7 @@ fn handle_list_event(
                         DisplayPath::of(shown),
                         crate::received::composed(&refused.reason)
                     )),
+                    None,
                     None,
                 );
             }
@@ -471,6 +486,7 @@ mod tests {
     fn test_handle_list_event_with_valid_packages() {
         let config = CliConfig::wrap_for_test(test_common::test_config());
         let package_item = selfie::package::event::PackageListItem {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             check_command: None,
             name: "test-package".to_string(),
 
@@ -545,6 +561,7 @@ mod tests {
     fn test_handle_list_event_mixed_packages_and_environment_stats() {
         let config = CliConfig::wrap_for_test(test_common::test_config());
         let package_item = selfie::package::event::PackageListItem {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             check_command: None,
             name: "test-package".to_string(),
 
@@ -621,6 +638,7 @@ mod tests {
         let completed_zebra = event::PackageEvent::PackageListItemCompleted {
             operation_info: test_common::create_test_operation_info("package_list", "", TEST_ENV),
             package_item: PackageListItem {
+                installed_by: selfie::package::installer::InstalledBy::NothingFound,
                 check_command: None,
                 name: "zebra".to_string(),
 
@@ -633,6 +651,7 @@ mod tests {
         let completed_alpha = event::PackageEvent::PackageListItemCompleted {
             operation_info: test_common::create_test_operation_info("package_list", "", TEST_ENV),
             package_item: PackageListItem {
+                installed_by: selfie::package::installer::InstalledBy::NothingFound,
                 check_command: None,
                 name: "alpha".to_string(),
 
@@ -668,6 +687,7 @@ mod tests {
                 valid_packages: names
                     .iter()
                     .map(|name| PackageListItem {
+                        installed_by: selfie::package::installer::InstalledBy::NothingFound,
                         check_command: None,
                         name: (*name).to_string(),
                         environments: vec![TEST_ENV.to_string()],
@@ -724,6 +744,7 @@ mod tests {
 
         // Success variant
         let success_item = PackageListItem {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             check_command: None,
             name: "ripgrep".to_string(),
 
@@ -738,6 +759,7 @@ mod tests {
 
         // Failure variant
         let failure_item = PackageListItem {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             check_command: None,
             name: "missing-pkg".to_string(),
 
@@ -752,6 +774,7 @@ mod tests {
 
         // Warning variant (no check command)
         let warning_item = PackageListItem {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             check_command: None,
             name: "no-check".to_string(),
 
@@ -766,6 +789,7 @@ mod tests {
 
         // N/A variant (not in this environment)
         let na_item = PackageListItem {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             check_command: None,
             name: "elsewhere".to_string(),
 
@@ -783,6 +807,7 @@ mod tests {
     fn a_canceled_check_is_a_warning_row() {
         let config = CliConfig::wrap_for_test(test_common::test_config());
         let item = PackageListItem {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             check_command: None,
             name: "slow".to_string(),
             environments: vec![TEST_ENV.to_string()],
@@ -803,6 +828,7 @@ mod tests {
     fn test_handle_list_event_package_item_completed() {
         let config = CliConfig::wrap_for_test(test_common::test_config());
         let package_item = PackageListItem {
+            installed_by: selfie::package::installer::InstalledBy::NothingFound,
             check_command: None,
             name: "test-package".to_string(),
 

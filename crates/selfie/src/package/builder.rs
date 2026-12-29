@@ -9,6 +9,7 @@ pub struct PackageBuilder {
     description: Option<String>,
     dotfiles: Vec<DotfileEntry>,
     post_install_note: Option<String>,
+    executables: Option<Vec<String>>,
     environments: Environments,
     path: PathBuf,
     origin: SpecOrigin,
@@ -47,6 +48,13 @@ impl PackageBuilder {
     #[must_use]
     pub fn post_install_note(mut self, note: &str) -> Self {
         self.post_install_note = Some(note.to_string());
+        self
+    }
+
+    /// List the programs this package installs
+    #[must_use]
+    pub fn executables(mut self, executables: &[&str]) -> Self {
+        self.executables = Some(executables.iter().map(ToString::to_string).collect());
         self
     }
 
@@ -98,6 +106,9 @@ impl PackageBuilder {
             self.environments,
             self.path,
         );
+        package.executables = self
+            .executables
+            .map(|names| names.into_iter().map(super::unspanned).collect());
         package.set_origin(self.origin);
         package
     }

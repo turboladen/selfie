@@ -126,6 +126,49 @@ URL to the package's homepage or repository.
 homepage: https://github.com/BurntSushi/ripgrep
 ```
 
+### `executables`
+
+The programs the package installs, when their names differ from the package's:
+
+```yaml
+name: ripgrep
+executables: [rg]
+```
+
+selfie looks for these programs to tell where the package was installed from. Without this key, it
+looks for one named after the package. A package can list several, such as `[node, npm, npx]`; list
+the ones worth checking, not every program it installs. An empty list, `[]`, says that the package
+installs no program, for a package whose name is also some other tool's command.
+
+Each entry is a file name with no folder, listed once. `selfie spec validate` reports any other as
+an error.
+
+#### Where a package was installed from
+
+`selfie package status` and `selfie package list` show what installed each package, such as
+`homebrew`, `cargo`, `bun`, `uv` or `npm`. selfie works it out from the paths of the package's
+programs. It searches the folders of your login shell's `PATH`, then the folders installers usually
+use, and follows each link to its file. A program in a folder selfie does not recognize shows that
+folder, and a package with no program found, such as an app or a font, shows none.
+
+A `⚠` marks a conflict:
+
+- a program has copies from two installers;
+- a program came from an installer that the environment's `install` command does not name, such as a
+  `cargo` copy of a package that installs with `brew install`; or
+- the package's programs came from different installers.
+
+A copy that is part of macOS, or inside an app, counts only when there is no other. A formula that
+Homebrew does not link, such as `curl`, counts beside those copies but not beside another
+installer's, since it is often there only as a dependency. An `install` command that names no
+package manager, such as `curl … | sh`, expects none in particular, and what an `echo` or `printf`
+prints is not read as one.
+
+`selfie package list --conflicts` lists only the packages with a conflict. It exits `0`, since a
+conflict is an answer, and `3` when selfie cannot say: it could not read your login shell's `PATH`,
+the search took longer than `command_timeout`, or a spec's `executables` holds something that is not
+a program's name.
+
 ### `dotfiles`
 
 A list of dotfile mappings that define files to deploy from your dotfiles repository to their target
@@ -2385,10 +2428,11 @@ underscore. Only these four names are affected inside a dotfile entry:
 
 ### The same rule applies to a package's top-level keys
 
-A package file accepts `name`, `homepage`, `description`, `dotfiles`, `post_install_note` and
-`environments`. Any other key at the top level is refused — a misspelling such as `configs:`, and an
-underscore-prefixed anchor whose name is one of those fields (`_dotfiles`, `_name`, …). An anchor
-whose name is not a field, such as `_brew:` or `_target:`, is legal and left alone.
+A package file accepts `name`, `homepage`, `description`, `executables`, `dotfiles`,
+`post_install_note` and `environments`. Any other key at the top level is refused — a misspelling
+such as `configs:`, and an underscore-prefixed anchor whose name is one of those fields
+(`_dotfiles`, `_name`, …). An anchor whose name is not a field, such as `_brew:` or `_target:`, is
+legal and left alone.
 
 ```yaml
 name: myapp
@@ -2410,7 +2454,7 @@ successful and did nothing.
 `selfie dotfiles deploy` therefore **refuses the whole package** and names every such key:
 
 ```
-⚠ Skipping package 'myapp': '_dotfiles' cannot be told apart from a misspelling of the 'dotfiles' field; rename it, or correct it to 'dotfiles'. Anchors are legal here; only a name matching a top-level field is refused. Unknown field 'configs'; expected one of: name, homepage, description, dotfiles, post_install_note, environments
+⚠ Skipping package 'myapp': '_dotfiles' cannot be told apart from a misspelling of the 'dotfiles' field; rename it, or correct it to 'dotfiles'. Anchors are legal here; only a name matching a top-level field is refused. Unknown field 'configs'; expected one of: name, homepage, description, executables, dotfiles, post_install_note, environments
 ```
 
 When several packages are refused for the same reason, `selfie dotfiles deploy`,
@@ -2429,7 +2473,7 @@ package file refuse them too — all three agree on the set.
 because each was given one package name and has nothing else to do:
 
 ```
-Cannot use package `myapp`: unknown field 'configs'; expected one of: name, homepage, description, dotfiles, post_install_note, environments
+Cannot use package `myapp`: unknown field 'configs'; expected one of: name, homepage, description, executables, dotfiles, post_install_note, environments
 ```
 
 They ask before looking up the command they are about to run, since that lookup is where the harm

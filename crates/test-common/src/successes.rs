@@ -13,9 +13,9 @@ use selfie::package::port::PackageRepoError;
 /// One success of every [`OperationSuccess`] variant, each naming
 /// `environment`, `package` and `path` wherever its variant names one, with
 /// gaps for the variants that carry them. `PackageInstalled` appears twice:
-/// once already installed at `path`, once installed with gaps. So does
-/// `PackageListGenerated`: once for the current environment, once for the
-/// packages not installed.
+/// once already installed at `path`, once installed with gaps.
+/// `PackageListGenerated` appears three times: for the current environment, for
+/// the packages not installed, and for those with conflicting installers.
 ///
 /// # Panics
 ///
@@ -92,6 +92,7 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
                 listed: 9,
                 not_installed: 3,
                 no_check: 1,
+                ..ListCounts::default()
             },
             installed: vec![package.to_string()],
             dependencies: vec![package.to_string()],
@@ -139,6 +140,20 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
                 listed: 5,
                 not_installed: 2,
                 no_check: 1,
+                ..ListCounts::default()
+            },
+            invalid_count: 1,
+            refused_specs: 1,
+            gaps: gaps(),
+            environment: environment.to_string(),
+            steps_completed: steps(),
+        },
+        OperationSuccess::PackageListGenerated {
+            scope: ListScope::Conflicts,
+            counts: ListCounts {
+                listed: 5,
+                conflicts: 2,
+                ..ListCounts::default()
             },
             invalid_count: 1,
             refused_specs: 1,

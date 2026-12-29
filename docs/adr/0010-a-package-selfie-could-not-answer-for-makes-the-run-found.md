@@ -14,7 +14,9 @@ decides how often an install run checks and installs a package, and by
 [0012](0012-which-spec-files-are-packages-is-decided-once-from-the-files-names.md), which makes "two
 files claim the name" reachable from every listing, and by
 [0023](0023-a-bulk-install-tries-each-package-once-and-follows-no-recommends.md), which adds the
-packages an install of every package covers.
+packages an install of every package covers, and by
+[0025](0025-where-a-package-came-from-is-read-from-its-programs-paths.md), which adds a gap for
+`package list --conflicts`.
 
 ## Context
 
@@ -56,12 +58,13 @@ the results; none of them matches on a check result or a status to decide it aga
 
 ### 2. Which packages a command covers
 
-| command                 | covers                                                                                                                                            |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `package list`          | every row it prints, including specs it cannot parse                                                                                              |
-| `package status`        | the package, once it loads and selfie will read it, and each of its dependencies                                                                  |
-| `package install`       | the package and each dependency it installed this run                                                                                             |
-| `package install --all` | every row `package list` prints, and each package it installed ([0023](0023-a-bulk-install-tries-each-package-once-and-follows-no-recommends.md)) |
+| command                    | covers                                                                                                                                                                                |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `package list`             | every row it prints, including specs it cannot parse                                                                                                                                  |
+| `package status`           | the package, once it loads and selfie will read it, and each of its dependencies                                                                                                      |
+| `package list --conflicts` | each row it prints, including specs it cannot parse and packages whose installer selfie could not look up ([0025](0025-where-a-package-came-from-is-read-from-its-programs-paths.md)) |
+| `package install`          | the package and each dependency it installed this run                                                                                                                                 |
+| `package install --all`    | every row `package list` prints, and each package it installed ([0023](0023-a-bulk-install-tries-each-package-once-and-follows-no-recommends.md))                                     |
 
 A recommendation is never covered. A recommended package that fails or gives no answer is warned
 about, and the run's verdict does not change, as 0006 already says for a failed recommendation.

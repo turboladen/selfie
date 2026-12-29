@@ -7,6 +7,7 @@
 
 pub mod metadata;
 
+use crate::package::installer::InstalledBy;
 use std::num::NonZeroUsize;
 
 pub use self::metadata::OperationType;
@@ -2744,6 +2745,23 @@ impl Composed for OperationSuccess {
                 .append(no_check_clause(counts.no_check))
                 .append(gap_clauses(gaps)),
             OperationSuccess::PackageListGenerated {
+                scope: ListScope::Conflicts,
+                counts,
+                gaps,
+                environment,
+                ..
+            } => Parts::new()
+                .word(counts.conflicts)
+                .text(" of ")
+                .word(counts.listed)
+                .text(" ")
+                .text(crate::pluralize(counts.listed, "package", "packages"))
+                .text(" ")
+                .text(crate::pluralize(counts.conflicts, "has", "have"))
+                .text(" conflicting installers")
+                .append(in_environment(environment))
+                .append(gap_clauses(gaps)),
+            OperationSuccess::PackageListGenerated {
                 scope: ListScope::CurrentEnvironment | ListScope::AllEnvironments,
                 counts,
                 invalid_count,
@@ -4817,6 +4835,8 @@ pub struct EnvironmentStatusData {
     pub recommends: Vec<String>,
     pub recommend_statuses: Vec<DependencyStatus>,
     pub status: EnvironmentStatus,
+    /// Where the package's programs were installed from.
+    pub installed_by: InstalledBy,
 }
 
 /// Status of a package in an environment
@@ -5049,6 +5069,8 @@ pub enum UnknownStatus {
     NoCheckCommand,
     /// The check command gave no answer.
     CheckFailed(CheckFailure),
+    /// A listing of conflicts could not tell what installed the package.
+    InstallerUnknown(CheckFailure),
     /// The lookup returned an error no lookup is expected to return. It is
     /// reported as itself, with no label.
     Error(crate::package::port::PackageRepoError),
@@ -5061,7 +5083,7 @@ impl UnknownStatus {
     pub fn kind(&self) -> Option<&'static str> {
         Some(match self {
             Self::LookupFailed(failure) => failure.kind(),
-            Self::CheckFailed(failure) => failure.kind(),
+            Self::CheckFailed(failure) | Self::InstallerUnknown(failure) => failure.kind(),
             Self::Refused { .. } => "refused",
             Self::NotInEnvironment => "not_in_environment",
             Self::NoCheckCommand => "no_check_command",
@@ -5106,6 +5128,7 @@ impl UnknownStatus {
             }
             Self::CheckFailed(CheckFailure::Canceled { .. }) => "canceled",
             Self::CheckFailed(CheckFailure::Internal(_)) => "selfie failed running its check",
+            Self::InstallerUnknown(_) => "what installed it is unknown",
             Self::Error(_) => "an unexpected lookup error",
         }
     }
@@ -5122,7 +5145,7 @@ impl UnknownStatus {
             Self::LookupFailed(_) => Coverage::Unanswered,
             Self::Refused { .. } => Coverage::Unanswered,
             Self::Error(_) => Coverage::Error,
-            Self::CheckFailed(failure) => match failure {
+            Self::CheckFailed(failure) | Self::InstallerUnknown(failure) => match failure {
                 CheckFailure::TimedOut(_) => Coverage::Unanswered,
                 CheckFailure::InputRequired { .. } => Coverage::Unanswered,
                 CheckFailure::CouldNotStart { .. } => Coverage::Unanswered,
@@ -5148,7 +5171,7 @@ impl Composed for UnknownStatus {
             }
             Self::NotInEnvironment => Parts::new().text("not in current environment"),
             Self::NoCheckCommand => Parts::new().text("no check command"),
-            Self::CheckFailed(failure) => failure.parts(),
+            Self::CheckFailed(failure) | Self::InstallerUnknown(failure) => failure.parts(),
             Self::Error(error) => error.parts(),
         }
     }
@@ -5172,11 +5195,16 @@ pub enum ListScope {
     /// The current environment's packages that are not installed, with those
     /// selfie could not answer for. A package with no check command is left out.
     NotInstalled,
+    /// The current environment's packages with a program that something other
+    /// than the one expected installer put there, with those whose installer
+    /// selfie could not look up.
+    Conflicts,
 }
 
 impl ListScope {
-    /// Whether a listing of this scope shows a package with `status`.
-    pub(crate) fn shows(self, status: &EnvironmentStatus) -> bool {
+    /// Whether a listing of this scope shows `item`.
+    pub(crate) fn shows(self, item: &PackageListItem) -> bool {
+        let status = &item.status;
         match self {
             ListScope::CurrentEnvironment | ListScope::AllEnvironments => true,
             // A package selfie could not answer for may be missing, and it
@@ -5185,6 +5213,10 @@ impl ListScope {
                 matches!(status, EnvironmentStatus::NotInstalled { .. })
                     || matches!(status, EnvironmentStatus::Unknown(reason)
                         if reason.coverage() != Coverage::Answered)
+            }
+            ListScope::Conflicts => {
+                item.installed_by.is_conflict()
+                    || matches!(item.installed_by, InstalledBy::Unknown(_))
             }
         }
     }
@@ -5200,18 +5232,24 @@ pub struct ListCounts {
     pub not_installed: usize,
     /// Packages with no check command.
     pub no_check: usize,
+    /// Packages with conflicting installers.
+    pub conflicts: usize,
 }
 
 impl ListCounts {
     /// Count `items`, which must be every package listed.
     #[must_use]
     pub fn of<'a>(items: impl IntoIterator<Item = &'a PackageListItem>) -> Self {
-        let statuses: Vec<_> = items.into_iter().map(|item| &item.status).collect();
+        let items: Vec<_> = items.into_iter().collect();
         let count = |wanted: fn(&EnvironmentStatus) -> bool| {
-            statuses.iter().filter(|status| wanted(status)).count()
+            items.iter().filter(|item| wanted(&item.status)).count()
         };
         Self {
-            listed: statuses.len(),
+            listed: items.len(),
+            conflicts: items
+                .iter()
+                .filter(|item| item.installed_by.is_conflict())
+                .count(),
             not_installed: count(|status| matches!(status, EnvironmentStatus::NotInstalled { .. })),
             no_check: count(|status| {
                 matches!(
@@ -5252,6 +5290,8 @@ pub struct PackageListItem {
     /// The check command run for this item, when there is one.
     pub check_command: Option<String>,
     pub status: EnvironmentStatus,
+    /// Where the package's programs were installed from.
+    pub installed_by: InstalledBy,
 }
 
 /// Information about a spec (definition only, no runtime status)
@@ -6629,6 +6669,12 @@ mod tests {
                     std::io::Error::other("e"),
                 ))),
                 Coverage::Error,
+            ),
+            (
+                UnknownStatus::InstallerUnknown(CheckFailure::ResultUnreadable {
+                    message: Parts::new().text("r").into(),
+                }),
+                Coverage::Unanswered,
             ),
         ];
         // In `every_check_failure`'s order.

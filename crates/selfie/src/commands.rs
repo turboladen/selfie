@@ -1,11 +1,13 @@
 //! Command execution abstractions and implementations
 
 mod clean;
+mod programs;
 mod redact;
 pub mod runner;
 pub mod shell;
 mod terminal;
 
+pub use programs::ProgramCopy;
 pub use redact::{LONGEST_WORD, LineCut, RedactedText, open_word_start, redact_urls};
 pub use runner::{
     BoundedOutput, BoundedText, CommandError, CommandOutput, CommandRunner, ContentOutput, Elision,

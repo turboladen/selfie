@@ -169,10 +169,13 @@ async fn dispatch_package_command(
         PackageSubcommands::List {
             all_environments,
             not_installed,
+            conflicts,
         } => {
-            // clap refuses the two flags together.
+            // clap refuses any two of the flags together.
             let scope = if *not_installed {
                 ListScope::NotInstalled
+            } else if *conflicts {
+                ListScope::Conflicts
             } else if *all_environments {
                 ListScope::AllEnvironments
             } else {

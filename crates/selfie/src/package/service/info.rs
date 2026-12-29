@@ -21,6 +21,7 @@ use crate::{
             UnknownStatus,
         },
         git::GitStatusProvider,
+        installer::Located,
         port::PackageRepository,
         service::ProgressTracker,
     },
@@ -204,9 +205,14 @@ where
             }
         }
     }
-    let step = if checked.is_empty() {
+    let step = if env_config.is_none() {
         progress.next(sender, "Checking installation status").await;
         None
+    } else if checked.is_empty() {
+        // Reading the login shell's `PATH` runs a command even with no check to
+        // run.
+        let label = "Looking for installed programs";
+        Some(progress.next_waiting(sender, label).await)
     } else {
         Some(progress.next_waiting(sender, checks_label(&checked)).await)
     };
@@ -216,15 +222,19 @@ where
     let gaps = if let (Some(env_config), Some((dependencies, recommends))) = (env_config, looked_up)
     {
         let package_dir = config.package_directory();
-        let status = get_installation_status(
-            package_name,
-            current_env,
-            env_config,
-            package_dir,
-            command_runner,
-            token,
-        )
-        .await;
+        let programs = package_blob.package.programs();
+        let (status, located) = futures::join!(
+            get_installation_status(
+                package_name,
+                current_env,
+                env_config,
+                package_dir,
+                command_runner,
+                token,
+            ),
+            Located::find(command_runner, &programs, token),
+        );
+        let installed_by = located.judge(&programs, env_config.install());
         let max_concurrent = config.max_concurrency().get();
         let dependency_statuses = check_dependency_statuses(
             dependencies,
@@ -274,6 +284,7 @@ where
             recommends: env_config.recommends().to_vec(),
             recommend_statuses,
             status,
+            installed_by,
         };
 
         sender.send_environment_status(environment_status).await;
@@ -475,6 +486,15 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::process::Output;
     use tokio::sync::mpsc;
+
+    // A runner that finds no copy of any program.
+    fn runner_finding_nothing() -> MockCommandRunner {
+        let mut runner = MockCommandRunner::new();
+        runner
+            .expect_locate_programs()
+            .returning(|_, _| Box::pin(async { Ok(HashMap::new()) }));
+        runner
+    }
 
     // The step's label names the first three packages and counts the rest, so it
     // stays one line however many dependencies a package has.
@@ -787,7 +807,7 @@ environments:
             }
         });
 
-        let mut mock_runner = MockCommandRunner::new();
+        let mut mock_runner = runner_finding_nothing();
         mock_runner
             .expect_execute_bounded()
             .returning(|_, _, _| Box::pin(async { Ok(mock_command_output(true)) }));
@@ -868,7 +888,7 @@ environments:
             }
         });
 
-        let mut mock_runner = MockCommandRunner::new();
+        let mut mock_runner = runner_finding_nothing();
         mock_runner
             .expect_execute_bounded()
             .returning(|_, _, _| Box::pin(async { Ok(mock_command_output(true)) }));
@@ -955,7 +975,7 @@ environments:
             }
         });
 
-        let mut mock_runner = MockCommandRunner::new();
+        let mut mock_runner = runner_finding_nothing();
         mock_runner
             .expect_execute_bounded()
             .returning(|_, _, _| Box::pin(async { Ok(mock_command_output(true)) }));
@@ -1059,7 +1079,7 @@ environments:
             }
         });
 
-        let mut mock_runner = MockCommandRunner::new();
+        let mut mock_runner = runner_finding_nothing();
         mock_runner
             .expect_execute_bounded()
             .returning(|_, _, _| Box::pin(async { Ok(mock_command_output(true)) }));
@@ -1154,7 +1174,7 @@ environments:
             }
         });
 
-        let mut mock_runner = MockCommandRunner::new();
+        let mut mock_runner = runner_finding_nothing();
         // Main package check succeeds, dep check fails
         mock_runner.expect_execute_bounded().returning(|cmd, _, _| {
             let success = cmd != "false";
@@ -1223,7 +1243,7 @@ environments:
             ))
         });
 
-        let mut mock_runner = MockCommandRunner::new();
+        let mut mock_runner = runner_finding_nothing();
         mock_runner
             .expect_execute_bounded()
             .returning(|_, _, _| Box::pin(async { Ok(mock_command_output(true)) }));
@@ -1285,7 +1305,7 @@ environments:
             "test-pkg",
             &mock_repo,
             &config,
-            &MockCommandRunner::new(),
+            &runner_finding_nothing(),
             &sender,
             &mut ProgressTracker::new(2),
             &CancellationToken::new(),

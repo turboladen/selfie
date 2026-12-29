@@ -174,22 +174,25 @@ async fn a_status_waits_on_the_check_commands_it_runs() {
     assert!(waits[0].contains("bat"), "{waits:?}");
 }
 
-// Control: no check command, and nothing it depends on, so nothing runs.
+// With no check command, the status still waits on the login shell for its
+// `PATH`.
 #[tokio::test]
-async fn a_status_with_nothing_to_check_does_not_wait() {
+async fn a_status_with_nothing_to_check_waits_on_the_program_lookup() {
     let dir = TempDir::new().unwrap();
     write_spec(&dir, "bat", "    install: \"true\"\n");
     let service = create_service_test_service(&dir);
 
     let events = collect_events(service.status("bat").await).await;
 
-    assert!(waiting(&events).is_empty(), "{events:#?}");
+    assert_eq!(
+        waiting(&events),
+        ["Looking for installed programs".to_string()]
+    );
 }
 
-// Control: dependencies and recommends, none with a check command, so nothing
-// runs however much the package depends on.
+// Dependencies and recommends with no check command add nothing to wait on.
 #[tokio::test]
-async fn a_status_whose_dependencies_have_no_check_does_not_wait() {
+async fn a_status_whose_dependencies_have_no_check_waits_on_the_program_lookup() {
     let dir = TempDir::new().unwrap();
     write_spec(
         &dir,
@@ -202,7 +205,10 @@ async fn a_status_whose_dependencies_have_no_check_does_not_wait() {
 
     let events = collect_events(service.status("top").await).await;
 
-    assert!(waiting(&events).is_empty(), "{events:#?}");
+    assert_eq!(
+        waiting(&events),
+        ["Looking for installed programs".to_string()]
+    );
 }
 
 // The step names exactly the packages whose check runs, and the statuses keep
@@ -284,9 +290,10 @@ async fn a_listing_waits_on_its_check_commands_and_counts_them() {
     assert_eq!(waiting(&events), vec!["Checking 1 package".to_string()]);
 }
 
-// Control: no package has a check command, so the listing runs none.
+// With no check command to run, the listing still waits on the login shell for
+// its `PATH`.
 #[tokio::test]
-async fn a_listing_with_no_check_commands_does_not_wait() {
+async fn a_listing_with_no_check_commands_waits_on_the_program_lookup() {
     let dir = TempDir::new().unwrap();
     write_spec(&dir, "fd", "    install: \"true\"\n");
     let service = create_service_test_service(&dir);
@@ -294,6 +301,30 @@ async fn a_listing_with_no_check_commands_does_not_wait() {
     let events = collect_events(
         service
             .list(selfie::package::ListScope::CurrentEnvironment)
+            .await,
+    )
+    .await;
+
+    assert_eq!(
+        waiting(&events),
+        ["Looking for installed programs".to_string()]
+    );
+}
+
+// Control: no package is for this environment, so the listing runs nothing.
+#[tokio::test]
+async fn a_listing_of_other_environments_does_not_wait() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("fd.yml"),
+        "name: fd\nenvironments:\n  other:\n    install: \"true\"\n",
+    )
+    .unwrap();
+    let service = create_service_test_service(&dir);
+
+    let events = collect_events(
+        service
+            .list(selfie::package::ListScope::AllEnvironments)
             .await,
     )
     .await;
