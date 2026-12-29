@@ -244,6 +244,14 @@ impl ListParam {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct OneSpecParam {
+    /// Package or standalone dotfile spec to report on (reports on all if omitted)
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DeployParam {
     /// Specific package or config name (deploys all if omitted)
     #[serde(default)]
@@ -804,29 +812,35 @@ Rows are in package-name order, as `selfie package list` prints them."
 
     #[tool(
         name = "selfie_dotfiles_list",
-        description = "List the dotfile mappings `selfie dotfiles deploy` would use, with package name, environment (null for shared entries, or the environment name for environment-specific ones), target, `mode` (an octal string such as \"0600\", or null for an entry without one), and where the content comes from. `kind` is one of \"file\" (a repository file, given in `source`), \"template\" (a repository file in `source` rendered by substituting the named values in `vars`), \"command\" (the whole file is the stdout of `command`), or \"invalid\". For template and command entries only the var names and the command string are returned — never a resolved value, and no command is executed. If `dotfiles_directory` is set and no directory is at that path, a `warning` row says what is there instead — nothing, a file, a symlink whose destination is gone, or a path running through a non-directory — and the call carries on without standalone dotfiles. A dotfiles directory that is there and cannot be read, or whose path cannot be classified at all, fails the call: a `warning` row names it, and the result is an ERROR with status 'failure', since the listing would be missing every standalone dotfile. A package directory that cannot be read fails it too. A spec whose top level or any environment selfie will not trust, or a package spec that declares no environment, is left out of the entries and listed in the row's `refused` array with `package`, `path`, `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\", one row per file of a name several spec files claim, since none of them deploys; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason`. A listing with any `refused` row, or a spec that does not parse, is a successful call with status 'found' and `outcome` \"found\", with the package in `unanswered`, and it still lists everything it could read. An invalid entry in a spec it could read stays a row with status 'success'. A spec this tool could not load is reported as a `spec_skipped` row carrying its `kind`, `path` and `line`/`column`, the same shape every other tool uses. Its `level` is \"error\" for a file selfie would use and \"warning\" for a dotfiles spec whose name a package spec claims, which leaves nothing unanswered. The level describes the file, not the call, which succeeds with either. Branch on `kind`; `reason` is prose for display, not for matching. Fast — no commands executed."
+        description = "List the dotfile mappings `selfie dotfiles deploy` would use, with package name, environment (null for shared entries, or the environment name for environment-specific ones), target, `mode` (an octal string such as \"0600\", or null for an entry without one), and where the content comes from. Omit name to list every spec; with one, only that spec's entries and its own refusal are returned, nothing is said of any other spec, a dotfiles directory that cannot be read is a `warning` row that does not fail the call once the name is found, and a spec that declares no dotfiles gives no entries. A name is matched, and one that finds no spec selfie can use fails with a `reason`, as selfie_dotfiles_deploy describes. `kind` is one of \"file\" (a repository file, given in `source`), \"template\" (a repository file in `source` rendered by substituting the named values in `vars`), \"command\" (the whole file is the stdout of `command`), or \"invalid\". For template and command entries only the var names and the command string are returned — never a resolved value, and no command is executed. If `dotfiles_directory` is set and no directory is at that path, a `warning` row says what is there instead — nothing, a file, a symlink whose destination is gone, or a path running through a non-directory — and the call carries on without standalone dotfiles. A dotfiles directory that is there and cannot be read, or whose path cannot be classified at all, fails the call: a `warning` row names it, and the result is an ERROR with status 'failure', since the listing would be missing every standalone dotfile. A package directory that cannot be read fails it too. A spec whose top level or any environment selfie will not trust, or a package spec that declares no environment, is left out of the entries and listed in the row's `refused` array with `package`, `path`, `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\", one row per file of a name several spec files claim, since none of them deploys; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason`. A listing with any `refused` row, or a spec that does not parse, is a successful call with status 'found' and `outcome` \"found\", with the package in `unanswered`, and it still lists everything it could read. An invalid entry in a spec it could read stays a row with status 'success'. A spec this tool could not load is reported as a `spec_skipped` row carrying its `kind`, `path` and `line`/`column`, the same shape every other tool uses. Its `level` is \"error\" for a file selfie would use and \"warning\" for a dotfiles spec whose name a package spec claims, which leaves nothing unanswered. The level describes the file, not the call, which succeeds with either. Branch on `kind`; `reason` is prose for display, not for matching. Fast — no commands executed."
     )]
     async fn selfie_dotfiles_list(
         &self,
-        _: Parameters<NoParams>,
+        Parameters(params): Parameters<OneSpecParam>,
     ) -> Result<CallToolResult, McpError> {
         use selfie::dotfile_service::port::DotfileService;
 
-        let stream = self.dotfile_service.list().await;
+        let stream = match &params.name {
+            Some(name) => self.dotfile_service.list_of(name).await,
+            None => self.dotfile_service.list().await,
+        };
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
     }
 
     #[tool(
         name = "selfie_dotfiles_drift",
-        description = "Check deployed dotfiles for drift between repo sources and targets. Returns per-file drift status: each drifted target is one `dotfile_drift_detected` row. Its `drift_type` is \"repo_changed\", \"target_changed\", \"both_changed\", \"not_tracked\" (the target exists and does not match, and selfie has no record of deploying it), \"matches_not_recorded\" (selfie has no record of it, but the target already matches; not drift, so alone it leaves the status 'success', and selfie_dotfiles_deploy records it without changing the file) or \"new\" (never deployed, with nothing at the target; selfie_dotfiles_deploy deploys it, and the message counts it apart from drift), or null when only the mode differs. selfie_dotfiles_deploy redeploys a drifted entry too, but where the target changed it reports a conflict and leaves it unless `auto_accept` is true and the entry is not private. Its `mode` is `{found, wanted}` (octal strings such as \"0600\") when the target's mode is not the one the entry's `mode` names, and null otherwise; an entry with no `mode` in its spec is compared by content alone. A check that found drift, a new entry or an orphan, or that warned it could not judge a recorded target for orphans, is a successful call with status 'found' and `outcome` \"found\", and `unjudged_count` counts the targets it could not judge. When no package deploys anything in this environment there is nothing to judge: the warning still names the recorded targets, and the status stays 'success'. A check that found none of these has status 'success'. If drift refuses to check something — a spec it could not load (reported as a `spec_skipped` row whose `level` is \"error\"), a name several spec files in one directory claim where one of them failed to parse or has dotfiles for this environment (a name claimed only by install-only files is left to `selfie_package_install`, and a `dotfiles/` file under a name `packages/` claims only warns), a package a deploy would refuse whole (reported before any entry is checked as a `package_refused` row per package, with `package`, `paths` (its spec file, or every file claiming the name), `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\"; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason` (prose, shared by every package refused for it)), an entry a deploy would refuse (including two or more entries, of one spec or of several, that deploy to the same target), a source that escapes the package directory or cannot be read, a target that is a symlink (whether or not its content matches), a fifo, socket or device node, a directory, below a component that is not a directory (`condition` \"not_a_directory\", rather than `not_tracked` drift), or that cannot be read (each reported as a `dotfile_refused` row with no drift row, and left out of the total), or a dotfiles directory that cannot be read or cannot be classified — the call comes back as an ERROR result with status 'refused' and a non-zero `refused` count, even though the rest of the check ran. Each refused entry is a `dotfile_refused` row with `package`, `spec_target` (the target as the package file spells it), `condition` (what selfie found: \"collision\", \"invalid_entry\", \"target_rule\", \"escapes\", \"in_repository\" (a secret-bearing entry whose target would land in the package or dotfiles directory, or elsewhere in the git repository that holds the specs where git tracks or does not ignore the target or the '.selfie-*' temporary file written beside it), \"symlink\", \"irregular\", \"directory\", \"not_a_directory\", \"absent\", \"unreadable\", \"undetermined\" or \"earlier_program_failed\"; branch on it), `location` (where it found it: \"entry\", \"source\", \"template\", \"target\" or \"above_target\") and `message` (prose for display). A secret-bearing entry (a `command`, or a `source` with `vars`) whose mode differs from its `mode` is a `dotfile_drift_detected` row with a null `drift_type`, its content not compared; any other is reported as a `dotfile_skipped` row with `reason` \"unverifiable\" (and null `commands` and `link`) and counted in the result's `unverified_count` field; it is unverifiable by design, is not a refusal, and does not make the result an error. If `dotfiles_directory` is set and no directory is at that path, a `warning` row says what is there instead — nothing, a file, a symlink whose destination is gone, or a path running through a non-directory — and the call carries on without standalone dotfiles. A spec that could not be loaded is reported as a `spec_skipped` row. Its `level` is \"error\" for a file selfie would use and \"warning\" for a dotfiles spec whose name a package spec claims, which is not a refusal. It also carries `path`, `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching. A deploy state file that exists but cannot be read, is empty, or does not parse is reported as a `warning` row and the check carries on as though nothing had been deployed, so every entry then shows as untracked. One selfie could not write is reported as a `warning` row too, and an entry with no record is then \"not_tracked\", since selfie_dotfiles_deploy would stop before recording it. A file selfie deployed that no entry deploys to any more in this environment is reported as a `dotfile_orphaned` row with `source`, `target` and `package` (null when the record does not name one) and counted in the result's `orphan_count`; it is neither drift nor a refusal, and selfie never deletes it. The same file under another spelling (a symlinked directory, or a case-only change on a case-insensitive volume) is not an orphan. When selfie cannot see every entry (a spec it could not load or use, a package it refused, a dotfiles directory it could not read or that is missing, no home directory, or no package deploying anything in this environment), orphans are not judged and a `warning` row names the reason, so an `orphan_count` of 0 then means unjudged, not none. Targets are not compared with a spec file selfie could not load, one of several spec files claiming one name, or a dotfiles directory it could not read, so one `warning` row names every one (as `packages/<file>`, `dotfiles/<file>` or \"the dotfiles directory\"), unless no package deploys anything in this environment. A result that completed carries `steps`, `{completed, total}`, the operation's step count; no message carries a count, and a result with status 'failure' carries none. Every row that names a dotfile's source (`dotfile_deploying`, `dotfile_deployed`, `dotfile_skipped`, `dotfile_conflict` and `dotfile_orphaned`) carries `kind`: \"file\", \"template\", \"command\" or \"recorded\" (an old record naming no base directory). The kind says which of the other source fields apply: `source` is the file's full path, with a template's var names, or the command; `base` (\"packages\" or \"dotfiles\") and `relative_path` give the file relative to the directory it was read from, and `vars` lists a template's var names. An orphan's full path joins its recorded path to the directory configured now, so after `package_directory` or `dotfiles_directory` changes it names the new one; an orphan whose record names no base directory has a null `source` and gives `recorded_source`, the spelling the record holds."
+        description = "Check deployed dotfiles for drift between repo sources and targets. Omit name to check every spec; with one, only that spec's entries and the orphans last deployed from it are reported and counted, another spec selfie could not use or refuses whole, or a dotfiles directory it could not read, is a `warning` row and no refusal once the name is found, giving selfie_dotfiles_deploy the same name deploys only that spec, and a spec with no dotfiles in this environment is a `warning` row, with status 'success' unless the check finds an orphan last deployed from it or cannot judge a target recorded for it. A name is matched, and one that finds no spec selfie can use fails with a `reason`, as selfie_dotfiles_deploy describes. Returns per-file drift status: each drifted target is one `dotfile_drift_detected` row. Its `drift_type` is \"repo_changed\", \"target_changed\", \"both_changed\", \"not_tracked\" (the target exists and does not match, and selfie has no record of deploying it), \"matches_not_recorded\" (selfie has no record of it, but the target already matches; not drift, so alone it leaves the status 'success', and selfie_dotfiles_deploy records it without changing the file) or \"new\" (never deployed, with nothing at the target; selfie_dotfiles_deploy deploys it, and the message counts it apart from drift), or null when only the mode differs. selfie_dotfiles_deploy redeploys a drifted entry too, but where the target changed it reports a conflict and leaves it unless `auto_accept` is true and the entry is not private. Its `mode` is `{found, wanted}` (octal strings such as \"0600\") when the target's mode is not the one the entry's `mode` names, and null otherwise; an entry with no `mode` in its spec is compared by content alone. A check that found drift, a new entry or an orphan, or that warned it could not judge a recorded target for orphans, is a successful call with status 'found' and `outcome` \"found\", and `unjudged_count` counts the targets it could not judge. When no package deploys anything in this environment, a check without a name has nothing to judge: the warning still names the recorded targets, and the status stays 'success'. With a name, the recorded targets of that spec count in `unjudged_count`. A check that found none of these has status 'success'. If drift refuses to check something — a spec it could not load (reported as a `spec_skipped` row whose `level` is \"error\"), a name several spec files in one directory claim where one of them failed to parse or has dotfiles for this environment (a name claimed only by install-only files is left to `selfie_package_install`, and a `dotfiles/` file under a name `packages/` claims only warns), a package a deploy would refuse whole (reported before any entry is checked as a `package_refused` row per package, with `package`, `paths` (its spec file, or every file claiming the name), `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\"; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason` (prose, shared by every package refused for it)), an entry a deploy would refuse (including two or more entries, of one spec or of several, that deploy to the same target), a source that escapes the package directory or cannot be read, a target that is a symlink (whether or not its content matches), a fifo, socket or device node, a directory, below a component that is not a directory (`condition` \"not_a_directory\", rather than `not_tracked` drift), or that cannot be read (each reported as a `dotfile_refused` row with no drift row, and left out of the total), or a dotfiles directory that cannot be read or cannot be classified — the call comes back as an ERROR result with status 'refused' and a non-zero `refused` count, even though the rest of the check ran. Each refused entry is a `dotfile_refused` row with `package`, `spec_target` (the target as the package file spells it), `condition` (what selfie found: \"collision\", \"invalid_entry\", \"target_rule\", \"escapes\", \"in_repository\" (a secret-bearing entry whose target would land in the package or dotfiles directory, or elsewhere in the git repository that holds the specs where git tracks or does not ignore the target or the '.selfie-*' temporary file written beside it), \"symlink\", \"irregular\", \"directory\", \"not_a_directory\", \"absent\", \"unreadable\", \"undetermined\" or \"earlier_program_failed\"; branch on it), `location` (where it found it: \"entry\", \"source\", \"template\", \"target\" or \"above_target\") and `message` (prose for display). A secret-bearing entry (a `command`, or a `source` with `vars`) whose mode differs from its `mode` is a `dotfile_drift_detected` row with a null `drift_type`, its content not compared; any other is reported as a `dotfile_skipped` row with `reason` \"unverifiable\" (and null `commands` and `link`) and counted in the result's `unverified_count` field; it is unverifiable by design, is not a refusal, and does not make the result an error. If `dotfiles_directory` is set and no directory is at that path, a `warning` row says what is there instead — nothing, a file, a symlink whose destination is gone, or a path running through a non-directory — and the call carries on without standalone dotfiles. A spec that could not be loaded is reported as a `spec_skipped` row. Its `level` is \"error\" for a file selfie would use and \"warning\" for a dotfiles spec whose name a package spec claims, which is not a refusal. It also carries `path`, `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching. A deploy state file that exists but cannot be read, is empty, or does not parse is reported as a `warning` row and the check carries on as though nothing had been deployed, so every entry then shows as untracked. One selfie could not write is reported as a `warning` row too, and an entry with no record is then \"not_tracked\", since selfie_dotfiles_deploy would stop before recording it. A file selfie deployed that no entry deploys to any more in this environment is reported as a `dotfile_orphaned` row with `source`, `target` and `package` (null when the record does not name one) and counted in the result's `orphan_count`; it is neither drift nor a refusal, and selfie never deletes it. The same file under another spelling (a symlinked directory, or a case-only change on a case-insensitive volume) is not an orphan. When selfie cannot see every entry (a spec it could not load or use, a package it refused, a dotfiles directory it could not read or that is missing, no home directory, or no package deploying anything in this environment), orphans are not judged and a `warning` row names the reason, so an `orphan_count` of 0 then means unjudged, not none. Targets are not compared with a spec file selfie could not load, one of several spec files claiming one name, or a dotfiles directory it could not read, so one `warning` row names every one (as `packages/<file>`, `dotfiles/<file>` or \"the dotfiles directory\"), unless no package deploys anything in this environment. A result that completed carries `steps`, `{completed, total}`, the operation's step count; no message carries a count, and a result with status 'failure' carries none. Every row that names a dotfile's source (`dotfile_deploying`, `dotfile_deployed`, `dotfile_skipped`, `dotfile_conflict` and `dotfile_orphaned`) carries `kind`: \"file\", \"template\", \"command\" or \"recorded\" (an old record naming no base directory). The kind says which of the other source fields apply: `source` is the file's full path, with a template's var names, or the command; `base` (\"packages\" or \"dotfiles\") and `relative_path` give the file relative to the directory it was read from, and `vars` lists a template's var names. An orphan's full path joins its recorded path to the directory configured now, so after `package_directory` or `dotfiles_directory` changes it names the new one; an orphan whose record names no base directory has a null `source` and gives `recorded_source`, the spelling the record holds."
     )]
     async fn selfie_dotfiles_drift(
         &self,
-        _: Parameters<NoParams>,
+        Parameters(params): Parameters<OneSpecParam>,
     ) -> Result<CallToolResult, McpError> {
         use selfie::dotfile_service::port::DotfileService;
-        let stream = self.dotfile_service.check_drift().await;
+        let stream = match &params.name {
+            Some(name) => self.dotfile_service.check_drift_of(name).await,
+            None => self.dotfile_service.check_drift().await,
+        };
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
     }
@@ -2069,7 +2083,7 @@ mod tests {
         }
         let server = server_over(&packages, Some(&dotfiles));
 
-        let result = server.selfie_dotfiles_list(no_params()).await.unwrap();
+        let result = server.selfie_dotfiles_list(every_spec()).await.unwrap();
 
         let json = tool_json(&result);
         assert_eq!(result.is_error, Some(true), "got {json}");
@@ -3057,6 +3071,16 @@ mod tests {
         Parameters(NoParams {})
     }
 
+    pub(super) fn every_spec() -> Parameters<OneSpecParam> {
+        Parameters(OneSpecParam { name: None })
+    }
+
+    pub(super) fn one_spec(name: &str) -> Parameters<OneSpecParam> {
+        Parameters(OneSpecParam {
+            name: Some(name.to_string()),
+        })
+    }
+
     // The JSON a tool returned.
     pub(super) fn tool_json(result: &CallToolResult) -> serde_json::Value {
         let text = &result.content[0]
@@ -3325,7 +3349,7 @@ mod tests {
         let dotfiles = temp.path().join("missing-dotfiles");
 
         let server = server_over(&packages, Some(&dotfiles));
-        let json = tool_json(&server.selfie_dotfiles_list(no_params()).await.unwrap());
+        let json = tool_json(&server.selfie_dotfiles_list(every_spec()).await.unwrap());
 
         let warnings: Vec<&str> = json["data"]
             .as_array()
@@ -3585,13 +3609,110 @@ mod tests {
         }
     }
 
+    // Two packages and a standalone spec, none deployed, beside a package that does
+    // not parse.
+    fn specs_to_name() -> (tempfile::TempDir, LiveServer) {
+        let temp = tempfile::tempdir().unwrap();
+        let packages = temp.path().join("packages");
+        let dotfiles = temp.path().join("dotfiles");
+        for (directory, name) in [
+            (&packages, "alpha"),
+            (&packages, "beta"),
+            (&dotfiles, "starship"),
+        ] {
+            std::fs::create_dir_all(directory).unwrap();
+            std::fs::write(directory.join(format!("{name}rc")), "repo").unwrap();
+            std::fs::write(
+                directory.join(format!("{name}.yml")),
+                format!(
+                    "name: {name}\nenvironments:\n  test:\n    install: \"true\"\ndotfiles:\n  \
+                     - source: {name}rc\n    target: {}\n",
+                    temp.path().join(format!("{name}-target")).display()
+                ),
+            )
+            .unwrap();
+        }
+        std::fs::write(packages.join("broken.yml"), "name: [unclosed\n").unwrap();
+        std::fs::create_dir(temp.path().join("state")).unwrap();
+        let server = server_with(&packages, Some(&dotfiles), Some(&temp.path().join("state")));
+        (temp, server)
+    }
+
+    #[tokio::test]
+    async fn the_drift_tool_checks_only_the_named_spec() {
+        let (_temp, server) = specs_to_name();
+
+        for name in ["alpha", "starship"] {
+            let result = server.selfie_dotfiles_drift(one_spec(name)).await.unwrap();
+            let json = tool_json(&result);
+            assert_eq!(result.is_error, Some(false), "{json}");
+            assert_eq!(
+                row_types(&json),
+                ["dotfile_drift_detected", "warning"],
+                "{json}"
+            );
+            let rows = json["data"].to_string();
+            assert!(rows.contains(&format!("{name}-target")), "{json}");
+            assert_eq!(json["result"]["status"], "found", "{json}");
+        }
+
+        let result = server.selfie_dotfiles_drift(every_spec()).await.unwrap();
+        assert_eq!(result.is_error, Some(true), "the broken spec is a refusal");
+    }
+
+    #[tokio::test]
+    async fn the_list_tool_lists_only_the_named_spec() {
+        let (_temp, server) = specs_to_name();
+
+        for (name, other) in [("alpha", "starship"), ("starship", "alpha")] {
+            let result = server.selfie_dotfiles_list(one_spec(name)).await.unwrap();
+            let json = tool_json(&result);
+            assert_eq!(json["result"]["status"], "success", "{json}");
+            assert!(
+                json.to_string().contains(&format!("{name}-target")),
+                "{json}"
+            );
+            assert!(!json.to_string().contains(other), "{json}");
+            assert!(!json.to_string().contains("broken"), "{json}");
+        }
+
+        let json = tool_json(&server.selfie_dotfiles_list(every_spec()).await.unwrap());
+        assert_eq!(json["result"]["status"], "found", "{json}");
+    }
+
+    // A name that finds nothing gives the result the deploy tool gives, field for
+    // field.
+    #[tokio::test]
+    async fn a_name_no_spec_answers_fails_as_the_deploy_tool_does() {
+        let (_temp, server) = specs_to_name();
+
+        for (name, reason) in [("ghost", "not_found"), ("broken", "not_loaded")] {
+            let params: DeployParam =
+                serde_json::from_value(serde_json::json!({ "name": name })).unwrap();
+            let deploy = server
+                .selfie_dotfiles_deploy(Parameters(params))
+                .await
+                .unwrap();
+            let deploy = tool_json(&deploy);
+            for result in [
+                server.selfie_dotfiles_drift(one_spec(name)).await.unwrap(),
+                server.selfie_dotfiles_list(one_spec(name)).await.unwrap(),
+            ] {
+                let json = tool_json(&result);
+                assert_eq!(result.is_error, Some(true), "{json}");
+                assert_eq!(json["result"]["reason"], reason, "{json}");
+                assert_eq!(json["result"], deploy["result"], "{json}");
+            }
+        }
+    }
+
     // Drift names both the same way.
     #[tokio::test]
     async fn drift_names_what_it_could_not_check_in_one_row() {
         let (temp, packages, dotfiles) = two_unreadable_specs();
         let server = server_with(&packages, Some(&dotfiles), Some(&temp.path().join("state")));
 
-        let json = tool_json(&server.selfie_dotfiles_drift(no_params()).await.unwrap());
+        let json = tool_json(&server.selfie_dotfiles_drift(every_spec()).await.unwrap());
 
         assert_eq!(
             row_types(&json),
@@ -4096,7 +4217,7 @@ mod tests {
         .unwrap();
 
         let server = server_over(&packages, None);
-        let json = tool_json(&server.selfie_dotfiles_list(no_params()).await.unwrap());
+        let json = tool_json(&server.selfie_dotfiles_list(every_spec()).await.unwrap());
 
         assert!(
             json.to_string().contains("Anchors are legal here"),
@@ -4124,7 +4245,7 @@ mod tests {
         .unwrap();
 
         let server = server_over(&packages, None);
-        let json = tool_json(&server.selfie_dotfiles_list(no_params()).await.unwrap());
+        let json = tool_json(&server.selfie_dotfiles_list(every_spec()).await.unwrap());
 
         assert_eq!(json["result"]["status"], "found", "{json}");
         assert_eq!(json["result"]["outcome"], "found", "{json}");
@@ -4145,7 +4266,7 @@ mod tests {
         std::fs::write(packages.join("broken.yml"), "name: [unterminated\n").unwrap();
 
         let server = server_over(&packages, None);
-        let json = tool_json(&server.selfie_dotfiles_list(no_params()).await.unwrap());
+        let json = tool_json(&server.selfie_dotfiles_list(every_spec()).await.unwrap());
 
         assert_eq!(json["result"]["status"], "found", "{json}");
         assert_eq!(
@@ -4174,7 +4295,7 @@ mod tests {
         )
         .unwrap();
 
-        let json = tool_json(&server.selfie_dotfiles_list(no_params()).await.unwrap());
+        let json = tool_json(&server.selfie_dotfiles_list(every_spec()).await.unwrap());
 
         let list = json["data"]
             .as_array()
@@ -4260,7 +4381,7 @@ mod tests {
             "{info}"
         );
 
-        let dotfiles = tool_json(&server.selfie_dotfiles_list(no_params()).await.unwrap());
+        let dotfiles = tool_json(&server.selfie_dotfiles_list(every_spec()).await.unwrap());
         let scopes: Vec<_> = row(&dotfiles, "dotfile_list")["entries"]
             .as_array()
             .unwrap()
