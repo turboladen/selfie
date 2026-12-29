@@ -26,9 +26,9 @@ const RESPONSE_DEADLINE: Duration = Duration::from_secs(30);
 const EXIT_DEADLINE: Duration = Duration::from_secs(10);
 
 // Every tool the server registers, sorted.
-const TOOLS: [&str; 24] = [
-    "selfie_apply_dotfiles",
+const TOOLS: [&str; 23] = [
     "selfie_config_get",
+    "selfie_dotfiles_deploy",
     "selfie_dotfiles_drift",
     "selfie_dotfiles_list",
     "selfie_dotfiles_track",
@@ -39,7 +39,6 @@ const TOOLS: [&str; 24] = [
     "selfie_package_installed_by_all",
     "selfie_package_list",
     "selfie_package_status",
-    "selfie_package_track_dotfile",
     "selfie_spec_create",
     "selfie_spec_info",
     "selfie_spec_list",
@@ -437,7 +436,7 @@ fn a_failing_command_sends_the_client_no_url_credential() {
         // Both pipes of an install are forwarded.
         ("selfie_package_install", &named, 2),
         ("selfie_package_installed_by", &named, 1),
-        ("selfie_apply_dotfiles", &json!({}), 1),
+        ("selfie_dotfiles_deploy", &json!({}), 1),
     ] {
         let (body, failed) = server.call_with(tool, arguments);
         let body = body.to_string();
@@ -571,7 +570,7 @@ fn a_conflicts_diff_sends_the_client_nothing_before_an_at_sign() {
     let mut server = Server::spawn(&home);
     server.initialize();
 
-    let (body, _) = server.call_with("selfie_apply_dotfiles", &json!({ "name": "proxied" }));
+    let (body, _) = server.call_with("selfie_dotfiles_deploy", &json!({ "name": "proxied" }));
 
     let text = body.to_string();
     assert_secret_free(&text, FIXTURE_TOKEN, "the conflict");
@@ -595,7 +594,7 @@ fn an_unknown_argument_is_a_tool_error_naming_it() {
 
     for (tool, arguments, refusal) in [
         (
-            "selfie_apply_dotfiles",
+            "selfie_dotfiles_deploy",
             json!({ "dryRun": true }),
             "unknown field `dryRun`, expected one of `name`, `dry_run`, `auto_accept`",
         ),
@@ -731,7 +730,7 @@ fn a_secret_in_a_home_repository_deploys_only_once_git_ignores_it() {
 
     let mut server = Server::spawn(&home);
     server.initialize();
-    let (refused, failed) = server.call("selfie_apply_dotfiles");
+    let (refused, failed) = server.call("selfie_dotfiles_deploy");
     assert!(failed, "{refused}");
     let row = refused["data"]
         .as_array()
@@ -747,7 +746,7 @@ fn a_secret_in_a_home_repository_deploys_only_once_git_ignores_it() {
         "/remote.git/\n/etc/token\n.selfie-*\n",
     )
     .unwrap();
-    let (deployed, failed) = server.call("selfie_apply_dotfiles");
+    let (deployed, failed) = server.call("selfie_dotfiles_deploy");
     assert!(!failed, "{deployed}");
     assert_eq!(
         std::fs::read_to_string(home.join("etc/token")).unwrap(),

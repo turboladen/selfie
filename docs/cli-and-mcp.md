@@ -12,7 +12,7 @@ The CLI can ask; the MCP server never does. Where the CLI asks, a tool call does
 | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `spec remove` confirms the removal, unless `--yes`                                                                   | `selfie_spec_remove` removes the spec at once and lists the packages that depended on it in the result                                                 |
 | `sync push` shows each commit message to edit, unless `--yes`                                                        | `selfie_sync_push` commits with the generated messages, or the ones given in `message` or `messages`                                                   |
-| `dotfiles deploy` asks about each conflict; `--yes` accepts the ordinary ones                                        | `selfie_apply_dotfiles` skips a conflict and reports it; `auto_accept` accepts the ordinary ones                                                       |
+| `dotfiles deploy` asks about each conflict; `--yes` accepts the ordinary ones                                        | `selfie_dotfiles_deploy` skips a conflict and reports it; `auto_accept` accepts the ordinary ones                                                      |
 | `dotfiles deploy` asks about a secret-bearing conflict even with `--yes`                                             | It is always skipped and reported. Only the CLI on a terminal can accept one, or reveal its two values                                                 |
 | `dotfiles deploy` asks, even with `--yes`, about the conflict of a [private entry](package-files.md#private-entries) | It is always skipped and reported, without its diff. Only the CLI on a terminal can accept one                                                         |
 | `spec create` offers a menu when the name is taken                                                                   | `selfie_spec_create` refuses the name and lists the files claiming it                                                                                  |
@@ -30,8 +30,7 @@ Only the CLI has:
 - `selfie spec edit`, which opens your editor
 - `selfie spec search`
 - `selfie dotfiles track <file>` with neither `--package` nor `--name`, which asks where the file
-  belongs. The tools `selfie_dotfiles_track` and `selfie_package_track_dotfile` each name the
-  destination, as `--name` and `--package` do.
+  belongs. The tool `selfie_dotfiles_track` needs exactly one of `package` and `name`.
 - `selfie config validate`
 - `selfie completion`
 
@@ -45,16 +44,17 @@ Only the MCP server has:
 
 These do the same thing under different names:
 
-| CLI                                                 | MCP                                                                             |
-| --------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `package install --no-recommends`                   | `skip_recommends` on `selfie_package_install`                                   |
-| `dotfiles deploy --yes`                             | `auto_accept` on `selfie_apply_dotfiles`                                        |
-| `package list --all-environments`                   | `all_environments` on `selfie_package_list`                                     |
-| `package list --not-installed`                      | `not_installed` on `selfie_package_list`                                        |
-| `spec validate --all`, `package installed-by --all` | `selfie_spec_validate_all`, `selfie_package_installed_by_all`                   |
-| `package install --all`, with `--dry-run`           | `selfie_package_install_all`, with `dry_run`                                    |
-| `dotfiles track`: `--mode`, `--no-mode`             | `mode`, `no_mode` on `selfie_dotfiles_track` and `selfie_package_track_dotfile` |
-| `sync push --batch`, `--message`, `--push-waiting`  | `batch`, `message`, `push_waiting`                                              |
+| CLI                                                 | MCP                                                           |
+| --------------------------------------------------- | ------------------------------------------------------------- |
+| `package install --no-recommends`                   | `skip_recommends` on `selfie_package_install`                 |
+| `dotfiles deploy --yes`                             | `auto_accept` on `selfie_dotfiles_deploy`                     |
+| `package list --all-environments`                   | `all_environments` on `selfie_package_list`                   |
+| `package list --not-installed`                      | `not_installed` on `selfie_package_list`                      |
+| `spec validate --all`, `package installed-by --all` | `selfie_spec_validate_all`, `selfie_package_installed_by_all` |
+| `package install --all`, with `--dry-run`           | `selfie_package_install_all`, with `dry_run`                  |
+| `dotfiles track`: `--package`, `--name`             | `package`, `name` on `selfie_dotfiles_track`                  |
+| `dotfiles track`: `--mode`, `--no-mode`             | `mode`, `no_mode` on `selfie_dotfiles_track`                  |
+| `sync push --batch`, `--message`, `--push-waiting`  | `batch`, `message`, `push_waiting`                            |
 
 These flags have no parameter:
 
@@ -137,7 +137,7 @@ an error flag. An operation that ran carries an `outcome`:
 | `drifted … mode is …`      | null                   | Only the mode differs. A row for changed content can also name a mode                                                                          |
 
 `selfie dotfiles deploy` also redeploys a drifted entry, and asks before it overwrites a target that
-changed. `selfie_apply_dotfiles` cannot ask, so it leaves such a target and reports a conflict,
+changed. `selfie_dotfiles_deploy` cannot ask, so it leaves such a target and reports a conflict,
 unless `auto_accept` is true and the entry is not private. Neither deploys anything while the deploy
 state file cannot be read or written, and the CLI then does not suggest it.
 

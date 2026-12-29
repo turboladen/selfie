@@ -301,10 +301,9 @@ than deploying from it. An `_dotfiles:` there would otherwise leave that environ
 so the shared entry would deploy over the file the environment meant to override. A key in an
 environment the run does not deploy is left alone. The commands that rewrite a package file —
 `selfie dotfiles track` when it adds the file to an existing package, and the MCP
-`selfie_spec_update`, `selfie_spec_update_batch` and `selfie_package_track_dotfile` tools — refuse
-for the same reason: the key is not modeled, so rewriting from the struct would delete it silently.
-The same refusal covers a key at the file's top level, where a rewrite would take every entry under
-it.
+`selfie_spec_update`, `selfie_spec_update_batch` and `selfie_dotfiles_track` tools — refuse for the
+same reason: the key is not modeled, so rewriting from the struct would delete it silently. The same
+refusal covers a key at the file's top level, where a rewrite would take every entry under it.
 
 The commands that only read a package say what selfie would refuse instead of reading the file
 anyway. A command about the current environment asks what `selfie dotfiles deploy` asks here: an
@@ -1146,7 +1145,7 @@ any other. At a prompt you can also pick "Show the hidden diff, then choose", wh
 before printing it, and is offered only when stdout is a terminal too. Either way the content stays
 in your scrollback and in any recording of the session.
 
-The MCP server's `selfie_apply_dotfiles` returns the same line counts and the reason for such a
+The MCP server's `selfie_dotfiles_deploy` returns the same line counts and the reason for such a
 conflict, and has no parameter that returns the diff. Its `auto_accept`, like `--yes`, leaves such a
 conflict alone; to accept it, run `selfie dotfiles deploy` in a terminal. For any other conflict it
 returns the diff, with [whatever stands before an `@`](#credentials-in-command-output) in a URL or
@@ -1651,7 +1650,7 @@ the terminal is yours, and you are being sent to open it. **The same failure rep
 server carries the reason, the line and the column and none of the file's text**, because a tool
 answer travels further than your terminal does.
 
-`selfie_spec_validate_all`, `selfie_apply_dotfiles`, `selfie_dotfiles_list`,
+`selfie_spec_validate_all`, `selfie_dotfiles_deploy`, `selfie_dotfiles_list`,
 `selfie_dotfiles_drift`, `selfie_package_installed_by_all` and `selfie_spec_remove` report each spec
 file they could not load as a `spec_skipped` row, whose `level` is `error` for a file selfie would
 use and `warning` for a dotfiles spec whose name a package spec claims. `selfie_spec_list` and
@@ -2154,10 +2153,10 @@ selfie dotfiles track ~/.netrc --name netrc --mode 0600
 selfie dotfiles track ~/.config/starship.toml --name starship --no-mode
 ```
 
-The MCP server's `selfie_dotfiles_track` and `selfie_package_track_dotfile` take the same two as
-`mode` and `no_mode`. A track changes only the repository, so when `--mode` names a mode the file
-does not have, the next `selfie dotfiles deploy` sets it. For a file that is already tracked, a flag
-asking for something other than what its entry has fails: edit the entry instead.
+The MCP server's `selfie_dotfiles_track` takes the same two as `mode` and `no_mode`. A track changes
+only the repository, so when `--mode` names a mode the file does not have, the next
+`selfie dotfiles deploy` sets it. For a file that is already tracked, a flag asking for something
+other than what its entry has fails: edit the entry instead.
 
 When the entry is [private](#private-entries), by its mode or because only you can access the file,
 the copy is created owner-only as well, with your execute bit if the entry has it, and a warning
