@@ -159,12 +159,12 @@ impl Survey {
         }
     }
 
-    /// Records in `state` no entry produces, belonging to `owner` when one is
-    /// given, sorted by target.
+    /// Records in `state` no entry produces, belonging to one of `owners` when
+    /// they are given, sorted by target.
     fn unproduced<'s>(
         &self,
         state: &'s DeployState,
-        owner: Option<&str>,
+        owners: Option<&[String]>,
     ) -> Vec<(&'s str, &'s DeployEntry)> {
         let mut found: Vec<_> = state
             .entries()
@@ -173,7 +173,13 @@ impl Survey {
             // A relative key names no one file: resolved here, it would be
             // resolved against the working directory.
             .filter(|(target, _)| Path::new(target.as_str()).is_absolute())
-            .filter(|(_, entry)| owner.is_none_or(|owner| entry.package() == Some(owner)))
+            .filter(|(_, entry)| {
+                owners.is_none_or(|owners| {
+                    owners
+                        .iter()
+                        .any(|owner| entry.package() == Some(owner.as_str()))
+                })
+            })
             .map(|(target, entry)| (target.as_str(), entry))
             .collect();
         found.sort_by_key(|(target, _)| *target);
@@ -182,8 +188,8 @@ impl Survey {
 
     /// Records in `state` whose package does not produce their target while
     /// exactly one package does, paired with that package's spec name. Limited
-    /// to `owner`'s targets when one is given.
-    fn attributions(&self, state: &DeployState, owner: Option<&str>) -> Vec<(String, String)> {
+    /// to the targets of `only` when it is given.
+    fn attributions(&self, state: &DeployState, only: Option<&[String]>) -> Vec<(String, String)> {
         let mut found: Vec<(String, String)> = state
             .entries()
             .iter()
@@ -200,8 +206,7 @@ impl Survey {
                 let (1, Some(Some(name))) = (owners.len(), owners.first()) else {
                     return None;
                 };
-                owner
-                    .is_none_or(|owner| owner == name)
+                only.is_none_or(|only| only.contains(name))
                     .then(|| (target.clone(), name.clone()))
             })
             .collect();
@@ -252,15 +257,15 @@ impl Findings {
 /// one whose file is still there and, when the catalog may be short, warning
 /// once instead.
 ///
-/// `owner` limits the check to one package's records, for a deploy of that
-/// package alone. Sends nothing when there is nothing to say, and changes
+/// `owners` limits the check to the records of the packages with those spec
+/// names, for a deploy of those alone. Sends nothing when there is nothing to say, and changes
 /// nothing: the caller decides whether to [`settle`](Findings::settle).
 pub(super) async fn check<F: FileSystem>(
     filesystem: &F,
     catalog: Catalog<'_>,
     config: &SelfieConfig,
     state: &DeployState,
-    owner: Option<&str>,
+    owners: Option<&[String]>,
     sender: &EventSender,
 ) -> Findings {
     let survey = &Survey::of(
@@ -269,7 +274,7 @@ pub(super) async fn check<F: FileSystem>(
         config.environment(),
         catalog.shortfall,
     );
-    let unproduced = survey.unproduced(state, owner);
+    let unproduced = survey.unproduced(state, owners);
 
     if let Some(shortfall) = &survey.shortfall {
         // Said only when some record is in question: with every record accounted
@@ -292,7 +297,7 @@ pub(super) async fn check<F: FileSystem>(
     }
 
     let mut findings = Findings {
-        attributions: survey.attributions(state, owner),
+        attributions: survey.attributions(state, owners),
         ..Findings::default()
     };
     // The produced targets are resolved only once some orphan is still there to

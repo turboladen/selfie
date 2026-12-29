@@ -4,9 +4,9 @@ use selfie::package::PrivateBecause;
 use selfie::package::SpecOrigin;
 use selfie::package::event::{
     BulkOutcome, CheckFailure, CollectionRefusal, CommandFailure, ConflictReport, Coverage,
-    DotfileSource, EnvironmentStatus, EventStream, Gap, InstalledByResult, LinkAtTarget,
-    NoSuchPackageReason, OperationFailure, OperationInfo, OperationResult, Outcome, PackageEvent,
-    RefusalKind, SkipReason,
+    DotfileSource, EnvironmentStatus, EventStream, Gap, InstallAndDeploy, InstalledByResult,
+    LinkAtTarget, NoSuchPackageReason, NotDeployedReason, OperationFailure, OperationInfo,
+    OperationResult, Outcome, PackageEvent, RefusalKind, SkipReason,
 };
 use selfie::parts::SuggestedCommand;
 use selfie::validation::{ValidationErrorCategory, ValidationLevel};
@@ -236,36 +236,15 @@ fn rows_of_type<'v>(collected: &'v Value, types: &[&str]) -> Vec<&'v Value> {
         .collect()
 }
 
-pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
-    let mut final_result = None;
-    let mut operation = None;
-    let mut canceled = None;
-    let mut data_events: Vec<Value> = Vec::new();
-
-    tokio::pin!(stream);
-
-    while let Some(event) = stream.next().await {
-        match &event {
-            PackageEvent::Completed {
-                result,
-                operation_info,
-            } => {
-                final_result = Some(result.clone());
-                operation = Some(operation_info.clone());
-            }
-            PackageEvent::Canceled { reason, .. } => canceled = Some(*reason),
-            _ => {}
-        }
-
-        data_events.extend(event_to_json(&event));
-    }
-
+/// Whether an operation that ended with `result` did what it was asked, and the
+/// result's payload.
+fn completed_json(result: &OperationResult, operation: Option<&OperationInfo>) -> (bool, Value) {
     // The envelope follows the library's verdict: a Failed outcome is an error
     // result, and a finding is a successful call whose `status` says what it
     // found. The payload's `status` moves in step with the envelope, so a caller
     // never reads `"status": "success"` inside a result flagged as an error.
-    let (success, mut result_data) = match &final_result {
-        Some(OperationResult::Success(s)) => match s.outcome() {
+    let (success, mut result_data) = match result {
+        OperationResult::Success(s) => match s.outcome() {
             Outcome::Clean => (
                 true,
                 serde_json::json!({ "status": "success", "message": format!("{s}") }),
@@ -292,7 +271,169 @@ pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
                 serde_json::json!({ "status": "failed", "message": format!("{s}") }),
             ),
         },
-        Some(OperationResult::Failure(f)) => (false, failure_json(f, operation.as_ref())),
+        OperationResult::Failure(f) => (false, failure_json(f, operation)),
+        OperationResult::InstallAndDeploy(both) => return install_and_deploy_json(both, operation),
+    };
+    result_data["outcome"] = label(result.outcome());
+    // A deploy result that completed carries both counts whatever its status, so a
+    // caller never reads a missing field as zero. A run that stopped or was
+    // canceled has no counts to give. `refused` wins the status when both are set:
+    // a refusal names a condition the user can act on.
+    if let OperationResult::Success(s) = result
+        && let (Some(refused), Some(failed)) = (s.refused_count(), s.failed_count())
+    {
+        result_data["refused"] = refused.into();
+        result_data["failed"] = failed.into();
+    }
+    // A structured field for the same reason `refused` is one: an assistant should
+    // not have to parse a count out of `message`. Informational, so it leaves
+    // `status` alone.
+    if let OperationResult::Success(s) = result
+        && let Some(count) = s.unverified_count()
+    {
+        result_data["unverified_count"] = count.into();
+    }
+    if let OperationResult::Success(s) = result
+        && let Some(count) = s.orphan_count()
+    {
+        result_data["orphan_count"] = count.into();
+    }
+    // Each package the operation covers that selfie did not answer for, as
+    // fields, so an assistant need not parse them out of `message`.
+    if let OperationResult::Success(s) = result
+        && let Some(gaps) = s.gaps()
+    {
+        let rows = |coverage| {
+            Gap::with_coverage(gaps, coverage)
+                .map(gap_json)
+                .collect::<Vec<_>>()
+        };
+        result_data["unanswered"] = rows(Coverage::Unanswered).into();
+        result_data["errors"] = rows(Coverage::Error).into();
+    }
+    if let OperationResult::Success(
+        selfie::package::event::OperationSuccess::AllPackagesInstalled {
+            dry_run,
+            counts,
+            installed,
+            dependencies,
+            failed,
+            not_tried,
+            no_check,
+            ..
+        },
+    ) = result
+    {
+        result_data["dry_run"] = (*dry_run).into();
+        result_data["not_installed_count"] = counts.not_installed.into();
+        result_data["installed"] = serde_json::json!(installed);
+        result_data["dependencies"] = serde_json::json!(dependencies);
+        result_data["failed"] = serde_json::json!(failed);
+        result_data["not_tried"] = serde_json::json!(not_tried);
+        result_data["no_check"] = serde_json::json!(no_check);
+    }
+    // What made a drift check with no drift and no orphan a finding.
+    if let OperationResult::Success(
+        selfie::package::event::OperationSuccess::DotfileDriftChecked { unjudged_count, .. },
+    ) = result
+    {
+        result_data["unjudged_count"] = (*unjudged_count).into();
+    }
+    if let OperationResult::Success(selfie::package::event::OperationSuccess::DotfileTracked {
+        mode,
+        ..
+    }) = result
+    {
+        result_data["mode"] = serde_json::json!(mode);
+    }
+    // The step count is a field because no message carries one. A failure has
+    // no count to give.
+    if let OperationResult::Success(s) = result
+        && let Some(steps) = s.steps_completed()
+    {
+        result_data["steps"] = serde_json::json!({
+            "completed": steps.completed,
+            "total": steps.total,
+        });
+    }
+
+    (success, result_data)
+}
+
+/// The payload of an install that deployed dotfiles: each half as it is by itself,
+/// and the packages whose dotfiles were not deployed.
+fn install_and_deploy_json(
+    both: &InstallAndDeploy,
+    operation: Option<&OperationInfo>,
+) -> (bool, Value) {
+    let (_, install) = completed_json(&both.install, operation);
+    let dotfiles = both
+        .deploy
+        .as_ref()
+        .map(|deploy| completed_json(deploy, operation).1);
+    let not_deployed: Vec<Value> = both
+        .not_deployed
+        .iter()
+        .map(|left| {
+            // A package that did not install has that to settle first, so it gets
+            // no command.
+            let command = match left.reason {
+                NotDeployedReason::NotInstalled => None,
+                NotDeployedReason::NoCheckCommand | NotDeployedReason::NoCheckAnswer => {
+                    SuggestedCommand::deploy(&left.package_name)
+                }
+            };
+            serde_json::json!({
+                "package": left.package_name,
+                "reason": label(left.reason),
+                "deploy_command": command.map(|command| command.to_string()),
+            })
+        })
+        .collect();
+    let outcome = both.outcome();
+    let status = match outcome {
+        Outcome::Clean => "success",
+        Outcome::Found => "found",
+        Outcome::Failed => "failed",
+    };
+    (
+        outcome != Outcome::Failed,
+        serde_json::json!({
+            "status": status,
+            "outcome": label(outcome),
+            "install": install,
+            "dotfiles": dotfiles,
+            "dotfiles_not_deployed": not_deployed,
+        }),
+    )
+}
+
+pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
+    let mut final_result = None;
+    let mut operation = None;
+    let mut canceled = None;
+    let mut data_events: Vec<Value> = Vec::new();
+
+    tokio::pin!(stream);
+
+    while let Some(event) = stream.next().await {
+        match &event {
+            PackageEvent::Completed {
+                result,
+                operation_info,
+            } => {
+                final_result = Some(result.clone());
+                operation = Some(operation_info.clone());
+            }
+            PackageEvent::Canceled { reason, .. } => canceled = Some(*reason),
+            _ => {}
+        }
+
+        data_events.extend(event_to_json(&event));
+    }
+
+    let (success, result_data) = match &final_result {
+        Some(result) => completed_json(result, operation.as_ref()),
         None => match canceled {
             Some(reason) => (
                 false,
@@ -309,89 +450,6 @@ pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
             ),
         },
     };
-    if let Some(result) = &final_result {
-        result_data["outcome"] = label(result.outcome());
-    }
-    // A deploy result that completed carries both counts whatever its status, so a
-    // caller never reads a missing field as zero. A run that stopped or was
-    // canceled has no counts to give. `refused` wins the status when both are set:
-    // a refusal names a condition the user can act on.
-    if let Some(OperationResult::Success(s)) = &final_result
-        && let (Some(refused), Some(failed)) = (s.refused_count(), s.failed_count())
-    {
-        result_data["refused"] = refused.into();
-        result_data["failed"] = failed.into();
-    }
-    // A structured field for the same reason `refused` is one: an assistant should
-    // not have to parse a count out of `message`. Informational, so it leaves
-    // `status` alone.
-    if let Some(OperationResult::Success(s)) = &final_result
-        && let Some(count) = s.unverified_count()
-    {
-        result_data["unverified_count"] = count.into();
-    }
-    if let Some(OperationResult::Success(s)) = &final_result
-        && let Some(count) = s.orphan_count()
-    {
-        result_data["orphan_count"] = count.into();
-    }
-    // Each package the operation covers that selfie did not answer for, as
-    // fields, so an assistant need not parse them out of `message`.
-    if let Some(OperationResult::Success(s)) = &final_result
-        && let Some(gaps) = s.gaps()
-    {
-        let rows = |coverage| {
-            Gap::with_coverage(gaps, coverage)
-                .map(gap_json)
-                .collect::<Vec<_>>()
-        };
-        result_data["unanswered"] = rows(Coverage::Unanswered).into();
-        result_data["errors"] = rows(Coverage::Error).into();
-    }
-    if let Some(OperationResult::Success(
-        selfie::package::event::OperationSuccess::AllPackagesInstalled {
-            dry_run,
-            counts,
-            installed,
-            dependencies,
-            failed,
-            not_tried,
-            no_check,
-            ..
-        },
-    )) = &final_result
-    {
-        result_data["dry_run"] = (*dry_run).into();
-        result_data["not_installed_count"] = counts.not_installed.into();
-        result_data["installed"] = serde_json::json!(installed);
-        result_data["dependencies"] = serde_json::json!(dependencies);
-        result_data["failed"] = serde_json::json!(failed);
-        result_data["not_tried"] = serde_json::json!(not_tried);
-        result_data["no_check"] = serde_json::json!(no_check);
-    }
-    // What made a drift check with no drift and no orphan a finding.
-    if let Some(OperationResult::Success(
-        selfie::package::event::OperationSuccess::DotfileDriftChecked { unjudged_count, .. },
-    )) = &final_result
-    {
-        result_data["unjudged_count"] = (*unjudged_count).into();
-    }
-    if let Some(OperationResult::Success(
-        selfie::package::event::OperationSuccess::DotfileTracked { mode, .. },
-    )) = &final_result
-    {
-        result_data["mode"] = serde_json::json!(mode);
-    }
-    // The step count is a field because no message carries one. A failure has
-    // no count to give.
-    if let Some(OperationResult::Success(s)) = &final_result
-        && let Some(steps) = s.steps_completed()
-    {
-        result_data["steps"] = serde_json::json!({
-            "completed": steps.completed,
-            "total": steps.total,
-        });
-    }
 
     EventCollectorResult {
         success,
@@ -869,6 +927,10 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
                 "needs": needs,
             }),
         }),
+        PackageEvent::DotfilesOfPackage { package_name, .. } => Some(serde_json::json!({
+            "type": "dotfiles_of_package",
+            "package": package_name,
+        })),
         PackageEvent::InstallPlanned {
             package_name,
             required_by,
@@ -1579,6 +1641,40 @@ mod tests {
         assert_eq!(row["source"], "/home/u/packages/bat/config");
         assert_eq!(row["base"], "packages");
         assert_eq!(row["relative_path"], "bat/config");
+    }
+
+    // An install that deployed dotfiles scores as the worse of its halves, and
+    // each half keeps its own payload.
+    #[tokio::test]
+    async fn an_install_that_deployed_scores_as_the_worse_half() {
+        let installed = || OperationResult::Success(test_common::plain_success());
+        let failed = || OperationResult::Failure(test_common::worded_failure("broke"));
+        let run = async |install, deploy| {
+            let events = vec![PackageEvent::Completed {
+                operation_info: test_op_info(),
+                result: OperationResult::InstallAndDeploy(Box::new(InstallAndDeploy {
+                    install,
+                    deploy,
+                    not_deployed: vec![],
+                })),
+            }];
+            collect_events(Box::pin(stream::iter(events))).await
+        };
+
+        let clean = run(installed(), None).await;
+        assert!(clean.success);
+        assert_eq!(clean.data["result"]["status"], "success");
+        assert_eq!(clean.data["result"]["dotfiles"], Value::Null);
+
+        for (install, deploy) in [(installed(), failed()), (failed(), installed())] {
+            let result = run(install, Some(deploy)).await;
+            assert!(!result.success);
+            assert_eq!(result.data["result"]["status"], "failed");
+            assert_eq!(result.data["result"]["outcome"], "failed");
+        }
+        let result = run(installed(), Some(failed())).await;
+        assert_eq!(result.data["result"]["install"]["outcome"], "clean");
+        assert_eq!(result.data["result"]["dotfiles"]["outcome"], "failed");
     }
 
     // A path holding an escape sequence reaches the assistant as JSON, which

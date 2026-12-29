@@ -10,8 +10,9 @@ use crate::{
     config::SelfieConfig,
     package::{
         event::{
-            BulkOutcome, EnvironmentStatus, EventSender, Gap, ListCounts, OperationFailure,
-            OperationResult, OperationSuccess, Settled, UnknownStatus,
+            BulkOutcome, EnvironmentStatus, EventSender, Gap, ListCounts, NotDeployed,
+            NotDeployedReason, OperationFailure, OperationResult, OperationSuccess, Settled,
+            UnknownStatus,
         },
         port::PackageRepository,
         service::ProgressTracker,
@@ -20,7 +21,7 @@ use crate::{
 
 use super::{
     deps::{self, DependencyGraph, Installability},
-    install::{self, Refusal, SettledPackages},
+    install::{self, InstallRun, Refusal, SettledPackages},
     list,
 };
 
@@ -39,11 +40,16 @@ pub(super) async fn handle_install_all<PR, CR>(
     progress: &mut ProgressTracker,
     dry_run: bool,
     token: &CancellationToken,
-) -> OperationResult
+) -> InstallRun
 where
     PR: PackageRepository + Sync,
     CR: CommandRunner + Clone + 'static,
 {
+    let stopped = |failure| InstallRun {
+        result: OperationResult::Failure(failure),
+        installed: Vec::new(),
+        not_deployed: Vec::new(),
+    };
     let scan = match list::scan_packages(
         repo,
         config,
@@ -56,7 +62,7 @@ where
     .await
     {
         Ok(scan) => scan,
-        Err(failure) => return OperationResult::Failure(*failure),
+        Err(failure) => return stopped(*failure),
     };
 
     // Kept with the name each spec is looked up by. A gap names the package's
@@ -115,13 +121,13 @@ where
     };
     for name in &targets {
         if token.is_cancelled() {
-            return OperationResult::Failure(OperationFailure::Canceled);
+            return stopped(OperationFailure::Canceled);
         }
         run.package(name).await;
     }
     // A cancel that lands in the last package leaves no later turn to see it.
     if token.is_cancelled() {
-        return OperationResult::Failure(OperationFailure::Canceled);
+        return stopped(OperationFailure::Canceled);
     }
 
     // A package left out of the targets can still install as a dependency, and
@@ -129,6 +135,32 @@ where
     // after the scan, so what the scan could not answer stays unanswered.
     let reached = |name: &str| run.settled.contains_key(name) || run.unsettled.contains_key(name);
     no_check.retain(|name| !reached(name));
+    let left_out = |names: &mut dyn Iterator<Item = &str>, reason| {
+        names
+            .map(|name| NotDeployed {
+                package_name: name.to_string(),
+                reason,
+            })
+            .collect::<Vec<_>>()
+    };
+    let not_deployed = [
+        left_out(
+            &mut run.failed.iter().chain(&run.not_tried).map(String::as_str),
+            NotDeployedReason::NotInstalled,
+        ),
+        left_out(
+            &mut no_check.iter().map(String::as_str),
+            NotDeployedReason::NoCheckCommand,
+        ),
+        left_out(
+            &mut scan_gaps
+                .iter()
+                .map(|(name, _)| *name)
+                .filter(|name| !reached(name)),
+            NotDeployedReason::NoCheckAnswer,
+        ),
+    ]
+    .concat();
     let gaps = scan_gaps
         .into_iter()
         .filter(|(spec_name, _)| dry_run || !reached(spec_name))
@@ -137,7 +169,7 @@ where
         .chain(run.gaps)
         .collect();
 
-    OperationResult::Success(OperationSuccess::AllPackagesInstalled {
+    let result = OperationResult::Success(OperationSuccess::AllPackagesInstalled {
         dry_run,
         counts,
         installed: run.installed,
@@ -148,7 +180,12 @@ where
         gaps,
         environment: config.environment().to_string(),
         steps_completed: (progress.current_step(), progress.total_steps()).into(),
-    })
+    });
+    InstallRun {
+        result,
+        installed: run.settled.into_keys().collect(),
+        not_deployed,
+    }
 }
 
 /// A bulk install under way, with what became of each package so far.
@@ -308,6 +345,10 @@ where
             self.sender,
             &mut progress,
             self.token,
+            // Not used. The scan ran each of these checks: one it found installed
+            // has left the graph, one it did not is a target with its own turn, and
+            // one that gave it no answer is in the result as that.
+            &mut Vec::new(),
         )
         .await?;
         for name in &graph.install_order {

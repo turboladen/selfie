@@ -63,6 +63,30 @@ pub(super) enum Scope {
     /// as a spec no target was compared with. A package with nothing to deploy
     /// here is worth saying so.
     Named(String, Vec<CollectionRefusal>),
+    /// The packages an install ended with, whose user named at most one of them.
+    /// Each package's entries follow an event naming it, and having nothing to
+    /// deploy here is said only when it is true of all of them.
+    Installed {
+        /// The packages' names, with case folded.
+        names: Vec<String>,
+        /// Names no collected package answers to, each with why. Each counts as
+        /// one refusal.
+        missing: Vec<(String, OperationFailure)>,
+        /// What collecting every package refused, which counts for nothing, as in
+        /// [`Scope::Named`].
+        refusals: Vec<CollectionRefusal>,
+    },
+}
+
+impl Scope {
+    /// The packages this covers by name, or `None` when it covers every package.
+    fn names(&self) -> Option<&[String]> {
+        match self {
+            Self::All(_) => None,
+            Self::Named(name, _) => Some(std::slice::from_ref(name)),
+            Self::Installed { names, .. } => Some(names),
+        }
+    }
 }
 
 /// Why a deploy stopped before its last entry.
@@ -361,7 +385,7 @@ where
     // here.
     let refusals = match &scope {
         Scope::All(refusals) => refusals.as_slice(),
-        Scope::Named(..) => &[],
+        Scope::Named(..) | Scope::Installed { .. } => &[],
     };
     for refusal in refusals {
         stopped = tally.unfinished(
@@ -372,6 +396,20 @@ where
         );
         if stopped.is_some() {
             break;
+        }
+    }
+    if let Scope::Installed { missing, .. } = &scope {
+        for (name, failure) in missing {
+            sender.send_warning(failure.message()).await;
+            stopped = tally.unfinished(
+                Unfinished::Refused,
+                config,
+                token,
+                Stop::Refused(DeployStop::Package { name: name.clone() }),
+            );
+            if stopped.is_some() {
+                break;
+            }
         }
     }
     // A run that carries on deploys targets it could not compare with what
@@ -388,7 +426,7 @@ where
                 )
                 .await;
             }
-            Scope::Named(_, refusals) => {
+            Scope::Named(_, refusals) | Scope::Installed { refusals, .. } => {
                 let places: Vec<_> = refusals
                     .iter()
                     .map(crate::package::collect::unchecked::Unchecked::from)
@@ -469,6 +507,26 @@ where
         sender.send_dotfile_entries_planned(entries).await;
     }
 
+    if stopped.is_none()
+        && !token.is_cancelled()
+        && matches!(scope, Scope::Installed { .. })
+        && !packages.is_empty()
+        && packages.iter().all(|package| {
+            package
+                .effective_dotfiles(&home, Some(config.environment()))
+                .is_empty()
+        })
+    {
+        sender
+            .send_warning(
+                Parts::new()
+                    .text("No package in this run has dotfiles for environment '")
+                    .name(config.environment())
+                    .text("'; nothing to deploy"),
+            )
+            .await;
+    }
+
     'packages: for package in packages {
         let dotfiles = package.effective_dotfiles(&home, Some(config.environment()));
         let package_name = package.spec_name();
@@ -493,6 +551,11 @@ where
                     .await;
             }
             continue;
+        }
+        if matches!(scope, Scope::Installed { .. })
+            && let Some(name) = package.spec_name_as_spelled()
+        {
+            sender.send_dotfiles_of_package(name).await;
         }
 
         // Source paths resolve relative to the YAML file's parent directory,
@@ -900,16 +963,12 @@ where
     // Orphans are judged after the entries, so a record this run just wrote is
     // judged as written. A run that stopped part way neither reports nor drops
     // anything.
-    let owner = match &scope {
-        Scope::All(_) => None,
-        Scope::Named(name, _) => Some(name.as_str()),
-    };
     let findings = orphan::check(
         filesystem,
         catalog,
         config,
         ledger.loaded().map_or(&empty, LoadedState::state),
-        owner,
+        scope.names(),
         sender,
     )
     .await;

@@ -126,6 +126,19 @@ pub(crate) fn force_heading(
     print_heading(display, channel, kind, directory);
 }
 
+/// Print the line naming the package whose rows follow, unless `channel` has
+/// shown it since [`DisplayManager::begin_package`], or no package was begun.
+pub(crate) fn head_package(display: &DisplayManager, channel: Channel) {
+    let Some(package) = display.take_package(channel) else {
+        return;
+    };
+    let line = shown!("Dotfiles of {}:", package);
+    match channel {
+        Channel::Stdout => display.print_info(line),
+        Channel::Stderr => display.print_run_note(line),
+    }
+}
+
 fn print_heading(display: &DisplayManager, channel: Channel, kind: BaseKind, directory: &Path) {
     let line = base_directory_line(kind, directory);
     match channel {

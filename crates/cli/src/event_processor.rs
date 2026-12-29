@@ -12,8 +12,8 @@ use selfie::commands::{LONGEST_WORD, LineCut};
 use selfie::package::{
     event::{
         BulkOutcome, CollectionRefusal, ConflictReport, ConsoleOutput, DotfileSource, DriftType,
-        EventStream, OperationInfo, OperationResult, OperationType, Outcome, PackageEvent,
-        RefusedPackage, Settled, SkipReason, StepId, StepKind, Warning,
+        EventStream, NotDeployed, NotDeployedReason, OperationInfo, OperationResult, OperationType,
+        Outcome, PackageEvent, RefusedPackage, Settled, SkipReason, StepId, StepKind, Warning,
     },
     port::{PackageError, PackageParseKind},
 };
@@ -361,216 +361,20 @@ impl EventProcessor {
 
             // The run's result counts each, so the exit code comes from there.
             PackageEvent::DotfileRefused { refusal, .. } => {
+                source_paths::head_package(&self.display, Channel::Stderr);
                 self.display
                     .print_warning(received::composed(&refusal.message));
             }
             PackageEvent::DotfileFailed { failure, .. } => {
+                source_paths::head_package(&self.display, Channel::Stderr);
                 self.display
                     .print_error(received::composed(&failure.message));
             }
 
             PackageEvent::Completed {
                 operation_info,
-                result: op_result,
-            } => match op_result {
-                // The level follows the library's verdict, so a run that refused
-                // part of its work reads as an error and one that found drift as
-                // a warning. The exit code was scored in `process_events`.
-                // The summary is the answer, so it goes to stdout at every outcome,
-                // marked by it. A run that failed on a success, as a refusal does,
-                // also joins the error summary. An `OperationFailure` is an error,
-                // not an answer, and stays on stderr below.
-                OperationResult::Success(success) => {
-                    let outcome = success.outcome();
-                    let line = received::success(&success);
-                    if outcome == Outcome::Failed {
-                        self.display
-                            .collect_error(ErrorDetail::of(&operation_info, line.clone()));
-                    }
-                    self.display.print_result(outcome, line);
-                }
-                OperationResult::Failure(err) => {
-                    use selfie::package::event::{CommandFailure, OperationFailure};
-
-                    // Collect structured error detail for end-of-operation summary
-                    // The summary collects the line printed below, so the
-                    // two name a spec alike.
-                    let message = received::failure(&err);
-                    let detail = ErrorDetail::of(&operation_info, message.clone());
-                    // An install that failed or timed out carries its pipes.
-                    let install = match &err {
-                        OperationFailure::CommandError(failure) => {
-                            failure.install_pipes().map(|(_, stderr)| (failure, stderr))
-                        }
-                        _ => None,
-                    };
-                    let stderr_lines: Vec<Output> = install
-                        .map(|(_, stderr)| stderr.as_str().lines().map(Output::line).collect())
-                        .unwrap_or_default();
-                    // A timeout's bound is of the text the step streamed; a failed
-                    // exit's is of the bytes the runner captured.
-                    let bounded_stderr = install.map(|(failure, stderr)| {
-                        let copy = match failure {
-                            CommandFailure::InstallTimedOut { .. } => StderrCopy::Relayed,
-                            _ => StderrCopy::Captured,
-                        };
-                        (stderr.clone(), copy)
-                    });
-                    // The command as the sentence bounds it, so the summary carries
-                    // no more of a long command than the error does.
-                    let error_detail = match install {
-                        Some((failure, _)) => ErrorDetail {
-                            command: Some(Command::written(failure.command_bounded().as_str())),
-                            exit_code: match failure {
-                                CommandFailure::ExecutionFailed { exit_code, .. } => *exit_code,
-                                _ => None,
-                            },
-                            stderr: Some(stderr_lines.clone()),
-                            ..detail
-                        },
-                        None => detail,
-                    };
-                    self.display.collect_error(error_detail);
-
-                    match err {
-                        // The library's sentence, so its hint about a `name:` field
-                        // reaches the terminal.
-                        OperationFailure::Package(PackageError::PackageNotFound { .. }) => {
-                            self.display.print_error(message.clone());
-                        }
-                        OperationFailure::PackageList(listing) => {
-                            // The reason, not "not found". A plain file or a dangling
-                            // link at the path is not a missing directory, and saying
-                            // it is sends the user to a `mkdir -p` that fails with
-                            // "File exists" or "No such file or directory". The
-                            // repository classified the path once and the error carries
-                            // the answer, so this renders it rather than looking again.
-                            self.display.print_error(shown!(
-                                "Package directory at {}",
-                                received::composed(&listing)
-                            ));
-                            // `selfie config` requires a subcommand and has only
-                            // one, `validate`, so it is not a way to set the
-                            // directory — naming it here sends a reader whose
-                            // directory is already missing to a usage error.
-                            // The global flag is per-run and the file is the
-                            // durable fix, so both are named.
-                            let settings = lit!(
-                                "Edit 'package_directory' in your config file, or name another for this run with the global flag 'selfie --package-directory <path> …'"
-                            );
-                            // `mkdir -p` answers an empty path and nothing else, so
-                            // the remedy comes from the reason rather than being
-                            // offered for every state. The two settings are named
-                            // either way, since they are the fix when no command is.
-                            let mkdir = match listing.state() {
-                                selfie::fs::DirectoryState::Absent(reason)
-                                    if reason.creatable() =>
-                                {
-                                    SuggestedCommand::make_directory(listing.path())
-                                }
-                                _ => None,
-                            };
-                            let suggestion = match mkdir {
-                                // The command ends the sentence, and nothing may
-                                // follow it on its line. A shell word ends at
-                                // whitespace, so a comma or a period touching the
-                                // closing quote is inside the word, and the pasted
-                                // command creates a directory whose name carries it.
-                                Some(mkdir) => {
-                                    let shown = received::suggested(&mkdir);
-                                    crate::terminal_text::noted(
-                                        shown!("{}. Or create it with: {}", settings, shown),
-                                        &shown,
-                                    )
-                                }
-                                None => settings.into(),
-                            };
-                            self.display.print_suggestion(suggestion);
-                        }
-                        OperationFailure::Uncreatable { .. } => {
-                            self.display.print_error(message.clone());
-                        }
-                        OperationFailure::Privilege(refusal) => {
-                            self.display
-                                .print_error(received::message(refusal.message()));
-                            self.display
-                                .print_suggestion(received::message(refusal.suggestion()));
-                        }
-                        // A parse failure reaches only this arm. The three
-                        // commands that render a failure themselves --
-                        // commands/package/check.rs, installed_by.rs and install.rs --
-                        // gate on `failure.is_environment_error()`, which a
-                        // `ParseError` does not satisfy, so none of them sees one.
-                        OperationFailure::Package(PackageError::ParseError {
-                            name,
-                            failed_file,
-                            cause,
-                            ..
-                        }) => {
-                            // Built from the parts rather than from `Display`,
-                            // which interpolates the whole chain including the
-                            // "at line N, column M" suffix. The location header
-                            // below states it once, so `Display` would say it
-                            // twice.
-                            match cause.kind() {
-                                PackageParseKind::Yaml { cause: failure } => {
-                                    self.display.print_error(shown!(
-                                        "Parse error in package `{}`: {}",
-                                        Name::new(&name),
-                                        received::message(failure.reason())
-                                    ));
-
-                                    if let Some(at) = failure.location() {
-                                        self.display.print_error_context(shown!(
-                                            "{}:{}:{}",
-                                            DisplayPath::of(&failed_file),
-                                            at.line(),
-                                            at.column()
-                                        ));
-                                        if let Some(window) = crate::snippet::window(
-                                            &failed_file,
-                                            at.line(),
-                                            at.column(),
-                                        ) {
-                                            self.display.print_error_context(window);
-                                        }
-                                    }
-                                }
-                                // Every kind but `Yaml` is routed to
-                                // another variant before it gets here, so this
-                                // is growth insurance rather than a live case.
-                                other => {
-                                    self.display.print_error(shown!(
-                                        "Parse error in package `{}`: {}",
-                                        Name::new(&name),
-                                        received::composed(other)
-                                    ));
-                                }
-                            }
-                        }
-                        // The command's own stderr, bounded: at normal verbosity its
-                        // output is hidden while it runs, and the tail its step showed
-                        // may be stdout alone. What the step already showed is left
-                        // out, which under `--verbose` is every line it streamed.
-                        OperationFailure::CommandError(_) if bounded_stderr.is_some() => {
-                            self.display.print_error(message.clone());
-                            if let Some((stderr, copy)) = &bounded_stderr {
-                                self.display.print_command_stderr(stderr, *copy);
-                            }
-                        }
-                        OperationFailure::InvalidSpec { ref issues, .. } => {
-                            self.display.print_error(message.clone());
-                            crate::commands::validation_display::print_issues(
-                                &self.display,
-                                issues,
-                            );
-                        }
-                        _ => {
-                            self.display.print_error(message.clone());
-                        }
-                    }
-                }
-            },
+                result,
+            } => self.print_completed(&operation_info, result),
 
             PackageEvent::Canceled { reason, .. } => {
                 self.display.print_warning(received::composed(&reason));
@@ -675,6 +479,12 @@ impl EventProcessor {
             // the announcement before the first.
             PackageEvent::DotfileEntriesPlanned { entries, .. } => {
                 self.display.plan_entry_columns(&entries);
+            }
+
+            // Printed above the package's first row, so a package with nothing to
+            // show prints nothing.
+            PackageEvent::DotfilesOfPackage { package_name, .. } => {
+                self.display.begin_package(Name::new(&package_name));
             }
 
             PackageEvent::DotfileDeployed {
@@ -891,6 +701,210 @@ impl EventProcessor {
         }
     }
 
+    /// Print how an operation ended.
+    fn print_completed(&self, operation_info: &OperationInfo, result: OperationResult) {
+        match result {
+            // The level follows the library's verdict, so a run that refused
+            // part of its work reads as an error and one that found drift as
+            // a warning. The exit code was scored in `process_events`.
+            // The summary is the answer, so it goes to stdout at every outcome,
+            // marked by it. A run that failed on a success, as a refusal does,
+            // also joins the error summary. An `OperationFailure` is an error,
+            // not an answer, and stays on stderr below.
+            OperationResult::Success(success) => {
+                let outcome = success.outcome();
+                let line = received::success(&success);
+                if outcome == Outcome::Failed {
+                    self.display
+                        .collect_error(ErrorDetail::of(operation_info, line.clone()));
+                }
+                self.display.print_result(outcome, line);
+            }
+            OperationResult::Failure(err) => {
+                use selfie::package::event::{CommandFailure, OperationFailure};
+
+                // Collect structured error detail for end-of-operation summary
+                // The summary collects the line printed below, so the
+                // two name a spec alike.
+                let message = received::failure(&err);
+                let detail = ErrorDetail::of(operation_info, message.clone());
+                // An install that failed or timed out carries its pipes.
+                let install = match &err {
+                    OperationFailure::CommandError(failure) => {
+                        failure.install_pipes().map(|(_, stderr)| (failure, stderr))
+                    }
+                    _ => None,
+                };
+                let stderr_lines: Vec<Output> = install
+                    .map(|(_, stderr)| stderr.as_str().lines().map(Output::line).collect())
+                    .unwrap_or_default();
+                // A timeout's bound is of the text the step streamed; a failed
+                // exit's is of the bytes the runner captured.
+                let bounded_stderr = install.map(|(failure, stderr)| {
+                    let copy = match failure {
+                        CommandFailure::InstallTimedOut { .. } => StderrCopy::Relayed,
+                        _ => StderrCopy::Captured,
+                    };
+                    (stderr.clone(), copy)
+                });
+                // The command as the sentence bounds it, so the summary carries
+                // no more of a long command than the error does.
+                let error_detail = match install {
+                    Some((failure, _)) => ErrorDetail {
+                        command: Some(Command::written(failure.command_bounded().as_str())),
+                        exit_code: match failure {
+                            CommandFailure::ExecutionFailed { exit_code, .. } => *exit_code,
+                            _ => None,
+                        },
+                        stderr: Some(stderr_lines.clone()),
+                        ..detail
+                    },
+                    None => detail,
+                };
+                self.display.collect_error(error_detail);
+
+                match err {
+                    // The library's sentence, so its hint about a `name:` field
+                    // reaches the terminal.
+                    OperationFailure::Package(PackageError::PackageNotFound { .. }) => {
+                        self.display.print_error(message.clone());
+                    }
+                    OperationFailure::PackageList(listing) => {
+                        // The reason, not "not found". A plain file or a dangling
+                        // link at the path is not a missing directory, and saying
+                        // it is sends the user to a `mkdir -p` that fails with
+                        // "File exists" or "No such file or directory". The
+                        // repository classified the path once and the error carries
+                        // the answer, so this renders it rather than looking again.
+                        self.display.print_error(shown!(
+                            "Package directory at {}",
+                            received::composed(&listing)
+                        ));
+                        // `selfie config` requires a subcommand and has only
+                        // one, `validate`, so it is not a way to set the
+                        // directory — naming it here sends a reader whose
+                        // directory is already missing to a usage error.
+                        // The global flag is per-run and the file is the
+                        // durable fix, so both are named.
+                        let settings = lit!(
+                            "Edit 'package_directory' in your config file, or name another for this run with the global flag 'selfie --package-directory <path> …'"
+                        );
+                        // `mkdir -p` answers an empty path and nothing else, so
+                        // the remedy comes from the reason rather than being
+                        // offered for every state. The two settings are named
+                        // either way, since they are the fix when no command is.
+                        let mkdir = match listing.state() {
+                            selfie::fs::DirectoryState::Absent(reason) if reason.creatable() => {
+                                SuggestedCommand::make_directory(listing.path())
+                            }
+                            _ => None,
+                        };
+                        let suggestion = match mkdir {
+                            // The command ends the sentence, and nothing may
+                            // follow it on its line. A shell word ends at
+                            // whitespace, so a comma or a period touching the
+                            // closing quote is inside the word, and the pasted
+                            // command creates a directory whose name carries it.
+                            Some(mkdir) => {
+                                let shown = received::suggested(&mkdir);
+                                crate::terminal_text::noted(
+                                    shown!("{}. Or create it with: {}", settings, shown),
+                                    &shown,
+                                )
+                            }
+                            None => settings.into(),
+                        };
+                        self.display.print_suggestion(suggestion);
+                    }
+                    OperationFailure::Uncreatable { .. } => {
+                        self.display.print_error(message.clone());
+                    }
+                    OperationFailure::Privilege(refusal) => {
+                        self.display
+                            .print_error(received::message(refusal.message()));
+                        self.display
+                            .print_suggestion(received::message(refusal.suggestion()));
+                    }
+                    // A parse failure reaches only this arm. The three
+                    // commands that render a failure themselves --
+                    // commands/package/check.rs, installed_by.rs and install.rs --
+                    // gate on `failure.is_environment_error()`, which a
+                    // `ParseError` does not satisfy, so none of them sees one.
+                    OperationFailure::Package(PackageError::ParseError {
+                        name,
+                        failed_file,
+                        cause,
+                        ..
+                    }) => {
+                        // Built from the parts rather than from `Display`,
+                        // which interpolates the whole chain including the
+                        // "at line N, column M" suffix. The location header
+                        // below states it once, so `Display` would say it
+                        // twice.
+                        match cause.kind() {
+                            PackageParseKind::Yaml { cause: failure } => {
+                                self.display.print_error(shown!(
+                                    "Parse error in package `{}`: {}",
+                                    Name::new(&name),
+                                    received::message(failure.reason())
+                                ));
+
+                                if let Some(at) = failure.location() {
+                                    self.display.print_error_context(shown!(
+                                        "{}:{}:{}",
+                                        DisplayPath::of(&failed_file),
+                                        at.line(),
+                                        at.column()
+                                    ));
+                                    if let Some(window) =
+                                        crate::snippet::window(&failed_file, at.line(), at.column())
+                                    {
+                                        self.display.print_error_context(window);
+                                    }
+                                }
+                            }
+                            // Every kind but `Yaml` is routed to
+                            // another variant before it gets here, so this
+                            // is growth insurance rather than a live case.
+                            other => {
+                                self.display.print_error(shown!(
+                                    "Parse error in package `{}`: {}",
+                                    Name::new(&name),
+                                    received::composed(other)
+                                ));
+                            }
+                        }
+                    }
+                    // The command's own stderr, bounded: at normal verbosity its
+                    // output is hidden while it runs, and the tail its step showed
+                    // may be stdout alone. What the step already showed is left
+                    // out, which under `--verbose` is every line it streamed.
+                    OperationFailure::CommandError(_) if bounded_stderr.is_some() => {
+                        self.display.print_error(message.clone());
+                        if let Some((stderr, copy)) = &bounded_stderr {
+                            self.display.print_command_stderr(stderr, *copy);
+                        }
+                    }
+                    OperationFailure::InvalidSpec { ref issues, .. } => {
+                        self.display.print_error(message.clone());
+                        crate::commands::validation_display::print_issues(&self.display, issues);
+                    }
+                    _ => {
+                        self.display.print_error(message.clone());
+                    }
+                }
+            }
+            // Each half reads as it does when it is run by itself.
+            OperationResult::InstallAndDeploy(both) => {
+                self.print_completed(operation_info, both.install);
+                print_not_deployed(&self.display, &both.not_deployed);
+                if let Some(deploy) = both.deploy {
+                    self.print_completed(operation_info, deploy);
+                }
+            }
+        }
+    }
+
     /// Print the row of an entry `outcome` describes on `channel`, its source's
     /// heading first when the base directory changed there.
     fn print_entry_row(
@@ -902,6 +916,7 @@ impl EventProcessor {
         detail: Option<Shown>,
     ) {
         let source = source_paths::label(&self.display, channel, source);
+        source_paths::head_package(&self.display, channel);
         self.display.print_entry_row(
             channel,
             &EntryRow {
@@ -911,6 +926,44 @@ impl EventProcessor {
                 detail,
             },
         );
+    }
+}
+
+/// Name each package in `left` on stderr, with the command that deploys its
+/// dotfiles where only its check kept the run from it.
+fn print_not_deployed(display: &DisplayManager, left: &[NotDeployed]) {
+    let not_installed: Vec<Name> = left
+        .iter()
+        .filter(|package| package.reason == NotDeployedReason::NotInstalled)
+        .map(|package| Name::new(&package.package_name))
+        .collect();
+    if !not_installed.is_empty() {
+        display.print_warning(shown!(
+            "Dotfiles not deployed for packages this run neither installed nor found installed: {}",
+            crate::formatters::comma_joined(not_installed)
+        ));
+    }
+    for package in left {
+        let why = match package.reason {
+            NotDeployedReason::NotInstalled => continue,
+            NotDeployedReason::NoCheckCommand => lit!("it has no check command"),
+            NotDeployedReason::NoCheckAnswer => lit!("its check gave no answer"),
+        };
+        let line = shown!(
+            "Dotfiles of {} not deployed: {}, so selfie cannot tell whether it is installed",
+            Name::new(&package.package_name),
+            why
+        );
+        display.print_warning(match SuggestedCommand::deploy(&package.package_name) {
+            Some(command) => {
+                let command = received::suggested(&command);
+                crate::terminal_text::noted(
+                    shown!("{}. Deploy them with: {}", line, command),
+                    &command,
+                )
+            }
+            None => line,
+        });
     }
 }
 
@@ -1220,6 +1273,84 @@ mod tests {
 
         // Nothing reported a result, so nothing reported success either.
         assert_eq!(result.exit, Exit::Failed);
+    }
+
+    // The line naming a package stands above its first row on each stream, and a
+    // package that shows no row gets none.
+    #[test]
+    fn a_package_is_named_above_its_first_row_on_each_stream() {
+        let display = DisplayManager::new(false);
+        let mut processor = EventProcessor::new(display.clone());
+        let info = make_operation_info("app");
+        let row = |target: &str| previewed(package_file("/r/p/rc"), target);
+        for event in [
+            PackageEvent::DotfilesOfPackage {
+                operation_info: info.clone(),
+                package_name: "silent".to_string(),
+            },
+            PackageEvent::DotfilesOfPackage {
+                operation_info: info,
+                package_name: "app".to_string(),
+            },
+            row("~/.a"),
+            row("~/.b"),
+        ] {
+            processor.handle_event(event);
+        }
+
+        let printed = lines(&display);
+        let named: Vec<usize> = printed
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.contains("Dotfiles of"))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(named.len(), 1, "{printed:?}");
+        assert!(
+            printed[named[0]].contains("Dotfiles of app:"),
+            "{printed:?}"
+        );
+        assert!(printed[named[0] + 1].contains("~/.a"), "{printed:?}");
+
+        assert!(display.take_package(Channel::Stdout).is_none());
+        assert!(display.take_package(Channel::Stderr).is_some());
+    }
+
+    // Each package left out is named once, and only one its check kept out comes
+    // with a command.
+    #[test]
+    fn packages_left_out_are_named_with_the_command_that_deploys_them() {
+        let display = DisplayManager::new(false);
+        let left = [
+            ("a", NotDeployedReason::NotInstalled),
+            ("b", NotDeployedReason::NoCheckCommand),
+            ("c", NotDeployedReason::NoCheckAnswer),
+            ("d", NotDeployedReason::NotInstalled),
+        ]
+        .map(|(name, reason)| NotDeployed {
+            package_name: name.to_string(),
+            reason,
+        });
+
+        print_not_deployed(&display, &left);
+
+        let printed: Vec<String> = display
+            .printed()
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect();
+        assert_eq!(printed.len(), 3, "{printed:?}");
+        assert!(printed[0].ends_with("installed: a, d"), "{printed:?}");
+        assert!(printed[1].contains("no check command"), "{printed:?}");
+        assert!(
+            printed[1].ends_with("selfie dotfiles deploy b"),
+            "{printed:?}"
+        );
+        assert!(printed[2].contains("gave no answer"), "{printed:?}");
+        assert!(
+            printed[2].ends_with("selfie dotfiles deploy c"),
+            "{printed:?}"
+        );
     }
 
     // A stream that starts and then stops, as one does when the task running the

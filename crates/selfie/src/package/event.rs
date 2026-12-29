@@ -590,7 +590,11 @@ impl EventSender {
             operation_type = operation_info.operation_type.to_string(),
             package_name = &operation_info.package_name,
             environment = &operation_info.environment,
-            success = matches!(result, OperationResult::Success(_)),
+            success = match &result {
+                OperationResult::Success(_) => true,
+                OperationResult::Failure(_) => false,
+                OperationResult::InstallAndDeploy(_) => result.outcome() != Outcome::Failed,
+            },
             "operation completed",
         );
 
@@ -1168,6 +1172,17 @@ impl EventSender {
         .await;
     }
 
+    /// Send an event naming the package whose entries the run walks next.
+    pub(crate) async fn send_dotfiles_of_package(&self, package_name: impl Into<String>) {
+        let operation_info = self.touch_operation_info();
+
+        self.send(PackageEvent::DotfilesOfPackage {
+            operation_info,
+            package_name: package_name.into(),
+        })
+        .await;
+    }
+
     /// Send a dotfile-drift-detected event for an entry whose content or mode
     /// drifted, or that is new.
     pub(crate) async fn send_dotfile_drift_detected(
@@ -1299,6 +1314,7 @@ pub struct OperationContext {
 ///         }) if was_already_installed => format!("{package_name} was already installed"),
 ///         OperationResult::Success(_) => "done".to_string(),
 ///         OperationResult::Failure(failure) => format!("failed: {failure}"),
+///         OperationResult::InstallAndDeploy(both) => render(both.install),
 ///     }
 /// }
 /// ```
@@ -1306,6 +1322,9 @@ pub struct OperationContext {
 pub enum OperationResult {
     Success(OperationSuccess),
     Failure(OperationFailure),
+    /// An install that went on to deploy dotfiles, whatever became of either
+    /// half.
+    InstallAndDeploy(Box<InstallAndDeploy>),
 }
 
 impl OperationResult {
@@ -1317,8 +1336,54 @@ impl OperationResult {
         match self {
             OperationResult::Success(success) => success.outcome(),
             OperationResult::Failure(_) => Outcome::Failed,
+            OperationResult::InstallAndDeploy(both) => both.outcome(),
         }
     }
+}
+
+/// How an install that also deploys dotfiles ended.
+#[derive(Debug, Clone)]
+pub struct InstallAndDeploy {
+    /// What the install came to, as an install without a deploy reports it.
+    pub install: OperationResult,
+    /// What the deploy came to, as a deploy by itself reports it. `None` when no
+    /// package ended the run installed, so nothing was deployed.
+    pub deploy: Option<OperationResult>,
+    /// The packages the run covered whose dotfiles were not deployed. One that has
+    /// none in this environment, or whose spec could not be used, is not here.
+    pub not_deployed: Vec<NotDeployed>,
+}
+
+impl InstallAndDeploy {
+    /// How the run scores: as the worse of its halves.
+    #[must_use]
+    pub fn outcome(&self) -> Outcome {
+        let deploy = self.deploy.as_ref().map(OperationResult::outcome);
+        self.install.outcome().max(deploy.unwrap_or(Outcome::Clean))
+    }
+}
+
+/// A package an install covered and did not deploy the dotfiles of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotDeployed {
+    pub package_name: String,
+    pub reason: NotDeployedReason,
+}
+
+/// Why an install did not deploy a package's dotfiles.
+///
+/// Converts to a label for an adapter: `not_installed`, `no_check_command` or
+/// `no_check_answer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr, strum::VariantNames)]
+#[strum(serialize_all = "snake_case")]
+pub enum NotDeployedReason {
+    /// The run neither installed it nor found it installed: it failed, or the
+    /// run did not get to it.
+    NotInstalled,
+    /// It has no check command, so an install of every package leaves it out.
+    NoCheckCommand,
+    /// Its check gave no answer, so an install of every package leaves it out.
+    NoCheckAnswer,
 }
 
 /// How an operation ended: clean, a finding, or a failure.
@@ -1327,7 +1392,8 @@ impl OperationResult {
 /// [`PackageEvent::Canceled`] rather than a result.
 ///
 /// Converts to a label for an adapter: `clean`, `found` or `failed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr)]
+// Declared from best to worst, which is what the derived order compares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum Outcome {
     /// Did everything it was asked, and found nothing to report.
@@ -4152,6 +4218,8 @@ pub enum Cancellation {
     Operation,
     /// A deploy.
     Deploy,
+    /// The deploy that follows an install, once the install had ended.
+    DeployAfterInstall,
     /// A drift check.
     DriftCheck,
 }
@@ -4164,6 +4232,7 @@ impl Composed for Cancellation {
             Self::BeforeStart => "Operation canceled before start",
             Self::Operation => "Operation canceled",
             Self::Deploy => "Deploy canceled",
+            Self::DeployAfterInstall => "Deploy canceled after the install had ended",
             Self::DriftCheck => "Drift check canceled",
         })
     }
@@ -4528,6 +4597,14 @@ pub enum PackageEvent {
     DotfileEntriesPlanned {
         operation_info: OperationInfo,
         entries: Vec<PlannedEntry>,
+    },
+
+    /// The events for this package's dotfile entries follow, up to the next of
+    /// these. Sent by an install that deploys, for each package with an entry in
+    /// the environment.
+    DotfilesOfPackage {
+        operation_info: OperationInfo,
+        package_name: String,
     },
 
     /// A deploy gave a target that was already there the mode its entry names, or a

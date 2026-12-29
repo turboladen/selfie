@@ -761,6 +761,16 @@ pub(crate) enum Channel {
     Stderr,
 }
 
+impl Channel {
+    // This stream's place in a pair kept for both.
+    fn index(self) -> usize {
+        match self {
+            Self::Stdout => 0,
+            Self::Stderr => 1,
+        }
+    }
+}
+
 // A step the run is waiting on: its spinner on a terminal, what it waits on,
 // the last lines its command wrote with their pipe and start in its stream, and
 // how much its stderr streamed.
@@ -893,6 +903,9 @@ pub struct DisplayManager {
     // clone so the conflict prompt and the event processor head against one
     // another.
     last_heading: Arc<Mutex<[Option<BaseKind>; 2]>>,
+    // The package whose rows come next, for each stream that has not named it
+    // yet. Shared as the headings above are.
+    package: Arc<Mutex<[Option<Name>; 2]>>,
     // Held while a heading and the line under it print, by every clone.
     block: Arc<Mutex<()>>,
     // The entry table's columns, shared by every clone, so the conflict prompt
@@ -1070,6 +1083,7 @@ impl DisplayManager {
             waiting: Arc::new(Mutex::new(BTreeMap::new())),
             failed: Arc::new(Mutex::new(None)),
             last_heading: Arc::new(Mutex::new([None, None])),
+            package: Arc::default(),
             block: Arc::new(Mutex::new(())),
             entry_columns: Arc::new(Mutex::new(EntryColumns::default())),
             #[cfg(test)]
@@ -1304,14 +1318,22 @@ impl DisplayManager {
     /// Record that `channel` now heads its lines with `kind`, and return whether
     /// it headed them with another base, or none, before.
     pub(crate) fn swap_heading(&self, channel: Channel, kind: BaseKind) -> bool {
-        let index = match channel {
-            Channel::Stdout => 0,
-            Channel::Stderr => 1,
-        };
         self.last_heading
             .lock()
-            .map(|mut last| last[index].replace(kind) != Some(kind))
+            .map(|mut last| last[channel.index()].replace(kind) != Some(kind))
             .unwrap_or(true)
+    }
+
+    /// Record that the entry rows from here on are the package `name`'s.
+    pub(crate) fn begin_package(&self, name: Name) {
+        if let Ok(mut package) = self.package.lock() {
+            *package = [Some(name.clone()), Some(name)];
+        }
+    }
+
+    /// The package begun last, the first time `channel` asks for it.
+    pub(crate) fn take_package(&self, channel: Channel) -> Option<Name> {
+        self.package.lock().ok()?[channel.index()].take()
     }
 
     /// Fix the entry table's columns for `entries`, the entries a run is about

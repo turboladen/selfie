@@ -23,7 +23,7 @@ use crate::{
     display_manager::{Channel, Choice, Diff, DisplayManager, PromptFailure, shorten_path},
     entry_rows::{EntryOutcome, EntryRow},
     event_processor::{EventProcessor, Exit, PrivateDiffs},
-    source_paths::{force_heading, relative_text},
+    source_paths::{force_heading, head_package, relative_text},
 };
 
 /// What [`InteractiveConflictResolver::reveal`] displays.
@@ -331,6 +331,7 @@ impl InteractiveConflictResolver {
         if let Some(base) = source.base() {
             force_heading(&self.display, Channel::Stdout, base.kind, &base.directory);
         }
+        head_package(&self.display, Channel::Stdout);
         self.display.print_entry_row(
             Channel::Stdout,
             &EntryRow {
