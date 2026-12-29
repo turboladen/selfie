@@ -32,7 +32,8 @@ use instead of replacing them.
   `--dry-run` shows what it would install.
 - `selfie package install --deploy-dotfiles`, for one package or with `--all`, goes on to deploy the
   dotfiles of every package that ends the run installed. A conflict is asked about as
-  `selfie dotfiles deploy` asks, and packages left out are named.
+  `selfie dotfiles deploy` asks, and packages left out are named. The MCP install tools take
+  `deploy_dotfiles`.
 - `selfie package list`, `status` and `check` report what is installed on this machine.
   `package list --not-installed` lists only the packages that are not installed.
 - `selfie package installed-by` reports where a package was installed from and flags conflicting

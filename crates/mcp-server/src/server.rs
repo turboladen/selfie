@@ -18,6 +18,7 @@ use selfie::{
     config::{IgnoredKey, SelfieConfig},
     dotfile_service::port::{DeployOptions, TrackMode},
     fs::{FileMode, RealFileSystem},
+    install_deploy::InstallDeployService,
     package::{
         EnvironmentConfig, ListScope, Package, PackageService, SpecService,
         event::PackageUpdateFields,
@@ -40,6 +41,7 @@ pub struct SelfieServer<S: ServiceSet> {
     // replaces them with the request's through `for_request`.
     service: Arc<S::Package>,
     dotfile_service: Arc<S::Dotfile>,
+    install_deploy_service: Arc<S::InstallDeploy>,
     sync_service: Arc<S::Sync>,
     /// Holds a token for as long as a tool call runs, so shutdown can wait for a
     /// canceled call to stop its commands.
@@ -59,6 +61,7 @@ impl<S: ServiceSet> Clone for SelfieServer<S> {
             services: Arc::clone(&self.services),
             service: Arc::clone(&self.service),
             dotfile_service: Arc::clone(&self.dotfile_service),
+            install_deploy_service: Arc::clone(&self.install_deploy_service),
             sync_service: Arc::clone(&self.sync_service),
             in_flight: self.in_flight.clone(),
             ignored_config_keys: self.ignored_config_keys.clone(),
@@ -93,6 +96,9 @@ pub struct InstallParam {
     /// Skip installing recommended (soft) dependencies
     #[serde(default)]
     pub skip_recommends: bool,
+    /// Also deploy the dotfiles of every package this call installs or finds already installed. A conflict is skipped and reported, never overwritten
+    #[serde(default)]
+    pub deploy_dotfiles: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -101,6 +107,9 @@ pub struct InstallAllParam {
     /// Report what would be installed, and install nothing
     #[serde(default)]
     pub dry_run: bool,
+    /// Also deploy the dotfiles of every package that is installed when the installs end. A conflict is skipped and reported, never overwritten. With `dry_run`, report what would be deployed too
+    #[serde(default)]
+    pub deploy_dotfiles: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -328,6 +337,7 @@ impl<S: ServiceSet> SelfieServer<S> {
             services: Arc::new(services),
             service: scoped.package,
             dotfile_service: scoped.dotfile,
+            install_deploy_service: scoped.install_deploy,
             sync_service: scoped.sync,
             in_flight: TaskTracker::new(),
             ignored_config_keys,
@@ -341,6 +351,7 @@ impl<S: ServiceSet> SelfieServer<S> {
         Self {
             service: scoped.package,
             dotfile_service: scoped.dotfile,
+            install_deploy_service: scoped.install_deploy,
             sync_service: scoped.sync,
             ..self.clone()
         }
@@ -645,20 +656,26 @@ impl<S: ServiceSet> SelfieServer<S> {
 
     #[tool(
         name = "selfie_package_install_all",
-        description = "Install every package in the current environment whose check command says it is not installed, each with its dependencies first, one at a time. Call it with dry_run=true first and show the user what it would install: a dry run runs the check commands and no install command, and gives an `install_planned` row per package in install order, with `required_by` naming the package that needs it when it is there only as a dependency. A real run can take many minutes and returns nothing until it ends. It goes on past a failure, and tries each package once: a package that needs one that failed is not tried. Recommended packages are not followed; one that is not installed is installed as a package of its own. A real run gives a row per package: `install_settled` with `settled` \"installed\", \"already_installed\" (an earlier install in the run provided it) or \"unconfirmed\" (its install command succeeded and its check gave no answer); `install_failed` with `error` and the fields a failed selfie_package_install result carries, such as `kind`, `stderr` and `run_in_terminal`; and `install_not_tried` with `needs`, the package that failed. A dry run gives an `install_failed` row for a package that cannot be installed here. The result lists package names in `installed` (in a dry run, what would be), `dependencies` (others installed because one of those needs them), `failed`, `not_tried` and `no_check` (left out because they have no check command), and carries `dry_run` and `not_installed_count`, how many the checks said were missing. `unanswered` lists `{package, kind, reason}` for a package left out because its check gave no answer or its spec could not be used, and for one that installed and whose check then gave no answer; any such row makes `status` \"found\". Any package failed or not tried makes the call an ERROR result with status 'failed'; the others are still installed, and calling it again tries only what is still missing. Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call."
+        description = "Install every package in the current environment whose check command says it is not installed, each with its dependencies first, one at a time. Call it with dry_run=true first and show the user what it would install: a dry run runs the check commands and no install command, and gives an `install_planned` row per package in install order, with `required_by` naming the package that needs it when it is there only as a dependency. A real run can take many minutes and returns nothing until it ends. It goes on past a failure, and tries each package once: a package that needs one that failed is not tried. Recommended packages are not followed; one that is not installed is installed as a package of its own. A real run gives a row per package: `install_settled` with `settled` \"installed\", \"already_installed\" (an earlier install in the run provided it) or \"unconfirmed\" (its install command succeeded and its check gave no answer); `install_failed` with `error` and the fields a failed selfie_package_install result carries, such as `kind`, `stderr` and `run_in_terminal`; and `install_not_tried` with `needs`, the package that failed. A dry run gives an `install_failed` row for a package that cannot be installed here. The result lists package names in `installed` (in a dry run, what would be), `dependencies` (others installed because one of those needs them), `failed`, `not_tried` and `no_check` (left out because they have no check command), and carries `dry_run` and `not_installed_count`, how many the checks said were missing. `unanswered` lists `{package, kind, reason}` for a package left out because its check gave no answer or its spec could not be used, and for one that installed and whose check then gave no answer; any such row makes `status` \"found\". Any package failed or not tried makes the call an ERROR result with status 'failed'; the others are still installed, and calling it again tries only what is still missing. Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call. With deploy_dotfiles=true it goes on to deploy the dotfiles of every package its check says is installed and every one this call installed, also when some failed; with dry_run=true as well, it previews both halves. The rows are then those of the install followed by those of selfie_dotfiles_deploy, with a `dotfiles_of_package` row, `{package}`, ahead of each package's. No conflict is overwritten: each is skipped and reported in a `dotfile_conflict` row, and the user settles it with selfie_dotfiles_deploy, given that package as `name`, or by running `selfie dotfiles deploy <package>` in a terminal. Without a name either one deploys every spec, those outside this install included. The result then has other fields: `install` and `dotfiles` are what selfie_package_install_all and selfie_dotfiles_deploy would have returned as their `result` (`dotfiles` is null when the install was refused before it began, and nothing was deployed), `dotfiles_not_deployed` lists `{package, reason, deploy_command}` for each package left out that has dotfiles in this environment, with `reason` \"not_installed\", \"no_check_command\" or \"no_check_answer\" and `deploy_command` the command that deploys it where only its check left it out (null otherwise), and `status` (\"success\", \"found\" or \"failed\") and `outcome` are the worse of the two halves. A skipped conflict does not fail the call; a refused or failed entry does."
     )]
     async fn package_install_all(
         &self,
         Parameters(params): Parameters<InstallAllParam>,
     ) -> Result<CallToolResult, McpError> {
-        let stream = self.service.install_all(params.dry_run).await;
+        let stream = if params.deploy_dotfiles {
+            self.install_deploy_service
+                .install_all(params.dry_run, None)
+                .await
+        } else {
+            self.service.install_all(params.dry_run).await
+        };
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
     }
 
     #[tool(
         name = "selfie_package_install",
-        description = "Install a package using its configured method for the current environment. Its recommended packages install after it: one that fails is reported in a `recommend_failed` row and does not fail the call. Before anything installs, the package, each dependency and each recommend is judged installable here: one with an install command is; one whose install command is blank (empty, or only whitespace, invisible characters or a comment, such as the `# TODO` placeholder of a spec the CLI's `selfie spec create` wrote) is only if its check command says it is already installed, and that check runs first; one with neither, or with no entry for this environment, is refused with an ERROR result naming it and the package that requires it, and nothing installs. If the install command succeeds but the check still says not installed, the call fails with `kind` \"not_installed_after_install\", carrying the install command's `stdout` and `stderr`, each cut to its first and last 1000 bytes, and nothing after it installs. If the check gives no answer (it timed out, or its result could not be read), the install may have worked: `status` is \"found\" and `unanswered` lists `{package, kind, reason}`. A check that could not start, or could not enter its working directory, fails the call. This server has no terminal, so a command that asks for input there, such as the password `sudo` wants, is ended and fails the call with `kind` \"input_required\"; `run_in_terminal` then holds the command to give the user, who runs it where they can type. A recommend never changes the call's result: each of these is a `recommend_failed` row or a warning. An install command is stopped after `command_timeout` seconds without output, so one that keeps printing has no time limit. The command's output is never returned while it runs, nor when the install succeeds. A failed command's result says why in `kind`, beside `command`: \"execution_failed\" (it exited non-zero, or was killed by a signal) adds `exit_code` (null for a signal), and `stdout` and `stderr`, each cut to its first and last 1000 bytes; \"timed_out\" adds `timeout_seconds` and `limit` (\"silence\" for an install command, \"total\" for a check), and, only when the install command itself was stopped and selfie had collected its output, `stdout` and `stderr` as it had printed them, each cut to its first and last 1000 bytes; a check that timed out, before or after the install, carries neither; \"working_directory_unusable\" adds `working_directory`. A `recommend_failed` row names the recommend in `recommend` and carries the same fields as the call's own failure would, `package` included when that failure names one (a dependency of the recommend can be what failed), with `run_in_terminal` naming the recommend. Canceling the call, which a client does with `notifications/cancelled`, stops the command; MCP gives a canceled call no result, so the client receives none."
+        description = "Install a package using its configured method for the current environment. Its recommended packages install after it: one that fails is reported in a `recommend_failed` row and does not fail the call. Before anything installs, the package, each dependency and each recommend is judged installable here: one with an install command is; one whose install command is blank (empty, or only whitespace, invisible characters or a comment, such as the `# TODO` placeholder of a spec the CLI's `selfie spec create` wrote) is only if its check command says it is already installed, and that check runs first; one with neither, or with no entry for this environment, is refused with an ERROR result naming it and the package that requires it, and nothing installs. If the install command succeeds but the check still says not installed, the call fails with `kind` \"not_installed_after_install\", carrying the install command's `stdout` and `stderr`, each cut to its first and last 1000 bytes, and nothing after it installs. If the check gives no answer (it timed out, or its result could not be read), the install may have worked: `status` is \"found\" and `unanswered` lists `{package, kind, reason}`. A check that could not start, or could not enter its working directory, fails the call. This server has no terminal, so a command that asks for input there, such as the password `sudo` wants, is ended and fails the call with `kind` \"input_required\"; `run_in_terminal` then holds the command to give the user, who runs it where they can type. A recommend never changes the call's result: each of these is a `recommend_failed` row or a warning. An install command is stopped after `command_timeout` seconds without output, so one that keeps printing has no time limit. The command's output is never returned while it runs, nor when the install succeeds. A failed command's result says why in `kind`, beside `command`: \"execution_failed\" (it exited non-zero, or was killed by a signal) adds `exit_code` (null for a signal), and `stdout` and `stderr`, each cut to its first and last 1000 bytes; \"timed_out\" adds `timeout_seconds` and `limit` (\"silence\" for an install command, \"total\" for a check), and, only when the install command itself was stopped and selfie had collected its output, `stdout` and `stderr` as it had printed them, each cut to its first and last 1000 bytes; a check that timed out, before or after the install, carries neither; \"working_directory_unusable\" adds `working_directory`. A `recommend_failed` row names the recommend in `recommend` and carries the same fields as the call's own failure would, `package` included when that failure names one (a dependency of the recommend can be what failed), with `run_in_terminal` naming the recommend. Canceling the call, which a client does with `notifications/cancelled`, stops the command; MCP gives a canceled call no result, so the client receives none. With deploy_dotfiles=true it goes on to deploy the dotfiles of the package, its dependencies and its recommends, each one that this call installed or found already installed, also when the install failed part way. The rows are then those of the install followed by those of selfie_dotfiles_deploy, with a `dotfiles_of_package` row, `{package}`, ahead of each package's. No conflict is overwritten: each is skipped and reported in a `dotfile_conflict` row, and the user settles it with selfie_dotfiles_deploy, given that package as `name`, or by running `selfie dotfiles deploy <package>` in a terminal. Without a name either one deploys every spec, those outside this install included. The result then has other fields: `install` and `dotfiles` are what selfie_package_install and selfie_dotfiles_deploy would have returned as their `result` (`dotfiles` is null when the install was refused before it began, and nothing was deployed), `dotfiles_not_deployed` lists `{package, reason, deploy_command}` for each package left out that has dotfiles in this environment, with `reason` \"not_installed\", \"no_check_command\" or \"no_check_answer\" and `deploy_command` the command that deploys it where only its check left it out (null otherwise), and `status` (\"success\", \"found\" or \"failed\") and `outcome` are the worse of the two halves. A skipped conflict does not fail the call; a refused or failed entry does."
     )]
     async fn package_install(
         &self,
@@ -667,7 +684,13 @@ impl<S: ServiceSet> SelfieServer<S> {
         let options = selfie::package::InstallOptions {
             skip_recommends: params.skip_recommends,
         };
-        let stream = self.service.install(&params.package, options).await;
+        let stream = if params.deploy_dotfiles {
+            self.install_deploy_service
+                .install(&params.package, options, None)
+                .await
+        } else {
+            self.service.install(&params.package, options).await
+        };
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
     }
@@ -1520,6 +1543,25 @@ mod tests {
             let mut expected = expected.clone();
             expected.sort_unstable();
             assert_eq!(listed, expected, "{}", tool.name);
+        }
+    }
+
+    // Both install descriptions list every reason a package's dotfiles can be
+    // left out for.
+    #[test]
+    fn the_install_descriptions_list_every_reason_for_leaving_a_package_out() {
+        use selfie::package::event::NotDeployedReason;
+        use strum::VariantNames;
+
+        let mut expected = NotDeployedReason::VARIANTS.to_vec();
+        expected.sort_unstable();
+        for tool in [
+            LiveServer::package_install_tool_attr(),
+            LiveServer::package_install_all_tool_attr(),
+        ] {
+            let description = tool.description.unwrap_or_default();
+            let reasons = between(&description, "with `reason`", "and `deploy_command`");
+            assert_eq!(labels_in(reasons), expected, "{}", tool.name);
         }
     }
 
@@ -3608,8 +3650,12 @@ mod tests {
             .unwrap();
         }
         let server = server_with(temp.path(), None, None);
-        let install_all =
-            |dry_run| server.package_install_all(Parameters(InstallAllParam { dry_run }));
+        let install_all = |dry_run| {
+            server.package_install_all(Parameters(InstallAllParam {
+                dry_run,
+                deploy_dotfiles: false,
+            }))
+        };
 
         let planned = install_all(true).await.unwrap();
         assert_eq!(planned.is_error, Some(false));
@@ -3644,6 +3690,122 @@ mod tests {
         assert_eq!(row("install_failed")["kind"], "execution_failed");
         assert_eq!(row("install_not_tried")["needs"], "bad");
         assert_eq!(row("install_settled")["settled"], "installed");
+    }
+
+    // A package directory where `app` needs `lib` and `left` has no check. Each
+    // but `left` deploys one file, and `lib`'s target already holds other content.
+    fn dotfiles_to_deploy() -> (tempfile::TempDir, LiveServer) {
+        let temp = tempfile::tempdir().unwrap();
+        let packages = temp.path().join("packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        for (name, check, needs) in [
+            (
+                "app",
+                "    check: test -e app.ok\n",
+                "    dependencies: [lib]\n",
+            ),
+            ("lib", "    check: \"true\"\n", ""),
+            ("left", "", ""),
+        ] {
+            std::fs::write(packages.join(format!("{name}.conf")), "from the repo\n").unwrap();
+            std::fs::write(
+                packages.join(format!("{name}.yml")),
+                format!(
+                    "name: {name}\nenvironments:\n  test:\n    install: touch {name}.ok\n{check}{needs}\
+                     dotfiles:\n  - source: {name}.conf\n    target: \"{}\"\n",
+                    temp.path().join(name).display()
+                ),
+            )
+            .unwrap();
+        }
+        std::fs::write(temp.path().join("lib"), "mine\n").unwrap();
+        let state = temp.path().join("state");
+        let server = server_with(&packages, None, Some(&state));
+        (temp, server)
+    }
+
+    // An install that deploys gives each half as its own tool would, and skips a
+    // conflict without failing the call. One that was not asked to deploys nothing.
+    #[tokio::test]
+    async fn an_install_deploys_dotfiles_only_when_asked() {
+        let (temp, server) = dotfiles_to_deploy();
+        let install = |deploy_dotfiles| {
+            server.package_install(Parameters(InstallParam {
+                package: "app".to_string(),
+                skip_recommends: false,
+                deploy_dotfiles,
+            }))
+        };
+
+        let plain = tool_json(&install(false).await.unwrap());
+        assert_eq!(plain["result"]["status"], "success", "got: {plain}");
+        assert!(plain["result"].get("install").is_none(), "got: {plain}");
+        assert!(!temp.path().join("app").exists());
+
+        let result = install(true).await.unwrap();
+        assert_eq!(result.is_error, Some(false));
+        let json = tool_json(&result);
+        let fields = &json["result"];
+        assert_eq!(fields["status"], "success", "got: {json}");
+        assert_eq!(fields["outcome"], "clean", "got: {json}");
+        assert_eq!(fields["install"]["status"], "success", "got: {json}");
+        assert_eq!(fields["dotfiles"]["refused"], 0, "got: {json}");
+        assert_eq!(fields["dotfiles_not_deployed"], serde_json::json!([]));
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("app")).unwrap(),
+            "from the repo\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("lib")).unwrap(),
+            "mine\n"
+        );
+        let rows: Vec<_> = json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| match row["type"].as_str().unwrap() {
+                "dotfiles_of_package" => Some(row["package"].as_str().unwrap()),
+                kind @ ("dotfile_conflict" | "dotfile_deployed") => Some(kind),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows, ["lib", "dotfile_conflict", "app", "dotfile_deployed"]);
+    }
+
+    // A bulk install that deploys names a package its check cannot answer for,
+    // with the command that deploys it, and a dry run of it writes nothing.
+    #[tokio::test]
+    async fn installing_all_deploys_dotfiles_only_when_asked() {
+        let (temp, server) = dotfiles_to_deploy();
+        let install_all = |dry_run, deploy_dotfiles| {
+            server.package_install_all(Parameters(InstallAllParam {
+                dry_run,
+                deploy_dotfiles,
+            }))
+        };
+
+        let preview = tool_json(&install_all(true, true).await.unwrap());
+        assert_eq!(preview["result"]["install"]["dry_run"], true);
+        assert!(preview["result"]["dotfiles"].is_object(), "got: {preview}");
+        assert!(!temp.path().join("packages/app.ok").exists());
+        assert!(!temp.path().join("app").exists());
+
+        let plain = tool_json(&install_all(false, false).await.unwrap());
+        assert_eq!(plain["result"]["installed"], serde_json::json!(["app"]));
+        assert!(!temp.path().join("app").exists());
+
+        let json = tool_json(&install_all(false, true).await.unwrap());
+        assert_eq!(
+            json["result"]["dotfiles_not_deployed"],
+            serde_json::json!([{
+                "package": "left",
+                "reason": "no_check_command",
+                "deploy_command": "selfie dotfiles deploy left",
+            }]),
+            "got: {json}"
+        );
+        assert!(temp.path().join("app").exists());
+        assert!(!temp.path().join("left").exists());
     }
 
     // Sync status relays drift's warnings, but not that one: it counts what the

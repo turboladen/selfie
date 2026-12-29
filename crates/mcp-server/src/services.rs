@@ -8,6 +8,7 @@ use selfie::{
     dotfile_service::{port::DotfileService, service::DotfileServiceImpl},
     fs::RealFileSystem,
     git::GixGitAdapter,
+    install_deploy::{InstallDeployService, InstallDeployServiceImpl},
     package::{
         PackageService, SpecOrigin, SpecService, git_adapter::GixGitStatusProvider,
         repository::yaml::YamlPackageRepository, service::PackageServiceImpl,
@@ -30,6 +31,14 @@ pub type ConcreteDotfileService = DotfileServiceImpl<
     RealPrivilege,
 >;
 
+pub type ConcreteInstallDeployService = InstallDeployServiceImpl<
+    YamlPackageRepository<RealFileSystem>,
+    RealFileSystem,
+    ShellCommandRunner,
+    GixGitStatusProvider,
+    RealPrivilege,
+>;
+
 pub type ConcreteSyncService =
     SyncServiceImpl<GixGitAdapter, ConcreteDotfileService, RealPrivilege>;
 
@@ -37,6 +46,7 @@ pub type ConcreteSyncService =
 pub struct Scoped<S: ServiceSet + ?Sized> {
     pub package: Arc<S::Package>,
     pub dotfile: Arc<S::Dotfile>,
+    pub install_deploy: Arc<S::InstallDeploy>,
     pub sync: Arc<S::Sync>,
 }
 
@@ -45,6 +55,7 @@ pub struct Scoped<S: ServiceSet + ?Sized> {
 pub trait ServiceSet: Send + Sync + 'static {
     type Package: SpecService + PackageService + 'static;
     type Dotfile: DotfileService + 'static;
+    type InstallDeploy: InstallDeployService + 'static;
     type Sync: SyncService + 'static;
 
     /// The services for one request. Canceling `ct` stops the commands they
@@ -119,10 +130,12 @@ impl LiveServices {
 impl ServiceSet for LiveServices {
     type Package = ConcreteService;
     type Dotfile = ConcreteDotfileService;
+    type InstallDeploy = ConcreteInstallDeployService;
     type Sync = ConcreteSyncService;
 
     fn for_request(&self, ct: CancellationToken) -> Scoped<Self> {
-        let dotfile = self.dotfile.with_cancellation(ct.clone());
+        let package = self.package.with_cancellation(ct.clone());
+        let dotfile = self.dotfile.with_cancellation(ct);
         // Built over the request's dotfile service, so the drift check sync
         // status runs stops with the request.
         let sync = SyncServiceImpl::new(
@@ -132,7 +145,11 @@ impl ServiceSet for LiveServices {
             SudoPolicy::new(RealPrivilege),
         );
         Scoped {
-            package: Arc::new(self.package.with_cancellation(ct)),
+            install_deploy: Arc::new(InstallDeployServiceImpl::new(
+                package.clone(),
+                dotfile.clone(),
+            )),
+            package: Arc::new(package),
             dotfile: Arc::new(dotfile),
             sync: Arc::new(sync),
         }

@@ -19,12 +19,28 @@ pub struct EventCollectorResult {
 
 /// What a conflict row carries instead of a diff: how many lines each side
 /// holds, `reason`, a label for why no content is shown, and `message`, which says
-/// who can accept the conflict.
-fn hidden_content(reason: &str, resolved_lines: usize, current_lines: usize) -> Value {
+/// who can accept the conflict. `package` is the one an install is deploying, and
+/// the command in `message` then deploys that package alone.
+fn hidden_content(
+    reason: &str,
+    resolved_lines: usize,
+    current_lines: usize,
+    package: Option<&str>,
+) -> Value {
+    let command = match package {
+        None => Some("selfie dotfiles deploy".to_string()),
+        Some(name) => SuggestedCommand::deploy(name).map(|command| command.to_string()),
+    };
+    // A name no shell word can carry has no command. One without the name would
+    // deploy packages the install never covered.
+    let how = command.map_or_else(String::new, |command| {
+        format!(", by running `{command}` in a terminal")
+    });
     serde_json::json!({
         "reason": reason,
-        "message": "auto_accept has no effect on this conflict. Only the user can accept it, by \
-                    running `selfie dotfiles deploy` in a terminal.",
+        "message": format!(
+            "auto_accept has no effect on this conflict. Only the user can accept it{how}."
+        ),
         "resolved_lines": resolved_lines,
         "current_lines": current_lines,
     })
@@ -413,6 +429,8 @@ pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
     let mut operation = None;
     let mut canceled = None;
     let mut data_events: Vec<Value> = Vec::new();
+    // The package whose dotfiles an install is deploying.
+    let mut package = None;
 
     tokio::pin!(stream);
 
@@ -426,10 +444,13 @@ pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
                 operation = Some(operation_info.clone());
             }
             PackageEvent::Canceled { reason, .. } => canceled = Some(*reason),
+            PackageEvent::DotfilesOfPackage { package_name, .. } => {
+                package = Some(package_name.clone());
+            }
             _ => {}
         }
 
-        data_events.extend(event_to_json(&event));
+        data_events.extend(event_to_json(&event, package.as_deref()));
     }
 
     let (success, result_data) = match &final_result {
@@ -644,7 +665,8 @@ fn refused_package_json(
 /// The JSON rows one event contributes: none for an event a tool caller does
 /// not act on, one for most, and one per package for a group of refusals, so a
 /// caller reads each refused package's row as it would any other.
-fn event_to_json(event: &PackageEvent) -> Vec<Value> {
+/// `package` is the one an install is deploying the dotfiles of, if any.
+fn event_to_json(event: &PackageEvent, package: Option<&str>) -> Vec<Value> {
     let row = match event {
         PackageEvent::PackagesRefused {
             kind,
@@ -1039,14 +1061,19 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
                     current_lines,
                 } => (
                     Value::Null,
-                    hidden_content(because.into(), *resolved_lines, *current_lines),
+                    hidden_content(because.into(), *resolved_lines, *current_lines, package),
                 ),
                 ConflictReport::Hidden {
                     resolved_lines,
                     current_lines,
                 } => (
                     Value::Null,
-                    hidden_content("secret_bearing_entry", *resolved_lines, *current_lines),
+                    hidden_content(
+                        "secret_bearing_entry",
+                        *resolved_lines,
+                        *current_lines,
+                        package,
+                    ),
                 ),
             };
             Some(with_source(
@@ -2475,6 +2502,48 @@ mod tests {
         );
     }
 
+    // A conflict an install skips names the command that settles it for the package
+    // it belongs to, which can be any package of the run.
+    #[tokio::test]
+    async fn a_hidden_conflict_of_an_install_names_its_package() {
+        let of_package = |name: &str| PackageEvent::DotfilesOfPackage {
+            operation_info: test_op_info(),
+            package_name: name.to_string(),
+        };
+        let conflict = || PackageEvent::DotfileConflict {
+            operation_info: test_op_info(),
+            source: package_file("bat/config"),
+            target: "/home/u/.batrc".to_string(),
+            detail: ConflictReport::Hidden {
+                resolved_lines: 1,
+                current_lines: 12,
+            },
+            declined: false,
+        };
+        let events = ["lib", "-app", "my app", "a\0b"]
+            .into_iter()
+            .flat_map(move |name| [of_package(name), conflict()]);
+
+        let result = collect_events(Box::pin(stream::iter(events))).await;
+
+        let messages: Vec<&str> = result.data["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["hidden"]["message"].as_str())
+            .map(|message| message.split_once("Only the user can accept it").unwrap().1)
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                ", by running `selfie dotfiles deploy lib` in a terminal.",
+                ", by running `selfie dotfiles deploy -- -app` in a terminal.",
+                ", by running `selfie dotfiles deploy 'my app'` in a terminal.",
+                ".",
+            ]
+        );
+    }
+
     // A diff an assistant is sent is cut to a bound, and a URL's credential is
     // masked before the cut, which would otherwise leave part of one behind where
     // it falls inside a URL. The padding sweeps the cut across the whole URL.
@@ -3817,14 +3886,17 @@ mod tests {
             b"rec-out".to_vec(),
             b"rec-err".to_vec(),
         ));
-        let rows = event_to_json(&PackageEvent::RecommendFailed {
-            operation_info: test_op_info(),
-            recommend_name: "b".to_string(),
-            error: Box::new(OperationFailure::command_failed(
-                "install-b".to_string(),
-                &output,
-            )),
-        });
+        let rows = event_to_json(
+            &PackageEvent::RecommendFailed {
+                operation_info: test_op_info(),
+                recommend_name: "b".to_string(),
+                error: Box::new(OperationFailure::command_failed(
+                    "install-b".to_string(),
+                    &output,
+                )),
+            },
+            None,
+        );
 
         assert_eq!(rows.len(), 1, "{rows:?}");
         let row = &rows[0];
@@ -3841,13 +3913,16 @@ mod tests {
     fn a_recommend_that_asked_for_input_says_what_to_run() {
         use selfie::package::event::CheckFailure;
 
-        let rows = event_to_json(&PackageEvent::RecommendFailed {
-            operation_info: test_op_info(),
-            recommend_name: "rec-b".to_string(),
-            error: Box::new(OperationFailure::Check(CheckFailure::InputRequired {
-                message: test_common::message("m"),
-            })),
-        });
+        let rows = event_to_json(
+            &PackageEvent::RecommendFailed {
+                operation_info: test_op_info(),
+                recommend_name: "rec-b".to_string(),
+                error: Box::new(OperationFailure::Check(CheckFailure::InputRequired {
+                    message: test_common::message("m"),
+                })),
+            },
+            None,
+        );
 
         assert_eq!(rows.len(), 1, "{rows:?}");
         let row = &rows[0];
@@ -3907,18 +3982,21 @@ mod tests {
     // dependency as the package, and the recommend under its own key.
     #[test]
     fn a_failed_recommends_dependency_keeps_its_own_name() {
-        let rows = event_to_json(&PackageEvent::RecommendFailed {
-            operation_info: test_op_info(),
-            recommend_name: "rec".to_string(),
-            error: Box::new(OperationFailure::NotInstalledAfterInstall {
-                package_name: "dep".to_string(),
-                check_command: "check-dep".to_string(),
-                exit_code: Some(1),
-                required_by: Some("rec".to_string()),
-                stdout: selfie::commands::BoundedText::bound(b""),
-                stderr: selfie::commands::BoundedText::bound(b""),
-            }),
-        });
+        let rows = event_to_json(
+            &PackageEvent::RecommendFailed {
+                operation_info: test_op_info(),
+                recommend_name: "rec".to_string(),
+                error: Box::new(OperationFailure::NotInstalledAfterInstall {
+                    package_name: "dep".to_string(),
+                    check_command: "check-dep".to_string(),
+                    exit_code: Some(1),
+                    required_by: Some("rec".to_string()),
+                    stdout: selfie::commands::BoundedText::bound(b""),
+                    stderr: selfie::commands::BoundedText::bound(b""),
+                }),
+            },
+            None,
+        );
 
         assert_eq!(rows.len(), 1, "{rows:?}");
         let row = &rows[0];
@@ -4402,7 +4480,7 @@ mod tests {
                 }],
             },
         };
-        let rows = event_to_json(&event);
+        let rows = event_to_json(&event, None);
         assert_eq!(rows.len(), 1, "{rows:?}");
         rows[0].clone()
     }
@@ -4453,15 +4531,18 @@ mod tests {
             (RefusalKind::NoEnvironments, "no_environments"),
             (RefusalKind::AmbiguousName, "ambiguous_name"),
         ] {
-            let rows = event_to_json(&PackageEvent::PackagesRefused {
-                operation_info: test_op_info(),
-                kind,
-                reason: test_common::message("r"),
-                packages: vec![selfie::package::event::RefusedPackage {
-                    name: "p".to_string(),
-                    paths: vec![],
-                }],
-            });
+            let rows = event_to_json(
+                &PackageEvent::PackagesRefused {
+                    operation_info: test_op_info(),
+                    kind,
+                    reason: test_common::message("r"),
+                    packages: vec![selfie::package::event::RefusedPackage {
+                        name: "p".to_string(),
+                        paths: vec![],
+                    }],
+                },
+                None,
+            );
             assert_eq!(rows.len(), 1, "{rows:?}");
             assert_eq!(rows[0]["kind"], label, "{kind:?}");
         }
@@ -4484,15 +4565,18 @@ mod tests {
             (Some(GitFileStatus::NotInRepo), Value::from("not_in_repo")),
             (None, Value::Null),
         ] {
-            let rows = event_to_json(&PackageEvent::SpecListItemCompleted {
-                operation_info: test_op_info(),
-                spec_item: selfie::package::event::SpecListItem {
-                    name: "p".to_string(),
-                    description: None,
-                    environments: vec![],
-                    git_status: status.clone(),
+            let rows = event_to_json(
+                &PackageEvent::SpecListItemCompleted {
+                    operation_info: test_op_info(),
+                    spec_item: selfie::package::event::SpecListItem {
+                        name: "p".to_string(),
+                        description: None,
+                        environments: vec![],
+                        git_status: status.clone(),
+                    },
                 },
-            });
+                None,
+            );
             assert_eq!(rows.len(), 1, "{rows:?}");
             assert_eq!(rows[0]["git_status"], label, "{status:?}");
         }
@@ -4579,10 +4663,13 @@ mod tests {
         };
 
         let row = |refusal: CollectionRefusal| {
-            let rows = event_to_json(&PackageEvent::Unvalidated {
-                operation_info: test_op_info(),
-                refusal,
-            });
+            let rows = event_to_json(
+                &PackageEvent::Unvalidated {
+                    operation_info: test_op_info(),
+                    refusal,
+                },
+                None,
+            );
             assert_eq!(rows.len(), 1, "{rows:?}");
             rows.into_iter().next().unwrap()
         };
@@ -5472,11 +5559,14 @@ mod tests {
                 file_path: "/p\u{200B}k/b.yml".into(),
             });
         let sentence = failure.to_string();
-        let rows = event_to_json(&PackageEvent::RecommendFailed {
-            operation_info: test_op_info(),
-            recommend_name: "b".to_string(),
-            error: Box::new(failure),
-        });
+        let rows = event_to_json(
+            &PackageEvent::RecommendFailed {
+                operation_info: test_op_info(),
+                recommend_name: "b".to_string(),
+                error: Box::new(failure),
+            },
+            None,
+        );
 
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0]["type"], "recommend_failed");
@@ -5487,14 +5577,17 @@ mod tests {
     // words, naming the spec and the reason it was refused.
     #[test]
     fn a_failed_recommends_unreadable_spec_keeps_its_words() {
-        let rows = event_to_json(&PackageEvent::RecommendFailed {
-            operation_info: test_op_info(),
-            recommend_name: "b".to_string(),
-            error: Box::new(OperationFailure::UnreadableSpec {
-                package_name: "b".to_string(),
-                reason: test_common::message("unknown field 'bogus'"),
-            }),
-        });
+        let rows = event_to_json(
+            &PackageEvent::RecommendFailed {
+                operation_info: test_op_info(),
+                recommend_name: "b".to_string(),
+                error: Box::new(OperationFailure::UnreadableSpec {
+                    package_name: "b".to_string(),
+                    reason: test_common::message("unknown field 'bogus'"),
+                }),
+            },
+            None,
+        );
 
         assert_eq!(
             rows[0]["error"],
