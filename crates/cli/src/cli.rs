@@ -10,7 +10,7 @@ use clap::{Args, ColorChoice, CommandFactory, FromArgMatches, Parser, Subcommand
 use clap_complete::engine::ArgValueCompleter;
 use selfie::{dotfile_service::port::TrackMode, fs::FileMode};
 
-use crate::completers::complete_package_names;
+use crate::completers::{complete_dotfile_spec_names, complete_package_names};
 use crate::display_manager::{Channel, colors_on};
 
 /// Selfie - A personal package manager
@@ -684,7 +684,7 @@ pub(crate) enum ConfigSubcommands {
 #[derive(Args, Debug, Clone)]
 pub(crate) struct DeployArgs {
     /// Specific package name (deploys all if omitted)
-    #[arg(add = ArgValueCompleter::new(complete_package_names))]
+    #[arg(add = ArgValueCompleter::new(complete_dotfile_spec_names))]
     pub(crate) name: Option<String>,
 
     /// Show what would change without writing. Does not resolve secret-bearing

@@ -1,6 +1,6 @@
 //! Dynamic shell completion helpers
 //!
-//! Provides package-name completion for shell tab completion via `CompleteEnv`.
+//! Provides spec-name completion for shell tab completion via `CompleteEnv`.
 //! These run on every TAB press and must be fast — no package parsing,
 //! no command execution, just config load + directory listing.
 
@@ -18,31 +18,68 @@ use selfie::fs::{FileSystem, RealFileSystem};
 /// reach completion. Returns empty vec on any error (completion errors must be
 /// silent).
 pub(crate) fn complete_package_names(current: &OsStr) -> Vec<CompletionCandidate> {
-    // Folded as the names are, so `Neo` finds `neovim`.
-    let typed = current.to_string_lossy().to_lowercase();
     let fs = RealFileSystem;
-    let Some(package_dir) = resolve_package_directory(&fs) else {
+    let Some(directories) = SpecDirectories::configured(&fs) else {
         return vec![];
     };
+    candidates(current, list_package_names(&fs, &directories.packages))
+}
 
-    list_package_names(&fs, &package_dir)
+/// Complete the names of package specs and standalone dotfile specs.
+///
+/// Finds the directories as [`complete_package_names`] does. A directory that
+/// cannot be listed adds nothing.
+pub(crate) fn complete_dotfile_spec_names(current: &OsStr) -> Vec<CompletionCandidate> {
+    let fs = RealFileSystem;
+    let Some(directories) = SpecDirectories::configured(&fs) else {
+        return vec![];
+    };
+    let mut names = list_package_names(&fs, &directories.packages);
+    if let Some(dotfiles) = &directories.dotfiles {
+        names.extend(list_package_names(&fs, dotfiles));
+    }
+    names.sort();
+    names.dedup();
+    candidates(current, names)
+}
+
+/// The `names` that start with what the user typed.
+fn candidates(current: &OsStr, names: Vec<String>) -> Vec<CompletionCandidate> {
+    // Folded as the names are, so `Neo` finds `neovim`.
+    let typed = current.to_string_lossy().to_lowercase();
+    names
         .into_iter()
         .filter(|name| name.starts_with(&typed))
         .map(CompletionCandidate::new)
         .collect()
 }
 
-/// The package directory the configuration file names, or `None` when there is
-/// no file, it does not load, or it names none or one a run would refuse.
-fn resolve_package_directory(fs: &impl FileSystem) -> Option<PathBuf> {
-    let loaded = YamlLoader::new(fs).load_config().ok()?;
-    // The file's value alone, not `resolve`, which also requires `environment`:
-    // a user who passes `--environment` on every command would get nothing.
-    let directory = loaded.config().package_directory(fs)?;
-    DirectorySetting::PackageDirectory.check(directory).ok()
+/// The directories the configuration file names for specs.
+struct SpecDirectories {
+    packages: PathBuf,
+    /// `None` when the configured one is a path a run would refuse.
+    dotfiles: Option<PathBuf>,
 }
 
-/// The package names in `dir`, empty when it cannot be listed.
+impl SpecDirectories {
+    /// `None` when there is no configuration file, it does not load, or it names
+    /// no package directory or one a run would refuse.
+    fn configured(fs: &impl FileSystem) -> Option<Self> {
+        let loaded = YamlLoader::new(fs).load_config().ok()?;
+        // The file's values alone, not `resolve`, which also requires `environment`:
+        // a user who passes `--environment` on every command would get nothing.
+        let config = loaded.config();
+        let packages = DirectorySetting::PackageDirectory
+            .check(config.package_directory(fs)?)
+            .ok()?;
+        let dotfiles = config
+            .dotfiles_directory(fs)
+            .and_then(|directory| DirectorySetting::DotfilesDirectory.check(directory).ok());
+        Some(Self { packages, dotfiles })
+    }
+}
+
+/// The spec names in `dir`, empty when it cannot be listed.
 ///
 /// A name a [`Name`](crate::terminal_text::Name) would show escaped is left
 /// out: one holding a character the terminal would act on, one that renders as

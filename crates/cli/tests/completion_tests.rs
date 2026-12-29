@@ -1,5 +1,5 @@
-//! These tests run selfie's dynamic shell completion against the package names
-//! in the configured package directory.
+//! These tests run selfie's dynamic shell completion against the spec names in
+//! the configured package and dotfiles directories.
 //!
 //! They drive the real binary, through the protocol a shell uses on each TAB
 //! press, because what is under test is which configuration file the completer
@@ -17,6 +17,9 @@ use common::{CLEAN, config_dir_with_fifo, sandboxed_command};
 // does not start with `-` gets no flag candidates, so the output holds package
 // names and nothing else.
 const PREFIX: &str = "pkg-";
+
+// Every command whose operand names a package or a standalone dotfile spec.
+const DOTFILE_COMMANDS: [&[&str]; 1] = [&["dotfiles", "deploy"]];
 
 // Writes `config.yaml` into `config_dir`, creating the directory.
 fn write_config(config_dir: &Path, yaml: &str) {
@@ -263,6 +266,72 @@ fn completion_offers_names_for_an_operand_and_for_a_flag() {
     ] {
         let output = complete_after(sandboxed_command(&temp), command, PREFIX);
         assert_eq!(candidates(&output), ["pkg-alpha"], "{command:?}");
+    }
+}
+
+// The commands that act on dotfiles take a standalone spec's name as well as a
+// package's, so both are offered, a name in both directories once. A command about
+// packages offers no standalone one.
+#[test]
+fn completion_offers_standalone_names_to_the_dotfile_commands() {
+    for setting in [None, Some("elsewhere")] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fixture(
+            &root.join(".config/selfie"),
+            &root.join("pkgs"),
+            &["pkg-alpha", "pkg-both"],
+        );
+        let dotfiles = root.join(setting.unwrap_or("dotfiles"));
+        if setting.is_some() {
+            let yaml = format!(
+                "{}dotfiles_directory: {}\n",
+                config_naming(&root.join("pkgs")),
+                dotfiles.display()
+            );
+            write_config(&root.join(".config/selfie"), &yaml);
+        }
+        write_packages(&dotfiles, &["pkg-both", "pkg-starship"]);
+
+        for command in DOTFILE_COMMANDS {
+            let output = complete_after(sandboxed_command(&temp), command, PREFIX);
+            assert_eq!(
+                candidates(&output),
+                ["pkg-alpha", "pkg-both", "pkg-starship"],
+                "{command:?}, {setting:?}"
+            );
+        }
+        let output = complete_after(sandboxed_command(&temp), &["package", "install"], PREFIX);
+        assert_eq!(
+            candidates(&output),
+            ["pkg-alpha", "pkg-both"],
+            "{setting:?}"
+        );
+    }
+}
+
+// A dotfiles directory that is not there, or whose setting a run would refuse,
+// leaves the package names.
+#[test]
+fn a_dotfiles_directory_completion_cannot_use_leaves_the_package_names() {
+    for setting in ["/nonexistent/dotfiles", "relative"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let config = root.join(".config/selfie");
+        fixture(&config, &root.join("pkgs"), &["pkg-alpha"]);
+        write_config(
+            &config,
+            &format!(
+                "{}dotfiles_directory: {setting}\n",
+                config_naming(&root.join("pkgs"))
+            ),
+        );
+        write_packages(&root.join("relative"), &["pkg-stray"]);
+
+        let mut cmd = sandboxed_command(&temp);
+        cmd.current_dir(root);
+        let output = complete_after(cmd, &["dotfiles", "deploy"], PREFIX);
+        assert_eq!(candidates(&output), ["pkg-alpha"], "{setting}");
     }
 }
 
