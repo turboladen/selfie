@@ -1,6 +1,6 @@
 //! Dotfile deployment subsystem.
 //!
-//! This module tree implements `selfie apply` — deploying dotfiles from a
+//! This module tree implements `selfie dotfiles deploy` — deploying dotfiles from a
 //! source repository to their target locations on the user's machine. It follows
 //! the same hexagonal architecture as the package subsystem: a port trait
 //! ([`port::DotfileService`]) defines operations, and a concrete adapter

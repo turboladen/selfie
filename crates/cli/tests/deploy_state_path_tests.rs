@@ -124,7 +124,7 @@ fn assert_shows_the_state_path(run: &RunOutput, opening: &str) {
 fn deploy_names_an_unparsable_state_by_its_path() {
     let sandbox = Sandbox::new(State::Unparsable);
 
-    let run = sandbox.run(&["apply"]);
+    let run = sandbox.run(&["dotfiles", "deploy"]);
 
     assert_shows_the_state_path(&run, "Cannot parse deploy state");
     assert_eq!(run.code, Some(FAILED), "{run:?}");
@@ -134,7 +134,7 @@ fn deploy_names_an_unparsable_state_by_its_path() {
 fn deploy_dry_run_names_an_unparsable_state_by_its_path() {
     let sandbox = Sandbox::new(State::Unparsable);
 
-    let run = sandbox.run(&["apply", "--dry-run"]);
+    let run = sandbox.run(&["dotfiles", "deploy", "--dry-run"]);
 
     assert_shows_the_state_path(&run, "continuing as though nothing had been deployed");
     assert_eq!(run.code, Some(CLEAN), "{run:?}");
@@ -164,7 +164,7 @@ fn sync_status_names_an_unparsable_state_by_its_path() {
 fn track_names_an_unparsable_state_by_its_path() {
     let sandbox = Sandbox::new(State::Unparsable);
 
-    let run = sandbox.run(&["dotfiles", "track", "rc", "~/.trackme"]);
+    let run = sandbox.run(&["dotfiles", "track", "~/.trackme", "--name", "rc"]);
 
     assert_shows_the_state_path(&run, "Cannot parse deploy state");
     assert_eq!(run.code, Some(FAILED), "{run:?}");
@@ -187,7 +187,7 @@ fn a_state_directory_not_there_yet_is_named_by_its_path() {
     let sandbox = Sandbox::new(State::Absent);
 
     for (args, code) in [
-        (&["apply", "--dry-run"][..], CLEAN),
+        (&["dotfiles", "deploy", "--dry-run"][..], CLEAN),
         (&["dotfiles", "drift"], FOUND),
         (&["config", "validate"], CLEAN),
     ] {
@@ -205,7 +205,7 @@ fn deploy_stopped_before_writing_names_the_state_directory() {
         return;
     };
 
-    let run = sandbox.run(&["apply"]);
+    let run = sandbox.run(&["dotfiles", "deploy"]);
 
     assert_shows_the_state_path(&run, "Stopped with nothing written");
     assert_eq!(run.code, Some(FAILED), "{run:?}");
@@ -217,7 +217,7 @@ fn track_stopped_before_writing_names_the_state_directory() {
         return;
     };
 
-    let run = sandbox.run(&["dotfiles", "track", "rc", "~/.trackme"]);
+    let run = sandbox.run(&["dotfiles", "track", "~/.trackme", "--name", "rc"]);
 
     assert_shows_the_state_path(&run, "Nothing was tracked");
     assert_eq!(run.code, Some(FAILED), "{run:?}");
@@ -232,7 +232,7 @@ fn a_dry_run_and_validate_name_an_unwritable_state_directory() {
         return;
     };
 
-    let dry = sandbox.run(&["apply", "--dry-run"]);
+    let dry = sandbox.run(&["dotfiles", "deploy", "--dry-run"]);
     let validate = sandbox.run(&["config", "validate"]);
 
     assert_shows_the_state_path(&dry, "A real deploy stops before its first write");
@@ -247,7 +247,7 @@ fn a_dry_run_and_validate_name_an_unwritable_state_directory() {
 fn a_dangling_state_directory_names_its_destination_by_its_path() {
     let sandbox = Sandbox::new(State::DanglingLink);
 
-    let run = sandbox.run(&["apply"]);
+    let run = sandbox.run(&["dotfiles", "deploy"]);
 
     assert_shows_the_state_path(&run, "is a symlink to nothing");
     assert!(run.stderr.contains(r"g\u{200b}one"), "{run:?}");
@@ -287,14 +287,14 @@ fn a_state_file_selfie_cannot_replace_is_named_by_its_path() {
 
     let sandbox = Sandbox::new(State::Absent);
     let home = sandbox.temp.path();
-    let deployed = sandbox.run(&["apply"]);
+    let deployed = sandbox.run(&["dotfiles", "deploy"]);
     assert_eq!(deployed.code, Some(CLEAN), "{deployed:?}");
     fs::write(home.join("packages/bat.conf"), "theme = y\n").unwrap();
     let immutable = Immutable(home.join("st\u{200B}a\nte/deploy-state.yml"));
     nix::unistd::chflags(&immutable.0, nix::sys::stat::FileFlag::UF_IMMUTABLE).unwrap();
 
-    let deploy = sandbox.run(&["apply"]);
-    let track = sandbox.run(&["dotfiles", "track", "rc", "~/.trackme"]);
+    let deploy = sandbox.run(&["dotfiles", "deploy"]);
+    let track = sandbox.run(&["dotfiles", "track", "~/.trackme", "--name", "rc"]);
     drop(immutable);
 
     // The rename over the file is what fails, so the error names the file.
@@ -357,7 +357,7 @@ fn deploy_names_a_state_it_could_not_record_by_its_path() {
     fs::write(home.join("packages/bat.yml"), spec.join("\n") + "\n").unwrap();
     let unlock = Unlock(state);
 
-    let run = sandbox.run(&["apply"]);
+    let run = sandbox.run(&["dotfiles", "deploy"]);
     drop(unlock);
 
     // The locked directory refuses the temporary file, so the error names the

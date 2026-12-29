@@ -36,7 +36,7 @@ pub struct ClapCli {
 
     /// Override the dotfiles directory from configuration file
     ///
-    /// Specifies the directory for dotfile source files used by `selfie apply`.
+    /// Specifies the directory for dotfile source files used by `selfie dotfiles deploy`.
     ///
     /// A leading `~` is expanded, and a relative path is taken from the current
     /// directory.
@@ -59,7 +59,7 @@ pub struct ClapCli {
     /// Enable verbose output for debugging and detailed information
     ///
     /// Shows each command's operation header, every step, each file
-    /// `apply` found up to date, the output of the commands selfie runs, and
+    /// `dotfiles deploy` found up to date, the output of the commands selfie runs, and
     /// debug logs, all on stderr. Setting `verbose: true` under `cli:` in the
     /// config file does the same.
     #[clap(long, short = 'v', global = true, default_value_t = false)]
@@ -154,35 +154,16 @@ pub(crate) enum ClapCommands {
     /// of packages. These execute configured commands on the system.
     Package(PackageCommands),
 
-    /// Deploy config files from packages to target locations
+    /// Dotfile operations — deploy, drift, list, track
     ///
-    /// Detects conflicts and drift for each file before writing it.
-    Apply(DeployArgs),
-
-    /// Dotfile management operations — drift, list, track
-    ///
-    /// Inspects rather than deploys: use `selfie apply` to deploy dotfiles, and
-    /// these to inspect drift, list tracked files, and track new ones.
+    /// Commands for deploying config files to their target locations, inspecting
+    /// drift, listing tracked files, and tracking new ones.
     Dotfiles(DotfilesCommands),
 
     /// Git sync operations — status, push, pull
     ///
     /// Generates per-package conventional commits automatically.
     Sync(SyncCommands),
-
-    /// Interactive shortcut to start tracking a config file
-    ///
-    /// Prompts whether the file belongs to an existing package or should
-    /// become a new standalone dotfile, then delegates accordingly.
-    ///
-    /// Example: `selfie track ~/.config/starship.toml`
-    Track {
-        /// Path to the file to track (the deploy target)
-        file: String,
-
-        #[command(flatten)]
-        mode: TrackModeArgs,
-    },
 
     /// Configuration management operations
     ///
@@ -470,25 +451,6 @@ pub(crate) enum PackageSubcommands {
         #[arg(add = ArgValueCompleter::new(complete_package_names))]
         package_name: String,
     },
-
-    /// Add a config file to an existing package's dotfiles
-    ///
-    /// Copies the file into the package's directory (alongside the YAML),
-    /// adds a dotfiles entry to the package spec, and records initial
-    /// deploy state.
-    ///
-    /// Example: `selfie package track-dotfile alacritty ~/.config/alacritty/alacritty.toml`
-    TrackDotfile {
-        /// Name of the existing package to add the dotfile to
-        #[arg(add = ArgValueCompleter::new(complete_package_names))]
-        package_name: String,
-
-        /// Path to the file to track (the deploy target)
-        file: String,
-
-        #[command(flatten)]
-        mode: TrackModeArgs,
-    },
 }
 
 /// Dotfiles command group container
@@ -508,6 +470,13 @@ pub(crate) struct DotfilesCommands {
 /// files and the standalone dotfiles directory.
 #[derive(Subcommand, Debug, Clone)]
 pub(crate) enum DotfilesSubcommands {
+    /// Deploy config files from packages to target locations
+    ///
+    /// Detects conflicts and drift for each file before writing it.
+    ///
+    /// Example: `selfie dotfiles deploy`
+    Deploy(DeployArgs),
+
     /// Check for drift between deployed dotfiles and repo sources
     ///
     /// Compares deployed dotfiles against their source files and the last-known
@@ -530,19 +499,32 @@ pub(crate) enum DotfilesSubcommands {
     /// Example: `selfie dotfiles list`
     List,
 
-    /// Start tracking a file as a standalone dotfile
+    /// Start tracking a config file
     ///
-    /// Copies the file into the dotfiles directory, creates a new YAML spec
-    /// with the source→target mapping, and records initial deploy state.
-    /// The file remains at its original location.
+    /// Copies the file next to the specs, adds a dotfiles entry for it, and
+    /// records initial deploy state. The file remains at its original location.
     ///
-    /// Example: `selfie dotfiles track starship ~/.config/starship.toml`
+    /// --package adds the entry to an existing package, and --name creates a
+    /// standalone dotfile spec for it. With neither, asks which to do, which
+    /// needs a terminal.
+    ///
+    /// Example: `selfie dotfiles track ~/.config/starship.toml --name starship`
     Track {
-        /// Name for the new dotfile spec
-        name: String,
-
         /// Path to the file to track (the deploy target)
         file: String,
+
+        /// Add the file to this existing package
+        #[arg(
+            long,
+            value_name = "NAME",
+            conflicts_with = "name",
+            add = ArgValueCompleter::new(complete_package_names)
+        )]
+        package: Option<String>,
+
+        /// Create a standalone dotfile spec with this name
+        #[arg(long)]
+        name: Option<String>,
 
         #[command(flatten)]
         mode: TrackModeArgs,

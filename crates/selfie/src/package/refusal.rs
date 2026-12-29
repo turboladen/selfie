@@ -314,7 +314,7 @@ impl Package {
     }
 
     // Only a package spec must declare one. A standalone dotfile spec has no
-    // environments because `dotfiles track` writes it that way: it deploys from
+    // environments because `dotfiles track --name` writes it that way: it deploys from
     // the shared list and an environment would have nothing to say about it.
     // Refusing those would refuse every dotfile anyone has tracked, and no test
     // in this workspace fails when it does -- the rule is keyed on the origin
@@ -582,7 +582,7 @@ mod tests {
         assert!(!standalone.is_refused("work") && standalone.spec_refusal("work").is_none());
     }
 
-    // The same file, loaded as `dotfiles track` writes it: no environments, and
+    // The same file, loaded as `dotfiles track --name` writes it: no environments, and
     // read back from the dotfiles directory rather than the package directory.
     fn standalone_from(yaml: &str) -> Package {
         let mut package: Package = crate::yaml::parse(yaml).expect("fixture must parse");
@@ -732,7 +732,7 @@ environments:
         );
     }
 
-    // What `selfie dotfiles track` writes: a target and a source, and nothing
+    // What `selfie dotfiles track --name` writes: a target and a source, and nothing
     // else. It deploys from the shared list, so it declares no environment and
     // never needed one.
     const TRACKED_STANDALONE: &str = r#"name: gemrc

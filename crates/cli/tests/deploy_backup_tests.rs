@@ -1,4 +1,4 @@
-// What `selfie apply` tells you about the content it displaced.
+// What `selfie dotfiles deploy` tells you about the content it displaced.
 //
 // Asserted against the real binary's stdout rather than the event processor,
 // because `DisplayManager` prints with `println!` and offers nothing to capture,
@@ -77,7 +77,7 @@ fn an_overwrite_tells_you_where_the_previous_content_went() {
     let (temp, target) = one_dotfile("from-repo", Some("hand-edited"));
 
     let output = sandboxed_command(&temp)
-        .args(["apply", "--yes"])
+        .args(["dotfiles", "deploy", "--yes"])
         .assert()
         .code(CLEAN);
     let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
@@ -118,7 +118,7 @@ fn deploying_to_a_new_target_announces_no_copy() {
     let (temp, _target) = one_dotfile("from-repo", None);
 
     let output = sandboxed_command(&temp)
-        .args(["apply", "--yes"])
+        .args(["dotfiles", "deploy", "--yes"])
         .assert()
         .code(CLEAN);
     let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
@@ -141,7 +141,7 @@ fn an_up_to_date_dotfile_names_its_target() {
     let (temp, _target) = one_dotfile("same", Some("same"));
 
     let output = sandboxed_command(&temp)
-        .args(["-v", "apply", "--yes"])
+        .args(["-v", "dotfiles", "deploy", "--yes"])
         .assert()
         .code(CLEAN);
     let stderr = String::from_utf8(output.get_output().stderr.clone()).unwrap();
@@ -169,7 +169,7 @@ fn the_diff_of_a_private_entry_needs_the_flag() {
         let (temp, target) = one_dotfile("registry=r\n", Some(FIXTURE_TOKEN));
         with_modes(&temp, &target, mode, on_disk);
         let output = sandboxed_command(&temp)
-            .arg("apply")
+            .args(["dotfiles", "deploy"])
             .args(args)
             .assert()
             .code(CLEAN);
@@ -219,7 +219,10 @@ fn a_file_whose_mode_alone_changes_is_named_at_every_verbosity() {
     let (temp, target) = one_dotfile("same\n", Some("same\n"));
     with_modes(&temp, &target, Some("0600"), 0o644);
     let deploy = || {
-        let output = sandboxed_command(&temp).arg("apply").assert().code(CLEAN);
+        let output = sandboxed_command(&temp)
+            .args(["dotfiles", "deploy"])
+            .assert()
+            .code(CLEAN);
         String::from_utf8_lossy(&output.get_output().stdout).into_owned()
     };
 
@@ -294,7 +297,7 @@ fn a_conflict_left_in_place_tightens_its_mode_or_says_it_waits() {
         with_modes(&temp, &target, Some(wanted), found);
 
         let output = sandboxed_command(&temp)
-            .arg("apply")
+            .args(["dotfiles", "deploy"])
             .args(args)
             .assert()
             .code(CLEAN);
@@ -321,7 +324,7 @@ fn yes_leaves_the_conflict_of_a_private_entry() {
         with_modes(&temp, &target, mode, on_disk);
 
         let output = sandboxed_command(&temp)
-            .args(["apply", "--yes"])
+            .args(["dotfiles", "deploy", "--yes"])
             .assert()
             .code(CLEAN);
         let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();

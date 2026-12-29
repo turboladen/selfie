@@ -1,7 +1,7 @@
 //! Whether the running process holds privilege it was not meant to write with.
 //!
 //! selfie never elevates, so a target it cannot write fails cleanly. The hazard
-//! is the workaround: `sudo selfie apply` has no per-entry scope, so every entry
+//! is the workaround: `sudo selfie dotfiles deploy` has no per-entry scope, so every entry
 //! in the run is written as root — including the `~/` ones, which land
 //! root-owned inside the user's own home directory.
 //!
@@ -332,7 +332,7 @@ mod tests {
         // The case this rule exists for.
         assert_eq!(classify(ROOT, Some("501")), Elevation::Sudo);
 
-        // selfie-04fl: `sudo -u alice selfie apply`. Not root at all, and the
+        // selfie-04fl: `sudo -u alice selfie dotfiles deploy`. Not root at all, and the
         // reason the rule compares uids instead of asking whether SUDO_UID is
         // set — the earlier version allowed this, writing alice-owned files
         // through the invoker's home directory.

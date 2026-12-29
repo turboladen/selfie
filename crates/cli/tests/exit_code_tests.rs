@@ -71,7 +71,7 @@ fn run(temp: &tempfile::TempDir, args: &[&str]) -> (Option<i32>, String) {
 fn drifted() -> tempfile::TempDir {
     let temp = sandbox();
     write_dotfile_package(&temp, "app", "~/.apprc");
-    let (code, output) = run(&temp, &["apply", "-y"]);
+    let (code, output) = run(&temp, &["dotfiles", "deploy", "-y"]);
     assert_eq!(code, Some(CLEAN), "{output}");
     std::fs::write(temp.path().join(".apprc"), "EDITED\n").unwrap();
     temp
@@ -83,7 +83,7 @@ fn drifted() -> tempfile::TempDir {
 fn drift_exits_clean_when_nothing_drifted() {
     let temp = sandbox();
     write_dotfile_package(&temp, "app", "~/.apprc");
-    let (code, output) = run(&temp, &["apply", "-y"]);
+    let (code, output) = run(&temp, &["dotfiles", "deploy", "-y"]);
     assert_eq!(code, Some(CLEAN), "{output}");
 
     let (code, output) = run(&temp, &["dotfiles", "drift"]);
@@ -116,7 +116,7 @@ fn drift_exits_three_when_an_entry_is_only_new() {
             && line.ends_with("/.apprc")),
         "{output}"
     );
-    assert!(output.contains("Run 'selfie apply'"), "{output}");
+    assert!(output.contains("Run 'selfie dotfiles deploy'"), "{output}");
     assert!(!output.contains("not tracked"), "{output}");
 }
 
@@ -137,7 +137,7 @@ fn drift_does_not_call_an_existing_target_new() {
 }
 
 const REDEPLOY: &str =
-    "Run 'selfie apply' to redeploy; it asks before it overwrites a file you changed.";
+    "Run 'selfie dotfiles deploy' to redeploy; it asks before it overwrites a file you changed.";
 
 // Both commands name the way out of drift, in the same words, and neither names it
 // while deploy would refuse to run.
@@ -153,16 +153,20 @@ fn drift_and_sync_status_offer_deploy_for_drift_unless_it_would_refuse() {
     }
 
     std::fs::write(temp.path().join("state/deploy-state.yml"), "not: [valid\n").unwrap();
-    let (code, output) = run(&temp, &["apply"]);
+    let (code, output) = run(&temp, &["dotfiles", "deploy"]);
     assert_eq!(code, Some(FAILED), "control: deploy refuses: {output}");
     for command in [["dotfiles", "drift"], ["sync", "status"]] {
         let (_, output) = run(&temp, &command);
         assert!(output.contains("1 drifted"), "{command:?}: {output}");
-        assert!(!output.contains("selfie apply"), "{command:?}: {output}");
+        assert!(
+            !output.contains("selfie dotfiles deploy"),
+            "{command:?}: {output}"
+        );
     }
 }
 
-const RECORDS: &str = "'selfie apply' records the ones that match, without changing those files.";
+const RECORDS: &str =
+    "'selfie dotfiles deploy' records the ones that match, without changing those files.";
 
 // A target that already matches is no drift, whoever put it there, so with nothing
 // else to report drift is clean. A deploy then records it and leaves the file alone.
@@ -189,7 +193,7 @@ fn drift_exits_clean_when_a_matching_target_is_only_unrecorded() {
     );
     assert!(output.contains(RECORDS), "{output}");
 
-    let (code, output) = run(&temp, &["apply"]);
+    let (code, output) = run(&temp, &["dotfiles", "deploy"]);
     assert_eq!(code, Some(CLEAN), "{output}");
     assert_eq!(
         std::fs::metadata(&target).unwrap().modified().unwrap(),
@@ -226,7 +230,7 @@ fn drift_exits_three_for_a_matching_target_deploy_cannot_record() {
             return;
         }
 
-        let (code, output) = run(&temp, &["apply"]);
+        let (code, output) = run(&temp, &["dotfiles", "deploy"]);
         assert_eq!(code, Some(FAILED), "control: deploy stops: {output}");
         let (code, drift) = run(&temp, &["dotfiles", "drift"]);
         assert_eq!(code, Some(FOUND), "absent {absent}: {drift}");
@@ -239,7 +243,7 @@ fn drift_exits_three_for_a_matching_target_deploy_cannot_record() {
                 "absent {absent}: {output}"
             );
             assert!(
-                !output.contains("'selfie apply'"),
+                !output.contains("'selfie dotfiles deploy'"),
                 "absent {absent}: {output}"
             );
         }
@@ -278,7 +282,7 @@ fn drift_exits_one_when_it_refused_an_entry() {
 fn retargeted() -> tempfile::TempDir {
     let temp = sandbox();
     write_dotfile_package(&temp, "app", "~/.old");
-    let (code, output) = run(&temp, &["apply", "-y"]);
+    let (code, output) = run(&temp, &["dotfiles", "deploy", "-y"]);
     assert_eq!(code, Some(CLEAN), "{output}");
     write_dotfile_package(&temp, "app", "~/.new");
     temp
@@ -292,7 +296,7 @@ fn drift_exits_three_when_it_could_not_check_for_orphans() {
     let temp = retargeted();
     // Deploys the new target. Left undeployed it is drift, which exits as a finding by
     // itself and hides whether the unjudged record is counted at all.
-    let (code, output) = run(&temp, &["apply", "-y"]);
+    let (code, output) = run(&temp, &["dotfiles", "deploy", "-y"]);
     assert_eq!(code, Some(CLEAN), "{output}");
     let config = temp.path().join(".config/selfie/config.yaml");
     let mut text = std::fs::read_to_string(&config).unwrap();
@@ -318,7 +322,7 @@ fn drift_exits_three_when_it_could_not_check_for_orphans() {
 fn drift_exits_clean_when_nothing_deploys_here() {
     let temp = sandbox();
     write_dotfile_package(&temp, "app", "~/.apprc");
-    let (code, output) = run(&temp, &["apply", "-y"]);
+    let (code, output) = run(&temp, &["dotfiles", "deploy", "-y"]);
     assert_eq!(code, Some(CLEAN), "{output}");
     write_spec(
         &temp,
@@ -357,7 +361,7 @@ fn deploy_exits_clean_over_a_conflict_it_left_alone() {
     write_dotfile_package(&temp, "app", "~/.apprc");
     std::fs::write(temp.path().join(".apprc"), "MINE\n").unwrap();
 
-    let out = common::run_sandboxed(&temp, &["apply"]);
+    let out = common::run_sandboxed(&temp, &["dotfiles", "deploy"]);
     let output = format!("stdout:\n{}\nstderr:\n{}", out.stdout, out.stderr);
     assert_eq!(out.code, Some(CLEAN), "{output}");
     assert!(output.contains("1 conflict(s)"), "{output}");
@@ -380,7 +384,7 @@ fn deploy_exits_one_when_it_refused_an_entry() {
     let temp = sandbox();
     write_refused_package(&temp);
 
-    let (code, output) = run(&temp, &["apply", "-y"]);
+    let (code, output) = run(&temp, &["dotfiles", "deploy", "-y"]);
     assert_eq!(code, Some(FAILED), "{output}");
 }
 
@@ -402,7 +406,7 @@ fn deploy_exits_one_without_deploying_when_the_state_directory_refuses_writes() 
         return;
     };
 
-    let (code, output) = run(&temp, &["apply", "-y"]);
+    let (code, output) = run(&temp, &["dotfiles", "deploy", "-y"]);
     assert_eq!(code, Some(FAILED), "{output}");
     assert!(
         output.contains("deploy state cannot be written"),
@@ -862,7 +866,7 @@ fn spec_validate_exits_clean_over_a_notice_alone() {
     let (code, output) = run(&temp, &["spec", "validate", "tool"]);
     assert_eq!(code, Some(CLEAN), "{output}");
     assert!(
-        output.contains("'selfie apply' executes 1 command(s)"),
+        output.contains("'selfie dotfiles deploy' executes 1 command(s)"),
         "the notice must still be shown: {output}"
     );
 }

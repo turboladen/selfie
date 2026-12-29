@@ -341,7 +341,7 @@ where
 
     // Refusals are counted apart from skips because a caller cannot act on a
     // number that means both "nothing to do" and "selfie declined": that
-    // conflation is what let `selfie apply` exit 0 having deployed nothing
+    // conflation is what let `selfie dotfiles deploy` exit 0 having deployed nothing
     // (selfie-c28).
     let mut tally = DeployTally::default();
     // Whether an in-sync record's base, source or package was set or corrected,

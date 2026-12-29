@@ -868,7 +868,7 @@ where
                     if has_dotfile_changes(&changed_files, &owners, &packages_removed) {
                         sender
                             .send_warning(
-                                "Dotfile sources changed — run 'selfie apply' to deploy updates",
+                                "Dotfile sources changed — run 'selfie dotfiles deploy' to deploy updates",
                             )
                             .await;
                     }
@@ -1145,7 +1145,7 @@ fn deploy_refusal_issue(
         field: "-".to_string(),
         message: crate::parts::Message::from(
             crate::parts::Parts::new()
-                .text("'selfie apply' would refuse this package: ")
+                .text("'selfie dotfiles deploy' would refuse this package: ")
                 .append(crate::parts::Composed::parts(&unreported)),
         )
         .into(),
@@ -5704,7 +5704,7 @@ environments:
         assert!(
             message
                 .to_string()
-                .starts_with("'selfie apply' would refuse this package: "),
+                .starts_with("'selfie dotfiles deploy' would refuse this package: "),
             "{message}"
         );
         assert!(
@@ -6426,7 +6426,7 @@ mod standalone_specs {
         (root, packages, dotfiles)
     }
 
-    // As `dotfiles track` writes one: no environments.
+    // As `dotfiles track --name` writes one: no environments.
     const STANDALONE: &str = "name: gemrc\ndotfiles:\n  - source: gemrc/rc\n    target: ~/.gemrc\n";
 
     fn push(root: &Path, packages: &Path, dotfiles: &Path, changed: &str) -> String {

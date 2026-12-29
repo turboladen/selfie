@@ -217,7 +217,7 @@ fn deploy_prints_no_header_by_default() {
     let temp_dir = setup_default_test_config();
     write_bat(temp_dir.path());
 
-    let out = run(&temp_dir, &["apply", "--dry-run"]);
+    let out = run(&temp_dir, &["dotfiles", "deploy", "--dry-run"]);
 
     assert_eq!(out.code, Some(CLEAN), "{}", out.stderr);
     for text in [&out.stdout, &out.stderr] {
@@ -382,7 +382,7 @@ fn deploy_names_an_up_to_date_file_only_when_verbose() {
             fs::create_dir_all(root.join(".config/bat")).unwrap();
             fs::write(root.join(".config/bat/config"), "cfg\n").unwrap();
 
-            let mut args = vec!["apply"];
+            let mut args = vec!["dotfiles", "deploy"];
             if verbosity == "-v" {
                 args.insert(0, "-v");
             }

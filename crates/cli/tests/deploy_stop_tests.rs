@@ -38,7 +38,7 @@ fn a_stop_on_a_refused_entry_names_its_target_as_a_path() {
     std::fs::create_dir_all(temp.path().join("t\u{200B}x\ny")).unwrap();
     write_config(&temp, &packages);
 
-    let output = run_sandboxed(&temp, &["--no-color", "apply"]);
+    let output = run_sandboxed(&temp, &["--no-color", "dotfiles", "deploy"]);
     let both = format!("{}{}", output.stdout, output.stderr);
 
     let failure = both
@@ -62,7 +62,7 @@ fn a_stop_on_an_unloadable_spec_names_it_as_a_path() {
     std::fs::write(packages.join("bad.yml"), "environments: {oops\n").unwrap();
     write_config(&temp, &packages);
 
-    let output = run_sandboxed(&temp, &["--no-color", "apply"]);
+    let output = run_sandboxed(&temp, &["--no-color", "dotfiles", "deploy"]);
     let both = format!("{}{}", output.stdout, output.stderr);
 
     let failure = both

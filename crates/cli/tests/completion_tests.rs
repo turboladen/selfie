@@ -246,10 +246,10 @@ fn completion_matches_the_typed_word_ignoring_case() {
     );
 }
 
-// Every package-name argument registers the same completer; this one stands in
-// for those other than `spec edit`.
+// Every package-name argument registers the same completer. `package install` stands
+// in for the operands other than `spec edit`, and `--package` is the one flag.
 #[test]
-fn completion_offers_names_for_package_install() {
+fn completion_offers_names_for_an_operand_and_for_a_flag() {
     let temp = tempfile::tempdir().unwrap();
     fixture(
         &temp.path().join(".config/selfie"),
@@ -257,14 +257,13 @@ fn completion_offers_names_for_package_install() {
         &["pkg-alpha"],
     );
 
-    assert_eq!(
-        candidates(&complete_after(
-            sandboxed_command(&temp),
-            &["package", "install"],
-            PREFIX
-        )),
-        ["pkg-alpha"]
-    );
+    for command in [
+        &["package", "install"][..],
+        &["dotfiles", "track", "~/rc", "--package"],
+    ] {
+        let output = complete_after(sandboxed_command(&temp), command, PREFIX);
+        assert_eq!(candidates(&output), ["pkg-alpha"], "{command:?}");
+    }
 }
 
 // Opening a fifo blocks until a writer arrives, which would hang the user's

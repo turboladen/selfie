@@ -184,7 +184,7 @@ pub trait PackageRepository: Send + Sync {
     /// Where a file written at `target` would land, relative to the repository
     /// that holds `directories`. Reads no file and writes nothing.
     ///
-    /// For a validation that must say what `selfie apply` would refuse.
+    /// For a validation that must say what `selfie dotfiles deploy` would refuse.
     fn locate_in_repository(
         &self,
         directories: &RepositoryDirectories,
@@ -624,7 +624,7 @@ impl PackageRepoError {
             | Self::ChangedSinceLoad { .. }
             | Self::AnotherFileAnswers { .. }
             | Self::NotLoaded { .. }
-            // Raised by `dotfiles track`, never by a lookup.
+            // Raised by `dotfiles track --name`, never by a lookup.
             | Self::FileSystemError(_) => None,
         }
     }

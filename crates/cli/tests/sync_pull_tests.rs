@@ -219,7 +219,7 @@ fn a_pull_reports_a_nested_source_under_its_package_and_no_other_yaml() {
 
         assert_eq!(out.code, Some(CLEAN), "{file}: {}", shown(&out));
         assert!(shown(&out).contains(updated), "{file}: {}", shown(&out));
-        let applies = shown(&out).contains("run 'selfie apply'");
+        let applies = shown(&out).contains("run 'selfie dotfiles deploy'");
         assert_eq!(applies, notice, "{file}: {}", shown(&out));
         for other in ["added", "ci", "updated: fd"] {
             let named = out.stdout.contains(other);

@@ -609,7 +609,7 @@ pub enum DeployStateFailure {
     /// nothing was tracked.
     NothingTracked(StateLoadFailure),
     /// A track wrote the copy at `copy` and the entry in `spec_path`, and could
-    /// not record the deployment of `target`. `selfie apply <name>` records it.
+    /// not record the deployment of `target`. `selfie dotfiles deploy <name>` records it.
     TrackUnrecorded {
         error: StateSaveError,
         name: String,
@@ -679,7 +679,7 @@ pub(crate) fn unrecorded_parts<'a>(
     }
     .text(".");
     // A name holding NUL has no shell word, so no command is offered.
-    match SuggestedCommand::apply(name) {
+    match SuggestedCommand::deploy(name) {
         Some(command) => said
             .text(" Once ")
             .text(when)
@@ -1024,22 +1024,23 @@ mod tests {
         };
 
         assert!(
-            remedy("my app").ends_with("record the deployment with: selfie apply 'my app'"),
+            remedy("my app")
+                .ends_with("record the deployment with: selfie dotfiles deploy 'my app'"),
             "{}",
             remedy("my app")
         );
         assert!(
-            remedy("-x").ends_with("record the deployment with: selfie apply -- -x"),
+            remedy("-x").ends_with("record the deployment with: selfie dotfiles deploy -- -x"),
             "{}",
             remedy("-x")
         );
         assert!(
-            remedy("tool").ends_with("record the deployment with: selfie apply tool"),
+            remedy("tool").ends_with("record the deployment with: selfie dotfiles deploy tool"),
             "{}",
             remedy("tool")
         );
         assert!(
-            !remedy("a\0b").contains("selfie apply"),
+            !remedy("a\0b").contains("selfie dotfiles deploy"),
             "{}",
             remedy("a\0b")
         );

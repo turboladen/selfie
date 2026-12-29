@@ -1197,7 +1197,7 @@ mod tests {
         assert_renders_as_its_display(&causes);
         assert_renders_as_its_display(&state_paths);
         assert_renders_as_its_display(&absences);
-        // A command part, so the CLI's `selfie apply` and its quoting of a
+        // A command part, so the CLI's `selfie dotfiles deploy` and its quoting of a
         // name, a dash-led one included, read as the library's.
         let tracks: Vec<DeployStateFailure> = ["tool", "my app", "-x"]
             .into_iter()
@@ -1320,7 +1320,7 @@ mod tests {
         }
     }
 
-    // Track's unrecorded failure names `selfie apply` as a command, its name
+    // Track's unrecorded failure names `selfie dotfiles deploy` as a command, its name
     // quoted as one shell word, and reads as the library words it whatever the
     // name, so the CLI and MCP offer the same command or none.
     #[test]
@@ -1336,7 +1336,7 @@ mod tests {
         assert!(
             composed(&failure("my app"))
                 .as_str()
-                .ends_with("record the deployment with: selfie apply 'my app'"),
+                .ends_with("record the deployment with: selfie dotfiles deploy 'my app'"),
             "{}",
             composed(&failure("my app")).as_str()
         );
@@ -1365,12 +1365,12 @@ mod tests {
         commands.extend(
             ["tool", "my app", "-x", "~t"]
                 .into_iter()
-                .filter_map(SuggestedCommand::apply),
+                .filter_map(SuggestedCommand::deploy),
         );
         commands.extend(
             [("bat", "~/.batrc"), ("my app", "/a b"), ("-x", "/y")]
                 .into_iter()
-                .filter_map(|(spec, target)| SuggestedCommand::track_dotfile(spec, target)),
+                .filter_map(|(spec, target)| SuggestedCommand::track_for_package(spec, target)),
         );
         commands.extend(SuggestedCommand::push_upstream("origin", "a b"));
         commands.extend(SuggestedCommand::track_upstream("origin", "a b"));
@@ -1395,8 +1395,8 @@ mod tests {
     fn a_command_note_goes_under_the_line_that_holds_it() {
         use selfie::parts::{Part, Parts, SuggestedCommand};
 
-        let deploy = SuggestedCommand::apply("a\u{200B}b").expect("no NUL");
-        let note = r"Escaped: selfie apply 'a\u{200b}b'";
+        let deploy = SuggestedCommand::deploy("a\u{200B}b").expect("no NUL");
+        let note = r"Escaped: selfie dotfiles deploy 'a\u{200b}b'";
         let broken: Parts = [
             Part::Text("Run `".into()),
             Part::Command(deploy.clone()),
@@ -1414,7 +1414,7 @@ mod tests {
                 .lines()
                 .collect::<Vec<_>>(),
             [
-                "Run `selfie apply 'a\u{200B}b'` now.",
+                "Run `selfie dotfiles deploy 'a\u{200B}b'` now.",
                 note,
                 "Then check it."
             ]
@@ -1424,7 +1424,7 @@ mod tests {
                 .as_str()
                 .lines()
                 .collect::<Vec<_>>(),
-            ["Run selfie apply 'a\u{200B}b'", note]
+            ["Run selfie dotfiles deploy 'a\u{200B}b'", note]
         );
     }
 
@@ -1740,10 +1740,11 @@ mod tests {
         let lines: Vec<&str> = hidden.lines().collect();
         assert_eq!(lines.len(), 2, "{hidden:?}");
         assert!(
-            lines[0].starts_with("Error: ") && lines[0].contains("selfie apply 'a\u{200B}b'"),
+            lines[0].starts_with("Error: ")
+                && lines[0].contains("selfie dotfiles deploy 'a\u{200B}b'"),
             "{hidden:?}"
         );
-        assert_eq!(lines[1], r"Escaped: selfie apply 'a\u{200b}b'");
+        assert_eq!(lines[1], r"Escaped: selfie dotfiles deploy 'a\u{200b}b'");
     }
 
     // A name in a composed sentence escapes a blank other than a space, as it

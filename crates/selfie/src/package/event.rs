@@ -4672,7 +4672,7 @@ pub struct PackageInfoData {
     pub environments: Vec<String>,
     pub current_environment: String,
     pub git_status: Option<super::git::GitFileStatus>,
-    /// Why `selfie apply` would refuse this spec in the current environment,
+    /// Why `selfie dotfiles deploy` would refuse this spec in the current environment,
     /// when it would. `environments` and `dotfiles` are then empty, because
     /// neither can be trusted, and `deploy_commands` is zero.
     pub refusal: Option<Message>,
@@ -4681,7 +4681,7 @@ pub struct PackageInfoData {
     pub refusal_elsewhere: Option<Message>,
     /// Every dotfile entry the spec declares, shared and per environment.
     pub dotfiles: Vec<ScopedDotfile>,
-    /// How many commands `selfie apply` would run in the current environment to
+    /// How many commands `selfie dotfiles deploy` would run in the current environment to
     /// produce this spec's dotfile content: one per `command` entry and one per
     /// template var. Zero when deploy would refuse the spec.
     pub deploy_commands: usize,

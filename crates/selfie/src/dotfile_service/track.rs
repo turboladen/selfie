@@ -143,9 +143,11 @@ fn tracked_elsewhere_refusal(target: &str, trackers: &[Tracker]) -> Message {
                 origin: SpecOrigin::PackageDirectory,
                 ..
             },
-        ] if let Some(command) = SuggestedCommand::track_dotfile(spec_name, target) => Parts::new()
-            .text("Remove that entry first, or track it there with: ")
-            .command(command),
+        ] if let Some(command) = SuggestedCommand::track_for_package(spec_name, target) => {
+            Parts::new()
+                .text("Remove that entry first, or track it there with: ")
+                .command(command)
+        }
         _ => Parts::new().text("Remove the entry from the spec that should not deploy it first."),
     };
     Parts::new()
@@ -664,7 +666,7 @@ where
     let spec_path = package_blob.file_path().to_path_buf();
 
     // The spec file's own stem, not the argument. Package lookup folds case, so
-    // `track-dotfile BAT` resolves `packages/bat.yml`, and the copy belongs beside
+    // `track --package BAT` resolves `packages/bat.yml`, and the copy belongs beside
     // that spec: composing the directory from the argument puts one package's
     // copies under two directories on a case-sensitive filesystem, and on a
     // case-insensitive one leaves the recorded `source:` spelling disagreeing with
@@ -1133,7 +1135,7 @@ where
     // Last, and nothing is rolled back for it: the copy and the entry are both
     // correct and only the record is missing, so the failure names what exists and
     // what recovers it rather than undoing two good writes. It sends the user to
-    // `selfie apply`, whose in-sync skip arm records the entry without asking. It
+    // `selfie dotfiles deploy`, whose in-sync skip arm records the entry without asking. It
     // says nothing about re-running track: with the entry saved, a second
     // `track_for_package` answers "already tracking" having recorded nothing, and
     // a second standalone track is refused by the spec-collision guard, so naming
@@ -1327,7 +1329,7 @@ mod tests {
         assert!(
             failure.ends_with(
                 "The deployment was not recorded. Once one file claims the name, record the \
-                 deployment with: selfie apply fresh"
+                 deployment with: selfie dotfiles deploy fresh"
             ),
             "{failure}"
         );
@@ -1859,7 +1861,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(commands, ["selfie package track-dotfile bat '~/t\u{200B}'"]);
+        assert_eq!(
+            commands,
+            ["selfie dotfiles track --package bat '~/t\u{200B}'"]
+        );
     }
 
     // A cause ending in a path gets exactly one stop from the frame: only a text

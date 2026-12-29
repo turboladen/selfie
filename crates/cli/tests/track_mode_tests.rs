@@ -31,12 +31,12 @@ fn sandbox(mode: u32) -> TempDir {
 // The commands that track `~/rc` without a question, with the spec each writes and the copy it makes.
 const COMMANDS: [(&[&str], &str, &str); 2] = [
     (
-        &["dotfiles", "track", "rc", "~/rc"],
+        &["dotfiles", "track", "~/rc", "--name", "rc"],
         "dotfiles/rc.yml",
         "dotfiles/rc/rc",
     ),
     (
-        &["package", "track-dotfile", "app", "~/rc"],
+        &["dotfiles", "track", "~/rc", "--package", "app"],
         "packages/app.yml",
         "packages/app/rc",
     ),
@@ -146,12 +146,12 @@ fn track_without_a_terminal_names_commands_with_the_flag_that_was_typed() {
     ] {
         let temp = sandbox(0o644);
 
-        let run = run_sandboxed(&temp, &[&["track", "~/rc"], flags].concat());
+        let run = run_sandboxed(&temp, &[&["dotfiles", "track", "~/rc"], flags].concat());
 
         assert_eq!(run.code, Some(USAGE), "{}", shown(&run));
         for command in [
-            "`selfie package track-dotfile <package> <file>",
-            "`selfie dotfiles track <name> <file>",
+            "`selfie dotfiles track <file> --package <package>",
+            "`selfie dotfiles track <file> --name <name>",
         ] {
             let named = format!("{command}{flag}`");
             assert!(run.stderr.contains(&named), "{named}: {}", shown(&run));
@@ -213,12 +213,12 @@ fn a_mode_that_is_not_one_and_both_flags_at_once_are_refused() {
 #[test]
 fn tracking_again_does_not_change_the_mode() {
     let temp = sandbox(0o600);
-    let first = ["package", "track-dotfile", "app", "~/rc"];
+    let first = ["dotfiles", "track", "~/rc", "--package", "app"];
     assert_eq!(run_sandboxed(&temp, &first).code, Some(CLEAN));
     let spec = temp.path().join("packages/app.yml");
     let before = fs::read(&spec).unwrap();
 
-    for track in [&first[..], &["track", "~/rc"]] {
+    for track in [&first[..], &["dotfiles", "track", "~/rc"]] {
         for flags in [&[][..], &["--mode", "0600"]] {
             let run = run_sandboxed(&temp, &[track, flags].concat());
             assert_eq!(run.code, Some(CLEAN), "{flags:?}: {}", shown(&run));
@@ -252,7 +252,7 @@ fn track_answers_with_the_mode_of_this_environments_entry() {
     .unwrap();
 
     for (mode, code) in [("0600", CLEAN), ("0644", FAILED)] {
-        let run = run_sandboxed(&temp, &["track", "~/rc", "--mode", mode]);
+        let run = run_sandboxed(&temp, &["dotfiles", "track", "~/rc", "--mode", mode]);
         assert_eq!(run.code, Some(code), "{mode}: {}", shown(&run));
         assert!(shown(&run).contains("with mode 0600"), "{}", shown(&run));
     }

@@ -200,6 +200,16 @@ pub fn shell_operand(name: &str) -> Option<String> {
     shell_operands(&[name])
 }
 
+/// `flag` and its `value` as a command's option: the value quoted as one shell
+/// word, joined to the flag by `=` when it starts with a dash, so the command
+/// does not read it as an option of its own. Returns `None` when `value` holds a
+/// NUL byte.
+#[must_use]
+pub fn shell_option(flag: &str, value: &str) -> Option<String> {
+    let separator = if value.starts_with('-') { '=' } else { ' ' };
+    shell_word(value).map(|word| format!("{flag}{separator}{word}"))
+}
+
 /// `operands` as a command's operands: each quoted as one shell word, joined by
 /// spaces, after one `--` when any starts with a dash. Returns `None` when any
 /// holds a NUL byte.
@@ -1317,7 +1327,7 @@ impl Composed for OpenRefusal {
 // Why selfie will not read a file out of its own repository.
 //
 // Reading a fifo blocks until a writer arrives, so one committed into the
-// dotfiles directory hangs `selfie apply` and `dotfiles drift` with no timeout --
+// dotfiles directory hangs `selfie dotfiles deploy` and `dotfiles drift` with no timeout --
 // `command_timeout` governs provider commands, not filesystem calls (selfie-lwv5).
 //
 // Returns the reason only; the three read sites frame it differently.

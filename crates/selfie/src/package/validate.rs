@@ -303,11 +303,11 @@ fn unknown_top_level_keys(keys: &[UnknownKey]) -> Vec<ValidationIssue> {
 /// Flag unrecognized keys inside each `environments.<env>` mapping.
 ///
 /// Reads the keys off the parsed environments, which needs no second read of the
-/// file — the same place `selfie apply` and the writer guard read them.
+/// file — the same place `selfie dotfiles deploy` and the writer guard read them.
 fn unknown_environment_keys(package: &Package) -> Vec<ValidationIssue> {
     // Reading the raw file for these instead made this the one check a file
     // selfie could not read back silently dropped, so `selfie spec validate`
-    // passed a package `selfie apply` then refused (selfie-5j5j). Keep the source
+    // passed a package `selfie dotfiles deploy` then refused (selfie-5j5j). Keep the source
     // here the same as deploy's, or the two can disagree again.
     let mut issues = Vec::new();
 
@@ -336,7 +336,7 @@ fn unknown_dotfile_issue(entry_key: UnknownEntryKey) -> ValidationIssue {
     // depends on which the user meant, so the suggestion explains the rule rather
     // than prescribing one fix.
     let suggestion = anchor_suggestion::<DotfileField>(&entry_key.unknown).unwrap_or_else(|| {
-        "This entry is skipped by 'selfie apply' until the key is corrected or removed.".to_string()
+        "This entry is skipped by 'selfie dotfiles deploy' until the key is corrected or removed.".to_string()
     });
 
     ValidationIssue::error(
@@ -449,7 +449,7 @@ fn unreadable_mode_issue(scoped: &ScopedEntry<'_>, concerns: bool) -> Option<Val
         scoped,
         concerns,
         Message::from(Parts::new().text("'mode' is '").word(mode).text(
-            "', which does not let you read the target, so 'selfie apply' refuses the entry once \
+            "', which does not let you read the target, so 'selfie dotfiles deploy' refuses the entry once \
              the target has it",
         ))
         .into(),
@@ -1098,12 +1098,12 @@ impl Package {
         .collect()
     }
 
-    /// Note how many commands `selfie apply` will run for this package's
+    /// Note how many commands `selfie dotfiles deploy` will run for this package's
     /// dotfiles.
     ///
     /// Informational rather than a warning, and it counts the worst case across
     /// environments rather than the sum.
-    // `selfie apply` executes commands taken from the package file rather than
+    // `selfie dotfiles deploy` executes commands taken from the package file rather than
     // only copying data out of it, which makes a package directory code and not
     // data for anyone deciding whether to trust one.
     //
@@ -1143,7 +1143,7 @@ impl Package {
             "dotfiles",
             Message::from(
                 Parts::new()
-                    .text("'selfie apply' executes ")
+                    .text("'selfie dotfiles deploy' executes ")
                     .word(command_count)
                     .text(" command(s) for this package's dotfiles"),
             ),
@@ -1263,7 +1263,7 @@ impl Package {
 
         // The same predicate `DotfileEntry::content_source` refuses on, reported
         // here with a field path and a suggestion. Both must stay in step, or
-        // `selfie spec validate` and `selfie apply` would disagree about which
+        // `selfie spec validate` and `selfie dotfiles deploy` would disagree about which
         // names are usable; `var_name_rule_matches_the_content_source_refusal`
         // holds them together.
         for name in dotfile.vars().keys() {
@@ -1777,7 +1777,9 @@ mod tests {
 
         assert_eq!(
             issue.suggestion().map(String::as_str),
-            Some("This entry is skipped by 'selfie apply' until the key is corrected or removed."),
+            Some(
+                "This entry is skipped by 'selfie dotfiles deploy' until the key is corrected or removed."
+            ),
             "a non-colliding key keeps its own advice"
         );
     }
@@ -2635,8 +2637,8 @@ dotfiles:
 
     #[test]
     fn the_deploy_time_count_is_the_worst_single_environment_not_the_sum() {
-        // One provider entry, overridden on two machines. Any single `selfie
-        // apply` runs exactly one command; summing every scoped entry would
+        // One provider entry, overridden on two machines. Any single `selfie dotfiles
+        // deploy` runs exactly one command; summing every scoped entry would
         // report three and overstate what the user is agreeing to.
         let yaml = r#"
 name: creds
@@ -3356,7 +3358,7 @@ environments:
     //
     // It reads the key off the parsed environment, which needs no re-read, so
     // returning early on a failed re-read would take it down and leave the key
-    // unreported. `selfie apply` reads the same place and refuses, so dropping the
+    // unreported. `selfie dotfiles deploy` reads the same place and refuses, so dropping the
     // key here is how validate comes to pass a package deploy declines (selfie-5j5j).
     #[test]
     fn an_environment_key_is_still_reported_when_the_top_level_cannot_be_re_read() {

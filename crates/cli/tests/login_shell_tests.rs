@@ -93,7 +93,7 @@ fn deploy_under_tcsh_deploys_command_content_and_warns_once() {
     )
     .unwrap();
 
-    let run = run_with_shell(&temp, MISSING_TCSH, &["apply", "--yes"]);
+    let run = run_with_shell(&temp, MISSING_TCSH, &["dotfiles", "deploy", "--yes"]);
 
     assert_eq!(run.code, Some(CLEAN), "{}\n{}", run.stdout, run.stderr);
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "hi\n");

@@ -36,8 +36,8 @@ fn the_deploying_commands_name_the_missing_directory_and_how_to_fix_it() {
     let temp_dir = sandbox_without_a_package_directory();
 
     for args in [
-        &["apply"][..],
-        &["apply", "some-package"][..],
+        &["dotfiles", "deploy"][..],
+        &["dotfiles", "deploy", "some-package"][..],
         &["dotfiles", "drift"][..],
     ] {
         let output = output_of(&temp_dir, args);

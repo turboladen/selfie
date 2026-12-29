@@ -128,7 +128,7 @@ fn dotfiles_drift_names_the_environment_escaped() {
 
 #[test]
 fn deploy_names_the_environment_escaped() {
-    assert_summary_names_the_environment_escaped(&["apply"], "Dotfiles deployed");
+    assert_summary_names_the_environment_escaped(&["dotfiles", "deploy"], "Dotfiles deployed");
 }
 
 // The table and the summary of one listing spell the environment the same
@@ -171,7 +171,7 @@ fn spec_list_spells_the_environment_once_in_table_and_summary() {
 fn dotfiles_track_names_the_tracked_path_escaped() {
     let temp = sandbox(SPELLED);
     fs::write(temp.path().join(".a\nb"), "x\n").unwrap();
-    let output = run(&temp, &["dotfiles", "track", "rcspec", "~/.a\nb"]);
+    let output = run(&temp, &["dotfiles", "track", "~/.a\nb", "--name", "rcspec"]);
     let both = format!("{}{}", output.stdout, output.stderr);
 
     let summaries: Vec<&str> = both

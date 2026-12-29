@@ -49,7 +49,7 @@ fn every_enumerating_command_names_the_skipped_spec_the_same_way() {
 
     for args in [
         &["package", "installed-by", "--all"][..],
-        &["apply", "--dry-run"][..],
+        &["dotfiles", "deploy", "--dry-run"][..],
         &["dotfiles", "drift"][..],
     ] {
         let stderr = stderr_of(&temp_dir, args);
@@ -77,7 +77,7 @@ fn a_skipped_spec_is_named_once_on_the_line_that_reports_it() {
 
     for args in [
         &["package", "installed-by", "--all"][..],
-        &["apply", "--dry-run"][..],
+        &["dotfiles", "deploy", "--dry-run"][..],
         &["dotfiles", "drift"][..],
     ] {
         let stderr = stderr_of(&temp_dir, args);
@@ -177,7 +177,7 @@ fn validate_all_names_an_unparsable_spec_once_in_its_results() {
 // A handler that claimed the failure event would print it and exit clean.
 fn deploy_output(temp_dir: &tempfile::TempDir, name: &str) -> (Option<i32>, String) {
     let output = sandboxed_command(temp_dir)
-        .args(["apply", name])
+        .args(["dotfiles", "deploy", name])
         .output()
         .unwrap();
     let text = format!(
@@ -288,7 +288,7 @@ fn a_named_deploy_deploying_nothing_does_not_report_another_spec_it_could_not_lo
     let temp_dir = sandbox_with_one_unparsable_spec();
 
     let output = sandboxed_command(&temp_dir)
-        .args(["apply", "good"])
+        .args(["dotfiles", "deploy", "good"])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -297,7 +297,7 @@ fn a_named_deploy_deploying_nothing_does_not_report_another_spec_it_could_not_lo
     assert_eq!(output.status.code(), Some(CLEAN), "{stderr}");
 }
 
-// `selfie apply` with no name counts a spec it could not load as a refusal and
+// `selfie dotfiles deploy` with no name counts a spec it could not load as a refusal and
 // exits `FAILED`, while a named deploy of a loadable spec is not held to account for an
 // unrelated file.
 #[test]
@@ -305,11 +305,11 @@ fn deploy_all_exits_1_over_a_spec_it_could_not_load_and_a_named_deploy_does_not(
     let temp_dir = sandbox_with_one_unparsable_spec();
 
     let all = sandboxed_command(&temp_dir)
-        .args(["apply"])
+        .args(["dotfiles", "deploy"])
         .output()
         .unwrap();
     let named = sandboxed_command(&temp_dir)
-        .args(["apply", "good"])
+        .args(["dotfiles", "deploy", "good"])
         .output()
         .unwrap();
 
@@ -358,7 +358,7 @@ fn a_named_deploy_names_another_spec_it_could_not_check() {
     let temp_dir = sandbox_deploying_beside_an_unparsable_spec();
 
     let output = sandboxed_command(&temp_dir)
-        .args(["apply", "good", "--dry-run"])
+        .args(["dotfiles", "deploy", "good", "--dry-run"])
         .output()
         .unwrap();
     let both = combined(&output);
@@ -385,7 +385,7 @@ fn deploying_everything_names_a_spec_it_could_not_check_after_skipping_it() {
     let temp_dir = sandbox_deploying_beside_an_unparsable_spec();
 
     let output = sandboxed_command(&temp_dir)
-        .args(["apply", "--dry-run"])
+        .args(["dotfiles", "deploy", "--dry-run"])
         .output()
         .unwrap();
     let both = combined(&output);

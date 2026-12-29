@@ -216,7 +216,7 @@ fn deploy_by_a_name_field_suggests_the_file_name() {
     .unwrap();
 
     let mut cmd = sandboxed_command(&temp_dir);
-    cmd.args(["apply", "neovim"]);
+    cmd.args(["dotfiles", "deploy", "neovim"]);
 
     cmd.assert().code(FAILED).stderr(predicate::str::contains(
         "packages/nvim.yml declares `name: NeoVim`; a package is named by its file, so use 'nvim'",

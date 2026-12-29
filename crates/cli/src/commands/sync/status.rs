@@ -44,8 +44,8 @@ pub(crate) async fn handle_status(
     result.exit
 }
 
-// `deploy_stopped` says whether an earlier event reported a state that `selfie
-// apply` refuses to run with.
+// `deploy_stopped` says whether an earlier event reported a state that `selfie dotfiles
+// deploy` refuses to run with.
 fn handle_status_event(
     event: &PackageEvent,
     display: &DisplayManager,
@@ -624,7 +624,7 @@ mod tests {
                 out("Dotfiles in 'test': 2 new, 0 drifted, 3 up to date"),
                 out("   new  /etc/a"),
                 out("   new  /etc/b"),
-                err("   Run 'selfie apply' to deploy them."),
+                err("   Run 'selfie dotfiles deploy' to deploy them."),
             ]
         );
     }
@@ -651,7 +651,7 @@ mod tests {
                 out("   drifted  /etc/longer  mode is 0644, not 0600"),
                 err("   Run 'selfie dotfiles drift' for details."),
                 err(
-                    "   Run 'selfie apply' to redeploy; it asks before it overwrites a file you \
+                    "   Run 'selfie dotfiles deploy' to redeploy; it asks before it overwrites a file you \
                      changed."
                 ),
             ]
@@ -672,7 +672,7 @@ mod tests {
                 out("   drifted  /etc/b  not tracked"),
                 err("   Run 'selfie dotfiles drift' for details."),
                 err(
-                    "   Run 'selfie apply' to deploy the new ones and redeploy the drifted ones; \
+                    "   Run 'selfie dotfiles deploy' to deploy the new ones and redeploy the drifted ones; \
                      it asks before it overwrites a file you changed."
                 ),
             ]
@@ -699,7 +699,9 @@ mod tests {
                     "Dotfiles in 'test': 0 new, 0 drifted, 3 up to date, 2 matching but not \
                      recorded"
                 ),
-                err("   'selfie apply' records the ones that match, without changing those files."),
+                err(
+                    "   'selfie dotfiles deploy' records the ones that match, without changing those files."
+                ),
             ]
         );
         let counts = DotfileCounts {

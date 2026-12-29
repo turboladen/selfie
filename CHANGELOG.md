@@ -47,17 +47,17 @@ use instead of replacing them.
 
 #### Dotfiles
 
-- `selfie apply` copies dotfiles from your repository to their targets. A file you changed by hand
-  is shown as a conflict with a diff, and is never overwritten without your say.
+- `selfie dotfiles deploy` copies dotfiles from your repository to their targets. A file you changed
+  by hand is shown as a conflict with a diff, and is never overwritten without your say.
 - An overwrite of an ordinary dotfile first keeps a copy of the content it replaces. The copy of a
   file selfie had no record of is never pruned.
-- An entry's `mode`, such as `"0600"`, is set on its target by every `selfie apply`, and
+- An entry's `mode`, such as `"0600"`, is set on its target by every `selfie dotfiles deploy`, and
   `selfie dotfiles drift` reports a target with another mode. A conflicting target can lose
   permissions to it and gains none until you resolve the conflict. An owner-only `mode` makes the
   entry private: selfie hides its diff unless you ask for it, `--yes` never overwrites its target,
   and `sync push` warns when it commits its file. An entry with no `mode` is private while its
-  target or its repository file is owner-only. `apply` and `spec validate` warn when the repository
-  file is owner-only and the target can be open to others.
+  target or its repository file is owner-only. `dotfiles deploy` and `spec validate` warn when the
+  repository file is owner-only and the target can be open to others.
 - A dotfile can be shared by every environment, overridden in one, or present in only one.
 - A dotfile's content can come from a command, or from a template whose named values come from
   commands, so a credential can stay in your password manager. These files are readable only by you,
@@ -67,9 +67,10 @@ use instead of replacing them.
   deployed that no entry deploys to. An entry never deployed is listed as `new` and counted apart. A
   file that already matches, but that selfie has no record of deploying, is listed as `matches` and
   is not drift.
-- `selfie track`, `selfie dotfiles track` and `selfie package track-dotfile` bring an existing file
-  under management. They write the entry's `mode` when only you can access the file, or when your
-  umask would give a new file another mode; `--mode` and `--no-mode` override that.
+- `selfie dotfiles track` brings an existing file under management, in a package with `--package` or
+  as a spec of its own with `--name`, and asks which when you give neither. It writes the entry's
+  `mode` when only you can access the file, or when your umask would give a new file another mode;
+  `--mode` and `--no-mode` override that.
 - Commands that write dotfiles or sync refuse to run under `sudo` unless you pass `--allow-sudo`.
 
 #### Sync

@@ -1,6 +1,6 @@
 //! Deploy command handler for deploying dotfiles
 //!
-//! This module handles the `selfie apply` CLI command, which deploys
+//! This module handles the `selfie dotfiles deploy` CLI command, which deploys
 //! dotfiles defined in package YAML files to their target
 //! locations on the system.
 

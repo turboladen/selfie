@@ -288,7 +288,13 @@ fn dotfiles_track_refuses_once_when_the_dotfiles_directory_is_missing() {
     std::fs::write(&file, "value = 1\n").unwrap();
 
     let output = sandboxed_command(&temp)
-        .args(["dotfiles", "track", "tracked", file.to_str().unwrap()])
+        .args([
+            "dotfiles",
+            "track",
+            file.to_str().unwrap(),
+            "--name",
+            "tracked",
+        ])
         .output()
         .unwrap();
     let combined = format!(
@@ -310,7 +316,7 @@ fn dotfiles_track_refuses_once_when_the_dotfiles_directory_is_missing() {
 }
 
 // Only an empty path is silent at the unset default. A plain file or a dangling
-// symlink there cannot come from leaving the setting out, so `selfie track` names it
+// symlink there cannot come from leaving the setting out, so `selfie dotfiles track` names it
 // before the prompt exactly as it would at a configured path.
 #[test]
 fn track_reports_an_occupied_unset_default_dotfiles_directory_before_prompting() {
@@ -329,7 +335,7 @@ fn track_reports_an_occupied_unset_default_dotfiles_directory_before_prompting()
         std::fs::write(&untracked, "x").unwrap();
 
         let output = sandboxed_command(&temp)
-            .args(["track", untracked.to_str().unwrap()])
+            .args(["dotfiles", "track", untracked.to_str().unwrap()])
             .output()
             .unwrap();
         let combined = format!(
@@ -357,7 +363,7 @@ fn track_reports_an_occupied_unset_default_dotfiles_directory_before_prompting()
     }
 }
 
-// The control for the test above: with nothing at the unset default, `selfie track`
+// The control for the test above: with nothing at the unset default, `selfie dotfiles track`
 // says nothing about the directory. Without it, a guard deleted outright would pass.
 #[test]
 fn track_is_silent_about_an_empty_unset_default_dotfiles_directory() {
@@ -366,7 +372,7 @@ fn track_is_silent_about_an_empty_unset_default_dotfiles_directory() {
     std::fs::write(&untracked, "x").unwrap();
 
     let output = sandboxed_command(&temp)
-        .args(["track", untracked.to_str().unwrap()])
+        .args(["dotfiles", "track", untracked.to_str().unwrap()])
         .output()
         .unwrap();
     let combined = format!(
@@ -386,7 +392,7 @@ fn track_is_silent_about_an_empty_unset_default_dotfiles_directory() {
 }
 
 // A dotfiles directory a standalone entry cannot be written into is reported by
-// `selfie track` before the prompt, not after the user has chosen a name.
+// `selfie dotfiles track` before the prompt, not after the user has chosen a name.
 //
 // The run is not a TTY, so the interactive select cannot be driven: everything this
 // test can read was printed before any prompt, which is what makes the ordering
@@ -415,7 +421,7 @@ fn track_reports_a_dangling_symlink_dotfiles_directory_before_prompting() {
     std::fs::write(&untracked, "x").unwrap();
 
     let output = sandboxed_command(&temp)
-        .args(["track", untracked.to_str().unwrap()])
+        .args(["dotfiles", "track", untracked.to_str().unwrap()])
         .output()
         .unwrap();
 
@@ -471,7 +477,7 @@ fn track_offers_mkdir_for_a_dotfiles_directory_that_is_merely_absent() {
     std::fs::write(&untracked, "x").unwrap();
 
     let output = sandboxed_command(&temp)
-        .args(["track", untracked.to_str().unwrap()])
+        .args(["dotfiles", "track", untracked.to_str().unwrap()])
         .output()
         .unwrap();
 
@@ -524,7 +530,13 @@ fn dotfiles_track_blames_the_directory_not_the_name_when_it_cannot_be_read() {
     std::fs::write(&tracked, "format = \"$all\"").unwrap();
 
     let output = sandboxed_command(&temp)
-        .args(["dotfiles", "track", "starship", tracked.to_str().unwrap()])
+        .args([
+            "dotfiles",
+            "track",
+            tracked.to_str().unwrap(),
+            "--name",
+            "starship",
+        ])
         .output()
         .unwrap();
 
@@ -629,7 +641,7 @@ fn dotfiles_track_works_before_the_package_directory_exists() {
     std::fs::write(&tracked, "set -o vi\n").unwrap();
 
     let output = sandboxed_command(&temp)
-        .args(["dotfiles", "track", "rc", "~/.tracked-rc"])
+        .args(["dotfiles", "track", "~/.tracked-rc", "--name", "rc"])
         .output()
         .unwrap();
 
@@ -659,7 +671,13 @@ fn dotfiles_track_with_a_file_at_the_package_directory_names_the_directory() {
     std::fs::write(&tracked, "set -o vi\n").unwrap();
 
     let output = sandboxed_command(&temp)
-        .args(["dotfiles", "track", "rc", tracked.to_str().unwrap()])
+        .args([
+            "dotfiles",
+            "track",
+            tracked.to_str().unwrap(),
+            "--name",
+            "rc",
+        ])
         .output()
         .unwrap();
 
@@ -708,11 +726,17 @@ fn a_dangling_dotfiles_directory_is_named_as_a_path_by_every_command() {
     std::fs::write(&untracked, "x").unwrap();
 
     for args in [
-        &["apply"][..],
+        &["dotfiles", "deploy"][..],
         &["dotfiles", "drift"],
         &["config", "validate"],
         &["spec", "validate", "--all"],
-        &["dotfiles", "track", "n", untracked.to_str().unwrap()],
+        &[
+            "dotfiles",
+            "track",
+            untracked.to_str().unwrap(),
+            "--name",
+            "n",
+        ],
     ] {
         let output = common::run_sandboxed(&config, &[&["--no-color"][..], args].concat());
         let both = format!("{}{}", output.stdout, output.stderr);
@@ -736,7 +760,7 @@ fn a_dangling_dotfiles_directory_is_named_as_a_path_by_every_command() {
 fn an_absent_dotfiles_directory_offers_mkdir_with_its_note() {
     let config = config_with_explicit_dotfiles_dir("/nonexistent-selfie/d\u{200B}ots");
 
-    let output = common::run_sandboxed(&config, &["--no-color", "apply"]);
+    let output = common::run_sandboxed(&config, &["--no-color", "dotfiles", "deploy"]);
     let both = format!("{}{}", output.stdout, output.stderr);
 
     let warning = both

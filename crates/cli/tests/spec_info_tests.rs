@@ -47,7 +47,7 @@ fn spec_info_lists_dotfile_sources_and_warns_that_deploy_runs_commands() {
     assert!(text.contains("command: echo other"), "{text}");
     assert!(
         text.contains(&format!(
-            "selfie apply runs 2 commands in environment '{SELFIE_ENV}'"
+            "selfie dotfiles deploy runs 2 commands in environment '{SELFIE_ENV}'"
         )),
         "{text}"
     );
@@ -86,7 +86,7 @@ fn spec_info_says_nothing_about_commands_when_deploy_runs_none() {
         + &String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(CLEAN), "{text}");
     assert!(text.contains("a.conf"), "{text}");
-    assert!(!text.contains("selfie apply runs"), "{text}");
+    assert!(!text.contains("selfie dotfiles deploy runs"), "{text}");
 }
 
 // A key in an environment this run does not use leaves the spec described in
@@ -121,7 +121,7 @@ fn spec_info_names_a_refusal_in_another_environment() {
     assert_eq!(output.status.code(), Some(CLEAN), "{text}");
     assert!(text.contains("Environments"), "{text}");
     assert!(
-        text.contains("selfie apply would refuse this spec in another environment"),
+        text.contains("selfie dotfiles deploy would refuse this spec in another environment"),
         "{text}"
     );
     assert!(text.contains("audt"), "{text}");
@@ -150,7 +150,7 @@ fn spec_info_refuses_a_package_spec_that_declares_no_environment() {
     assert_eq!(output.status.code(), Some(CLEAN), "{text}");
     assert!(
         text.contains(
-            "selfie apply would refuse this spec here: At least one environment must be defined."
+            "selfie dotfiles deploy would refuse this spec here: At least one environment must be defined."
         ),
         "{text}"
     );

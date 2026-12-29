@@ -652,6 +652,10 @@ pub(crate) enum Word<'a> {
     /// whole as one shell word, a leading `~` included, after `--` when it
     /// starts with a dash.
     Operand(&'a str),
+    /// Holds one of selfie's flags and a name from outside selfie as its value,
+    /// quoted whole as one shell word and joined to the flag when it starts with
+    /// a dash.
+    Option(Literal, &'a str),
 }
 
 impl Word<'_> {
@@ -661,6 +665,7 @@ impl Word<'_> {
         match self {
             Self::Literal(word) => Some(word.as_str().to_string()),
             Self::Operand(name) => selfie::fs::shell_operand(name),
+            Self::Option(flag, name) => selfie::fs::shell_option(flag.as_str(), name),
         }
     }
 }

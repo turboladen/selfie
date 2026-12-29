@@ -733,14 +733,14 @@ mod tests {
     // growing a field every unrelated test would have to set.
     #[test]
     fn allow_sudo_reaches_the_config() {
-        let args = ClapCli::parse_from(["selfie", "--allow-sudo", "apply"]);
+        let args = ClapCli::parse_from(["selfie", "--allow-sudo", "dotfiles", "deploy"]);
         let config = args.build_cli_config(default_selfie_config(), CliSection::default());
         assert!(config.allow_sudo());
     }
 
     #[test]
     fn allow_sudo_is_off_without_the_flag() {
-        let args = ClapCli::parse_from(["selfie", "apply"]);
+        let args = ClapCli::parse_from(["selfie", "dotfiles", "deploy"]);
         let config = args.build_cli_config(default_selfie_config(), CliSection::default());
         assert!(!config.allow_sudo());
     }
@@ -754,7 +754,7 @@ mod tests {
     fn a_config_file_cannot_turn_the_sudo_guard_off() {
         let cli: CliSection = selfie::yaml::parse("allow_sudo: true\n").unwrap();
 
-        let args = ClapCli::parse_from(["selfie", "apply"]);
+        let args = ClapCli::parse_from(["selfie", "dotfiles", "deploy"]);
         let config = args.build_cli_config(default_selfie_config(), cli);
 
         assert!(!config.allow_sudo());

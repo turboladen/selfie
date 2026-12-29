@@ -8388,7 +8388,7 @@ mod secret_bearing {
         }
     }
 
-    // Ctrl+C during `selfie apply`.
+    // Ctrl+C during `selfie dotfiles deploy`.
     //
     // Deploy gained the ability to run commands after the cancellation token was
     // threaded through the rest of the service layer, and did not inherit it:
@@ -10935,7 +10935,7 @@ mod deploy_state_diagnostics {
     }
 }
 
-// What `selfie apply` reports when it refuses.
+// What `selfie dotfiles deploy` reports when it refuses.
 //
 // A refusal used to land in `up_to_date_count` beside "already in sync", so a
 // caller — a script reading the exit code, or an assistant reading the MCP
@@ -11309,7 +11309,7 @@ dotfiles:
     }
 }
 
-// A package file's top-level keys, and what `selfie apply` does about the ones a
+// A package file's top-level keys, and what `selfie dotfiles deploy` does about the ones a
 // package does not accept.
 //
 // `_dotfiles:` as an anchor leaves the package no dotfiles, and a plain
@@ -11868,7 +11868,7 @@ environments:
 
 // Targets that are neither absent nor a regular file.
 //
-// A fifo target hung `selfie apply` forever and a device node was written to
+// A fifo target hung `selfie dotfiles deploy` forever and a device node was written to
 // (selfie-qwj3). The hang is why every test here runs through `within_deadline`:
 // reaching the unguarded path must fail a test, not wedge it.
 mod irregular_targets {
@@ -12642,7 +12642,7 @@ mod irregular_sources {
     }
 }
 
-// selfie-tcu2: `sudo selfie apply` writes every entry as root, including the
+// selfie-tcu2: `sudo selfie dotfiles deploy` writes every entry as root, including the
 // `~/` ones, and on a machine where sudo resets `$HOME` it writes them to
 // `/root` and reports success. These pin the refusal, and — more importantly —
 // that nothing was written before it fired.
@@ -16035,7 +16035,7 @@ mod backups_before_overwrite {
     }
 }
 
-// `selfie dotfiles track` and `selfie package track-dotfile` run one function,
+// `selfie dotfiles track` and `selfie dotfiles track --package` run one function,
 // so neither can refuse an input the other accepts, nor describe the same
 // refusal differently. Each test here drives both entry points over one fixture
 // and compares the rendered failure, which is the only thing that catches a
@@ -16125,7 +16125,7 @@ mod track_entry_points_agree {
     }
 
     // The collision remedy has to name something both entry points can do. A spec name
-    // is a lever only `dotfiles track` has -- `package track-dotfile` takes the name
+    // is a lever only `track --name` has -- `track --package` takes the name
     // from its package argument and the basename from the target -- so advice to choose
     // a different name describes nothing at that call site.
     #[tokio::test]
@@ -16436,7 +16436,7 @@ mod an_unrecorded_track_names_what_it_wrote {
     }
 
     // What the user is told to do, and what they must not do. Re-running track
-    // hits the source-collision guard, and `selfie apply` records an untracked
+    // hits the source-collision guard, and `selfie dotfiles deploy` records an untracked
     // entry whose target already matches through its in-sync skip arm.
     #[tokio::test]
     async fn the_failure_sends_the_user_to_deploy_rather_than_back_to_track() {
@@ -16453,7 +16453,7 @@ mod an_unrecorded_track_names_what_it_wrote {
 
         let failure = failure_message(&events);
         assert!(
-            failure.contains("selfie apply"),
+            failure.contains("selfie dotfiles deploy"),
             "the recovery is not named: {failure}"
         );
         // Asserted as absences, both of them remedies that do not work.
@@ -18398,7 +18398,7 @@ mod one_directory_configured_as_both {
 
         let message = failure_message(&events);
         assert!(message.contains("is the package directory"), "{message}");
-        assert!(message.contains("selfie track"), "{message}");
+        assert!(message.contains("selfie dotfiles track"), "{message}");
         assert!(message.contains("dotfiles_directory"), "{message}");
         assert!(!dirs.package_dir.join("gemrc.yml").exists());
     }
@@ -19150,7 +19150,7 @@ mod track_refuses_another_specs_file {
         assert!(failure.contains("package 'ruby'"), "{failure}");
         assert!(
             failure.contains(&format!(
-                "selfie package track-dotfile ruby {}",
+                "selfie dotfiles track --package ruby {}",
                 file.display()
             )),
             "{failure}"
@@ -19311,7 +19311,7 @@ mod track_refuses_another_specs_file {
         let failure = failure_message(&events);
         assert!(
             failure.contains(&format!(
-                "selfie package track-dotfile ruby '{}'",
+                "selfie dotfiles track --package ruby '{}'",
                 file.display()
             )),
             "{failure}"
@@ -23136,7 +23136,7 @@ mod an_appearing_target_is_kept {
                      case, and `.yml` and `.yaml` name the same package, so these files all claim \
                      one name. Rename or remove all but one. {} The \
                      deployment was not recorded. Once one file claims the name, record the \
-                     deployment with: selfie apply {name}",
+                     deployment with: selfie dotfiles deploy {name}",
                     spec.display(),
                     dirs.dotfiles_dir.display(),
                     kept(&copy)
@@ -25002,7 +25002,7 @@ mod track_sentences {
             format!(
                 "Cannot track '{t}': package 'bat' ({}) already deploys it, and two specs \
                  deploying one file are both refused by a deploy. Remove that entry first, or \
-                 track it there with: selfie package track-dotfile bat '{t}'",
+                 track it there with: selfie dotfiles track --package bat '{t}'",
                 bat.display()
             )
         );

@@ -99,9 +99,9 @@ environments:
 ```
 
 `homebrew` and `bat` are packages too, each with a spec of its own. The
-[example packages](docs/examples/) include `homebrew`. `selfie apply ripgrep` deploys the dotfile,
-and `selfie package installed-by ripgrep` reports a conflict when ripgrep was installed any other
-way than through Homebrew, one of its dependencies.
+[example packages](docs/examples/) include `homebrew`. `selfie dotfiles deploy ripgrep` deploys the
+dotfile, and `selfie package installed-by ripgrep` reports a conflict when ripgrep was installed any
+other way than through Homebrew, one of its dependencies.
 
 ## Key Benefits
 
@@ -289,7 +289,7 @@ These scripts complete commands and flags. To complete package names too, use th
 
 5. **Deploy dotfiles** (if your package has a `dotfiles` section):
    ```bash
-   selfie apply ripgrep
+   selfie dotfiles deploy ripgrep
    ```
 
 ## Exit codes
@@ -307,10 +307,10 @@ rather than on output text.
 
 A command that has to ask a question and has no terminal to ask on, as in a script, a pipe or a CI
 job, does not wait for an answer: it exits `2` and names on stderr the flag or command that does the
-same thing without asking. The one exception is `apply`'s conflict prompt, which without a terminal
-skips the conflict and reports it. Ctrl+C at a prompt exits `130`. `spec create --interactive` asks
-last whether to open the editor, after the spec is written: if the terminal fails before you answer,
-the run exits as the create did.
+same thing without asking. The one exception is `dotfiles deploy`'s conflict prompt, which without a
+terminal skips the conflict and reports it. Ctrl+C at a prompt exits `130`.
+`spec create --interactive` asks last whether to open the editor, after the spec is written: if the
+terminal fails before you answer, the run exits as the create did.
 
 A failure outranks a finding: a command that refused part of its work exits `1` even if it also
 found something. A code is never renumbered or reused. A new one takes the next free value from `3`
@@ -320,10 +320,11 @@ to `63`; `64` to `78` (the `sysexits.h` codes) and `126` and up (reserved by she
 
 | Command                      | Clean (`0`)                                                                                       | Found (`3`)                                                                                                                                                                                                                               | Failed (`1`)                                                                                                                                                                                                                                                                      |
 | ---------------------------- | ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apply`                      | deployed, up to date, or conflicts skipped                                                        | never                                                                                                                                                                                                                                     | a refused entry; a failed entry; an error; a write that could not be recorded                                                                                                                                                                                                     |
+| `dotfiles deploy`            | deployed, up to date, or conflicts skipped                                                        | never                                                                                                                                                                                                                                     | a refused entry; a failed entry; an error; a write that could not be recorded                                                                                                                                                                                                     |
 | `dotfiles drift`             | in sync; a target that matches with no record of a deploy; nothing deploys on this machine        | drift; an entry never deployed; an orphaned target; the orphan check could not finish and said why                                                                                                                                        | a refused entry; an error                                                                                                                                                                                                                                                         |
 | `package list`               | every row answered                                                                                | a row selfie could not answer for: a check with no answer, a spec that does not parse, or a refused spec ([ADR 0010](docs/adr/0010-a-package-selfie-could-not-answer-for-makes-the-run-found.md))                                         | an error in selfie; an error                                                                                                                                                                                                                                                      |
 | `dotfiles list`              | no spec refused or unreadable                                                                     | a spec refused or unreadable; the listing still shows what it could read                                                                                                                                                                  | an error                                                                                                                                                                                                                                                                          |
+| `dotfiles track`             | tracked; already tracked                                                                          | never                                                                                                                                                                                                                                     | declined (Esc, or a blank name); an entry that can never be deployed; two or more specs track the file; an error                                                                                                                                                                  |
 | `package status`             | the package and each dependency answered                                                          | the package or a dependency selfie could not answer for ([ADR 0010](docs/adr/0010-a-package-selfie-could-not-answer-for-makes-the-run-found.md))                                                                                          | the package cannot be looked up or is refused; an error in selfie; an error                                                                                                                                                                                                       |
 | `package install`            | installed, including when a recommended package failed (warned)                                   | the package's or a dependency's check gave no answer after its install command succeeded: it timed out, or its result could not be read ([ADR 0010](docs/adr/0010-a-package-selfie-could-not-answer-for-makes-the-run-found.md))          | an install command failed; the package's or a dependency's check still says not installed, could not start, or could not enter its working directory after its install command succeeded ([ADR 0010](docs/adr/0010-a-package-selfie-could-not-answer-for-makes-the-run-found.md)) |
 | `package install --all`      | every missing package installed; nothing was missing; a package with no check command is left out | a package left out because its check gave no answer or its spec could not be used; one that installed and whose check then gave no answer ([ADR 0023](docs/adr/0023-a-bulk-install-tries-each-package-once-and-follows-no-recommends.md)) | a package failed, or was not tried because one it needs failed; with `--dry-run`, a missing package that cannot be installed here                                                                                                                                                 |
@@ -335,7 +336,6 @@ to `63`; `64` to `78` (the `sysexits.h` codes) and `126` and up (reserved by she
 | `spec create`                | created                                                                                           | never                                                                                                                                                                                                                                     | declined at the "already exists" menu; an error                                                                                                                                                                                                                                   |
 | `spec edit`                  | opened; created and opened                                                                        | never                                                                                                                                                                                                                                     | declined creating a new spec; an error                                                                                                                                                                                                                                            |
 | `spec remove`                | removed                                                                                           | never                                                                                                                                                                                                                                     | declined; an error                                                                                                                                                                                                                                                                |
-| `track`                      | tracked; already tracked                                                                          | never                                                                                                                                                                                                                                     | declined (Esc, or a blank name); an entry no apply can deploy; two or more specs track the file; an error                                                                                                                                                                         |
 | `sync status`                | the repository and any drift reported                                                             | never                                                                                                                                                                                                                                     | the drift check refused a spec, package or entry; the drift check could not run; an error                                                                                                                                                                                         |
 | `sync push`                  | pushed; nothing to push                                                                           | never                                                                                                                                                                                                                                     | an error                                                                                                                                                                                                                                                                          |
 
@@ -344,26 +344,27 @@ by a signal as an ordinary non-zero status, so a check that was killed reads as 
 check that exits 127 or 126, a POSIX shell's or fish's codes for a command it could not find or
 execute, also reads as "not installed", and says which. An installed-by check reports "not
 installed" when its command exits 0 and prints no installer; an installed-by command that exits
-non-zero is a failure. An informational note, such as the one saying `apply` runs a spec's commands,
-never makes a run exit `3`.
+non-zero is a failure. An informational note, such as the one saying `dotfiles deploy` runs a spec's
+commands, never makes a run exit `3`.
 
-`selfie apply <name>` matches the name against package file names, ignoring case, the same way
-`selfie package install` does. A name that matches no package, names a package file that could not
-be loaded, or is claimed by several package files (such as `bat.yml` and `bat.yaml`), is a failure
-and exits `1` with nothing deployed. Without a name, such a set of files is refused, counted, and
-the rest of the run carries on, when one of them failed to parse or declares dotfiles for the
-current environment; a set that would deploy nothing here is left to `selfie package install` to
-refuse. A named package that declares no dotfiles for the current environment says so and exits `0`:
-there is nothing to apply on this machine.
+`selfie dotfiles deploy <name>` matches the name against package file names, ignoring case, the same
+way `selfie package install` does. A name that matches no package, names a package file that could
+not be loaded, or is claimed by several package files (such as `bat.yml` and `bat.yaml`), is a
+failure and exits `1` with nothing deployed. Without a name, such a set of files is refused,
+counted, and the rest of the run carries on, when one of them failed to parse or declares dotfiles
+for the current environment; a set that would deploy nothing here is left to
+`selfie package install` to refuse. A named package that declares no dotfiles for the current
+environment says so and exits `0`: there is nothing to deploy on this machine.
 
 ### A refusal is not a success
 
-`selfie apply` exits `1` when it declines to deploy an entry, even though the rest of the run
-succeeded and the command reports itself as completed. Selfie refuses an entry when it cannot deploy
-it safely or unambiguously — an unrecognized key in the entry, a target it will not write to (a
-symlink, whether or not its content already matches, a path outside your home directory, or a path
-below something that is not a directory), a target it cannot read, or a source file that is missing
-or that it cannot read. Each refusal is named in the output, and the summary line counts them:
+`selfie dotfiles deploy` exits `1` when it declines to deploy an entry, even though the rest of the
+run succeeded and the command reports itself as completed. Selfie refuses an entry when it cannot
+deploy it safely or unambiguously — an unrecognized key in the entry, a target it will not write to
+(a symlink, whether or not its content already matches, a path outside your home directory, or a
+path below something that is not a directory), a target it cannot read, or a source file that is
+missing or that it cannot read. Each refusal is named in the output, and the summary line counts
+them:
 
 ```
 Dotfiles deployed in environment 'macos': 2 deployed, 1 up to date, 0 conflict(s), 1 refused
@@ -385,18 +386,18 @@ than running a command the file's author did not write — a key hiding `environ
 very mapping they take that command from. Each was given one package name, so a refusal leaves them
 nothing to do.
 
-`selfie dotfiles drift` follows the same rule for an entry it did not compare: an entry apply would
-refuse, a source that escapes the package directory or cannot be read, and a target that is a
+`selfie dotfiles drift` follows the same rule for an entry it did not compare: an entry a deploy
+would refuse, a source that escapes the package directory or cannot be read, and a target that is a
 symlink, a fifo, socket or device node, a directory, below something that is not a directory, or
 that it cannot read are refusals, and the check exits `1`. A secret-bearing entry is not a refusal:
 drift reports it as not verifiable, since checking it would run its commands, and counts it apart.
 That includes one whose target is a symlink. A dotfiles directory that exists but cannot be listed
-counts as one refusal for `selfie apply` with no package name, and for `selfie dotfiles drift`.
-Every standalone dotfile in it was part of the run and none could be read, while the package
-dotfiles still deploy or are still checked. A package file that cannot be loaded counts the same
-way, one refusal each, since nothing it declares was deployed or checked: every such file in the
-package directory, and one in the dotfiles directory unless the package directory already has a spec
-of that name, which it only warns about.
+counts as one refusal for `selfie dotfiles deploy` with no package name, and for
+`selfie dotfiles drift`. Every standalone dotfile in it was part of the run and none could be read,
+while the package dotfiles still deploy or are still checked. A package file that cannot be loaded
+counts the same way, one refusal each, since nothing it declares was deployed or checked: every such
+file in the package directory, and one in the dotfiles directory unless the package directory
+already has a spec of that name, which it only warns about.
 
 Two things are deliberately **not** refusals, and neither of them makes the exit code non-zero:
 
@@ -409,9 +410,9 @@ Two things are deliberately **not** refusals, and neither of them makes the exit
   content it displaced under `state_directory` first and names the copy, so the decision is
   reversible — see [What an overwrite keeps](docs/package-files.md#what-an-overwrite-keeps).
 
-`selfie apply --dry-run` follows the same rule: a refusal it can predict without writing anything is
-still reported, and still exits `1`. A preview whose job is to tell you what `apply` would do must
-not report success for a run that would refuse.
+`selfie dotfiles deploy --dry-run` follows the same rule: a refusal it can predict without writing
+anything is still reported, and still exits `1`. A preview whose job is to tell you what
+`dotfiles deploy` would do must not report success for a run that would refuse.
 
 The MCP server applies the same contract: a refusal comes back as an error result with
 `"status": "refused"`, so an assistant is not told the deploy worked. A result that could not answer
@@ -472,9 +473,7 @@ Every command has built-in help:
 selfie --help                    # Main help
 selfie spec --help               # Spec (definition) commands
 selfie package --help            # Package (runtime) commands
-selfie apply --help              # Dotfile deployment commands
-selfie dotfiles --help           # Dotfile inspection and tracking
-selfie track --help              # Interactive file tracking shortcut
+selfie dotfiles --help           # Dotfile deployment, inspection and tracking
 selfie sync --help               # Git sync operations
 selfie spec create --help        # Specific command help
 ```
@@ -489,9 +488,9 @@ selfie --verbose package install package-name
 
 ### Common Issues
 
-- **Permission errors**: Check if install commands need `sudo`. Do not reach for `sudo selfie apply`
-  when a dotfile target is unwritable — selfie refuses it, because the run has no per-entry
-  privilege scope and would write every `~/` entry as that user too. See
+- **Permission errors**: Check if install commands need `sudo`. Do not reach for
+  `sudo selfie dotfiles deploy` when a dotfile target is unwritable — selfie refuses it, because the
+  run has no per-entry privilege scope and would write every `~/` entry as that user too. See
   [Configuration](docs/configuration.md#running-under-sudo).
 - **Command not found**: Verify PATH includes tool installation locations
 - **Package validation fails**: Use `selfie spec validate package-name`
@@ -532,8 +531,8 @@ release contains.
   - Commands shared by several environments have to be repeated, or reused through YAML anchors.
   - selfie reads one package directory, and does not look in its subdirectories for specs.
 - **Package files**
-  - Commands that rewrite a spec, such as `package track-dotfile` and the MCP update tools, drop its
-    comments and anchors. `spec edit` leaves them alone.
+  - Commands that rewrite a spec, such as `dotfiles track --package` and the MCP update tools, drop
+    its comments and anchors. `spec edit` leaves them alone.
 - **Dotfiles**
   - selfie deploys by copying. It does not create symlinks, and it refuses to write through one.
   - A `source` file has to be UTF-8 text. A

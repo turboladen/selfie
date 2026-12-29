@@ -302,7 +302,7 @@ pub enum PushIssueCategory {
     FileError,
     /// The spec file is not valid YAML for a package.
     ParseError,
-    /// `selfie apply` would refuse the package.
+    /// `selfie dotfiles deploy` would refuse the package.
     DeployRefusal,
 }
 

@@ -113,7 +113,7 @@ state_directory: ~/.local/state/selfie
 # without output; every other command after this long in total.
 command_timeout: 300
 
-# Stop an apply at its first failure (default: false)
+# Stop a deploy at its first failure (default: false)
 stop_on_error: false
 
 # Maximum concurrent operations (default: number of CPUs)
@@ -201,16 +201,18 @@ dotfiles_directory: ~/.selfie/dotfiles
 
 A dotfile lives either beside a package or in this directory:
 
-- `selfie package track-dotfile <package> <file>` copies the file beside an existing package's spec
-  in `package_directory` and adds an entry to that spec. Choose this when the dotfile configures
-  something a package installs, such as `~/.gitconfig` for `git`.
-- `selfie dotfiles track <name> <file>` writes a standalone spec, which has no install command, and
-  the copy beside it, in this directory. Choose this when there is no package to install.
+- `selfie dotfiles track <file> --package <package>` copies the file beside an existing package's
+  spec in `package_directory` and adds an entry to that spec. Choose this when the dotfile
+  configures something a package installs, such as `~/.gitconfig` for `git`.
+- `selfie dotfiles track <file> --name <name>` writes a standalone spec, which has no install
+  command, and the copy beside it, in this directory. Choose this when there is no package to
+  install.
 
-`selfie track <file>` asks which of the two you want. You need the directory only for standalone
-specs, and the default works as well as a path you set. Two things matter when you do use it:
+`selfie dotfiles track <file>` asks which of the two you want. You need the directory only for
+standalone specs, and the default works as well as a path you set. Two things matter when you do use
+it:
 
-- `selfie dotfiles track` refuses when the directory does not exist, so create it first.
+- `--name` refuses when the directory does not exist, so create it first.
 - Git carries the directory to another machine only when it is inside the repository that holds
   `package_directory`. With the default, that means making the repository the parent of both: a
   repository at `~/selfie` with `package_directory: ~/selfie/packages` holds `~/selfie/dotfiles`
@@ -221,20 +223,21 @@ See [Package Files Reference](package-files.md#dotfile-deployment) for how each 
 You may point this at the same directory as `package_directory`, directly or through a symlink.
 selfie then reads that directory once, so no entry is listed twice and no name collides with itself.
 Every spec in it is read as a package spec, which must declare at least one environment: a spec
-written by `selfie dotfiles track`, which declares none, would be refused by `selfie apply` there,
-so `selfie dotfiles track` refuses to write one. Keep such specs in a directory of their own.
+written by `selfie dotfiles track --name`, which declares none, would be refused by
+`selfie dotfiles deploy` there, so `--name` refuses to write one. Keep such specs in a directory of
+their own.
 
 A path you set is held to the same rule as `package_directory`: one that is not absolute once `~` is
 expanded stops every command, naming the setting, even a command that reads no standalone dotfiles.
 The default, beside `package_directory`, is always absolute.
 
 If you **set** this and no directory is at the path, selfie says what is there instead and carries
-on without your standalone dotfiles — they are simply absent from `apply`, `dotfiles drift`,
-`dotfiles list`, `sync status` and `spec validate --all`, in the CLI and the MCP server alike.
-Nothing at the path, a plain file, a symlink whose destination is gone, and a path running through a
-non-directory are all this case: none of them can hold a standalone dotfile, so nothing is missing
-from the run and it succeeds. Only the first of them is fixed by creating the directory, so only the
-first is offered `mkdir -p`.
+on without your standalone dotfiles — they are simply absent from `dotfiles deploy`,
+`dotfiles drift`, `dotfiles list`, `sync status` and `spec validate --all`, in the CLI and the MCP
+server alike. Nothing at the path, a plain file, a symlink whose destination is gone, and a path
+running through a non-directory are all this case: none of them can hold a standalone dotfile, so
+nothing is missing from the run and it succeeds. Only the first of them is fixed by creating the
+directory, so only the first is offered `mkdir -p`.
 
 If you do **not** set it and nothing at all is at the default sibling, selfie says nothing: that is
 the ordinary state of a setup with no standalone dotfiles. It stays quiet only for an empty path. A
@@ -245,15 +248,15 @@ setting out.
 Two states refuse instead, because in both of them selfie cannot say what the directory holds. A
 directory that **exists and cannot be listed** may have standalone dotfiles in it. A path selfie
 **cannot classify at all** — a symlink loop is the ordinary way to get one — may be anything.
-`dotfiles list` fails. `apply` with no package name, and `dotfiles drift`, carry on with the package
-dotfiles and count one refusal, so they exit non-zero. See
+`dotfiles list` fails. `dotfiles deploy` with no package name, and `dotfiles drift`, carry on with
+the package dotfiles and count one refusal, so they exit non-zero. See
 [A refusal is not a success](../README.md#a-refusal-is-not-a-success).
 
 Whether the path was configured decides only whether an **absence** is worth mentioning. It never
 decides a refusal: a directory selfie cannot read is refused whether or not you named it.
 
-`dotfiles track` is the exception. It copies the file _into_ that directory, so it refuses rather
-than warning.
+`dotfiles track --name` is the exception. It copies the file _into_ that directory, so it refuses
+rather than warning.
 
 #### `state_directory`
 
@@ -284,42 +287,42 @@ A directory selfie cannot open is refused too, because a deploy state it cannot 
 not overwrite. That refusal names the **state file**, not the directory: selfie stats the path,
 finds a directory, and the read that follows fails with a permission error.
 
-So is a deploy state selfie cannot write, as soon as a run would write anything. `selfie apply`
-writes the state back just before its first write of any kind: a secret-bearing file, a backup, a
-deployed file or a record. `selfie dotfiles track` and `selfie track` do the same just before they
-copy the file. If that write fails, the run stops with nothing written, so it never deploys a file
-it then cannot record. A run that writes nothing never writes the state and is not stopped by it,
-except to tidy records of files that are gone, which only warns when it fails. A write can still
-fail later, on a full disk for example; apply then stops after the one file it could not record and
-names it. `apply --dry-run` and `dotfiles drift` write nothing, so they check the directory's
-permissions instead and warn when a real apply would stop. Drift then reports every entry it has no
-record of as `not tracked`.
+So is a deploy state selfie cannot write, as soon as a run would write anything.
+`selfie dotfiles deploy` writes the state back just before its first write of any kind: a
+secret-bearing file, a backup, a deployed file or a record. `selfie dotfiles track` does the same
+just before it copies the file. If that write fails, the run stops with nothing written, so it never
+deploys a file it then cannot record. A run that writes nothing never writes the state and is not
+stopped by it, except to tidy records of files that are gone, which only warns when it fails. A
+write can still fail later, on a full disk for example; a deploy then stops after the one file it
+could not record and names it. `dotfiles deploy --dry-run` and `dotfiles drift` write nothing, so
+they check the directory's permissions instead and warn when a real deploy would stop. Drift then
+reports every entry it has no record of as `not tracked`.
 
 If you name a directory that is not there, selfie creates it and says so. The two ways to reach that
 are a first run and a typo in the setting, and they look identical in the output otherwise: a
 mistyped `state_directory` reports every dotfile you have deployed as untracked, and
-`selfie apply -y` would then overwrite an edited target instead of reporting a conflict. The warning
-names the path and the setting. Leaving the setting out and taking the default is silent, since a
-first run is the default's ordinary state and nothing was typed to get it wrong.
+`selfie dotfiles deploy -y` would then overwrite an edited target instead of reporting a conflict.
+The warning names the path and the setting. Leaving the setting out and taking the default is
+silent, since a first run is the default's ordinary state and nothing was typed to get it wrong.
 
 The state file (`deploy-state.yml`) is per-machine — it tracks what was deployed on _this_ machine
 and is not meant to be shared or version-controlled.
 
 If the file exists but selfie cannot use it — it cannot be read, it is empty, or it does not parse —
-selfie names the file and says which. `selfie apply` and every track command — `selfie track`,
-`selfie dotfiles track` and `selfie package track-dotfile` — then **refuse to run** until you repair
-the file or move it aside, because each of them would end by writing the state back and selfie never
-writes over a state file it could not read. A track only reads the state when it is going to write
-one: a call that answers earlier — the target is already tracked, or the target itself is refused —
-succeeds or fails on its own terms without looking at the file. `selfie dotfiles drift` and
-`selfie apply --dry-run` write nothing, so they warn and carry on as though nothing had been
-deployed: every tracked dotfile shows as untracked for that run. An **absent** state file is the
-ordinary first-run case and is not reported.
+selfie names the file and says which. `selfie dotfiles deploy` and `selfie dotfiles track` then
+**refuse to run** until you repair the file or move it aside, because each of them would end by
+writing the state back and selfie never writes over a state file it could not read. A track only
+reads the state when it is going to write one: a call that answers earlier — the target is already
+tracked, or the target itself is refused — succeeds or fails on its own terms without looking at the
+file. `selfie dotfiles drift` and `selfie dotfiles deploy --dry-run` write nothing, so they warn and
+carry on as though nothing had been deployed: every tracked dotfile shows as untracked for that run.
+An **absent** state file is the ordinary first-run case and is not reported.
 
 Entries are keyed by the target path, so one source deployed to two targets is two records. A state
 file written by an earlier selfie, whose entries were keyed by source, does not parse and is refused
-the same way. Move it aside and run `selfie apply` once: every target whose content already matches
-its source is recorded again without a prompt, and only a target that genuinely differs asks.
+the same way. Move it aside and run `selfie dotfiles deploy` once: every target whose content
+already matches its source is recorded again without a prompt, and only a target that genuinely
+differs asks.
 
 It is written readable only by its owner (mode `0600`). Its contents are not credentials, but they
 name each repository-file dotfile selfie manages here, which is a useful map to anyone else with an
@@ -327,7 +330,7 @@ account on the machine.
 
 A track that gets as far as writing the state and cannot is a separate case, reported separately:
 the file it copied and the spec entry are both in place and only the record is missing, so selfie
-names both and tells you to run `selfie apply` rather than the track command again. See
+names both and tells you to run `selfie dotfiles deploy` rather than the track again. See
 [Tracking New Files](package-files.md#tracking-new-files).
 
 Provider-sourced and templated dotfiles are not recorded at all, so this is not a complete list of
@@ -354,7 +357,7 @@ before you point `state_directory` somewhere:
   target happened to contain.
 - **Do not put `state_directory` inside `dotfiles_directory`.** `selfie sync push` would commit
   every copy to your dotfiles repository.
-- **Two applies running at once are not supported**, and this is one of the places it shows: each
+- **Two deploys running at once are not supported**, and this is one of the places it shows: each
   run removes copies of a target it did not just write, including the other run's.
 
 Deleting a copy by hand is safe. Nothing reads them, no command manages them, and there is no
@@ -375,15 +378,15 @@ cli:
 ```
 
 stdout carries a command's answer at any verbosity. What verbose adds all goes to stderr: each
-command's operation header, such as `Spec info package 'bat'`, every step, each file `apply` found
-up to date, a configured command's own output, and `DEBUG` log lines. Each log line is one record: a
-value in it shows an invisible character, a line break or a tab as an escape such as `\u{200b}` or
-`\n`. At default verbosity a step that waits on something outside selfie (a configured command, a
-provider command, or the network) still shows: as a spinner on a terminal, which shows the command's
-latest output line and ends as `✓` with its elapsed time when it succeeds or `✗` when it fails, and
-otherwise as one status line. Steps that run at once, such as the installed-by commands of
-`package installed-by --all`, each get their own spinner. When a configured command fails, its last
-output lines are shown at every verbosity.
+command's operation header, such as `Spec info package 'bat'`, every step, each file
+`dotfiles deploy` found up to date, a configured command's own output, and `DEBUG` log lines. Each
+log line is one record: a value in it shows an invisible character, a line break or a tab as an
+escape such as `\u{200b}` or `\n`. At default verbosity a step that waits on something outside
+selfie (a configured command, a provider command, or the network) still shows: as a spinner on a
+terminal, which shows the command's latest output line and ends as `✓` with its elapsed time when it
+succeeds or `✗` when it fails, and otherwise as one status line. Steps that run at once, such as the
+installed-by commands of `package installed-by --all`, each get their own spinner. When a configured
+command fails, its last output lines are shown at every verbosity.
 
 #### `cli.use_colors`
 
@@ -430,8 +433,8 @@ command_timeout: 600 # 10 minutes
 
 #### `stop_on_error`
 
-Whether `selfie apply` stops at its first failure. Off by default, so one run reports every failure
-and the next run is not needed to find the second one.
+Whether `selfie dotfiles deploy` stops at its first failure. Off by default, so one run reports
+every failure and the next run is not needed to find the second one.
 
 A failure is anything the run counts as refused or failed: an entry selfie refused (a source it
 could not read, a target it will not write to or could not classify), an entry where an operation
@@ -499,7 +502,7 @@ selfie --environment=linux package install node
 selfie --package-directory=/path/to/packages package list
 
 # Override the dotfiles and deploy-state directories
-selfie --dotfiles-directory=/path/to/dotfiles --state-directory=/path/to/state apply
+selfie --dotfiles-directory=/path/to/dotfiles --state-directory=/path/to/state dotfiles deploy
 
 # Enable verbose mode
 selfie --verbose package install docker
@@ -586,11 +589,11 @@ the files. Running as root _without_ `sudo` — a container, a CI job, or root m
 dotfiles — is not affected and needs no flag, and neither is a process that merely inherited
 `SUDO_UID` from a session running as you.
 
-| command                                            | why it is refused                                                                                                       |
-| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `apply`                                            | the whole run is written by the other user, including the entries under your home directory                             |
-| `track`, `dotfiles track`, `package track-dotfile` | the same, plus a spec and deploy state you can no longer rewrite                                                        |
-| `sync push`, `sync pull`                           | commits, fetches and merges as that user, leaving objects, refs and index entries you do not own in a repository you do |
+| command                  | why it is refused                                                                                                       |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `dotfiles deploy`        | the whole run is written by the other user, including the entries under your home directory                             |
+| `dotfiles track`         | the same, plus a spec and deploy state you can no longer rewrite                                                        |
+| `sync push`, `sync pull` | commits, fetches and merges as that user, leaving objects, refs and index entries you do not own in a repository you do |
 
 The sync case is the one that does not repair itself. A deploy-state file owned by the wrong user is
 replaced on the next successful run, because it is written from a temporary file you own; git
@@ -603,7 +606,7 @@ under `spec` — are unaffected: they write nothing. So is `package install`, ev
 writes: the commands it runs are yours, and some of them genuinely need `sudo`.
 
 ```bash
-sudo selfie --allow-sudo apply
+sudo selfie --allow-sudo dotfiles deploy
 ```
 
 It is the one flag with **no** configuration-file equivalent, deliberately — a `cli:` setting that
@@ -635,7 +638,7 @@ them, and reported as those commands treat what they find:
 - `dotfiles_directory` is a **warning** when no directory is there, since the reading commands carry
   on without standalone dotfiles, and an **error** when it is a directory selfie cannot list or a
   path it could not check, such as a symlink loop, since they refuse to go on. A missing directory
-  is also refused by `dotfiles track`, which validate still reports as a warning.
+  is also refused by `dotfiles track --name`, which validate still reports as a warning.
 - Either is an **error** when it is not an absolute path once `~` is expanded, including a `~` whose
   home directory cannot be determined, since every command refuses it.
 

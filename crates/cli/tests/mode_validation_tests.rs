@@ -198,7 +198,7 @@ fn a_doubtful_mode_of_an_overridden_shared_entry_is_a_notice() {
             let target = temp.path().join("run");
             for _ in 0..2 {
                 // Under umask 077 a new target would have the mode 0600 without the entry.
-                let run = run_sandboxed_under_umask(&temp, "022", &["apply"]);
+                let run = run_sandboxed_under_umask(&temp, "022", &["dotfiles", "deploy"]);
 
                 let case = format!("{spec}{}", shown(&run));
                 if second {
@@ -420,7 +420,7 @@ fn a_umask_that_keeps_others_out_turns_the_warning_into_a_notice() {
         }
 
         let validated = run_sandboxed_under_umask(&temp, umask, &["spec", "validate", "app"]);
-        let deployed = run_sandboxed_under_umask(&temp, umask, &["apply"]);
+        let deployed = run_sandboxed_under_umask(&temp, umask, &["dotfiles", "deploy"]);
 
         let output = shown(&validated);
         assert_eq!(validated.code, Some(code), "{umask}: {output}");

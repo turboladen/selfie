@@ -236,7 +236,7 @@ fn confirm_new_package(package_name: &str, display: &DisplayManager) -> Result<(
             lit!("Confirming a new package"),
             then_command(
                 lit!("Create it with `selfie spec create`, then edit it.").into(),
-                selfie_command(&[lit!("spec"), lit!("create")], package_name, &[]).as_ref(),
+                selfie_command(&[lit!("spec"), lit!("create")], package_name).as_ref(),
             ),
         )),
     }

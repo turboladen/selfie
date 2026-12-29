@@ -24,7 +24,7 @@ fn hidden_content(reason: &str, resolved_lines: usize, current_lines: usize) -> 
     serde_json::json!({
         "reason": reason,
         "message": "auto_accept has no effect on this conflict. Only the user can accept it, by \
-                    running `selfie apply` in a terminal.",
+                    running `selfie dotfiles deploy` in a terminal.",
         "resolved_lines": resolved_lines,
         "current_lines": current_lines,
     })
@@ -2361,7 +2361,7 @@ mod tests {
             serde_json::json!({
                 "reason": "secret_bearing_entry",
                 "message": "auto_accept has no effect on this conflict. Only the user can accept it, by \
-                    running `selfie apply` in a terminal.",
+                    running `selfie dotfiles deploy` in a terminal.",
                 "resolved_lines": 1,
                 "current_lines": 12
             })
@@ -2372,7 +2372,7 @@ mod tests {
             serde_json::json!({
                 "reason": "private_entry",
                 "message": "auto_accept has no effect on this conflict. Only the user can accept it, by \
-                    running `selfie apply` in a terminal.",
+                    running `selfie dotfiles deploy` in a terminal.",
                 "resolved_lines": 3,
                 "current_lines": 4
             })
@@ -2736,7 +2736,7 @@ mod tests {
             );
             assert_eq!(error.matches("/d/x.yml").count(), 1, "{error}");
             let unrecorded = "The deployment was not recorded. Once one file claims the \
-                              name, record the deployment with: selfie apply x";
+                              name, record the deployment with: selfie dotfiles deploy x";
             assert_eq!(error.contains(unrecorded), left.is_some(), "{error}");
             assert!(error.ends_with(&left.unwrap_or_default()), "{error}");
         }

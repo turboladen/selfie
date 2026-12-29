@@ -104,7 +104,7 @@ fn position(lines: &[&str], needle: &str) -> usize {
 #[test]
 fn deploy_names_each_directory_once_and_sources_relative_to_it() {
     let temp_dir = sandbox(true);
-    let (code, stdout, stderr) = run(&temp_dir, &["apply", "--dry-run"]);
+    let (code, stdout, stderr) = run(&temp_dir, &["dotfiles", "deploy", "--dry-run"]);
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
     let lines: Vec<&str> = stdout.lines().collect();
 
@@ -133,7 +133,7 @@ fn deploy_names_each_directory_once_and_sources_relative_to_it() {
 #[test]
 fn deploy_names_only_the_directories_its_entries_come_from() {
     let temp_dir = sandbox(false);
-    let (code, stdout, stderr) = run(&temp_dir, &["apply", "--dry-run"]);
+    let (code, stdout, stderr) = run(&temp_dir, &["dotfiles", "deploy", "--dry-run"]);
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
 
     assert_eq!(
@@ -153,12 +153,12 @@ fn deploy_names_only_the_directories_its_entries_come_from() {
 #[test]
 fn a_declined_conflict_is_shown_once() {
     let temp_dir = sandbox(false);
-    let (code, stdout, stderr) = run(&temp_dir, &["apply", "--yes"]);
+    let (code, stdout, stderr) = run(&temp_dir, &["dotfiles", "deploy", "--yes"]);
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
     fs::write(temp_dir.path().join(".config/bat/config"), "edited\n").unwrap();
     fs::write(temp_dir.path().join("packages/bat/config"), "changed\n").unwrap();
 
-    let (_, stdout, stderr) = run(&temp_dir, &["apply", "bat"]);
+    let (_, stdout, stderr) = run(&temp_dir, &["dotfiles", "deploy", "bat"]);
 
     let conflicts = format!("{stdout}{stderr}")
         .lines()
@@ -200,7 +200,7 @@ fn a_source_whose_name_carries_escape_sequences_cannot_reach_the_terminal() {
     )
     .unwrap();
 
-    let (code, stdout, stderr) = run(&temp_dir, &["apply", "--dry-run"]);
+    let (code, stdout, stderr) = run(&temp_dir, &["dotfiles", "deploy", "--dry-run"]);
 
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
     assert!(

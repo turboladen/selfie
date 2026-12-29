@@ -373,7 +373,7 @@ fn the_state_directory_flag_decides_where_deploy_state_lands() {
     sandboxed_command(&temp)
         .arg("--state-directory")
         .arg(temp.path().join("flag-state"))
-        .args(["apply", "-y"])
+        .args(["dotfiles", "deploy", "-y"])
         .assert()
         .code(CLEAN);
 
@@ -397,7 +397,7 @@ fn without_a_flag_deploy_state_lands_under_home() {
     let temp = fixture();
 
     sandboxed_command(&temp)
-        .args(["apply", "-y"])
+        .args(["dotfiles", "deploy", "-y"])
         .assert()
         .code(CLEAN);
 
@@ -423,7 +423,7 @@ fn the_state_directory_flag_beats_the_config_file() {
     sandboxed_command(&temp)
         .arg("--state-directory")
         .arg(temp.path().join("flag-state"))
-        .args(["apply", "-y"])
+        .args(["dotfiles", "deploy", "-y"])
         .assert()
         .code(CLEAN);
 
@@ -447,7 +447,7 @@ fn a_state_directory_flag_naming_a_missing_directory_creates_it() {
     sandboxed_command(&temp)
         .arg("--state-directory")
         .arg(&missing)
-        .args(["apply", "-y"])
+        .args(["dotfiles", "deploy", "-y"])
         .assert()
         .code(CLEAN);
 
@@ -466,7 +466,7 @@ fn a_state_directory_flag_naming_a_file_is_refused() {
     sandboxed_command(&temp)
         .arg("--state-directory")
         .arg(&occupied)
-        .args(["apply", "-y"])
+        .args(["dotfiles", "deploy", "-y"])
         .assert()
         .code(FAILED)
         .stderr(predicate::str::contains(occupied.to_str().unwrap()))
@@ -487,7 +487,7 @@ fn a_tilde_state_directory_flag_lands_under_home() {
 
     sandboxed_command(&temp)
         .current_dir(temp.path())
-        .args(["--state-directory=~/state", "apply", "-y"])
+        .args(["--state-directory=~/state", "dotfiles", "deploy", "-y"])
         .assert()
         .code(CLEAN);
 
@@ -507,7 +507,12 @@ fn a_tilde_user_state_directory_is_refused_and_creates_nothing() {
 
     sandboxed_command(&temp)
         .current_dir(temp.path())
-        .args(["--state-directory=~nosuchuser/state", "apply", "-y"])
+        .args([
+            "--state-directory=~nosuchuser/state",
+            "dotfiles",
+            "deploy",
+            "-y",
+        ])
         .assert()
         .code(FAILED)
         .stderr(predicate::str::contains("~nosuchuser/state"))
@@ -559,7 +564,7 @@ fn a_relative_state_directory_flag_is_taken_from_the_working_directory() {
 
     sandboxed_command(&temp)
         .current_dir(temp.path())
-        .args(["--state-directory", "rel-state", "apply", "-y"])
+        .args(["--state-directory", "rel-state", "dotfiles", "deploy", "-y"])
         .assert()
         .code(CLEAN);
 
@@ -571,7 +576,7 @@ fn without_a_flag_the_config_files_state_directory_decides() {
     let temp = fixture_naming_both_directories_in_the_config_file();
 
     sandboxed_command(&temp)
-        .args(["apply", "-y"])
+        .args(["dotfiles", "deploy", "-y"])
         .assert()
         .code(CLEAN);
 
@@ -595,7 +600,7 @@ fn a_tilde_target_is_written_under_the_sandboxed_home() {
     sandboxed_command(&temp)
         .arg("--state-directory")
         .arg(temp.path().join("flag-state"))
-        .args(["apply", "-y"])
+        .args(["dotfiles", "deploy", "-y"])
         .assert()
         .code(CLEAN);
 
@@ -773,11 +778,11 @@ fn a_tilde_target_under_a_relative_home_is_refused_naming_home() {
     .unwrap();
 
     for args in [
-        &["apply"][..],
+        &["dotfiles", "deploy"][..],
         &["dotfiles", "drift"][..],
-        &["dotfiles", "track", "new", "~/.newrc"][..],
-        &["package", "track-dotfile", "app", "~/.newrc"][..],
-        &["track", "~/.apprc"][..],
+        &["dotfiles", "track", "~/.newrc", "--name", "new"][..],
+        &["dotfiles", "track", "~/.newrc", "--package", "app"][..],
+        &["dotfiles", "track", "~/.apprc"][..],
     ] {
         let output = sandboxed_command(&temp)
             .env("HOME", "h")

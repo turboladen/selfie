@@ -137,7 +137,7 @@ impl<F: FileSystem> YamlPackageRepository<F> {
     /// hash order on ext4 — so without it every consumer of package enumeration
     /// inherits that non-determinism.
     ///
-    /// It matters most to `selfie apply` under `stop_on_error`: which packages
+    /// It matters most to `selfie dotfiles deploy` under `stop_on_error`: which packages
     /// get deployed before the abort would otherwise depend on inode hashing, so
     /// the same package directory failing the same way could leave two machines
     /// in different states. For a tool whose purpose is making machines

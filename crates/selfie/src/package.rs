@@ -321,7 +321,7 @@ pub(crate) fn spec_name_from_file_name(file_name: &str) -> Option<String> {
 /// invisible Hangul fillers are not letters here, though Unicode counts them.
 pub(crate) fn is_valid_spec_name(name: &str) -> bool {
     // One rule for a spec file's stem at load, the `name:` field at validation,
-    // and the name `dotfiles track` is given, so no package loads that cannot
+    // and the name `dotfiles track --name` is given, so no package loads that cannot
     // be tracked into, or tracks and never loads.
     //
     // No leading dot refuses `.`, `..` and hidden names, which would put a copy
@@ -1540,7 +1540,7 @@ impl DotfileEntry {
         }
     }
 
-    /// How many commands `selfie apply` runs to produce this entry's content.
+    /// How many commands `selfie dotfiles deploy` runs to produce this entry's content.
     ///
     /// Zero for a repository file. One for a provider. One per binding for a
     /// template. Used to report deploy-time execution and to say what a dry run is
@@ -1734,7 +1734,7 @@ pub struct EnvironmentConfig {
     /// Keys this environment carried that it does not model.
     ///
     /// Read off the mapping at parse time rather than by re-reading the file, so
-    /// it is available to `selfie apply` and to the writer, neither of which has
+    /// it is available to `selfie dotfiles deploy` and to the writer, neither of which has
     /// the raw YAML in hand.
     #[serde(skip)]
     pub(crate) unknown_keys: Vec<UnknownKey>,
@@ -2802,7 +2802,7 @@ vars: {}
     fn var_name_rule_matches_the_content_source_refusal() {
         // `Package::validate_dotfile_entry` reports a bad name and
         // `content_source` refuses it; both call `is_valid_name`, and the two must
-        // agree or `selfie spec validate` and `selfie apply` would disagree about
+        // agree or `selfie spec validate` and `selfie dotfiles deploy` would disagree about
         // which names are usable. Checks the *decision*, not the predicate, so
         // moving either check still holds them together.
         for name in ["ok", "_ok", "Ok9", "not-a-name", "1st", "", "a b", "a.b"] {

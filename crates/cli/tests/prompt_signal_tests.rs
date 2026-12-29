@@ -271,7 +271,7 @@ fn deploy_then_conflict() -> DeployFixture {
 }
 
 fn deploy_to_the_conflict(fixture: &DeployFixture) -> PtyRun {
-    let mut run = PtyRun::spawn(&fixture.temp, &["apply"]);
+    let mut run = PtyRun::spawn(&fixture.temp, &["dotfiles", "deploy"]);
     run.wait_for_text("How should this conflict be resolved?");
     run
 }
@@ -963,7 +963,7 @@ fn a_new_file_removed_from_the_index_at_a_push_prompt_is_not_pushed() {
     }
 }
 
-// `selfie track` gives the entry the mode its flags ask for, in the package or the
+// `selfie dotfiles track` gives the entry the mode its flags ask for, in the package or the
 // standalone spec picked at its question.
 #[test]
 fn a_track_that_asks_where_writes_the_mode_its_flags_name() {
@@ -982,7 +982,7 @@ fn a_track_that_asks_where_writes_the_mode_its_flags_name() {
             std::fs::write(&file, "content\n").unwrap();
             std::fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
 
-            let mut run = PtyRun::spawn(&temp, &[&["track", "~/rc"], flags].concat());
+            let mut run = PtyRun::spawn(&temp, &[&["dotfiles", "track", "~/rc"], flags].concat());
             run.wait_for_text("Where should this file be tracked?");
             run.type_keys(keys.as_bytes());
             if spec.starts_with("dotfiles") {
@@ -1002,7 +1002,7 @@ fn a_track_that_asks_where_writes_the_mode_its_flags_name() {
     }
 }
 
-// A sandbox whose one package is `app`, and `selfie track` waiting at its menu
+// A sandbox whose one package is `app`, and `selfie dotfiles track` waiting at its menu
 // for where to put the file `rc`.
 fn track_rc() -> (TempDir, PtyRun) {
     let (temp, mut run) = track_rc_on(openpty(None, None).unwrap());
@@ -1014,7 +1014,7 @@ fn track_rc_on(pty: OpenptyResult) -> (TempDir, PtyRun) {
     let temp = setup_test_config_with_state_directory();
     std::fs::write(temp.path().join("packages/app.yml"), valid_spec("app")).unwrap();
     std::fs::write(temp.path().join("rc"), "content\n").unwrap();
-    let run = PtyRun::spawn_on(pty, &temp, &["track", "~/rc"]);
+    let run = PtyRun::spawn_on(pty, &temp, &["dotfiles", "track", "~/rc"]);
     (temp, run)
 }
 
@@ -1088,10 +1088,7 @@ fn a_menu_on_a_one_row_terminal_is_refused() {
     let finished = run.finish();
 
     assert_eq!(finished.code, Some(USAGE), "{}", finished.output);
-    for text in [
-        "needs a larger terminal to ask on.",
-        "track-dotfile <package>",
-    ] {
+    for text in ["needs a larger terminal to ask on.", "--package <package>"] {
         assert!(finished.output.contains(text), "{}", finished.output);
     }
     assert!(!finished.output.contains("Where"), "{}", finished.output);

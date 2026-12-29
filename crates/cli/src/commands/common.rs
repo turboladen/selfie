@@ -3,7 +3,7 @@
 //! helpers, and opening the user's editor. How a command lays out its output is
 //! in [`presentation`](super::presentation).
 
-use crate::terminal_text::{DisplayPath, Name, Shown, lit, shown};
+use crate::terminal_text::{self, DisplayPath, Name, Shown, Word, lit, shown};
 use selfie::{
     commands::{FallbackNotice, PromptHandler, ShellCommandRunner, TerminalAnswer},
     dotfile_service::{
@@ -254,7 +254,7 @@ fn sudo_policy(config: &CliConfig) -> SudoPolicy<RealPrivilege> {
 ///
 /// Both track helpers call this before building the dotfile service, which skips
 /// the "Started" message the service would otherwise print ahead of its own
-/// refusal. `selfie track` calls it before its interactive prompts as well,
+/// refusal. `selfie dotfiles track` calls it before its interactive prompts as well,
 /// whose answers a refusal afterward would discard.
 pub(crate) fn refuse_under_sudo(config: &CliConfig, display: &DisplayManager) -> Option<Exit> {
     let refusal = sudo_policy(config).refusal(WriteScope::Dotfiles)?;
@@ -286,17 +286,19 @@ pub(crate) fn name_check_message(
                 "{} Fix or remove that file, or choose a different name.",
                 crate::received::composed(conflict)
             ),
-            Remedy::UseThePackage => crate::terminal_text::then_command(
+            Remedy::UseThePackage => terminal_text::then_command(
                 shown!(
-                    "{} To track a file for that package, use `selfie package track-dotfile`, or \
+                    "{} To track a file for that package, use `selfie dotfiles track --package`, or \
                      choose a different name.",
                     crate::received::composed(conflict)
                 ),
-                crate::formatters::selfie_command(
-                    &[lit!("package"), lit!("track-dotfile")],
-                    name,
-                    &[lit!("<file>")],
-                )
+                terminal_text::Command::composed([
+                    Word::Literal(lit!("selfie")),
+                    Word::Literal(lit!("dotfiles")),
+                    Word::Literal(lit!("track")),
+                    Word::Option(lit!("--package"), name),
+                    Word::Literal(lit!("<file>")),
+                ])
                 .as_ref(),
             ),
         },
@@ -311,7 +313,7 @@ pub(crate) fn name_check_message(
 
 /// Track a standalone dotfile via `DotfileServiceImpl::track_standalone`.
 ///
-/// Shared by `selfie dotfiles track` and `selfie track` (interactive).
+/// Shared by `selfie dotfiles track --name` and its interactive form.
 pub(crate) async fn handle_track_standalone(
     name: &str,
     file: &str,
@@ -348,7 +350,7 @@ pub(crate) async fn handle_track_standalone(
 
 /// Track a file for an existing package via `DotfileServiceImpl::track_for_package`.
 ///
-/// Shared by `selfie package track-dotfile` and `selfie track` (interactive).
+/// Shared by `selfie dotfiles track --package` and its interactive form.
 pub(crate) async fn handle_track_for_package(
     package_name: &str,
     file: &str,
@@ -582,8 +584,8 @@ mod tests {
         assert_eq!(told.load(Ordering::SeqCst), 1);
     }
 
-    // A package's name in the track-dotfile command is one shell word, after
-    // `--` when it starts with a dash. The command has a line of its own, so a
+    // A package's name in the track command is one shell word, joined to its
+    // flag when it starts with a dash. The command has a line of its own, so a
     // backtick inside a quoted name cannot end a quotation in the sentence.
     #[test]
     fn a_package_conflict_offers_a_track_command_that_runs_as_shown() {
@@ -599,10 +601,10 @@ mod tests {
         };
 
         for (name, command) in [
-            ("tool", "selfie package track-dotfile tool <file>"),
-            ("-tool", "selfie package track-dotfile -- -tool <file>"),
-            ("café", "selfie package track-dotfile 'café' <file>"),
-            ("a`b", "selfie package track-dotfile 'a`b' <file>"),
+            ("tool", "selfie dotfiles track --package tool <file>"),
+            ("-tool", "selfie dotfiles track --package=-tool <file>"),
+            ("café", "selfie dotfiles track --package 'café' <file>"),
+            ("a`b", "selfie dotfiles track --package 'a`b' <file>"),
         ] {
             let shown = message(name);
             let lines: Vec<&str> = shown.lines().collect();
@@ -613,7 +615,7 @@ mod tests {
     }
 
     // A name several files claim gets one remedy wherever they are: the sentence
-    // already says the extra files must go, and track-dotfile refuses the name
+    // already says the extra files must go, and `track --package` refuses the name
     // until they do. One claimant keeps the remedy for its kind.
     #[test]
     fn a_name_several_specs_claim_gets_one_remedy() {
@@ -632,7 +634,7 @@ mod tests {
                 shown.ends_with("all but one must be removed. Choose a different name."),
                 "{shown}"
             );
-            for wrong in ["Remove it", "track-dotfile"] {
+            for wrong in ["Remove it", "--package"] {
                 assert!(!shown.contains(wrong), "{wrong}: {shown}");
             }
         }

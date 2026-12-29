@@ -1,4 +1,4 @@
-//! `selfie apply` against a package file whose unknown-key check cannot run.
+//! `selfie dotfiles deploy` against a package file whose unknown-key check cannot run.
 //!
 //! The check re-reads the file into a map of keys, and a file that parses as a
 //! package can still fail that read. Deploy refuses such a package whether or
@@ -48,7 +48,7 @@ fn deploy_fails_the_run_for_an_unchecked_file_that_has_dotfiles() {
     write_package(&temp);
 
     let output = sandboxed_command(&temp)
-        .args(["apply", "-y"])
+        .args(["dotfiles", "deploy", "-y"])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -94,7 +94,7 @@ fn deploy_fails_the_run_when_an_unchecked_file_deploys_nothing() {
     .unwrap();
 
     let output = sandboxed_command(&temp)
-        .args(["apply", "-y"])
+        .args(["dotfiles", "deploy", "-y"])
         .output()
         .unwrap();
     let text = format!(

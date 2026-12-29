@@ -226,7 +226,7 @@ pub(crate) fn repository_path(path: &Path) -> TargetPath {
 /// Why selfie will not deploy to a target.
 ///
 /// The whole rule, and the only wording any command uses to refuse one, so
-/// `selfie spec validate`, `selfie apply`, `dotfiles drift` and the track
+/// `selfie spec validate`, `selfie dotfiles deploy`, `dotfiles drift` and the track
 /// commands cannot describe the same target differently.
 ///
 /// The three causes are not all decidable at the same time, which is deliberate:

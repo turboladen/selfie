@@ -1,4 +1,4 @@
-// What `selfie apply` does with a secret-bearing entry's target, asserted against
+// What `selfie dotfiles deploy` does with a secret-bearing entry's target, asserted against
 // the real binary: the exit code and the words a user reads are the contract.
 
 pub mod common;
@@ -40,7 +40,7 @@ fn deploy_yes_refuses_a_secret_target_it_cannot_read_before_running_anything() {
     }
 
     let output = sandboxed_command(&temp)
-        .args(["apply", "--yes"])
+        .args(["dotfiles", "deploy", "--yes"])
         .output()
         .unwrap();
     let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777;
@@ -84,7 +84,10 @@ fn deploy_prints_a_failed_resolve_as_an_error() {
     )
     .unwrap();
 
-    let output = sandboxed_command(&temp).arg("apply").output().unwrap();
+    let output = sandboxed_command(&temp)
+        .args(["dotfiles", "deploy"])
+        .output()
+        .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert_eq!(output.status.code(), Some(FAILED), "stderr:\n{stderr}");
@@ -160,7 +163,7 @@ fn the_line_of_a_failed_entry_opens_with_its_package_and_target() {
             }
 
             let output = sandboxed_command(&temp)
-                .args(["apply", "--yes", "--state-directory"])
+                .args(["dotfiles", "deploy", "--yes", "--state-directory"])
                 .arg(&state)
                 .output()
                 .unwrap();
@@ -196,7 +199,7 @@ fn deploy_without_a_terminal_says_only_a_terminal_accepts_a_secret_conflict() {
     .unwrap();
     std::fs::write(&target, "EXISTING").unwrap();
 
-    let out = common::run_sandboxed(&temp, &["apply"]);
+    let out = common::run_sandboxed(&temp, &["dotfiles", "deploy"]);
 
     assert_eq!(out.code, Some(CLEAN), "{}{}", out.stdout, out.stderr);
     assert!(
@@ -228,7 +231,7 @@ fn a_plain_deploy_names_a_deployed_secret_target_without_its_content() {
     )
     .unwrap();
 
-    let out = common::run_sandboxed(&temp, &["apply"]);
+    let out = common::run_sandboxed(&temp, &["dotfiles", "deploy"]);
 
     assert_eq!(out.code, Some(CLEAN), "{}{}", out.stdout, out.stderr);
     let row = out
@@ -280,7 +283,10 @@ fn a_secret_whose_place_is_unknown_is_a_warning_to_validate() {
     )
     .unwrap();
 
-    let output = sandboxed_command(&temp).arg("apply").output().unwrap();
+    let output = sandboxed_command(&temp)
+        .args(["dotfiles", "deploy"])
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(FAILED), "{output:?}");
     assert!(!root.join("ran").exists());
 
@@ -335,7 +341,7 @@ fn a_secret_whose_home_cannot_be_expanded_is_a_warning_to_validate() {
                   an absolute path";
     let warning = "selfie could not determine whether the target";
 
-    let (code, all) = run("~/token", &["apply"]);
+    let (code, all) = run("~/token", &["dotfiles", "deploy"]);
     assert_eq!(code, Some(FAILED), "{all}");
     assert!(all.contains(reason), "{all}");
 
@@ -384,9 +390,9 @@ fn a_secret_below_a_link_into_the_repository_is_refused_by_every_command() {
         .unwrap();
 
         let commands: [&[&str]; 6] = [
-            &["apply"],
-            &["apply", "--yes"],
-            &["apply", "--dry-run"],
+            &["dotfiles", "deploy"],
+            &["dotfiles", "deploy", "--yes"],
+            &["dotfiles", "deploy", "--dry-run"],
             &["dotfiles", "drift"],
             &["spec", "validate", "foo"],
             &["spec", "validate", "--all"],
@@ -420,7 +426,7 @@ fn a_secret_below_a_link_into_the_repository_is_refused_by_every_command() {
 
         // The control: with a real directory there instead, the entry deploys.
         std::fs::remove_file(root.join(".config/foo")).unwrap();
-        for args in [&["spec", "validate", "foo"][..], &["apply"]] {
+        for args in [&["spec", "validate", "foo"][..], &["dotfiles", "deploy"]] {
             let output = sandboxed_command(&temp).args(args).output().unwrap();
             assert_eq!(output.status.code(), Some(CLEAN), "{args:?}: {output:?}");
         }
@@ -519,7 +525,7 @@ fn a_secret_git_ignores_deploys_and_is_not_pushed() {
         for args in [
             &["spec", "validate", "foo"][..],
             &["dotfiles", "drift"],
-            &["apply"],
+            &["dotfiles", "deploy"],
         ] {
             let output = with_user_git_config(&temp).args(args).output().unwrap();
             assert_eq!(
@@ -565,8 +571,8 @@ fn a_secret_git_could_commit_is_refused() {
             git(home, &["commit", "-q", "-m", "track it"]);
         }
         for args in [
-            &["apply"][..],
-            &["apply", "--yes"],
+            &["dotfiles", "deploy"][..],
+            &["dotfiles", "deploy", "--yes"],
             &["dotfiles", "drift"],
             &["spec", "validate", "foo"],
         ] {

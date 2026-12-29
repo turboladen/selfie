@@ -42,7 +42,7 @@ fn sandbox() -> tempfile::TempDir {
         ),
     )
     .unwrap();
-    let deployed = run(&temp_dir, &["apply", "--yes"]);
+    let deployed = run(&temp_dir, &["dotfiles", "deploy", "--yes"]);
     assert!(
         temp_dir.path().join(".batrc").exists(),
         "{}",
@@ -81,7 +81,7 @@ fn drift_groups_its_refusals_and_keeps_its_finding() {
 fn deploy_dry_run_groups_its_refusals() {
     let temp_dir = sandbox();
 
-    let out = run(&temp_dir, &["apply", "--dry-run"]);
+    let out = run(&temp_dir, &["dotfiles", "deploy", "--dry-run"]);
 
     assert_eq!(out.code, Some(FAILED), "{}", out.stderr);
     assert_grouped(&out);
