@@ -15,10 +15,10 @@ target where the ordinary writer refuses one.
 
 ## Context
 
-`selfie apply` records what it deployed in a per-machine deploy state file, storing a checksum of
-the source and of the content it wrote. Comparing those checksums against current contents on a
-later run distinguishes a changed repository file from a target the user has edited, which is what
-lets selfie refresh safely and flag genuine conflicts.
+`selfie dotfiles deploy` records what it deployed in a per-machine deploy state file, storing a
+checksum of the source and of the content it wrote. Comparing those checksums against current
+contents on a later run distinguishes a changed repository file from a target the user has edited,
+which is what lets selfie refresh safely and flag genuine conflicts.
 
 A dotfile whose content comes from a provider command breaks both halves of that record. There is no
 source file to checksum, and the deployed content is a credential — so the stored deployment

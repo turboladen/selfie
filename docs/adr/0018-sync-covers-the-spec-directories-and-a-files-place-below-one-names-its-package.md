@@ -154,7 +154,7 @@ Specs are in `packages/` unless the row says otherwise.
 | The same files when the package directory is the repository's root             | In scope and ungrouped: listed, and committed only with `--include-ungrouped`. (1, 2, 4)                                 |
 | `git rm --cached`, file ignored                                                | Committed as a deletion; the file stays on disk. (3)                                                                     |
 | `git rm --cached`, file not ignored                                            | Left out and named; the staged removal stays. (3)                                                                        |
-| Pull adds, changes or deletes only `nvim/lua/keys.lua`                         | `updated: nvim`, and the notice to run `selfie apply`. (5)                                                               |
+| Pull adds, changes or deletes only `nvim/lua/keys.lua`                         | `updated: nvim`, and the notice to run `selfie dotfiles deploy`. (5)                                                     |
 | Pull deletes `nvim.yml` and everything below `nvim/`                           | `removed: nvim`. (5)                                                                                                     |
 | Pull changes only `dotfiles/nvim.yml`, while `packages/nvim.yml` exists        | Not reported: the file is set aside before and after. (5)                                                                |
 | Pull adds or deletes `packages/nvim.yml`, while `dotfiles/nvim.yml` exists     | `updated: nvim`. (5)                                                                                                     |
@@ -169,8 +169,8 @@ Specs are in `packages/` unless the row says otherwise.
   content that its filters encrypted can reach the remote before the file that says how to decrypt
   it.
 - A default push can send a spec without a source kept outside its package's own directory. The
-  warning names the file, and until it is committed `selfie apply` fails for that entry on a machine
-  that pulls.
+  warning names the file, and until it is committed `selfie dotfiles deploy` fails for that entry on
+  a machine that pulls.
 - Deleting a spec and writing it again needs a `git add` before a push when the deletion was staged.
 - The MCP tool prepares and commits in one call, so its list arrives after the push. It tells the
   user what was sent; only the CLI preview comes in time to stop it.

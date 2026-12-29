@@ -159,7 +159,7 @@ different from one machine to the next, where an orphan report only stays silent
   home, so a spec using an override can be pushed. An override reached through `..` out of home goes
   unreported. Validation also stops reporting collisions for targets that climb above `~`
   differently, so a push it blocked for that reason goes through.
-- `dotfiles track` and `package track-dotfile` refuse a file another spec deploys, and the
+- `dotfiles track` refuses a file another spec deploys, for a package or a standalone spec, and the
   interactive tracker's own scan moves into the library.
 - 0005 §5's paragraph saying track's scan reads every scope is replaced by §4: every scope of other
   specs, the current environment of its own.

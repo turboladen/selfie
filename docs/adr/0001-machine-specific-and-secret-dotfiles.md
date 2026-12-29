@@ -15,9 +15,9 @@ reports each override as an informational note.
 
 ## Context
 
-A package's `dotfiles` are deployed to their targets by `selfie apply`. Today `dotfiles` is a single
-top-level list that applies identically in every environment, even though the rest of the package
-model — `install`, `check`, `installed_by` — is already scoped per environment under
+A package's `dotfiles` are deployed to their targets by `selfie dotfiles deploy`. Today `dotfiles`
+is a single top-level list that applies identically in every environment, even though the rest of
+the package model — `install`, `check`, `installed_by` — is already scoped per environment under
 `environments.<name>`. Dotfiles are the inconsistent exception.
 
 Two real needs cannot currently be expressed:
@@ -67,9 +67,9 @@ and a provider command, rather than assuming a repository file.
 
 ### Overwrite safety
 
-`selfie apply` must never discard configuration a user may have authored. When a target already
-exists, selfie compares it against both the content it would write and its own record of what it
-last deployed:
+`selfie dotfiles deploy` must never discard configuration a user may have authored. When a target
+already exists, selfie compares it against both the content it would write and its own record of
+what it last deployed:
 
 - target absent, or identical to the source content → write or skip; nothing is at risk.
 - target unchanged since selfie last deployed it → update it to the current source; the user has not

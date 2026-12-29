@@ -10,8 +10,8 @@ implemented: the rewriting commands still write a spec back from selfie's model 
 
 ## Context
 
-`selfie package track-dotfile`, `selfie track` when it adds a file to an existing package, and the
-MCP tools `selfie_spec_update`, `selfie_spec_update_batch` and `selfie_package_track_dotfile`
+`selfie dotfiles track` when it adds a file to an existing package, and the MCP tools
+`selfie_spec_update`, `selfie_spec_update_batch` and `selfie_dotfiles_track` with a `package`,
 rewrite a spec the user wrote by hand. They serialize selfie's model of the file, which holds no
 comments and no anchors, so a successful rewrite drops every comment, expands every anchor
 reference, and reorders keys.
