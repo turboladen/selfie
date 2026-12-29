@@ -279,7 +279,7 @@ mod tests {
 
     // A `Started` event carries no content at all, and must never be reported.
     const CONTENT_FREE_EVENT: &str = "Started { operation_info: OperationInfo { \
-         operation_type: DotfileApply, package_name: \"\", environment: \"test\" } }";
+         operation_type: DotfileDeploy, package_name: \"\", environment: \"test\" } }";
 
     // ─── The control ────────────────────────────────────────────────────────
     //

@@ -145,7 +145,7 @@ fn an_unreadable_dotfiles_directory_fails_the_listing() {
 }
 
 // A refused entry's cell gives the key's message and not the anchor advice, which
-// is too long for a table; apply and drift carry the advice.
+// is too long for a table; deploy and drift carry the advice.
 #[test]
 fn a_shadowing_key_s_cell_gives_the_message_without_the_advice() {
     let base = setup_default_test_config();
@@ -173,7 +173,7 @@ fn a_shadowing_key_s_cell_gives_the_message_without_the_advice() {
     assert!(!stdout.contains("Anchors are legal"), "{stdout}");
 }
 
-// A package spec declaring no environment is a refused row with apply's
+// A package spec declaring no environment is a refused row with deploy's
 // reason, in place of its entries, and the listing exits 3 like `package list`.
 #[test]
 fn a_package_spec_declaring_no_environment_is_a_refused_row() {

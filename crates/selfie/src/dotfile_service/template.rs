@@ -12,7 +12,7 @@ use memchr::memmem;
 
 /// Whether `name` is a legal variable name: `[A-Za-z_][A-Za-z0-9_]*`.
 ///
-/// Shared with validation, which rejects illegal names before apply.
+/// Shared with validation, which rejects illegal names before deploy.
 pub(crate) fn is_valid_name(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {

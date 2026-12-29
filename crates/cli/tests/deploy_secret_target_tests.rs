@@ -15,7 +15,7 @@ use common::{
 // runs, since a provider can raise an authentication prompt for a deploy that could
 // only be refused.
 #[test]
-fn apply_yes_refuses_a_secret_target_it_cannot_read_before_running_anything() {
+fn deploy_yes_refuses_a_secret_target_it_cannot_read_before_running_anything() {
     let temp = setup_default_test_config();
     let root = temp.path();
     let target = root.join("target").join("credentials");
@@ -33,7 +33,7 @@ fn apply_yes_refuses_a_secret_target_it_cannot_read_before_running_anything() {
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o200)).unwrap();
     if std::fs::read(&target).is_ok() {
         eprintln!(
-            "SKIP apply_yes_refuses_a_secret_target_it_cannot_read_before_running_anything: \
+            "SKIP deploy_yes_refuses_a_secret_target_it_cannot_read_before_running_anything: \
              running as root, mode bits ignored"
         );
         return;
@@ -71,7 +71,7 @@ fn apply_yes_refuses_a_secret_target_it_cannot_read_before_running_anything() {
 // is: the run counts it as failed and exits `FAILED`. The marker tells the two
 // apart on a terminal.
 #[test]
-fn apply_prints_a_failed_resolve_as_an_error() {
+fn deploy_prints_a_failed_resolve_as_an_error() {
     let temp = setup_default_test_config();
     let target = temp.path().join("credentials");
     std::fs::write(
@@ -182,7 +182,7 @@ fn the_line_of_a_failed_entry_opens_with_its_package_and_target() {
 // A secret-bearing conflict with no terminal to ask on is left alone, and the run
 // says only a terminal can accept it: `--yes` does not.
 #[test]
-fn apply_without_a_terminal_says_only_a_terminal_accepts_a_secret_conflict() {
+fn deploy_without_a_terminal_says_only_a_terminal_accepts_a_secret_conflict() {
     let temp = setup_default_test_config();
     let target = temp.path().join("credentials");
     std::fs::write(
@@ -215,7 +215,7 @@ fn apply_without_a_terminal_says_only_a_terminal_accepts_a_secret_conflict() {
 // line naming it. The row carries the command that produced the content, and
 // the content itself appears nowhere in the output.
 #[test]
-fn a_plain_apply_names_a_deployed_secret_target_without_its_content() {
+fn a_plain_deploy_names_a_deployed_secret_target_without_its_content() {
     let temp = setup_default_test_config();
     let target = temp.path().join("credentials");
     std::fs::write(
@@ -263,7 +263,7 @@ fn words(output: &std::process::Output) -> String {
         .join(" ")
 }
 
-// The target is below a symlink loop, so where it lands cannot be found out. Apply
+// The target is below a symlink loop, so where it lands cannot be found out. Deploy
 // refuses it, and validate says so without failing a spec that has nothing wrong.
 #[test]
 fn a_secret_whose_place_is_unknown_is_a_warning_to_validate() {
@@ -292,12 +292,12 @@ fn a_secret_whose_place_is_unknown_is_a_warning_to_validate() {
     assert_eq!(output.status.code(), Some(FOUND), "{all}");
     assert!(all.contains("selfie could not determine whether"), "{all}");
     assert!(
-        all.contains("so apply will not write a credential there"),
+        all.contains("so a deploy will not write a credential there"),
         "{all}"
     );
 }
 
-// Apply refuses the entry when `~` cannot be expanded, so validation says so. A
+// Deploy refuses the entry when `~` cannot be expanded, so validation says so. A
 // target refused for its text alone has an error of its own, and no warning with it.
 #[test]
 fn a_secret_whose_home_cannot_be_expanded_is_a_warning_to_validate() {

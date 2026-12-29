@@ -121,7 +121,7 @@ fn assert_shows_the_state_path(run: &RunOutput, opening: &str) {
 }
 
 #[test]
-fn apply_names_an_unparsable_state_by_its_path() {
+fn deploy_names_an_unparsable_state_by_its_path() {
     let sandbox = Sandbox::new(State::Unparsable);
 
     let run = sandbox.run(&["apply"]);
@@ -131,7 +131,7 @@ fn apply_names_an_unparsable_state_by_its_path() {
 }
 
 #[test]
-fn apply_dry_run_names_an_unparsable_state_by_its_path() {
+fn deploy_dry_run_names_an_unparsable_state_by_its_path() {
     let sandbox = Sandbox::new(State::Unparsable);
 
     let run = sandbox.run(&["apply", "--dry-run"]);
@@ -199,8 +199,9 @@ fn a_state_directory_not_there_yet_is_named_by_its_path() {
 }
 
 #[test]
-fn apply_stopped_before_writing_names_the_state_directory() {
-    let Some(sandbox) = unwritable("apply_stopped_before_writing_names_the_state_directory") else {
+fn deploy_stopped_before_writing_names_the_state_directory() {
+    let Some(sandbox) = unwritable("deploy_stopped_before_writing_names_the_state_directory")
+    else {
         return;
     };
 
@@ -234,7 +235,7 @@ fn a_dry_run_and_validate_name_an_unwritable_state_directory() {
     let dry = sandbox.run(&["apply", "--dry-run"]);
     let validate = sandbox.run(&["config", "validate"]);
 
-    assert_shows_the_state_path(&dry, "A real apply stops before its first write");
+    assert_shows_the_state_path(&dry, "A real deploy stops before its first write");
     assert_shows_the_state_path(&validate, "does not accept a new file");
     assert_eq!(dry.code, Some(CLEAN), "{dry:?}");
     assert_eq!(validate.code, Some(FOUND), "{validate:?}");
@@ -269,7 +270,7 @@ fn assert_names_the_failed_write(
 }
 
 // A state file whose write fails after the directory's checks pass names the
-// file, and the error's own path, escaped on one line, for apply and for
+// file, and the error's own path, escaped on one line, for deploy and for
 // track. An immutable file refuses the rename over it; only macOS lets its
 // owner set that flag.
 #[cfg(target_os = "macos")]
@@ -292,25 +293,25 @@ fn a_state_file_selfie_cannot_replace_is_named_by_its_path() {
     let immutable = Immutable(home.join("st\u{200B}a\nte/deploy-state.yml"));
     nix::unistd::chflags(&immutable.0, nix::sys::stat::FileFlag::UF_IMMUTABLE).unwrap();
 
-    let apply = sandbox.run(&["apply"]);
+    let deploy = sandbox.run(&["apply"]);
     let track = sandbox.run(&["dotfiles", "track", "rc", "~/.trackme"]);
     drop(immutable);
 
     // The rename over the file is what fails, so the error names the file.
     let named = format!("{SHOWN}/deploy-state.yml");
-    assert_names_the_failed_write(&apply, home, &named, "The deploy state cannot be written");
+    assert_names_the_failed_write(&deploy, home, &named, "The deploy state cannot be written");
     assert_names_the_failed_write(&track, home, &named, "The deploy state cannot be written");
-    assert_eq!(apply.code, Some(FAILED), "{apply:?}");
+    assert_eq!(deploy.code, Some(FAILED), "{deploy:?}");
     assert_eq!(track.code, Some(FAILED), "{track:?}");
 }
 
-// A state directory that stops accepting files partway through apply names
+// A state directory that stops accepting files partway through deploy names
 // the state file, and the error's own path and directory, escaped on one line. The second
 // entry's command locks the directory after the first entry is recorded, so
 // the third entry's record fails. Track runs nothing between its first write
 // and its record, so only the macOS test above reaches it.
 #[test]
-fn apply_names_a_state_it_could_not_record_by_its_path() {
+fn deploy_names_a_state_it_could_not_record_by_its_path() {
     // Unlocks the directory when dropped, so a failed test still leaves a
     // sandbox that can be removed.
     struct Unlock(std::path::PathBuf);
@@ -326,7 +327,7 @@ fn apply_names_a_state_it_could_not_record_by_its_path() {
     let probe = test_common::LockedDir::create(&home.join("probe"), 0o500);
     if !probe.refuses_new_files() {
         eprintln!(
-            "SKIP apply_names_a_state_it_could_not_record_by_its_path: this user can write into \
+            "SKIP deploy_names_a_state_it_could_not_record_by_its_path: this user can write into \
              a 0o500 directory"
         );
         return;

@@ -398,7 +398,7 @@ pub(crate) fn drift(content: Option<&DriftType>, mode: Option<ModeDifference>) -
     }
 }
 
-/// The mode an apply gave `target`, or with `dry_run` would give it.
+/// The mode a deploy gave `target`, or with `dry_run` would give it.
 pub(crate) fn mode_set(target: &str, difference: ModeDifference, dry_run: bool) -> Shown {
     shown!(
         "{} mode of {} from {} to {}",
@@ -462,9 +462,9 @@ pub(crate) struct Info {
     pub(crate) name: Name,
     pub(crate) description: Option<Prose>,
     pub(crate) homepage: Option<Name>,
-    /// Why apply would refuse the spec here.
+    /// Why deploy would refuse the spec here.
     pub(crate) refusal: Option<Shown>,
-    /// Why apply would refuse the spec in another environment.
+    /// Why deploy would refuse the spec in another environment.
     pub(crate) refusal_elsewhere: Option<Shown>,
     pub(crate) current_environment: Name,
 }
@@ -641,7 +641,7 @@ mod tests {
             refusal: None,
             refusal_elsewhere: None,
             dotfiles: Vec::new(),
-            apply_commands: 0,
+            deploy_commands: 0,
         }
     }
 
@@ -1395,16 +1395,16 @@ mod tests {
     fn a_command_note_goes_under_the_line_that_holds_it() {
         use selfie::parts::{Part, Parts, SuggestedCommand};
 
-        let apply = SuggestedCommand::apply("a\u{200B}b").expect("no NUL");
+        let deploy = SuggestedCommand::apply("a\u{200B}b").expect("no NUL");
         let note = r"Escaped: selfie apply 'a\u{200b}b'";
         let broken: Parts = [
             Part::Text("Run `".into()),
-            Part::Command(apply.clone()),
+            Part::Command(deploy.clone()),
             Part::Text("` now.\nThen check it.\n".into()),
         ]
         .into_iter()
         .collect();
-        let whole: Parts = [Part::Text("Run ".into()), Part::Command(apply)]
+        let whole: Parts = [Part::Text("Run ".into()), Part::Command(deploy)]
             .into_iter()
             .collect();
 
@@ -1455,27 +1455,31 @@ mod tests {
         assert_eq!(shown("/d/ab"), "Create it with: mkdir -p -- /d/ab");
     }
 
-    // This gives one stop of each kind that apply makes under `stop_on_error`,
+    // This gives one stop of each kind that deploy makes under `stop_on_error`,
     // naming `target`, `name` and paths under `root` wherever its kind names one.
-    fn every_stop(target: &str, name: &str, root: &str) -> Vec<selfie::dotfile_service::ApplyStop> {
-        use selfie::dotfile_service::ApplyStop;
+    fn every_stop(
+        target: &str,
+        name: &str,
+        root: &str,
+    ) -> Vec<selfie::dotfile_service::DeployStop> {
+        use selfie::dotfile_service::DeployStop;
         use selfie::package::event::{BaseKind, CollectionRefusal, UnreadableDotfilesDirectory};
         use selfie::package::port::{PackageListError, PackageParseError, PackageParseKind};
 
         let stops = vec![
-            ApplyStop::Entry {
+            DeployStop::Entry {
                 target: target.into(),
             },
-            ApplyStop::Package {
+            DeployStop::Package {
                 name: name.to_string(),
             },
-            ApplyStop::Collection(CollectionRefusal::UnreadableDotfilesDirectory(
+            DeployStop::Collection(CollectionRefusal::UnreadableDotfilesDirectory(
                 UnreadableDotfilesDirectory::Unlistable(PackageListError::new(
                     format!("{root}/dots").into(),
                     selfie::fs::DirectoryState::Unlistable(test_common::permission_denied()),
                 )),
             )),
-            ApplyStop::Collection(CollectionRefusal::AmbiguousName {
+            DeployStop::Collection(CollectionRefusal::AmbiguousName {
                 name: name.to_string(),
                 paths: vec![
                     format!("{root}/a.yml").into(),
@@ -1483,7 +1487,7 @@ mod tests {
                 ],
                 base: BaseKind::PackageDirectory,
             }),
-            ApplyStop::Collection(CollectionRefusal::UnloadableSpec {
+            DeployStop::Collection(CollectionRefusal::UnloadableSpec {
                 error: PackageParseError::new(
                     format!("{root}/bad.yml"),
                     PackageParseKind::Unreadable(
@@ -1502,9 +1506,9 @@ mod tests {
         // has a fixture.
         for stop in &stops {
             match stop {
-                ApplyStop::Entry { .. }
-                | ApplyStop::Package { .. }
-                | ApplyStop::Collection(
+                DeployStop::Entry { .. }
+                | DeployStop::Package { .. }
+                | DeployStop::Collection(
                     CollectionRefusal::UnreadableDotfilesDirectory(_)
                     | CollectionRefusal::AmbiguousName { .. }
                     | CollectionRefusal::UnloadableSpec { .. },
@@ -1543,7 +1547,7 @@ mod tests {
         // directory's path may reach it.
         assert_eq!(
             shown[2],
-            "Stopped before applying anything: the standalone dotfiles directory could not be \
+            "Stopped before deploying anything: the standalone dotfiles directory could not be \
              read (stop_on_error is enabled)"
         );
         assert!(shown[3].contains(r"the name 'a\u{a0}b'"), "{}", shown[3]);

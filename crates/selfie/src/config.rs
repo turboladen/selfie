@@ -20,7 +20,7 @@ use serde::Deserialize;
 
 use crate::fs::FileSystem;
 
-// Off, so an apply reports every failure in one run rather than the first. Read
+// Off, so a deploy reports every failure in one run rather than the first. Read
 // by both the resolver and the builder, so the two cannot disagree.
 const STOP_ON_ERROR_DEFAULT: bool = false;
 
@@ -144,7 +144,7 @@ impl SelfieConfig {
         self.max_concurrency
     }
 
-    /// Whether an apply stops at its first failure: an entry or package it
+    /// Whether a deploy stops at its first failure: an entry or package it
     /// refused, a write that failed, or a dotfiles directory it could not read.
     /// A conflict or a warning never stops one. Off by default.
     #[must_use]
@@ -398,7 +398,7 @@ impl ConfigFile {
         self.max_concurrency.unwrap_or_else(default_max_concurrency)
     }
 
-    /// Whether an apply stops at its first failure, or the default.
+    /// Whether a deploy stops at its first failure, or the default.
     #[must_use]
     pub fn stop_on_error(&self) -> bool {
         self.stop_on_error.unwrap_or(STOP_ON_ERROR_DEFAULT)

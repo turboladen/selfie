@@ -1447,7 +1447,7 @@ it. The target is left exactly as it was, the entry counts as failed ("Failed to
 and the run exits `1`. The message names the path to fix and says how: give your user write and
 search access to a directory, remount a read-only file system, move something out of the way, or
 free space. To keep copies elsewhere instead, point `state_directory` (or `--state-directory`) at a
-writable directory. Then run apply again.
+writable directory. Then deploy again.
 
 Recovering is a `cp` — nothing reads these files and no command manages them:
 

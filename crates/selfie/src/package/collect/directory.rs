@@ -662,7 +662,7 @@ mod tests {
         );
     }
 
-    // Apply warns and track refuses about the same directory in one session, so
+    // Deploy warns and track refuses about the same directory in one session, so
     // the two must say different things while naming the same fix.
     #[test]
     fn the_warning_and_the_refusal_do_not_say_the_same_thing() {

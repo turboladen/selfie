@@ -1,4 +1,4 @@
-//! The table `apply` and `dotfiles drift` print, one row per dotfile entry:
+//! The table `deploy` and `dotfiles drift` print, one row per dotfile entry:
 //! what happened to it, its source and target, and a detail. Each row prints as
 //! its entry is processed, in columns fixed before the first.
 

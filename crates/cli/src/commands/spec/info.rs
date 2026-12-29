@@ -101,7 +101,7 @@ fn create_package_info_table(package_info: &PackageInfoData, info: &received::In
 }
 
 /// The spec's dotfile entries and where each one's content comes from, then
-/// how many commands apply would run for them here.
+/// how many commands deploy would run for them here.
 fn print_dotfiles(package_info: &PackageInfoData, info: &received::Info, display: &DisplayManager) {
     if package_info.dotfiles.is_empty() {
         return;
@@ -123,14 +123,14 @@ fn print_dotfiles(package_info: &PackageInfoData, info: &received::Info, display
     }
     display.println(shown!("\n{}", table));
 
-    // A reader may take a package file for data, and applying this one runs
+    // A reader may take a package file for data, and deploying this one runs
     // commands.
-    if package_info.apply_commands > 0 {
+    if package_info.deploy_commands > 0 {
         display.print_warning(shown!(
             "selfie apply runs {} {} in environment '{}' to produce this package's dotfiles",
-            package_info.apply_commands,
+            package_info.deploy_commands,
             crate::formatters::plural(
-                package_info.apply_commands,
+                package_info.deploy_commands,
                 lit!("command"),
                 lit!("commands")
             ),

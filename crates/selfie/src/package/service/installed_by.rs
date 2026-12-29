@@ -1600,7 +1600,7 @@ mod tests {
             crate::package::SpecOrigin::PackageDirectory,
         );
 
-        // A bad key only in another environment is no reason apply refuses the
+        // A bad key only in another environment is no reason deploy refuses the
         // package here, so the run checks it.
         let elsewhere_yaml = "name: elsewhere-pkg\nenvironments:\n  test:\n    install: \"echo install\"\n    installed_by: \"echo bun\"\n  work:\n    install: \"echo install\"\n    audt: x\n".to_string();
         let mut elsewhere: crate::package::Package =

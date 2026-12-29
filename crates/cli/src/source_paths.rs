@@ -98,7 +98,7 @@ pub(crate) fn command_source(command: &str) -> SourceText {
 /// `channel` when the previous source on that channel was under another base,
 /// or none.
 // The library reports each source with the base it was read from, so this
-// never guesses. Apply and drift walk every package-directory spec before any
+// never guesses. Deploy and drift walk every package-directory spec before any
 // standalone one, so each heading prints once; were that order to change, a
 // heading would print again instead of a path showing under the wrong one.
 pub(crate) fn label(

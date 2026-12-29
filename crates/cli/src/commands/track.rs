@@ -172,7 +172,7 @@ fn report_existing_trackers(
         .map(|tracked| report_existing_tracker(tracked, mode, display, &mut warned))
         .fold(Exit::Clean, Exit::max);
 
-    // Two specs deploying one file overwrite each other on every apply, so the
+    // Two specs deploying one file overwrite each other on every deploy, so the
     // file is not handled, whatever each entry says on its own.
     if let [_, _, ..] = trackers {
         let names =
@@ -189,7 +189,7 @@ fn report_existing_trackers(
 
 /// Report a file some spec already tracks, and the [`Exit`] for it.
 ///
-/// Returns [`Exit::Failed`] for an entry no apply can ever deploy and for one whose
+/// Returns [`Exit::Failed`] for an entry no run can ever deploy and for one whose
 /// mode is not the one `mode` asks for, and [`Exit::Clean`] otherwise. A warning about the target is printed once,
 /// however many specs track it: `warned` holds the ones already printed.
 fn report_existing_tracker(
@@ -210,7 +210,7 @@ fn report_existing_tracker(
 
     // `deploy_target` rather than `TargetRejection::of`: the textual rule cannot
     // see a `~/…` whose home directory could not be determined, which falls
-    // through to a relative path that apply refuses. Asking the same function the
+    // through to a relative path that deploy refuses. Asking the same function the
     // library asks is also what keeps the two from drifting.
     //
     // Reported as tracked *and* undeployable. Saying only the first half tells the
@@ -499,7 +499,7 @@ fn find_existing_trackers(
     // only for the one that happens to re-read the directory.
     let repos = [(&package_repo, true), (dotfiles_repo, false)];
     // The names the package directory claims, which set aside a dotfiles spec of
-    // the same name: apply does not use it, so it tracks nothing.
+    // the same name: deploy does not use it, so it tracks nothing.
     let mut claimed = std::collections::BTreeSet::new();
 
     for (repo, is_package_directory) in repos {
@@ -522,7 +522,7 @@ fn find_existing_trackers(
         }
         let listing = output.names();
         // A dotfiles spec under a name the package directory claims is set aside,
-        // as apply sets it aside, without a word.
+        // as deploy sets it aside, without a word.
         let set_aside = |name: &str| !is_package_directory && claimed.contains(name);
         // A name several files claim is used by no command, but any of its files
         // may track this one, so each is named as unchecked.
@@ -532,7 +532,7 @@ fn find_existing_trackers(
             }
         }
 
-        // Every spec apply uses, not the first: a file two specs track is one the
+        // Every spec deploy uses, not the first: a file two specs track is one the
         // user has to hear about twice. The library's matcher, so this and the
         // track commands find the same trackers.
         for pkg in listing.usable {
@@ -750,7 +750,7 @@ mod tests {
     // and neither does a file of a name two files claim, so neither is a tracker.
     // The ambiguous files are named as unchecked instead.
     #[test]
-    fn find_existing_trackers_counts_only_specs_apply_uses() {
+    fn find_existing_trackers_counts_only_specs_deploy_uses() {
         use selfie::config::SelfieConfigBuilder;
 
         let temp = tempfile::TempDir::new().unwrap();
@@ -793,7 +793,7 @@ mod tests {
     }
 
     // Dotfiles files claiming one name are set aside whole when a package spec has
-    // the name, as apply sets them aside, so they are not named as unchecked.
+    // the name, as deploy sets them aside, so they are not named as unchecked.
     #[test]
     fn find_existing_trackers_is_silent_about_a_set_aside_ambiguity() {
         use selfie::config::SelfieConfigBuilder;

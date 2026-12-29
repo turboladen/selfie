@@ -9,13 +9,13 @@ use crate::terminal_text::{Literal, lit};
 
 /// Whether `event` reports a deploy state that makes `selfie apply` refuse to
 /// run, so that advice to run it would be wrong.
-pub(crate) fn stops_apply(event: &PackageEvent) -> bool {
+pub(crate) fn stops_deploy(event: &PackageEvent) -> bool {
     matches!(
         event,
         PackageEvent::Warning {
             warning: Warning::DeployState(
                 DeployStateWarning::ReadingPast(_)
-                    | DeployStateWarning::ApplyWouldStop(_)
+                    | DeployStateWarning::DeployWouldStop(_)
                     | DeployStateWarning::NotThereYet {
                         cannot_create: Some(_),
                         ..
@@ -28,7 +28,7 @@ pub(crate) fn stops_apply(event: &PackageEvent) -> bool {
 
 /// What a drift check counted that `selfie apply` acts on.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct ForApply {
+pub(crate) struct ForDeploy {
     /// Entries never deployed.
     pub(crate) new: usize,
     pub(crate) drifted: usize,
@@ -36,9 +36,9 @@ pub(crate) struct ForApply {
     pub(crate) matches_not_recorded: usize,
 }
 
-/// The advice for what a check found, one sentence for what an apply would write
-/// and one for what it would only record. Empty when there is nothing to apply.
-pub(crate) fn apply_advice(found: ForApply) -> impl Iterator<Item = Literal> {
+/// The advice for what a check found, one sentence for what a deploy would write
+/// and one for what it would only record. Empty when there is nothing to deploy.
+pub(crate) fn deploy_advice(found: ForDeploy) -> impl Iterator<Item = Literal> {
     let write = match (found.new > 0, found.drifted > 0) {
         (true, true) => Some(lit!(
             "Run 'selfie apply' to deploy the new ones and redeploy the drifted ones; it asks \

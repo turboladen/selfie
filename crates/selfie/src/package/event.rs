@@ -1341,7 +1341,7 @@ pub enum Outcome {
     Failed,
 }
 
-/// Counts what a dry run of an apply found it would do.
+/// Counts what a dry run of a deploy found it would do.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DryRunCounts {
     /// Entries a real run would write.
@@ -1529,8 +1529,8 @@ pub enum OperationSuccess {
         environment: String,
         steps_completed: StepCount,
     },
-    /// Dotfile apply operation completed
-    DotfilesApplied {
+    /// Dotfile deploy operation completed
+    DotfilesDeployed {
         deployed_count: usize,
         /// Entries whose target already holds what would be written.
         ///
@@ -1577,7 +1577,7 @@ pub enum OperationSuccess {
         /// How many entries drift compared against their source. Refused and
         /// unverified entries are counted apart and never here.
         total_count: usize,
-        /// What drift refused to check, each for a reason apply would refuse it
+        /// What drift refused to check, each for a reason deploy would refuse it
         /// too: a spec that could not be loaded; a name several spec files claim;
         /// a package refused whole; an entry that cannot deploy, whose target
         /// selfie will not write to or cannot read, or whose source escapes the
@@ -1586,7 +1586,7 @@ pub enum OperationSuccess {
         ///
         /// Its own field rather than part of `total_count`: `sync status`
         /// counts what is left of that total as up to date, so a refusal counted
-        /// there would report an entry nobody checked as one that is in place. Apply's total
+        /// there would report an entry nobody checked as one that is in place. Deploy's total
         /// does include its refusals, because that one feeds a step count and
         /// records outcomes rather than entries.
         refused_count: usize,
@@ -1752,9 +1752,9 @@ pub enum OperationFailure {
     /// A standalone dotfile could not be tracked into a dotfiles directory
     /// selfie could not read.
     UnusableDotfilesDirectory(TrackDirectoryRefusal),
-    /// An apply with `stop_on_error` on stopped over a refusal: after a
-    /// refused or failed entry, or before applying anything.
-    Stopped(crate::dotfile_service::ApplyStop),
+    /// A deploy with `stop_on_error` on stopped over a refusal: after a
+    /// refused or failed entry, or before deploying anything.
+    Stopped(crate::dotfile_service::DeployStop),
     /// A track refused or failed: what was in the way of the copy or the spec,
     /// and what became of anything it had already written.
     Track(crate::parts::Message),
@@ -2288,7 +2288,7 @@ fn no_such_package_parts<'a>(
         NoSuchPackageReason::NotLoaded => Parts::new()
             .text("Package '")
             .name(name)
-            .text("' could not be loaded, so nothing was applied"),
+            .text("' could not be loaded, so nothing was deployed"),
         NoSuchPackageReason::Ambiguous { conflicting_paths } => {
             crate::package::port::ambiguous_files_parts(name, conflicting_paths)
         }
@@ -2788,7 +2788,7 @@ impl Composed for OperationSuccess {
                     .text(": ")
                     .append(status)
             }
-            OperationSuccess::DotfilesApplied {
+            OperationSuccess::DotfilesDeployed {
                 deployed_count,
                 up_to_date_count,
                 dry_run,
@@ -2801,7 +2801,7 @@ impl Composed for OperationSuccess {
             } => {
                 let (lead, written, unverified) = match dry_run {
                     None => (
-                        "Dotfiles applied",
+                        "Dotfiles deployed",
                         Parts::new().word(deployed_count).text(" deployed"),
                         0,
                     ),
@@ -3273,7 +3273,7 @@ impl OperationSuccess {
             | OperationSuccess::DotfilesListed { .. }
             | OperationSuccess::SpecListGenerated { .. }
             | OperationSuccess::SpecsValidated { .. }
-            | OperationSuccess::DotfilesApplied { .. }
+            | OperationSuccess::DotfilesDeployed { .. }
             | OperationSuccess::DotfileDriftChecked { .. }
             | OperationSuccess::SyncPushComplete { .. }
             | OperationSuccess::SyncPullComplete { .. }
@@ -3311,7 +3311,7 @@ impl OperationSuccess {
 
     /// How many parts of its work this success tried and failed, for operations
     /// that count them apart from refusals. `None` where the question does not
-    /// apply; [`DotfilesApplied`](Self::DotfilesApplied) and
+    /// deploy; [`DotfilesDeployed`](Self::DotfilesDeployed) and
     /// [`AllPackagesInstalled`](Self::AllPackagesInstalled) answer it. The second
     /// counts its packages not tried too.
     #[must_use]
@@ -3319,7 +3319,7 @@ impl OperationSuccess {
         // Every variant listed, as in `refused_count`, so an operation that gains
         // failures has to say so here rather than reach an adapter reporting none.
         match self {
-            OperationSuccess::DotfilesApplied { failed_count, .. } => Some(*failed_count),
+            OperationSuccess::DotfilesDeployed { failed_count, .. } => Some(*failed_count),
             OperationSuccess::AllPackagesInstalled {
                 failed, not_tried, ..
             } => Some(failed.len() + not_tried.len()),
@@ -3350,7 +3350,7 @@ impl OperationSuccess {
     /// How many refusals this success carries, for operations that count them.
     ///
     /// `None` where the question does not apply. Four variants answer it:
-    /// [`DotfilesApplied`](Self::DotfilesApplied),
+    /// [`DotfilesDeployed`](Self::DotfilesDeployed),
     /// [`DotfileDriftChecked`](Self::DotfileDriftChecked),
     /// [`AllPackageInstalledByChecked`](Self::AllPackageInstalledByChecked) and
     /// [`SyncStatusReported`](Self::SyncStatusReported). `Some(0)` is distinct from
@@ -3366,7 +3366,7 @@ impl OperationSuccess {
         // compile error here rather than a silent `None`, which is how an operation
         // that counts refusals would otherwise reach an adapter reporting none.
         match self {
-            OperationSuccess::DotfilesApplied { refused_count, .. }
+            OperationSuccess::DotfilesDeployed { refused_count, .. }
             | OperationSuccess::DotfileDriftChecked { refused_count, .. }
             | OperationSuccess::AllPackageInstalledByChecked { refused_count, .. } => {
                 Some(*refused_count)
@@ -3411,7 +3411,7 @@ impl OperationSuccess {
             // Every variant listed, as in `refused_count`, so a variant that comes to
             // count unverified entries is a compile error here rather than a silent
             // `None`.
-            OperationSuccess::DotfilesApplied { .. }
+            OperationSuccess::DotfilesDeployed { .. }
             | OperationSuccess::PackageChecked { .. }
             | OperationSuccess::PackageInstalledByChecked { .. }
             | OperationSuccess::AllPackageInstalledByChecked { .. }
@@ -3442,7 +3442,7 @@ impl OperationSuccess {
     #[must_use]
     pub fn orphan_count(&self) -> Option<usize> {
         match self {
-            OperationSuccess::DotfilesApplied { orphan_count, .. }
+            OperationSuccess::DotfilesDeployed { orphan_count, .. }
             | OperationSuccess::DotfileDriftChecked { orphan_count, .. } => Some(*orphan_count),
             // Every variant listed, as in `refused_count`.
             OperationSuccess::PackageChecked { .. }
@@ -3486,7 +3486,7 @@ impl OperationSuccess {
             | OperationSuccess::SpecsValidated { .. }
             | OperationSuccess::PackageUpdated { .. }
             | OperationSuccess::DotfileTracked { .. }
-            | OperationSuccess::DotfilesApplied { .. }
+            | OperationSuccess::DotfilesDeployed { .. }
             | OperationSuccess::DotfileDriftChecked { .. }
             | OperationSuccess::SyncPushComplete { .. }
             | OperationSuccess::SyncPullComplete { .. }
@@ -3546,10 +3546,10 @@ impl OperationSuccess {
                     Outcome::Clean
                 }
             }
-            // Apply is asked to deploy, not to find anything. A conflict left for
+            // Deploy is asked to deploy, not to find anything. A conflict left for
             // the user and an orphan are reported, and the README promises neither
             // makes the exit code non-zero.
-            OperationSuccess::DotfilesApplied { .. } => Outcome::Clean,
+            OperationSuccess::DotfilesDeployed { .. } => Outcome::Clean,
             OperationSuccess::PackageInstalledByChecked {
                 installed_by_result,
                 ..
@@ -3648,7 +3648,7 @@ impl OperationSuccess {
             | OperationSuccess::PackageCreated { environment, .. }
             | OperationSuccess::PackageUpdated { environment, .. }
             | OperationSuccess::PackageRemoved { environment, .. }
-            | OperationSuccess::DotfilesApplied { environment, .. }
+            | OperationSuccess::DotfilesDeployed { environment, .. }
             | OperationSuccess::DotfileDriftChecked { environment, .. }
             | OperationSuccess::DotfileTracked { environment, .. } => Some(environment),
             OperationSuccess::DotfilesListed { .. }
@@ -3706,7 +3706,7 @@ impl OperationSuccess {
             | OperationSuccess::SpecsValidated {
                 steps_completed, ..
             }
-            | OperationSuccess::DotfilesApplied {
+            | OperationSuccess::DotfilesDeployed {
                 steps_completed, ..
             }
             | OperationSuccess::DotfileDriftChecked {
@@ -4150,8 +4150,8 @@ pub enum Cancellation {
     BeforeStart,
     /// An operation under way, other than those below.
     Operation,
-    /// An apply.
-    Apply,
+    /// A deploy.
+    Deploy,
     /// A drift check.
     DriftCheck,
 }
@@ -4163,7 +4163,7 @@ impl Composed for Cancellation {
         Parts::new().text(match self {
             Self::BeforeStart => "Operation canceled before start",
             Self::Operation => "Operation canceled",
-            Self::Apply => "Apply canceled",
+            Self::Deploy => "Deploy canceled",
             Self::DriftCheck => "Drift check canceled",
         })
     }
@@ -4350,7 +4350,7 @@ pub enum PackageEvent {
     /// Spec files and directories the run could not use, so whether an entry
     /// it deployed or checked shares a target with one of them was not
     /// checked. Sent once per run, after the reasons each could not be used,
-    /// by an apply over every package and by a drift check. An apply of one
+    /// by a deploy over every package and by a drift check. A deploy of one
     /// package, and a validation of one spec, send a `Warning` for each instead,
     /// saying why it could not be used.
     CollisionsUnchecked {
@@ -4516,7 +4516,7 @@ pub enum PackageEvent {
         package: Option<String>,
     },
 
-    /// The dotfile entries an apply or drift run is about to walk, in the order
+    /// The dotfile entries a deploy or drift run is about to walk, in the order
     /// it walks them, sent once before the first entry's event.
     ///
     /// Each is spelled as that entry's events will spell it, so a consumer can
@@ -4530,7 +4530,7 @@ pub enum PackageEvent {
         entries: Vec<PlannedEntry>,
     },
 
-    /// An apply gave a target that was already there the mode its entry names, or a
+    /// A deploy gave a target that was already there the mode its entry names, or a
     /// dry run found that it would. Follows the event saying what became of the
     /// target's content, if anything did.
     DotfileModeSet {
@@ -4542,7 +4542,7 @@ pub enum PackageEvent {
         dry_run: bool,
     },
 
-    /// An apply, or a dry run of one, withheld from a target whose content it did not
+    /// A deploy, or a dry run of one, withheld from a target whose content it did not
     /// settle the permissions its entry's mode gives and the target does not. `until`
     /// says what gives them. Follows the entry's own event, and the [`DotfileModeSet`]
     /// for the permissions the run took away, if any; `difference.found` is the mode
@@ -4627,7 +4627,7 @@ pub enum PackageEvent {
         /// names several spec files claim, packages, entries, or a dotfiles
         /// directory that exists and could not be listed.
         ///
-        /// Without it this summary reports a clean run for a package `apply`
+        /// Without it this summary reports a clean run for a package `deploy`
         /// refuses, which is the answer that sends a reader to run the command
         /// that will not run.
         refused_count: usize,
@@ -4674,17 +4674,17 @@ pub struct PackageInfoData {
     pub git_status: Option<super::git::GitFileStatus>,
     /// Why `selfie apply` would refuse this spec in the current environment,
     /// when it would. `environments` and `dotfiles` are then empty, because
-    /// neither can be trusted, and `apply_commands` is zero.
+    /// neither can be trusted, and `deploy_commands` is zero.
     pub refusal: Option<Message>,
-    /// Why apply would refuse this spec in another environment it declares, when
+    /// Why deploy would refuse this spec in another environment it declares, when
     /// it would there and not here.
     pub refusal_elsewhere: Option<Message>,
     /// Every dotfile entry the spec declares, shared and per environment.
     pub dotfiles: Vec<ScopedDotfile>,
     /// How many commands `selfie apply` would run in the current environment to
     /// produce this spec's dotfile content: one per `command` entry and one per
-    /// template var. Zero when apply would refuse the spec.
-    pub apply_commands: usize,
+    /// template var. Zero when deploy would refuse the spec.
+    pub deploy_commands: usize,
 }
 
 /// A dotfile entry and the environment that declares it.
@@ -4693,7 +4693,7 @@ pub struct ScopedDotfile {
     /// The declaring environment, or `None` for a shared entry.
     pub environment: Option<String>,
     pub entry: crate::package::DotfileEntry,
-    /// Whether apply refuses the package in the declaring environment, so the
+    /// Whether deploy refuses the package in the declaring environment, so the
     /// entry would not deploy there.
     pub refused: bool,
 }
@@ -5322,7 +5322,7 @@ pub enum DriftType {
     /// records cannot be read or written.
     NotTracked,
     /// The target already matches its entry, and selfie has no record of
-    /// deploying to it. Not drift: an apply records it and leaves the file alone.
+    /// deploying to it. Not drift: a deploy records it and leaves the file alone.
     MatchesNotRecorded,
     /// The entry has never been deployed: nothing is at its target, and selfie
     /// has no record of deploying to it. Counted apart from the entries that
@@ -5378,7 +5378,7 @@ impl ModeDifference {
 pub enum PendingUntil {
     /// The target's conflict is resolved.
     ConflictResolved,
-    /// An apply gets the entry's content and settles it against the target's: the
+    /// A deploy gets the entry's content and settles it against the target's: the
     /// commands behind it failed, or a dry run did not run them.
     ContentSettled,
 }
@@ -5815,7 +5815,7 @@ impl From<&RefusedSpec> for PackageRefusal {
 /// words are one reason, and the group keeps the first one's parts.
 // Compared by words, not by `Message`'s equality, which also compares each
 // part's kind: two producers wording one reason with different parts would
-// otherwise split a group, and apply would say the same reason twice.
+// otherwise split a group, and deploy would say the same reason twice.
 fn group_refusals(
     refusals: impl IntoIterator<Item = PackageRefusal>,
 ) -> Vec<(RefusalKind, Message, Vec<RefusedPackage>)> {
@@ -6867,7 +6867,7 @@ mod tests {
             ),
             (
                 missing(NoSuchPackageReason::NotLoaded),
-                "Package 'p' could not be loaded, so nothing was applied",
+                "Package 'p' could not be loaded, so nothing was deployed",
             ),
             (
                 OperationFailure::BlankInstallCommand,
@@ -7807,7 +7807,7 @@ mod tests {
                 true,
             ),
             (
-                OperationSuccess::DotfilesApplied {
+                OperationSuccess::DotfilesDeployed {
                     deployed_count: 1,
                     up_to_date_count: 2,
                     dry_run: None,
@@ -7943,8 +7943,8 @@ mod tests {
         }
     }
 
-    fn applied(conflict: usize, orphan: usize, refused: usize) -> OperationSuccess {
-        OperationSuccess::DotfilesApplied {
+    fn deployed(conflict: usize, orphan: usize, refused: usize) -> OperationSuccess {
+        OperationSuccess::DotfilesDeployed {
             deployed_count: 1,
             up_to_date_count: 0,
             dry_run: None,
@@ -8132,13 +8132,13 @@ mod tests {
                 drift(2, 1, 1, 0),
                 Outcome::Failed,
             ),
-            ("apply clean", applied(0, 0, 0), Outcome::Clean),
-            ("apply conflict", applied(1, 0, 0), Outcome::Clean),
-            ("apply orphan", applied(0, 1, 0), Outcome::Clean),
-            ("apply refused", applied(0, 0, 1), Outcome::Failed),
+            ("deploy clean", deployed(0, 0, 0), Outcome::Clean),
+            ("deploy conflict", deployed(1, 0, 0), Outcome::Clean),
+            ("deploy orphan", deployed(0, 1, 0), Outcome::Clean),
+            ("deploy refused", deployed(0, 0, 1), Outcome::Failed),
             (
-                "apply refused and conflicted",
-                applied(1, 1, 1),
+                "deploy refused and conflicted",
+                deployed(1, 1, 1),
                 Outcome::Failed,
             ),
             (
@@ -8349,7 +8349,7 @@ mod tests {
         for (cancellation, sentence) in [
             (Cancellation::BeforeStart, "Operation canceled before start"),
             (Cancellation::Operation, "Operation canceled"),
-            (Cancellation::Apply, "Apply canceled"),
+            (Cancellation::Deploy, "Deploy canceled"),
             (Cancellation::DriftCheck, "Drift check canceled"),
         ] {
             assert_eq!(cancellation.to_string(), sentence);
@@ -8459,8 +8459,8 @@ mod tests {
         assert_eq!(groups[0].1, first);
     }
 
-    fn applied_with(refused_count: usize, failed_count: usize) -> OperationSuccess {
-        OperationSuccess::DotfilesApplied {
+    fn deployed_with(refused_count: usize, failed_count: usize) -> OperationSuccess {
+        OperationSuccess::DotfilesDeployed {
             deployed_count: 1,
             up_to_date_count: 0,
             dry_run: None,
@@ -8473,21 +8473,21 @@ mod tests {
         }
     }
 
-    // A failure alone makes an apply Failed, as a refusal alone does, and neither
+    // A failure alone makes a deploy Failed, as a refusal alone does, and neither
     // makes a clean run anything but Clean.
     #[test]
-    fn a_failed_entry_alone_makes_an_apply_failed() {
-        assert_eq!(applied_with(0, 1).outcome(), Outcome::Failed);
-        assert_eq!(applied_with(1, 0).outcome(), Outcome::Failed);
-        assert_eq!(applied_with(0, 0).outcome(), Outcome::Clean);
-        assert!(applied_with(0, 1).had_failures() && !applied_with(0, 1).had_refusals());
+    fn a_failed_entry_alone_makes_a_deploy_failed() {
+        assert_eq!(deployed_with(0, 1).outcome(), Outcome::Failed);
+        assert_eq!(deployed_with(1, 0).outcome(), Outcome::Failed);
+        assert_eq!(deployed_with(0, 0).outcome(), Outcome::Clean);
+        assert!(deployed_with(0, 1).had_failures() && !deployed_with(0, 1).had_refusals());
     }
 
     // The summary names failed entries only when there are some.
     #[test]
-    fn the_apply_summary_names_failures_only_when_there_are_some() {
-        let none = applied_with(1, 0).to_string();
-        let one = applied_with(0, 1).to_string();
+    fn the_deploy_summary_names_failures_only_when_there_are_some() {
+        let none = deployed_with(1, 0).to_string();
+        let one = deployed_with(0, 1).to_string();
 
         assert!(!none.contains("failed"), "{none}");
         assert!(none.ends_with("1 refused"), "{none}");
@@ -8556,7 +8556,7 @@ mod tests {
                 &["/p\u{200B}k"],
             ),
             (
-                OperationFailure::Stopped(crate::dotfile_service::ApplyStop::Package {
+                OperationFailure::Stopped(crate::dotfile_service::DeployStop::Package {
                     name: "a\u{200B}b".to_string(),
                 }),
                 &["a\u{200B}b"],
@@ -8804,7 +8804,7 @@ mod settle_tests {
     fn sender(tx: mpsc::Sender<PackageEvent>) -> EventSender {
         EventSender::new_with_context(
             tx,
-            metadata::OperationType::DotfileApply,
+            metadata::OperationType::DotfileDeploy,
             String::new(),
             "test".to_string(),
             OperationContext::default(),

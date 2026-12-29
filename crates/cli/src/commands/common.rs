@@ -234,7 +234,7 @@ pub(crate) fn create_sync_service(
 /// One function so the CLI cannot hand `--allow-sudo` to one service and forget
 /// the other. The refusal itself lives in the library and holds for any caller;
 /// what is true only by convention is that every CLI write path is built through
-/// the two constructors above. Nothing enforces that — `apply` once built its own
+/// the two constructors above. Nothing enforces that — `deploy` once built its own
 /// service — so do not read it as a guarantee.
 fn sudo_policy(config: &CliConfig) -> SudoPolicy<RealPrivilege> {
     let policy = SudoPolicy::new(RealPrivilege);

@@ -663,7 +663,7 @@ pub trait FileSystem: Send + Sync {
     /// asking "would this be refused, and what do I tell the user" gets one answer to
     /// both questions, worded identically to the real thing.
     ///
-    /// For **describing** a path without writing to it: previewing what an apply
+    /// For **describing** a path without writing to it: previewing what a deploy
     /// would refuse, or reporting it before asking the user a question that could not
     /// be honored. Advisory and inherently racy -- the answer can be stale by the
     /// time a caller acts on it.

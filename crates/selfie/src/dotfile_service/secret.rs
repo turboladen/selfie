@@ -32,7 +32,7 @@ use super::appeared;
 use super::classify::{SecretEntry, secret_target_link};
 use super::deploy_entry::write_failure;
 use super::diff::line_count;
-use super::port::ApplyOptions;
+use super::port::DeployOptions;
 use super::refusal::{
     Link, TargetState, Unrun, classify_link, classify_write, read_target_state,
     readable_or_refusal, refusal_for, repository_place_refusal,
@@ -115,11 +115,11 @@ pub(super) enum SecretOutcome {
     Canceled,
 }
 
-/// What [`SecretApply::apply`] calls before it writes a target or asks about a
+/// What [`SecretDeploy::deploy`] calls before it writes a target or asks about a
 /// conflict: `Err` with the reason stops the entry with nothing written.
 pub(super) type BeforeWrite<'g> = dyn FnMut() -> Result<(), StateLoadFailure> + Send + 'g;
 
-/// A phase either lets the apply continue, or ends it with an outcome.
+/// A phase either lets the deploy continue, or ends it with an outcome.
 ///
 /// `?` then reads as "stop here if this phase decided the entry's fate", which
 /// is what every one of these steps does.
@@ -180,7 +180,7 @@ fn replaced_link_warning(target: &SecretEntry<'_>, link: &Link) -> Message {
 /// owner-only, never recorded in deploy state, never put in an event.
 // Exists so the phases below can be separate methods. Each wants most of this
 // context, and as free functions they carried six or seven parameters apiece.
-pub(super) struct SecretApply<'a, F, CR> {
+pub(super) struct SecretDeploy<'a, F, CR> {
     /// The package file's directory. Repository sources resolve against it and
     /// provider commands run in it.
     pub(super) base_dir: &'a Path,
@@ -190,7 +190,7 @@ pub(super) struct SecretApply<'a, F, CR> {
     pub(super) runner: &'a CR,
     pub(super) config: &'a SelfieConfig,
     pub(super) sender: &'a EventSender,
-    pub(super) options: &'a ApplyOptions,
+    pub(super) options: &'a DeployOptions,
     /// Waited on before a conflict is put to the resolver.
     pub(super) settle: &'a Settle,
     /// The caller's live cancellation token, so Ctrl+C reaches a provider command
@@ -199,7 +199,7 @@ pub(super) struct SecretApply<'a, F, CR> {
     pub(super) token: &'a CancellationToken,
 }
 
-impl<F, CR> SecretApply<'_, F, CR>
+impl<F, CR> SecretDeploy<'_, F, CR>
 where
     F: FileSystem,
     CR: CommandRunner,
@@ -213,7 +213,7 @@ where
     /// Calls `before_write` just before any write to the target, including
     /// tightening the mode of one already in sync, and before asking about a
     /// conflict. An entry left exactly as it is never calls it.
-    pub(super) async fn apply(
+    pub(super) async fn deploy(
         &self,
         target: &SecretEntry<'_>,
         before_write: &mut BeforeWrite<'_>,
@@ -290,7 +290,7 @@ where
         match self.create(target, &resolved).await {
             Some(outcome) => Ok(outcome),
             None => Ok(appeared::settle(&mut SecretAppeared {
-                apply: self,
+                deploy: self,
                 target,
                 resolved: &resolved,
                 before_write,
@@ -568,7 +568,7 @@ where
     /// An owner-only target is left alone even when its owner execute bit
     /// differs from the template's: only the content is compared.
     ///
-    /// Tightening is conditional: rewriting a correct file on every apply would
+    /// Tightening is conditional: rewriting a correct file on every deploy would
     /// churn its inode and mtime and make "already in sync" a lie. A failure to
     /// read the mode is treated as "nothing to do" rather than rewriting on a
     /// guess — the content read above already succeeded, so it is close to
@@ -837,7 +837,7 @@ where
         self.settle_in_sync(target, resolved, Some(&now), before_write)
             .await?;
         let mut entry = SecretAppeared {
-            apply: self,
+            deploy: self,
             target,
             resolved,
             before_write,
@@ -934,7 +934,7 @@ where
         before_write: &mut BeforeWrite<'_>,
     ) -> SecretOutcome {
         appeared::settle(&mut SecretAppeared {
-            apply: self,
+            deploy: self,
             target,
             resolved,
             before_write,
@@ -1023,7 +1023,7 @@ where
 /// A secret-bearing entry whose target holds bytes nobody has seen: left in place
 /// by its write, or changed while its conflict prompt was open.
 struct SecretAppeared<'a, 'b, 'g, F, CR> {
-    apply: &'a SecretApply<'b, F, CR>,
+    deploy: &'a SecretDeploy<'b, F, CR>,
     target: &'a SecretEntry<'a>,
     resolved: &'a ResolvedContent,
     before_write: &'a mut BeforeWrite<'g>,
@@ -1047,7 +1047,7 @@ where
     }
 
     fn sender(&self) -> &EventSender {
-        self.apply.sender
+        self.deploy.sender
     }
 
     fn during(&self) -> appeared::During {
@@ -1057,13 +1057,13 @@ where
     // A link is replaced whenever it is found, as for any secret target, so one
     // that appeared settles here.
     async fn reread(&mut self) -> Result<Option<Vec<u8>>, SecretOutcome> {
-        self.apply
+        self.deploy
             .find_replacing_link(self.target, self.resolved, self.before_write)
             .await
     }
 
     async fn failed(&mut self, failure: FailedOperation) -> SecretOutcome {
-        self.apply.fail(self.target, failure).await;
+        self.deploy.fail(self.target, failure).await;
         SecretOutcome::Failed
     }
 
@@ -1072,10 +1072,10 @@ where
     // the writer of this file puts there next.
     async fn in_sync(&mut self) -> SecretOutcome {
         // A named mode is set in place, which writes over nothing.
-        let (apply, target) = (self.apply, self.target);
-        let difference = apply.mode_difference(target);
+        let (deploy, target) = (self.deploy, self.target);
+        let difference = deploy.mode_difference(target);
         let warning = appeared::warning(&target.path, self.during);
-        match apply
+        match deploy
             .set_mode(target, self.resolved, difference, self.before_write)
             .await
         {
@@ -1083,29 +1083,29 @@ where
             // Changed once more, so what is there is not what this entry holds. The next
             // run compares it.
             Ok(ModeSet::Kept) => {
-                if let Err(outcome) = apply
+                if let Err(outcome) = deploy
                     .restrict_mode(target, self.before_write, PendingUntil::ConflictResolved)
                     .await
                 {
                     return outcome;
                 }
-                apply.sender.send_warning(warning).await;
+                deploy.sender.send_warning(warning).await;
                 return SecretOutcome::Conflicted;
             }
             Err(outcome) => return outcome,
         }
         if matches!(
-            apply.filesystem.target_mode(&target.path),
+            deploy.filesystem.target_mode(&target.path),
             Ok(mode) if mode.is_private()
         ) {
             let reason = target_mode::skipped_for(SkipReason::InSync, difference);
-            apply
+            deploy
                 .sender
                 .send_dotfile_skipped(&target.source, target.path.display(), reason)
                 .await;
-            apply.announce(target, difference).await;
+            deploy.announce(target, difference).await;
         } else {
-            apply.sender.send_warning(warning).await;
+            deploy.sender.send_warning(warning).await;
         }
         SecretOutcome::UpToDate
     }
@@ -1113,7 +1113,7 @@ where
     // Only the path and the summary reach the events, as for any conflict.
     async fn conflict(&mut self, current: &[u8]) -> SecretOutcome {
         let report = secret_conflict_report(&self.resolved.bytes, current);
-        self.apply
+        self.deploy
             .sender
             .send_dotfile_conflict(
                 &self.target.source,
@@ -1122,7 +1122,7 @@ where
                 false,
             )
             .await;
-        self.apply
+        self.deploy
             .settle_conflicting_mode(self.target, self.before_write)
             .await
     }

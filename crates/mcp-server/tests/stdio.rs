@@ -747,8 +747,8 @@ fn a_secret_in_a_home_repository_deploys_only_once_git_ignores_it() {
         "/remote.git/\n/etc/token\n.selfie-*\n",
     )
     .unwrap();
-    let (applied, failed) = server.call("selfie_apply_dotfiles");
-    assert!(!failed, "{applied}");
+    let (deployed, failed) = server.call("selfie_apply_dotfiles");
+    assert!(!failed, "{deployed}");
     assert_eq!(
         std::fs::read_to_string(home.join("etc/token")).unwrap(),
         "inert-credential\n"

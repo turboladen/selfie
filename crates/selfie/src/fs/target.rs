@@ -212,7 +212,7 @@ fn normalize_target(path: &Path) -> PathBuf {
 // It exists because the writers and refusal checks take a `TargetPath`, and
 // selfie also reads and writes paths it composed itself — `track`'s copy into
 // the dotfiles repository, the YAML `save_package` writes, the repository files
-// `apply` and `drift` read. Those need the same no-symlink, no-fifo treatment.
+// `deploy` and `drift` read. Those need the same no-symlink, no-fifo treatment.
 //
 // `pub(crate)` and not re-exported, so `expand_target_path` remains the only
 // constructor reachable outside this crate.
@@ -259,7 +259,7 @@ impl TargetRejection {
     /// The rule applied to the target *as written*.
     ///
     /// Needs no home directory, so `selfie spec validate` applies offline the
-    /// same rule apply applies at deploy time. Cannot return
+    /// same rule deploy applies at deploy time. Cannot return
     /// [`NoHome`](Self::NoHome): that one is machine state, not spec state, and
     /// only [`deploy_target`]'s post-expansion check can see it.
     #[must_use]

@@ -118,7 +118,7 @@ where
     // Refused specs are separated before anything reads the environment mapping.
     // A key shadowing `environments:` makes the filter below miss, and the spec
     // would vanish from the listing with nothing said. The rule follows the
-    // environments the listing shows: apply's question in this one, and any
+    // environments the listing shows: deploy's question in this one, and any
     // environment's with `--all-environments`.
     let shown = if show_all {
         crate::package::refusal::Shown::Every

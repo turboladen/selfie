@@ -88,7 +88,7 @@ where
     package.set_origin(SpecOrigin::PackageDirectory);
 
     // The rule `spec validate` applies, so create never writes a spec that every
-    // later command reports as broken or apply refuses.
+    // later command reports as broken or deploy refuses.
     let issues = all_issues(&package, repo, config);
     // Nothing is at the path yet, so every collision with another spec is one
     // the create would bring in.
@@ -407,7 +407,7 @@ mod tests {
         );
     }
 
-    // A package spec with no environment at all, which apply refuses to deploy.
+    // A package spec with no environment at all, which deploy refuses to deploy.
     #[tokio::test]
     async fn create_refuses_a_spec_with_no_environments() {
         let (temp, config, _) = fixture();

@@ -78,7 +78,7 @@ fn drift_groups_its_refusals_and_keeps_its_finding() {
 }
 
 #[test]
-fn apply_dry_run_groups_its_refusals() {
+fn deploy_dry_run_groups_its_refusals() {
     let temp_dir = sandbox();
 
     let out = run(&temp_dir, &["apply", "--dry-run"]);

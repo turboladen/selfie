@@ -244,11 +244,11 @@ fn deployed_in_a_git_repo() -> tempfile::TempDir {
     // `git status` working.
     fs::write(temp_dir.path().join(".gitignore"), "*\n").unwrap();
     git(temp_dir.path(), &["init", "-q", "-b", "main"]);
-    let applied = sandboxed_command(&temp_dir)
+    let deployed = sandboxed_command(&temp_dir)
         .args(["apply", "-y"])
         .output()
         .unwrap();
-    assert_eq!(applied.status.code(), Some(CLEAN), "{applied:?}");
+    assert_eq!(deployed.status.code(), Some(CLEAN), "{deployed:?}");
     temp_dir
 }
 

@@ -39,7 +39,7 @@ pub struct DeployState {
 //
 // `package` is optional because records written before it existed lack it, and
 // a required field would make every such state file fail to parse, which
-// refuses every apply. An apply fills it in for a target its package produces.
+// refuses every deploy. A deploy fills it in for a target its package produces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeployEntry {
     source: String,
@@ -49,7 +49,7 @@ pub struct DeployEntry {
     package: Option<String>,
     /// The directory `source` is relative to, when the record names one.
     // Optional because a state file may hold records without it, which must still
-    // parse. Apply sets it, or corrects it, whenever it finds the target in sync.
+    // parse. Deploy sets it, or corrects it, whenever it finds the target in sync.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base: Option<BaseKind>,
 }
@@ -396,7 +396,7 @@ mod tests {
     }
 
     // A record written before `package` existed must still parse: a required
-    // field would make the whole file unparsable, and apply refuses such a file.
+    // field would make the whole file unparsable, and deploy refuses such a file.
     #[test]
     fn a_record_without_a_package_parses_and_names_none() {
         let yaml = "deployed:\n  /home/u/.npmrc:\n    source: npm/npmrc\n    checksum: abc\n    deployed_at: '2026-01-01T00:00:00Z'\n";

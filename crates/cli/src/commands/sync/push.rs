@@ -78,7 +78,7 @@ pub(crate) async fn handle_push(
             return Exit::Failed;
         }
         // Its own arm so the suggestion lands in the suggestion channel, as it
-        // does for the same refusal on the apply path. The `Display` impl joins
+        // does for the same refusal on the deploy path. The `Display` impl joins
         // both halves for callers with nowhere separate to put one.
         Err(SyncError::Privilege(refusal)) => {
             display.print_error(received::message(refusal.message()));

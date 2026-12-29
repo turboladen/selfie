@@ -897,7 +897,7 @@ impl Composed for PackageListError {
 /// it, as parts in which the name and each file's name are names and the
 /// directory is a path.
 ///
-/// The one wording, for install and for apply and drift alike. `directory` is
+/// The one wording, for install and for deploy and drift alike. `directory` is
 /// where the files are, and `paths` the files.
 pub(crate) fn ambiguous_name_parts<'a>(
     name: &'a str,
@@ -1030,8 +1030,8 @@ pub(crate) fn name_field_hint_parts(declared: &[NameDeclaration]) -> Parts<'_> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UntrustedLevel {
     /// Dotfile entries carry these keys, e.g. `dotfiles[0].var`. Such a key is
-    /// what makes apply refuse the entry, so a rewrite dropping it would turn an
-    /// entry apply skips into one it deploys.
+    /// what makes deploy refuse the entry, so a rewrite dropping it would turn an
+    /// entry deploy skips into one it deploys.
     DotfileFields {
         /// The offending field paths.
         fields: Vec<String>,

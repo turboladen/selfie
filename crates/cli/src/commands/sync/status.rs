@@ -13,9 +13,9 @@ use selfie::{
 };
 
 use crate::{
-    apply_advice::{ForApply, apply_advice, stops_apply},
     commands::common::create_sync_service,
     config::CliConfig,
+    deploy_advice::{ForDeploy, deploy_advice, stops_deploy},
     display_manager::{DisplayManager, INDENT, shorten_path},
     entry_rows::{COLUMN_CAP, EntryOutcome},
     event_processor::{EventProcessor, Exit},
@@ -33,23 +33,23 @@ pub(crate) async fn handle_status(
 
     let display_for_handler = display.clone();
     let processor = EventProcessor::new(display.clone());
-    let mut apply_stopped = false;
+    let mut deploy_stopped = false;
     let result = processor
         .process_events(event_stream, move |event| {
-            apply_stopped |= stops_apply(event);
-            handle_status_event(event, &display_for_handler, apply_stopped)
+            deploy_stopped |= stops_deploy(event);
+            handle_status_event(event, &display_for_handler, deploy_stopped)
         })
         .await;
 
     result.exit
 }
 
-// `apply_stopped` says whether an earlier event reported a state that `selfie
+// `deploy_stopped` says whether an earlier event reported a state that `selfie
 // apply` refuses to run with.
 fn handle_status_event(
     event: &PackageEvent,
     display: &DisplayManager,
-    apply_stopped: bool,
+    deploy_stopped: bool,
 ) -> bool {
     match event {
         PackageEvent::SyncRepoStatus {
@@ -191,16 +191,16 @@ fn handle_status_event(
             // Advice about the answer, so on stderr.
             let details =
                 (counts.drifted > 0).then_some(lit!("Run 'selfie dotfiles drift' for details."));
-            let apply = if apply_stopped {
-                ForApply::default()
+            let deploy = if deploy_stopped {
+                ForDeploy::default()
             } else {
-                ForApply {
+                ForDeploy {
                     new: counts.new,
                     drifted: counts.drifted,
                     matches_not_recorded: counts.matches_not_recorded,
                 }
             };
-            for advice in details.into_iter().chain(apply_advice(apply)) {
+            for advice in details.into_iter().chain(deploy_advice(deploy)) {
                 display.print_note(shown!("{}{}", INDENT, advice));
             }
             // Their own line: an orphan is neither drift nor a gap in the check.
@@ -614,7 +614,7 @@ mod tests {
         );
     }
 
-    // New targets alone: the advice is to apply, and it goes to stderr.
+    // New targets alone: the advice is to deploy, and it goes to stderr.
     #[test]
     fn new_targets_are_listed_with_the_command_that_deploys_them() {
         assert_eq!(
@@ -680,7 +680,7 @@ mod tests {
     }
 
     // A target that matches with no record is counted on a clean line, out of what is
-    // up to date, and the note says that applying leaves the file alone.
+    // up to date, and the note says that deploying leaves the file alone.
     #[test]
     fn a_matching_unrecorded_target_is_counted_on_a_clean_line() {
         let mut event = drift_summary(&[], vec![]);

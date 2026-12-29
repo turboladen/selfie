@@ -3,10 +3,10 @@
 //! Every handler returns the [`Exit`] its run ended with; `main` turns it into
 //! the process's exit code.
 
-pub(crate) mod apply;
 pub(crate) mod common;
 pub(crate) mod completion;
 pub(crate) mod config;
+pub(crate) mod deploy;
 pub(crate) mod dotfiles;
 pub(crate) mod package;
 pub(crate) mod presentation;
@@ -32,7 +32,7 @@ use crate::{
     display_manager::DisplayManager,
     event_processor::Exit,
 };
-use apply::handle_apply;
+use deploy::handle_deploy;
 
 use completion::generate_completion;
 
@@ -47,7 +47,9 @@ pub(crate) async fn dispatch_command(
     debug!("Dispatching command: {:?}", command);
 
     match command {
-        ClapCommands::Apply(args) => handle_apply(args, config, &display, cancellation_token).await,
+        ClapCommands::Apply(args) => {
+            handle_deploy(args, config, &display, cancellation_token).await
+        }
         ClapCommands::Dotfiles(dotfiles_cmd) => {
             dispatch_dotfiles_command(&dotfiles_cmd.command, config, &display, cancellation_token)
                 .await

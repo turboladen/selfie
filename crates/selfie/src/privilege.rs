@@ -11,7 +11,7 @@
 //! - `~` does not resolve to a fixed place under sudo. Expansion reads `$HOME`
 //!   first, and sudo's `$HOME` handling is a sudoers policy that varies by
 //!   platform, so on an `env_reset` machine the dotfiles land in `/root` and
-//!   apply reports **success**. There is nothing for a warning to key on.
+//!   deploy reports **success**. There is nothing for a warning to key on.
 //! - The damage outlives the run. Deploy state is written owner-only, so a sudo
 //!   run leaves it `root:root 0600`; the next ordinary run cannot read it and
 //!   proceeds with an empty state, re-prompting every conflict. If the state

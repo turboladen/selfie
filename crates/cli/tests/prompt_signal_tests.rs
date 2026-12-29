@@ -234,14 +234,14 @@ fn remove_doomed(temp: &TempDir) -> PtyRun {
 }
 
 // A sandbox whose one package deploys `fresh`, a target not there yet, and then
-// meets `edited`, a target holding content of its own, which apply asks about.
-struct ApplyFixture {
+// meets `edited`, a target holding content of its own, which deploy asks about.
+struct DeployFixture {
     temp: TempDir,
     fresh: PathBuf,
     edited: PathBuf,
 }
 
-fn deploy_then_conflict() -> ApplyFixture {
+fn deploy_then_conflict() -> DeployFixture {
     let temp = setup_test_config_with_state_directory();
     let root = temp.path();
     for dir in ["state", "packages/app", "home"] {
@@ -263,26 +263,26 @@ fn deploy_then_conflict() -> ApplyFixture {
         ),
     )
     .unwrap();
-    ApplyFixture {
+    DeployFixture {
         temp,
         fresh,
         edited,
     }
 }
 
-fn apply_to_the_conflict(fixture: &ApplyFixture) -> PtyRun {
+fn deploy_to_the_conflict(fixture: &DeployFixture) -> PtyRun {
     let mut run = PtyRun::spawn(&fixture.temp, &["apply"]);
     run.wait_for_text("How should this conflict be resolved?");
     run
 }
 
-impl ApplyFixture {
-    // apply ended as canceled: it said so, left the conflicted target as it was,
+impl DeployFixture {
+    // deploy ended as canceled: it said so, left the conflicted target as it was,
     // and kept the record of the entry it deployed before the prompt.
     fn assert_canceled_at_the_conflict(&self, finished: &Finished) {
         assert_eq!(finished.code, Some(CANCELED), "{}", finished.output);
         assert!(
-            finished.output.contains("Apply canceled"),
+            finished.output.contains("Deploy canceled"),
             "{}",
             finished.output
         );
@@ -740,12 +740,12 @@ fn a_signal_at_a_hidden_prompt_cancels_the_install() {
     assert_canceled_unanswered(&finished, &got);
 }
 
-// apply asks about a conflict on a thread of its own, which a signal never
+// deploy asks about a conflict on a thread of its own, which a signal never
 // reaches, so the run's cancellation has to end the prompt.
 #[test]
-fn a_signal_at_a_conflict_prompt_ends_apply_as_canceled() {
+fn a_signal_at_a_conflict_prompt_ends_deploy_as_canceled() {
     let fixture = deploy_then_conflict();
-    let run = apply_to_the_conflict(&fixture);
+    let run = deploy_to_the_conflict(&fixture);
 
     run.signal(Signal::SIGINT);
     let finished = run.finish();
@@ -755,9 +755,9 @@ fn a_signal_at_a_conflict_prompt_ends_apply_as_canceled() {
 }
 
 #[test]
-fn sigterm_at_a_conflict_prompt_ends_apply_as_canceled() {
+fn sigterm_at_a_conflict_prompt_ends_deploy_as_canceled() {
     let fixture = deploy_then_conflict();
-    let run = apply_to_the_conflict(&fixture);
+    let run = deploy_to_the_conflict(&fixture);
 
     run.signal(Signal::SIGTERM);
     let finished = run.finish();
@@ -769,9 +769,9 @@ fn sigterm_at_a_conflict_prompt_ends_apply_as_canceled() {
 // Ctrl+C typed at the prompt is a key, not a signal: the run is canceled without
 // the hint about signaling again.
 #[test]
-fn ctrl_c_typed_at_a_conflict_prompt_ends_apply_as_canceled() {
+fn ctrl_c_typed_at_a_conflict_prompt_ends_deploy_as_canceled() {
     let fixture = deploy_then_conflict();
-    let mut run = apply_to_the_conflict(&fixture);
+    let mut run = deploy_to_the_conflict(&fixture);
 
     run.type_keys(b"\x03");
     let finished = run.finish();
@@ -827,7 +827,7 @@ fn assert_a_hostile_paste_is_not_echoed(mut run: PtyRun) {
 #[test]
 fn a_hostile_paste_at_a_select_is_not_echoed() {
     let fixture = deploy_then_conflict();
-    assert_a_hostile_paste_is_not_echoed(apply_to_the_conflict(&fixture));
+    assert_a_hostile_paste_is_not_echoed(deploy_to_the_conflict(&fixture));
 }
 
 #[test]

@@ -4,11 +4,11 @@ use std::fs;
 
 use common::{CLEAN, SELFIE_ENV, sandboxed_command, setup_default_test_config};
 
-// `spec info` names each entry's content source, and warns that apply runs
+// `spec info` names each entry's content source, and warns that deploy runs
 // commands for them. Nothing here runs a command: the fixture's commands are
 // listed, never executed, and `echo` keeps them inert if that ever changes.
 #[test]
-fn spec_info_lists_dotfile_sources_and_warns_that_apply_runs_commands() {
+fn spec_info_lists_dotfile_sources_and_warns_that_deploy_runs_commands() {
     let temp_dir = setup_default_test_config();
     fs::write(
         temp_dir.path().join("packages").join("sourced.yml"),
@@ -61,7 +61,7 @@ fn spec_info_lists_dotfile_sources_and_warns_that_apply_runs_commands() {
 
 // A spec with only repository files runs nothing, and must not say it does.
 #[test]
-fn spec_info_says_nothing_about_commands_when_apply_runs_none() {
+fn spec_info_says_nothing_about_commands_when_deploy_runs_none() {
     let temp_dir = setup_default_test_config();
     fs::write(
         temp_dir.path().join("packages").join("plain.yml"),
@@ -90,7 +90,7 @@ fn spec_info_says_nothing_about_commands_when_apply_runs_none() {
 }
 
 // A key in an environment this run does not use leaves the spec described in
-// full, with one line saying apply would refuse it there.
+// full, with one line saying deploy would refuse it there.
 #[test]
 fn spec_info_names_a_refusal_in_another_environment() {
     let temp_dir = setup_default_test_config();

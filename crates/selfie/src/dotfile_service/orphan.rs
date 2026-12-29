@@ -19,7 +19,7 @@ use crate::{
 use super::state::{DeployEntry, DeployState};
 use crate::package::collect::{
     Collected,
-    warning::{ApplyWarning, CollectionRefusal},
+    warning::{CollectionRefusal, DeployWarning},
 };
 
 /// Why the targets the collected packages produce may not be all of them, so
@@ -86,7 +86,7 @@ pub(super) fn shortfall(collected: &Collected) -> Option<Shortfall> {
         Some(Shortfall::SetAside(name.clone()))
     } else if collected
         .warnings()
-        .any(|warning| matches!(warning, ApplyWarning::AbsentDotfilesDirectory { .. }))
+        .any(|warning| matches!(warning, DeployWarning::AbsentDotfilesDirectory { .. }))
     {
         Some(Shortfall::AbsentDotfilesDirectory)
     } else {
@@ -252,7 +252,7 @@ impl Findings {
 /// one whose file is still there and, when the catalog may be short, warning
 /// once instead.
 ///
-/// `owner` limits the check to one package's records, for an apply of that
+/// `owner` limits the check to one package's records, for a deploy of that
 /// package alone. Sends nothing when there is nothing to say, and changes
 /// nothing: the caller decides whether to [`settle`](Findings::settle).
 pub(super) async fn check<F: FileSystem>(

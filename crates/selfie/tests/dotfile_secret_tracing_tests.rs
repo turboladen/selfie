@@ -23,7 +23,7 @@ use tracing_subscriber::fmt::MakeWriter;
 use selfie::{
     config::SelfieConfigBuilder,
     dotfile_service::{
-        port::{ApplyOptions, DotfileService},
+        port::{DeployOptions, DotfileService},
         service::DotfileServiceImpl,
     },
     fs::RealFileSystem,
@@ -145,18 +145,18 @@ async fn no_tracing_record_contains_a_resolved_secret() {
         config,
         CancellationToken::new(),
         // Not `RealPrivilege`: the answer would depend on how the suite was
-        // invoked, and `sudo cargo test` would refuse the apply this test needs.
+        // invoked, and `sudo cargo test` would refuse the deploy this test needs.
         SudoPolicy::new(Unprivileged),
     );
 
     let events: Vec<PackageEvent> = service
-        .apply_all(ApplyOptions::default())
+        .deploy_all(DeployOptions::default())
         .await
         .collect()
         .await;
 
     // Positive control: the run genuinely produced and handled the secret. Without
-    // this the test would pass if the apply had quietly done nothing.
+    // this the test would pass if the deploy had quietly done nothing.
     assert_eq!(
         std::fs::read_to_string(&template_target).unwrap(),
         format!("key: {SECRET}\n"),
@@ -173,7 +173,7 @@ async fn no_tracing_record_contains_a_resolved_secret() {
             e,
             PackageEvent::DotfileDeployed { .. } | PackageEvent::DotfileConflict { .. }
         )),
-        "expected the apply to produce a dotfile outcome"
+        "expected the deploy to produce a dotfile outcome"
     );
 
     let log = String::from_utf8_lossy(&captured.lock().unwrap()).into_owned();

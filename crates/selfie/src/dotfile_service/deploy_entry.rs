@@ -26,7 +26,7 @@ use crate::{
     parts::Composed as _,
 };
 
-use super::apply::EntryOutcome;
+use super::deploy_run::EntryOutcome;
 use super::refusal::{
     TargetContent, classify_write, guard_refusal, read_target_state, readable_or_refusal,
     refusal_for,
@@ -89,7 +89,7 @@ pub(super) enum Decided<'a> {
     BeforePrompt,
 }
 
-/// The deploy state an apply reads, and whether the run writes and records.
+/// The deploy state a deploy reads, and whether the run writes and records.
 ///
 /// Only a real run holds [`Record`](Self::Record), so only a real run writes a
 /// repository-file entry, and every such write has a state to be recorded in.
@@ -512,7 +512,7 @@ async fn perform_deploy<F: FileSystem>(
         // Without this, two entries naming one target destroy the very thing the
         // copy exists for: the first copies the user's file, the second finds the
         // first entry's output, copies that, and the prune deletes the user's.
-        // Two entries can name one target -- an apply covers every package, and
+        // Two entries can name one target -- a deploy covers every package, and
         // the only same-target check anywhere looks inside a single package.
         Some(existing) => (existing.clone(), None),
         None => match keep_current(filesystem, unit, bytes, former) {
@@ -810,7 +810,7 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         EventSender::new_with_context(
             tx,
-            OperationType::DotfileApply,
+            OperationType::DotfileDeploy,
             String::new(),
             String::new(),
             OperationContext::default(),
@@ -848,8 +848,8 @@ mod tests {
 
     // A target an earlier entry already settled is still written as the last read
     // found it, here the decision's own: one that found it absent keeps what is there. Two entries reach this arm only when they share a
-    // deploy-state key, which apply refuses as a collision first, so it is held
-    // here rather than through apply.
+    // deploy-state key, which deploy refuses as a collision first, so it is held
+    // here rather than through deploy.
     #[tokio::test]
     async fn a_target_already_settled_and_last_read_as_absent_keeps_what_is_there() {
         let mut fs = MockFileSystem::new();

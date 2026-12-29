@@ -309,7 +309,7 @@ fn display_validation_result(validation_result: &ValidationResultData, display: 
             display_validation_success_card(validation_result, display);
 
             // A valid package can still carry informational notices — the
-            // apply-time command count is one, and it exists precisely to be
+            // deploy-time command count is one, and it exists precisely to be
             // seen. Gating the table on the outcome would hide it from every
             // package that has nothing else wrong, which is most of them.
             display_validation_issues_table(validation_result, display);

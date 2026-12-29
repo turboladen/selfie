@@ -123,16 +123,16 @@ fn a_doubtful_mode_for_another_environment_is_a_notice() {
     }
 }
 
-// Apply does not deploy a shared entry that this environment overrides, however the two
-// spell the target, so its mode draws a notice and apply says nothing of it. Each entry
+// Deploy does not deploy a shared entry that this environment overrides, however the two
+// spell the target, so its mode draws a notice and deploy says nothing of it. Each entry
 // of this environment draws the warning, also the second of two for one target, and so does
 // a shared one that only another environment overrides.
 #[test]
 fn a_doubtful_mode_of_an_overridden_shared_entry_is_a_notice() {
     let other = |target: &str| format!("      - source: app/other\n        target: {target}\n");
-    // `applied` is what apply says once it has deployed an entry with the mode: about the
+    // `warned` is what deploy says once it has deployed an entry with the mode: about the
     // first on every run, and about the second when it next reads the target.
-    for (mode, says, applied) in [
+    for (mode, says, warned) in [
         (
             "0600",
             "is executable, but its entry's mode",
@@ -216,7 +216,7 @@ fn a_doubtful_mode_of_an_overridden_shared_entry_is_a_notice() {
                     let deployed = fs::metadata(&target).unwrap().permissions().mode();
                     assert_eq!(deployed & 0o777, 0o644, "{case}");
                     assert_eq!(fs::read_to_string(&target).unwrap(), "y\n", "{case}");
-                    assert!(!shown(&run).contains(applied), "{case}");
+                    assert!(!shown(&run).contains(warned), "{case}");
                 }
             }
         }
@@ -314,7 +314,7 @@ fn an_owner_only_file_of_another_environment_is_a_notice() {
     }
 }
 
-// Apply does not copy the file of a shared entry that this environment overrides, however
+// Deploy does not copy the file of a shared entry that this environment overrides, however
 // the two spell the target. An override in another environment leaves it deployed here.
 #[test]
 fn an_owner_only_file_of_an_overridden_shared_entry_is_a_notice() {
@@ -392,8 +392,8 @@ fn an_owner_only_file_of_a_second_entry_for_one_target_is_a_warning() {
 }
 
 // Under a umask that closes every new file to others, the target cannot come out open, so
-// validation only notes it and apply says nothing. A target that is there already and open
-// still draws apply's warning.
+// validation only notes it and deploy says nothing. A target that is there already and open
+// still draws deploy's warning.
 #[test]
 fn a_umask_that_keeps_others_out_turns_the_warning_into_a_notice() {
     for (umask, code, on_target, warned) in [
@@ -420,13 +420,13 @@ fn a_umask_that_keeps_others_out_turns_the_warning_into_a_notice() {
         }
 
         let validated = run_sandboxed_under_umask(&temp, umask, &["spec", "validate", "app"]);
-        let applied = run_sandboxed_under_umask(&temp, umask, &["apply"]);
+        let deployed = run_sandboxed_under_umask(&temp, umask, &["apply"]);
 
         let output = shown(&validated);
         assert_eq!(validated.code, Some(code), "{umask}: {output}");
         assert!(output.contains("Only you can access"), "{umask}: {output}");
-        let output = shown(&applied);
-        assert_eq!(applied.code, Some(CLEAN), "{umask}: {output}");
+        let output = shown(&deployed);
+        assert_eq!(deployed.code, Some(CLEAN), "{umask}: {output}");
         assert_eq!(
             output.contains("Only you can access"),
             warned,

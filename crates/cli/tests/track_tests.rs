@@ -60,7 +60,7 @@ fn already_tracking_names_the_target_the_spec_holds() {
 // The library guards this for the three commands that reach it, but this answer
 // is given before the library is called at all, so it needs the rule itself.
 #[test]
-fn already_tracking_refuses_an_entry_apply_would_refuse() {
+fn already_tracking_refuses_an_entry_deploy_would_refuse() {
     let temp = setup_default_test_config();
     let home = temp.path().canonicalize().unwrap();
 

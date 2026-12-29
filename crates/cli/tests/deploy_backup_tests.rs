@@ -134,7 +134,7 @@ fn deploying_to_a_new_target_announces_no_copy() {
 }
 
 // Under `--verbose` an up-to-date entry is reported by where it is deployed. The target is the
-// file a user is asking about when they read apply's output; the source alone
+// file a user is asking about when they read deploy's output; the source alone
 // sends them into the packages repository to work it out.
 #[test]
 fn an_up_to_date_dotfile_names_its_target() {
@@ -218,12 +218,12 @@ fn the_diff_of_a_private_entry_needs_the_flag() {
 fn a_file_whose_mode_alone_changes_is_named_at_every_verbosity() {
     let (temp, target) = one_dotfile("same\n", Some("same\n"));
     with_modes(&temp, &target, Some("0600"), 0o644);
-    let apply = || {
+    let deploy = || {
         let output = sandboxed_command(&temp).arg("apply").assert().code(CLEAN);
         String::from_utf8_lossy(&output.get_output().stdout).into_owned()
     };
 
-    let stdout = apply();
+    let stdout = deploy();
     let lines: Vec<&str> = stdout.lines().collect();
     let row = lines
         .iter()
@@ -234,7 +234,7 @@ fn a_file_whose_mode_alone_changes_is_named_at_every_verbosity() {
         "changed mode of ~/target/config.toml from 0644 to 0600"
     );
 
-    let settled = apply();
+    let settled = deploy();
     assert!(!settled.contains("config.toml"), "{settled}");
 }
 

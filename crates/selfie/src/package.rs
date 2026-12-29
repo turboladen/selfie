@@ -113,7 +113,7 @@ impl GetPackage {
 /// Where a dotfile's content comes from.
 ///
 /// `Template` and `Provider` are secret-bearing: their content is produced by
-/// running user-supplied commands at apply time, is held only in memory, and is
+/// running user-supplied commands at deploy time, is held only in memory, and is
 /// never recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContentSource<'a> {
@@ -141,7 +141,7 @@ impl ContentSource<'_> {
 }
 
 /// Where an entry's content comes from, as `selfie dotfiles list` and the MCP
-/// server's human-readable fallback say it. Apply's events carry a
+/// server's human-readable fallback say it. Deploy's events carry a
 /// [`DotfileSource`](event::DotfileSource), which words it the same way.
 ///
 /// Renders references only — a repository path, a command string, var *names* —
@@ -184,7 +184,7 @@ pub(crate) fn write_command_source(
 
 /// Why an entry has no content source, and therefore cannot be deployed.
 ///
-/// A malformed entry reaches the deploy path intact, because **apply does not run
+/// A malformed entry reaches the deploy path intact, because **deploy does not run
 /// validation**: package loading splits on parse failures alone
 /// (`ListPackagesOutput::valid_packages` is `filter_map(Result::ok)`) and `selfie
 /// spec validate` is a separate, advisory command.
@@ -799,7 +799,7 @@ fn describe_unknown_key_in<F: KnownFields>(key: &str) -> crate::parts::Parts<'_>
 
 /// Re-read a package file's top level as a map of keys to opaque values.
 ///
-/// The one parse behind every unknown-key check, so apply and
+/// The one parse behind every unknown-key check, so deploy and
 /// `selfie spec validate` cannot disagree about whether a file could be read
 /// back. Empty input is an empty map: a file with no content has no keys.
 ///
@@ -811,7 +811,7 @@ pub(crate) fn parse_top_level(
     raw_yaml: &str,
 ) -> Result<HashMap<String, serde::de::IgnoredAny>, crate::yaml::ParseFailure> {
     // Not a workaround: serde-saphyr answers an empty map for empty input today.
-    // It does not document that, and the answer decides whether apply warns about
+    // It does not document that, and the answer decides whether deploy warns about
     // an empty file, so it is pinned here rather than inherited.
     if raw_yaml.is_empty() {
         return Ok(HashMap::new());
@@ -937,7 +937,7 @@ impl PrivateBecause {
 ///
 /// An unrecognized key is recorded rather than dropped, which makes
 /// `content_source` report
-/// [`InvalidEntry::UnknownKeys`] so apply refuses the entry.
+/// [`InvalidEntry::UnknownKeys`] so deploy refuses the entry.
 // The fields stay `Option`s rather than collapsing into an enum because `Package`
 // is deserialized straight from YAML, and validation has to observe "both set"
 // and "neither set" to report them.
@@ -1132,8 +1132,8 @@ pub(crate) enum PackageField {
 /// `_dotfiles:` here costs that environment its overrides — the list reads as
 /// empty, so the shared entry deploys instead of the one written for this
 /// machine.
-// `selfie spec validate` reports that `_dotfiles:`, and apply refuses the
-// package when the environment carrying it is the one being applied.
+// `selfie spec validate` reports that `_dotfiles:`, and deploy refuses the
+// package when the environment carrying it is the one in use.
 //
 // Parallel to `EnvironmentConfig`'s serde field names, for the reason given on
 // `DotfileField`; `known_environment_fields_matches_the_struct` checks both
@@ -1417,10 +1417,10 @@ impl DotfileEntry {
     /// target, or `None` when no file is there or the target was not looked at.
     // The mode of an entry with no key is never set, so a warning is all it gets. A target
     // that is owner-only keeps its mode when it is written, so it exposes nothing. That
-    // also keeps apply quiet under a umask of 077 once the target is there.
+    // also keeps deploy quiet under a umask of 077 once the target is there.
     //
     // Validation asks this too, so it reads the entry's fields and not `content_source`,
-    // whose answer is whether apply may deploy the entry. Any unknown key may be the
+    // whose answer is whether a run may deploy the entry. Any unknown key may be the
     // `mode` misspelled, and then "has no mode" would be wrong.
     pub(crate) fn exposed_target(
         &self,
@@ -1543,7 +1543,7 @@ impl DotfileEntry {
     /// How many commands `selfie apply` runs to produce this entry's content.
     ///
     /// Zero for a repository file. One for a provider. One per binding for a
-    /// template. Used to report apply-time execution and to say what a dry run is
+    /// template. Used to report deploy-time execution and to say what a dry run is
     /// declining to do.
     pub fn command_count(&self) -> usize {
         match self.content_source() {
@@ -1551,7 +1551,7 @@ impl DotfileEntry {
             Ok(ContentSource::Template { vars, .. }) => vars.len(),
             Ok(ContentSource::RepoFile(_)) => 0,
             // An entry that cannot deploy runs nothing, so the advisory notice
-            // counting apply-time commands correctly omits it.
+            // counting deploy-time commands correctly omits it.
             Err(_) => 0,
         }
     }
@@ -1974,7 +1974,7 @@ impl Package {
     /// Both loaders — the YAML repository and sync's own parse — go through here.
     ///
     /// Deriving the keys here rather than on demand keeps the YAML parse at load
-    /// time: `handle_apply` consults them once per package inside its loop, and
+    /// time: `handle_deploy` consults them once per package inside its loop, and
     /// re-parsing the file there would repeat work the loader already did.
     pub(crate) fn set_source(&mut self, path: PathBuf, raw_yaml: String, origin: SpecOrigin) {
         self.top_level_keys = top_level_keys(&raw_yaml);
@@ -2141,7 +2141,7 @@ impl Package {
         // two to an override.
         //
         // An override matching two shared entries replaces both and is listed
-        // once: listed twice, apply would deploy it twice and run a provider
+        // once: listed twice, it would be deployed twice and would run a provider
         // command twice.
         let key = |entry: &DotfileEntry| expand_target_path(home, entry.target().as_written());
         let env_keys: Vec<TargetPath> = env_dotfiles.iter().map(key).collect();
@@ -2170,7 +2170,7 @@ impl Package {
     /// The entries that concern `environment`: each of its own, and each shared one it
     /// does not override.
     // Not `effective_dotfiles`, which keeps the first of two entries of the environment that
-    // override one shared entry. Apply refuses both, and the file of the second is no less
+    // override one shared entry. Deploy refuses both, and the file of the second is no less
     // private for that.
     pub(crate) fn entries_concerning<H: HomeDir + ?Sized>(
         &self,
@@ -2445,7 +2445,7 @@ mod package_tests {
 
     // The key is recorded rather than rejected, so one typo does not fail the
     // whole file, and it is available without the raw YAML -- which is what lets
-    // apply and the writer see it.
+    // deploy and the writer see it.
     #[test]
     fn an_environment_records_a_key_it_does_not_model() {
         let env: EnvironmentConfig =
@@ -2627,7 +2627,7 @@ vars: {}
         // over a credentials target.
         //
         // The refusal has to live here, on the entry, rather than only in
-        // `Package::validate`: apply never runs validation, so a validation-only
+        // `Package::validate`: deploy never runs validation, so a validation-only
         // check would let the unrendered template deploy.
         let entry = entry_from_yaml(
             "source: creds.tpl\ntarget: ~/.gem/credentials\nvar:\n  api_key: op read x\n",
@@ -2778,7 +2778,7 @@ vars: {}
         assert_eq!(
             entry.command_count(),
             0,
-            "apply runs nothing for it, so the advisory must not promise otherwise"
+            "deploy runs nothing for it, so the advisory must not promise otherwise"
         );
     }
 
@@ -2809,7 +2809,7 @@ vars: {}
             let entry = entry_from_yaml(&format!(
                 "source: creds.tpl\ntarget: ~/.x\nvars:\n  \"{name}\": op read x\n"
             ));
-            let refused_by_apply = matches!(entry.content_source(), Err(InvalidEntry::VarName(_)));
+            let refused_by_deploy = matches!(entry.content_source(), Err(InvalidEntry::VarName(_)));
 
             let package: Package = crate::yaml::parse(&format!(
                 "name: creds\nenvironments:\n  test:\n    install: echo i\ndotfiles:\n  \
@@ -2824,8 +2824,8 @@ vars: {}
                 .any(|i| i.message().contains("is not valid"));
 
             assert_eq!(
-                refused_by_apply, reported_by_validate,
-                "'{name}': apply refuses={refused_by_apply}, validate reports={reported_by_validate}"
+                refused_by_deploy, reported_by_validate,
+                "'{name}': deploy refuses={refused_by_deploy}, validate reports={reported_by_validate}"
             );
         }
     }
@@ -3061,7 +3061,7 @@ environments:
     }
 
     // A file the check could not read back is not a clean file. Reporting no keys
-    // here is what let apply deploy a package nothing had looked at (selfie-5j5j).
+    // here is what let a run deploy a package nothing had looked at (selfie-5j5j).
     #[test]
     fn a_file_that_cannot_be_re_read_is_unchecked_rather_than_clean() {
         assert!(
@@ -3131,7 +3131,7 @@ environments:
         assert_eq!(package.path(), std::path::Path::new("/packages/myapp.yml"));
     }
 
-    // The load-time derivation carries the unchecked state too, so apply learns
+    // The load-time derivation carries the unchecked state too, so deploy learns
     // about it without re-parsing the file inside its loop.
     #[test]
     fn set_source_carries_a_file_it_could_not_re_read() {

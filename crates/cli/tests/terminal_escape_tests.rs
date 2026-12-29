@@ -99,7 +99,7 @@ fn torture() -> tempfile::TempDir {
         format!("name: loose\ndotfiles:\n  - source: loose.conf\n    target: \"~/.lo{HOSTILE}\"\n"),
     )
     .unwrap();
-    // A target that already holds other content, so apply shows a conflict
+    // A target that already holds other content, so deploy shows a conflict
     // diff of the source's content, tab and escape sequence included.
     fs::write(
         home.join(
@@ -541,7 +541,7 @@ fn check_a_refused_target_is_logged_escaped_on_one_line(command: &[&str]) {
         ),
     )
     .unwrap();
-    // A directory at the target, which apply refuses to replace.
+    // A directory at the target, which deploy refuses to replace.
     fs::create_dir_all(temp.path().join("t\u{200b}\u{202e}\nx")).unwrap();
 
     let run = run(&temp, &[&["--verbose"], command].concat(), false);
@@ -560,7 +560,7 @@ fn check_a_refused_target_is_logged_escaped_on_one_line(command: &[&str]) {
 }
 
 #[test]
-fn apply_logs_a_refused_target_escaped_on_one_line() {
+fn deploy_logs_a_refused_target_escaped_on_one_line() {
     check_a_refused_target_is_logged_escaped_on_one_line(&["apply"]);
 }
 
@@ -589,7 +589,7 @@ fn a_colored_run_writes_a_plain_log() {
     assert!(run.printed.contains("\u{1b}["), "{:?}", run.printed);
 }
 
-// A refusal names its source and target in a library sentence, and a real apply
+// A refusal names its source and target in a library sentence, and a real deploy
 // prints it on stderr: the sequence shows escaped, and no ESC reaches stderr.
 #[test]
 fn a_refusal_naming_a_hostile_path_shows_it_escaped() {
@@ -605,7 +605,7 @@ fn a_refusal_naming_a_hostile_path_shows_it_escaped() {
         ),
     )
     .unwrap();
-    // A directory at the target, which apply refuses to replace.
+    // A directory at the target, which deploy refuses to replace.
     fs::create_dir_all(temp.path().join(".esc\u{1b}[2J")).unwrap();
 
     let output = sandboxed_std_command(&temp)
@@ -621,7 +621,7 @@ fn a_refusal_naming_a_hostile_path_shows_it_escaped() {
     );
 }
 
-// A refused entry names its source and target as paths, so on `apply` and
+// A refused entry names its source and target as paths, so on `deploy` and
 // `dotfiles drift` a U+200B in one shows escaped, and a line feed in one does
 // not split the line.
 #[test]
@@ -639,7 +639,7 @@ fn a_refusal_names_its_target_as_a_path() {
         ),
     )
     .unwrap();
-    // A directory at each target, which apply refuses to replace.
+    // A directory at each target, which deploy refuses to replace.
     fs::create_dir_all(temp.path().join("t\u{200B}x")).unwrap();
     fs::create_dir_all(temp.path().join("l\nf")).unwrap();
 
@@ -750,10 +750,10 @@ fn a_replaced_link_warning_names_its_paths_as_paths() {
     assert!(!stderr.contains('\u{200B}'), "{stderr:?}");
 }
 
-// A named package with nothing to apply in the environment names both as names,
+// A named package with nothing to deploy in the environment names both as names,
 // so a U+200B in the environment shows escaped.
 #[test]
-fn a_package_with_nothing_to_apply_names_the_environment_as_a_name() {
+fn a_package_with_nothing_to_deploy_names_the_environment_as_a_name() {
     let temp = setup_default_test_config();
     let packages = temp.path().join("packages");
     fs::create_dir_all(&packages).unwrap();
@@ -1382,7 +1382,7 @@ fn a_spec_file_named_with_a_visible_blank_shows_it_escaped() {
 }
 
 // A dotfile target holding U+2800 or U+3000 shows each as an escape in the
-// plan apply prints.
+// plan deploy prints.
 #[test]
 fn a_target_holding_a_visible_blank_shows_it_escaped() {
     let temp = setup_default_test_config();
@@ -1751,7 +1751,7 @@ fn spec_validate_names_a_collisions_target_escaped_on_one_row() {
         for row in rows {
             assert!(row.contains(r"~/t\u{200b}x\nl"), "{args:?}: {row}");
             assert!(
-                row.contains("so apply deploys none of them there"),
+                row.contains("so none of them is deployed there"),
                 "{args:?}: {row}"
             );
             assert!(!row.contains('\u{200B}'), "{args:?}: {row:?}");

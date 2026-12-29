@@ -54,7 +54,7 @@ where
     // against an empty one: every entry then shows as untracked, which is the
     // honest answer while the file cannot be read.
     //
-    // `recordable` says whether an apply could record an entry: the state was read,
+    // `recordable` says whether a deploy could record an entry: the state was read,
     // and its directory's permissions let it be written.
     let (deploy_state, recordable) = match load_deploy_state(
         filesystem,
@@ -75,7 +75,7 @@ where
         }
     };
 
-    // One refusal for each thing collection refused, as apply counts them: a drift
+    // One refusal for each thing collection refused, as deploy counts them: a drift
     // report missing every standalone dotfile, or a package it never examined,
     // must not read as all clear.
     let mut tally = DriftTally {
@@ -90,7 +90,7 @@ where
     if token.is_cancelled() {
         return None;
     }
-    // Sent where apply sends it, once the run is known to carry on.
+    // Sent where deploy sends it, once the run is known to carry on.
     crate::package::collect::unchecked::send_unchecked_line(
         sender,
         collection_refusals,
@@ -112,14 +112,14 @@ where
         &home,
         config.environment(),
     );
-    // The same question apply asks, so the two commands cannot answer
-    // differently about one file. Drift reporting a package clean while apply
+    // The same question deploy asks, so the two commands cannot answer
+    // differently about one file. Drift reporting a package clean while deploy
     // refuses it is worse than either answer alone: it sends a reader to run the
     // command that will not run. A package refused whole has no entry examined
     // at all, so its reason is reported against the package.
     let (packages, refused) = refuse_up_front(catalog.packages, config.environment(), sender).await;
     tally.refused += refused.len();
-    // As apply announces: only for a run still going.
+    // As deploy announces: only for a run still going.
     if token.is_cancelled() {
         return None;
     }
@@ -142,7 +142,7 @@ where
         let base_dir = super::classify::base_dir(package);
         let source_base = super::classify::source_base(config, package);
 
-        // The same collisions apply refuses, so drift refuses the same entries.
+        // The same collisions deploy refuses, so drift refuses the same entries.
         let collisions = PackageCollisions::of(package, &home, config.environment(), &across);
 
         for scoped in &package.effective_dotfiles(&home, Some(config.environment())) {
@@ -153,9 +153,9 @@ where
                 return None;
             }
 
-            // Refused for the same reasons apply refuses it, in the same order. A
+            // Refused for the same reasons deploy refuses it, in the same order. A
             // drift check that described an undeployable entry differently would
-            // send the user looking for a different problem from the one apply
+            // send the user looking for a different problem from the one deploy
             // reports, and every refusal counts: a green result over an entry drift
             // never examined is a false success.
             let repo = match classify_entry(
@@ -172,7 +172,7 @@ where
                 // to compare against, and resolving them here would run the user's
                 // commands: leaking content into a read-only operation and
                 // prompting for authentication. Classified first all the same, so
-                // an entry apply would refuse is reported as refused rather than as
+                // an entry deploy would refuse is reported as refused rather than as
                 // merely unverifiable.
                 //
                 // Reported as unverifiable rather than counted as drift or as a
@@ -244,12 +244,12 @@ where
                     target_checksum.as_deref(),
                 )
                 .map(|drift| match drift {
-                    // Both names promise that an apply settles the entry, and apply
+                    // Both names promise that a deploy settles the entry, and deploy
                     // stops while it cannot read or write the records.
                     DriftType::New | DriftType::MatchesNotRecorded if !recordable => {
                         DriftType::NotTracked
                     }
-                    // Only the content matches, and an apply would change the file.
+                    // Only the content matches, and a deploy would change the file.
                     DriftType::MatchesNotRecorded if mode.is_some() => DriftType::NotTracked,
                     drift => drift,
                 });
@@ -277,8 +277,8 @@ where
     if token.is_cancelled() {
         return None;
     }
-    // Drift reports and writes nothing, so a gone orphan's record is left for an
-    // apply to drop.
+    // Drift reports and writes nothing, so a gone orphan's record is left for a
+    // deploy to drop.
     let findings = orphan::check(filesystem, catalog, config, &deploy_state, None, sender).await;
     tally.orphaned = findings.reported;
     tally.unjudged = findings.unjudged;

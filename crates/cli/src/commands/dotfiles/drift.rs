@@ -12,9 +12,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::{
-    apply_advice::{ForApply, apply_advice, stops_apply},
     commands::common::create_dotfile_service,
     config::CliConfig,
+    deploy_advice::{ForDeploy, deploy_advice, stops_deploy},
     display_manager::DisplayManager,
     event_processor::{EventProcessor, Exit},
 };
@@ -37,11 +37,11 @@ pub(crate) async fn handle_drift(
     // The default rendering prints the summary at the level of the library's
     // verdict: drift or an orphan found is a warning, a refusal an error.
     let processor = EventProcessor::new(display.clone());
-    let mut apply_stopped = false;
-    let mut found = ForApply::default();
+    let mut deploy_stopped = false;
+    let mut found = ForDeploy::default();
     let result = processor
         .process_events(event_stream, |event| {
-            apply_stopped |= stops_apply(event);
+            deploy_stopped |= stops_deploy(event);
             if let PackageEvent::Completed {
                 result:
                     OperationResult::Success(OperationSuccess::DotfileDriftChecked {
@@ -52,9 +52,9 @@ pub(crate) async fn handle_drift(
                     }),
                 ..
             } = event
-                && !apply_stopped
+                && !deploy_stopped
             {
-                found = ForApply {
+                found = ForDeploy {
                     new: *new_count,
                     drifted: *drift_count,
                     matches_not_recorded: *matches_not_recorded_count,
@@ -63,7 +63,7 @@ pub(crate) async fn handle_drift(
             false
         })
         .await;
-    for advice in apply_advice(found) {
+    for advice in deploy_advice(found) {
         display.print_suggestion(advice);
     }
 

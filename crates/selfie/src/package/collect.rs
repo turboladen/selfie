@@ -12,7 +12,7 @@ pub(crate) mod directory;
 pub(crate) mod unchecked;
 pub(crate) mod warning;
 
-use warning::{ApplyWarning, CollectionRefusal, Finding};
+use warning::{CollectionRefusal, DeployWarning, Finding};
 
 /// What collecting the packages an operation covers found.
 pub(crate) struct Collected {
@@ -55,7 +55,7 @@ impl Collected {
     }
 
     /// What collection found worth saying and refused nothing, in order.
-    pub(crate) fn warnings(&self) -> impl Iterator<Item = &ApplyWarning> {
+    pub(crate) fn warnings(&self) -> impl Iterator<Item = &DeployWarning> {
         self.findings.iter().filter_map(|finding| match finding {
             Finding::Warning(warning) => Some(warning),
             Finding::Refusal(_) => None,
@@ -233,7 +233,7 @@ impl Listed {
                 match Unlisted::classify(error, dotfiles_directory_is_expected) {
                     Unlisted::OrdinarilyAbsent => {}
                     Unlisted::Absent { path, reason } => {
-                        findings.push(Finding::Warning(ApplyWarning::AbsentDotfilesDirectory {
+                        findings.push(Finding::Warning(DeployWarning::AbsentDotfilesDirectory {
                             path,
                             reason,
                         }))
@@ -300,7 +300,7 @@ impl Listed {
         // and however many there are. Names are spec file names with case folded, as
         // package lookup resolves them. A packages/ spec that failed to parse, or whose
         // name several packages/ files claim, still claims it: deploying the dotfiles/
-        // copy in its place would apply a file the user did not mean. The reason names
+        // copy in its place would deploy a file the user did not mean. The reason names
         // the first thing to fix in packages/: an ambiguity before a failed parse.
         let mut set_aside = Vec::new();
         let mut unloadable_claims = HashSet::new();
@@ -325,7 +325,7 @@ impl Listed {
                         "' found in both packages/ and dotfiles/ — using the packages/ version",
                     )
                 };
-                findings.push(Finding::Warning(ApplyWarning::Named {
+                findings.push(Finding::Warning(DeployWarning::Named {
                     name: name.to_string(),
                     message: why.into(),
                 }));
@@ -357,7 +357,7 @@ impl Listed {
             let claimed = crate::package::spec_name_of(invalid.package_path())
                 .is_some_and(|name| table.is_set_aside(&name));
             findings.push(if claimed {
-                Finding::Warning(ApplyWarning::SkippedSpec(invalid))
+                Finding::Warning(DeployWarning::SkippedSpec(invalid))
             } else {
                 Finding::Refusal(CollectionRefusal::UnloadableSpec {
                     error: invalid,
@@ -583,7 +583,7 @@ impl<T: Ord> NameTable<T> {
 /// one of them has dotfiles there. `loaded` holds the files of that directory
 /// that parsed.
 // A pair of install-only specs is left to install, which refuses the name
-// itself: apply and drift would deploy and check nothing from either file.
+// itself: deploy and drift would deploy and check nothing from either file.
 pub(crate) fn ambiguity_matters(paths: &[PathBuf], loaded: &[&Package], environment: &str) -> bool {
     paths.iter().any(|path| {
         loaded
@@ -594,7 +594,7 @@ pub(crate) fn ambiguity_matters(paths: &[PathBuf], loaded: &[&Package], environm
 }
 
 /// Entries of two or more specs that deploy to one target in one environment, in
-/// order of target. Apply and drift refuse every one; validation reports them.
+/// order of target. Deploy and drift refuse every one; validation reports them.
 pub(crate) struct CrossSpecCollisions<'c> {
     groups: Vec<CrossSpecGroup<'c>>,
 }
@@ -1040,7 +1040,7 @@ mod tests {
         assert!(matches!(
             collected.findings.as_slice(),
             [Finding::Warning(
-                ApplyWarning::AbsentDotfilesDirectory { .. }
+                DeployWarning::AbsentDotfilesDirectory { .. }
             )]
         ));
     }

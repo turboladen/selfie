@@ -73,7 +73,7 @@ where
 
     // Refused specs are taken out before the statistics and the environment
     // filter, both of which read the mapping a refused spec cannot be trusted to
-    // hold. The rule follows the environments the listing shows: apply's question
+    // hold. The rule follows the environments the listing shows: deploy's question
     // in this one, and any environment's when every environment is shown. A
     // refused spec still answers the caller's filter, matched on its file's name
     // alone, since its description comes from the file selfie refused.

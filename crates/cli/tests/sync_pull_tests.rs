@@ -200,8 +200,8 @@ fn pull_of_a_dotfile_source_updates_its_package() {
     assert_eq!(pulled_packages(&temp_dir), ["updated: bat, cat"]);
 }
 
-// A nested source updates the package its first directory names and asks for an
-// apply. A CI workflow is nobody's, so the summary names no package for it.
+// A nested source updates the package its first directory names and asks for a
+// deploy. A CI workflow is nobody's, so the summary names no package for it.
 #[test]
 fn a_pull_reports_a_nested_source_under_its_package_and_no_other_yaml() {
     for (file, updated, notice) in [

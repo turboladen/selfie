@@ -127,8 +127,8 @@ fn dotfiles_drift_names_the_environment_escaped() {
 }
 
 #[test]
-fn apply_names_the_environment_escaped() {
-    assert_summary_names_the_environment_escaped(&["apply"], "Dotfiles applied");
+fn deploy_names_the_environment_escaped() {
+    assert_summary_names_the_environment_escaped(&["apply"], "Dotfiles deployed");
 }
 
 // The table and the summary of one listing spell the environment the same

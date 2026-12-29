@@ -31,7 +31,7 @@ where
     // Step 1: Load all packages
     progress.next(sender, "Loading specs").await;
 
-    // The collection apply makes, so the standalone specs it deploys are
+    // The collection deploy makes, so the standalone specs it deploys are
     // validated too, and a file it would not use is reported for the reason it
     // would not use it: a name several files claim, a dotfiles copy a package
     // spec shadows, or a dotfiles directory it could not list.
@@ -67,9 +67,9 @@ where
         .map(|(name, paths, base)| {
             Finding::Refusal(CollectionRefusal::AmbiguousName { name, paths, base })
         });
-    // Every unparsable file is reported, but only the ones apply could have used
+    // Every unparsable file is reported, but only the ones deploy could have used
     // are errors: a dotfiles copy a package spec shadows is not one, as it is not
-    // one for apply. Collection refuses exactly those, one refusal per file.
+    // one for deploy. Collection refuses exactly those, one refusal per file.
     //
     // Anything else collection refused is an error here: an ambiguous name is one
     // install refuses too, and an unlistable dotfiles directory may hide specs
@@ -103,7 +103,7 @@ where
     let mut across = crate::package::validate::cross_spec_issues(&packages, environment);
 
     // A dotfiles spec behind a package spec that could not be loaded is judged too,
-    // so one run finds what is wrong with both. Apply deploys none of its entries,
+    // so one run finds what is wrong with both. None of its entries is deployed,
     // so it takes no part in the collisions above.
     let selected: Vec<(&Package, SpecUse)> = packages
         .iter()
@@ -267,7 +267,7 @@ mod tests {
     }
 
     // The result of validating `packages`, and `dotfiles` as the dotfiles
-    // directory, each read from disk as apply reads them.
+    // directory, each read from disk as deploy reads them.
     async fn validated(packages: &std::path::Path, dotfiles: &std::path::Path) -> Validated {
         use crate::{fs::real::RealFileSystem, package::repository::yaml::YamlPackageRepository};
 

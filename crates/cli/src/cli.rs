@@ -157,7 +157,7 @@ pub(crate) enum ClapCommands {
     /// Deploy config files from packages to target locations
     ///
     /// Detects conflicts and drift for each file before writing it.
-    Apply(ApplyArgs),
+    Apply(DeployArgs),
 
     /// Dotfile management operations — drift, list, track
     ///
@@ -675,12 +675,12 @@ pub(crate) enum ConfigSubcommands {
     Validate,
 }
 
-/// Arguments for the apply command
+/// Arguments for the deploy command
 ///
 /// Controls how config file deployment behaves, including dry-run mode
 /// for previewing changes and auto-accept for non-interactive use.
 #[derive(Args, Debug, Clone)]
-pub(crate) struct ApplyArgs {
+pub(crate) struct DeployArgs {
     /// Specific package name (deploys all if omitted)
     #[arg(add = ArgValueCompleter::new(complete_package_names))]
     pub(crate) name: Option<String>,

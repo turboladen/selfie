@@ -105,7 +105,7 @@ fn a_provider_deploys_a_url_credential_byte_for_byte() {
         std::fs::read_to_string(temp.path().join("deployed")).unwrap(),
         leaky_text()
     );
-    assert_secret_free(&shown, FIXTURE_TOKEN, "a successful apply");
+    assert_secret_free(&shown, FIXTURE_TOKEN, "a successful deploy");
 }
 
 // A template's value is a command's stdout too.

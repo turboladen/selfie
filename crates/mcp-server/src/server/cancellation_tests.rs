@@ -212,7 +212,7 @@ async fn canceling_a_request_stops_a_dotfile_command() {
         tokio::time::timeout(
             Duration::from_secs(10),
             server.for_request(ct).selfie_apply_dotfiles(
-                rmcp::handler::server::wrapper::Parameters(super::ApplyParam {
+                rmcp::handler::server::wrapper::Parameters(super::DeployParam {
                     name: None,
                     dry_run: false,
                     auto_accept: false,

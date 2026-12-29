@@ -15,7 +15,7 @@ use crate::validation::ValidationLevel;
 #[derive(Clone)]
 pub(crate) enum Finding {
     /// Worth saying, and refusing nothing.
-    Warning(ApplyWarning),
+    Warning(DeployWarning),
     /// One refusal for an operation over every package.
     Refusal(CollectionRefusal),
 }
@@ -33,13 +33,13 @@ impl Finding {
     /// run asked for `name` alone has no reason to report.
     pub(crate) fn is_about_another_name(&self, name: &str) -> bool {
         let about = match self {
-            Self::Warning(ApplyWarning::SkippedSpec(error))
+            Self::Warning(DeployWarning::SkippedSpec(error))
             | Self::Refusal(CollectionRefusal::UnloadableSpec { error, .. }) => {
                 crate::package::spec_name_of(error.package_path())
             }
-            Self::Warning(ApplyWarning::Named { name, .. })
+            Self::Warning(DeployWarning::Named { name, .. })
             | Self::Refusal(CollectionRefusal::AmbiguousName { name, .. }) => Some(name.clone()),
-            Self::Warning(ApplyWarning::AbsentDotfilesDirectory { .. })
+            Self::Warning(DeployWarning::AbsentDotfilesDirectory { .. })
             | Self::Refusal(CollectionRefusal::UnreadableDotfilesDirectory(_)) => None,
         };
         about.is_some_and(|about| about != name.to_lowercase())
@@ -71,7 +71,7 @@ impl Finding {
 /// A non-fatal warning raised while collecting packages, before any event stream
 /// exists to send it on.
 #[derive(Clone)]
-pub(crate) enum ApplyWarning {
+pub(crate) enum DeployWarning {
     /// A dotfiles-directory spec that could not be parsed, under a name the
     /// package directory claims, so nothing would have used it.
     SkippedSpec(crate::package::port::PackageParseError),
@@ -88,7 +88,7 @@ pub(crate) enum ApplyWarning {
     Named { name: String, message: Message },
 }
 
-impl ApplyWarning {
+impl DeployWarning {
     /// Emit this warning on the event stream, as the event its kind calls for.
     pub(crate) async fn send(&self, sender: &crate::package::event::EventSender) {
         // A skipped spec travels typed so each adapter renders it; everything else
@@ -228,7 +228,7 @@ impl CollectionRefusal {
     }
 }
 
-/// The failure for a named apply that no collected package answers.
+/// The failure for a named deploy that no collected package answers.
 pub(crate) fn no_such_package(
     name: &str,
     packages: &[crate::package::Package],
@@ -242,7 +242,7 @@ pub(crate) fn no_such_package(
     // named" would send the user looking for a file they may be looking at.
     let requested = name.to_lowercase();
     let unloadable = findings.iter().any(|finding| match finding {
-        Finding::Warning(ApplyWarning::SkippedSpec(error))
+        Finding::Warning(DeployWarning::SkippedSpec(error))
         | Finding::Refusal(CollectionRefusal::UnloadableSpec { error, .. }) => {
             crate::package::spec_name_of(error.package_path())
                 .is_some_and(|spec_name| spec_name == requested)
@@ -252,7 +252,7 @@ pub(crate) fn no_such_package(
 
     // An ambiguity is asked first: it is the first thing to fix, since removing a
     // file may remove the one that failed to parse.
-    // Whether or not the ambiguity mattered to an apply of everything: every file
+    // Whether or not the ambiguity mattered to a deploy of everything: every file
     // claiming the name was left out, so the name finds nothing.
     let ambiguous = findings
         .iter()
@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn a_run_for_one_name_reports_a_finding_about_no_name() {
-        let finding = Finding::Warning(ApplyWarning::AbsentDotfilesDirectory {
+        let finding = Finding::Warning(DeployWarning::AbsentDotfilesDirectory {
             path: PathBuf::from("/d"),
             reason: crate::fs::AbsentReason::Empty,
         });
@@ -341,7 +341,7 @@ mod tests {
     #[test]
     fn only_a_warning_not_about_another_name_is_a_warning_for_a_name() {
         let named = |name: &str| {
-            Finding::Warning(ApplyWarning::Named {
+            Finding::Warning(DeployWarning::Named {
                 name: name.to_string(),
                 message: Parts::new().into(),
             })

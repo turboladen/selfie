@@ -6,7 +6,7 @@ use std::path::Path;
 use common::{CLEAN, FOUND, SELFIE_ENV, sandboxed_command, setup_default_test_config};
 use console::measure_text_width;
 
-// `apply` and `dotfiles drift` print a table, one row per entry, its columns
+// `deploy` and `dotfiles drift` print a table, one row per entry, its columns
 // fixed before the first row. Columns are measured from the start of the line
 // as a terminal shows it.
 
@@ -197,11 +197,11 @@ fn a_drifted_row_lines_up_with_an_unverified_one() {
     );
 }
 
-// A plain apply of fresh targets keeps no copy and settles no conflict, and
+// A plain deploy of fresh targets keeps no copy and settles no conflict, and
 // still names every file it wrote. No line announces an entry before its
 // deploy, which would name it twice.
 #[test]
-fn a_plain_apply_names_each_file_it_deployed() {
+fn a_plain_deploy_names_each_file_it_deployed() {
     let temp_dir = setup_default_test_config();
     let root = temp_dir.path();
     package(root, "app", &["a", "much/longer-name"], "");

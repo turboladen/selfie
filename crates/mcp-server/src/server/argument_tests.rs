@@ -164,7 +164,7 @@ async fn every_tool_refuses_a_call_with_an_unknown_argument() {
 // A misspelled `dry_run` deploys nothing. The control is the same call spelled
 // correctly without it, which writes the target.
 #[tokio::test]
-async fn apply_with_a_misspelled_dry_run_deploys_nothing() {
+async fn deploy_with_a_misspelled_dry_run_deploys_nothing() {
     let temp = tempfile::TempDir::new().unwrap();
     let packages = temp.path().join("packages");
     let target = temp.path().join("deployed.conf");

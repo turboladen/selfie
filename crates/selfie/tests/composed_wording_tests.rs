@@ -48,7 +48,7 @@ fn a_dry_runs_summary_is_worded_whole() {
     use selfie::package::event::{DryRunCounts, OperationSuccess, StepCount};
 
     let shown = [(2, 1), (0, 0)].map(|(would_deploy, unverified)| {
-        OperationSuccess::DotfilesApplied {
+        OperationSuccess::DotfilesDeployed {
             deployed_count: 0,
             up_to_date_count: 3,
             dry_run: Some(DryRunCounts {
@@ -100,7 +100,7 @@ const SUCCESSES: &[&str] = &[
     "Package 'tool' removed from /p/tool.yml (had 1 dependent package(s))",
     "Spec listing completed with 2 valid spec(s) and 1 refused spec(s) in environment 'env'",
     "Spec validation completed in environment 'env': 3 package(s) validated, 1 with errors, 1 with warnings, 0 unparsable, 0 ambiguous or unlistable, 1 other warning(s)",
-    "Dotfiles applied in environment 'env': 1 deployed, 1 up to date, 0 conflict(s), 1 refused, 1 failed, 1 orphaned",
+    "Dotfiles deployed in environment 'env': 1 deployed, 1 up to date, 0 conflict(s), 1 refused, 1 failed, 1 orphaned",
     "Dotfile drift check in environment 'env': 1 new, 1 drifted out of 3, 1 matching but not recorded, 0 refused, 1 not verifiable, 1 orphaned, 1 not checked for orphans",
     "Now tracking '/p/tool.yml' in spec 'tool'",
     "Pushed 2 commits to remote",
@@ -154,10 +154,10 @@ const STATE_VALUES: &[&str] = &[
     "state_directory '/s/state' is not there yet, so nothing shows as deployed; selfie creates it on the first write. Correct the setting if that path is a typo",
     "state_directory '/s/state' is not there yet, so nothing shows as deployed. The deploy state cannot be written: the state directory '/s/state' is not there, and selfie cannot create it under '/s/' (permission denied). Correct state_directory if that path is a typo, or make '/s/' writable",
     "Deploy state '/s/deploy-state.yml' is empty. Delete it to start over, or restore it from a backup; continuing as though nothing had been deployed",
-    "The deploy state cannot be written: the state directory '/s/state' does not accept a new file (permission denied). Make it writable, or point state_directory elsewhere. A real apply stops before its first write, including recording a file already in place",
+    "The deploy state cannot be written: the state directory '/s/state' does not accept a new file (permission denied). Make it writable, or point state_directory elsewhere. A real deploy stops before its first write, including recording a file already in place",
     "Deployed '/s/target' but cannot record it: Cannot write deploy state '/s/deploy-state.yml': IO error: /s/deploy-state.yml: permission denied",
     "Found in sync '/s/target' but cannot record it: Cannot write deploy state '/s/deploy-state.yml': IO error: /s/deploy-state.yml: permission denied",
-    "Could not tidy the deploy state after the run, so the next apply tries again: Cannot write deploy state '/s/deploy-state.yml': IO error: /s/deploy-state.yml: permission denied",
+    "Could not tidy the deploy state after the run, so the next deploy tries again: Cannot write deploy state '/s/deploy-state.yml': IO error: /s/deploy-state.yml: permission denied",
     "Deploy state '/s/deploy-state.yml' is empty. Delete it to start over, or restore it from a backup",
     "Stopped with nothing written. The deploy state cannot be written: the state directory '/s/state' does not accept a new file (permission denied). Make it writable, or point state_directory elsewhere",
     "Stopped after failing to record '/s/target' in the deploy state; the next run re-evaluates it once the state can be written",
@@ -344,34 +344,34 @@ fn every_directory_refusal_is_worded_as_pinned() {
     );
 }
 
-// Every stop an apply with stop_on_error makes, other than the deploy state's,
+// Every stop a deploy with stop_on_error makes, other than the deploy state's,
 // is worded as pinned.
 #[test]
-fn every_apply_stop_is_worded_as_pinned() {
-    use selfie::dotfile_service::ApplyStop;
+fn every_deploy_stop_is_worded_as_pinned() {
+    use selfie::dotfile_service::DeployStop;
     use selfie::fs::DirectoryState;
     use selfie::package::event::{BaseKind, CollectionRefusal, UnreadableDotfilesDirectory};
     use selfie::package::port::{PackageListError, PackageParseError, PackageParseKind};
 
     let stops = [
-        ApplyStop::Entry {
+        DeployStop::Entry {
             target: "~/.toolrc".into(),
         },
-        ApplyStop::Package {
+        DeployStop::Package {
             name: "tool".to_string(),
         },
-        ApplyStop::Collection(CollectionRefusal::UnreadableDotfilesDirectory(
+        DeployStop::Collection(CollectionRefusal::UnreadableDotfilesDirectory(
             UnreadableDotfilesDirectory::Unlistable(PackageListError::new(
                 "/d/dots".into(),
                 DirectoryState::Unlistable(test_common::permission_denied()),
             )),
         )),
-        ApplyStop::Collection(CollectionRefusal::AmbiguousName {
+        DeployStop::Collection(CollectionRefusal::AmbiguousName {
             name: "bat".to_string(),
             paths: vec!["/p/bat.yml".into(), "/p/bat.yaml".into()],
             base: BaseKind::PackageDirectory,
         }),
-        ApplyStop::Collection(CollectionRefusal::UnloadableSpec {
+        DeployStop::Collection(CollectionRefusal::UnloadableSpec {
             error: PackageParseError::new(
                 "/p/bad.yml",
                 PackageParseKind::Unreadable(
@@ -390,9 +390,9 @@ fn every_apply_stop_is_worded_as_pinned() {
     // has a fixture.
     for stop in &stops {
         match stop {
-            ApplyStop::Entry { .. }
-            | ApplyStop::Package { .. }
-            | ApplyStop::Collection(
+            DeployStop::Entry { .. }
+            | DeployStop::Package { .. }
+            | DeployStop::Collection(
                 CollectionRefusal::UnreadableDotfilesDirectory(_)
                 | CollectionRefusal::AmbiguousName { .. }
                 | CollectionRefusal::UnloadableSpec { .. },
@@ -404,11 +404,11 @@ fn every_apply_stop_is_worded_as_pinned() {
     assert_worded(
         &shown,
         &[
-            "Stopped after failing to apply dotfile '~/.toolrc' (stop_on_error is enabled)",
-            "Stopped before applying anything: package 'tool' is refused (stop_on_error is enabled)",
-            "Stopped before applying anything: the standalone dotfiles directory could not be read (stop_on_error is enabled)",
-            "Stopped before applying anything: several spec files claim the name 'bat' (stop_on_error is enabled)",
-            "Stopped before applying anything: spec '/p/bad.yml' could not be loaded (stop_on_error is enabled)",
+            "Stopped after failing to deploy dotfile '~/.toolrc' (stop_on_error is enabled)",
+            "Stopped before deploying anything: package 'tool' is refused (stop_on_error is enabled)",
+            "Stopped before deploying anything: the standalone dotfiles directory could not be read (stop_on_error is enabled)",
+            "Stopped before deploying anything: several spec files claim the name 'bat' (stop_on_error is enabled)",
+            "Stopped before deploying anything: spec '/p/bad.yml' could not be loaded (stop_on_error is enabled)",
         ],
     );
 }

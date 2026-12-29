@@ -584,7 +584,7 @@ fn validate_all_names_an_unlistable_directory_only_in_its_results() {
 }
 
 // A spec is judged against the others, as `--all` judges every spec: a pair that
-// deploys one target is an error on the one named, naming both, as apply refuses
+// deploys one target is an error on the one named, naming both, as deploy refuses
 // both entries.
 #[test]
 fn validating_one_spec_reports_the_target_another_spec_deploys() {

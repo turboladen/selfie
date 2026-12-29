@@ -1,4 +1,4 @@
-//! Applying every entry of every selected package.
+//! Deploying every entry of every selected package.
 //!
 //! Walks the packages an operation covers and sends each entry down the path its
 //! content source calls for. Three things stop the run before the end: the caller
@@ -44,8 +44,8 @@ use super::deploy_entry::{
     record_and_save, skip_in_place,
 };
 use super::orphan::{self, Catalog};
-use super::port::ApplyOptions;
-use super::secret::{SecretApply, SecretOutcome, programs_of};
+use super::port::DeployOptions;
+use super::secret::{SecretDeploy, SecretOutcome, programs_of};
 use super::state_file::{
     DeployStateFailure, DeployStateWarning, LoadedState, Recorded, Recorder, StateLoad,
     load_deploy_state,
@@ -53,29 +53,29 @@ use super::state_file::{
 use super::target_mode;
 use crate::package::collect::warning::CollectionRefusal;
 
-/// What an apply covers.
+/// What a deploy covers.
 pub(super) enum Scope {
     /// Every package. Carries what collecting them refused, each counted as one
     /// refusal before any package is looked at.
     All(Vec<CollectionRefusal>),
     /// Packages asked for by name, with case folded, and what collecting every
     /// package refused. Those refusals count for nothing here; each is only named
-    /// as a spec no target was compared with. A package with nothing to apply
+    /// as a spec no target was compared with. A package with nothing to deploy
     /// here is worth saying so.
     Named(String, Vec<CollectionRefusal>),
 }
 
-/// Why an apply stopped before its last entry.
+/// Why a deploy stopped before its last entry.
 ///
-/// Each stop other than the deploy state's is worded once, as an
-/// [`ApplyStop`], so no two sites that stop a run can describe the same stop
+/// Each stop other than the deploy state's is worded once, as a
+/// [`DeployStop`], so no two sites that stop a run can describe the same stop
 /// differently. The deploy state's stop is a [`DeployStateFailure`].
 enum Stop {
     /// The caller canceled the run.
     Canceled,
     /// An entry, a package or a collection refusal stopped the run while
     /// `stop_on_error` is on.
-    Refused(ApplyStop),
+    Refused(DeployStop),
     /// The deploy state could not be written, before a write or after one.
     /// Stops the run whatever `stop_on_error` says.
     Unrecorded(DeployStateFailure),
@@ -92,33 +92,33 @@ impl Stop {
     }
 }
 
-/// Why an apply with `stop_on_error` on stopped, other than over the deploy
-/// state: after a refused or failed entry, or before applying anything.
+/// Why a deploy with `stop_on_error` on stopped, other than over the deploy
+/// state: after a refused or failed entry, or before deploying anything.
 #[derive(Debug, Clone)]
-pub enum ApplyStop {
+pub enum DeployStop {
     /// An entry was refused or failed.
     Entry {
         /// The entry's target, as the package file spells it.
         target: PathBuf,
     },
     /// A package was refused whole. Packages are judged before any is walked,
-    /// so nothing was applied.
+    /// so nothing was deployed.
     Package {
         /// The package's name.
         name: String,
     },
-    /// Collecting the packages refused something, before anything was applied.
+    /// Collecting the packages refused something, before anything was deployed.
     Collection(CollectionRefusal),
 }
 
-crate::parts::display_from_parts!(ApplyStop);
+crate::parts::display_from_parts!(DeployStop);
 
-impl Composed for ApplyStop {
+impl Composed for DeployStop {
     fn parts(&self) -> Parts<'_> {
-        let before = || Parts::new().text("Stopped before applying anything: ");
+        let before = || Parts::new().text("Stopped before deploying anything: ");
         let parts = match self {
             Self::Entry { target } => Parts::new()
-                .text("Stopped after failing to apply dotfile '")
+                .text("Stopped after failing to deploy dotfile '")
                 .path(target)
                 .text("'"),
             Self::Package { name } => before().text("package '").name(name).text("' is refused"),
@@ -160,9 +160,9 @@ pub(super) enum EntryOutcome {
     Unrecorded(DeployStateFailure),
 }
 
-/// What an apply did with each entry, counted as it goes.
+/// What a deploy did with each entry, counted as it goes.
 #[derive(Default)]
-struct ApplyTally {
+struct DeployTally {
     deployed: usize,
     /// Entries whose target already holds what would be written.
     up_to_date: usize,
@@ -186,7 +186,7 @@ enum Unfinished {
     Failed,
 }
 
-impl ApplyTally {
+impl DeployTally {
     /// Count one refusal or failure, and return the stop it calls for, if any: a
     /// canceled run stops, and otherwise `stop_on_error` decides.
     // One method for both kinds, so a failure cannot get past `stop_on_error` by a
@@ -229,7 +229,7 @@ impl ApplyTally {
             + self.conflicts
             + self.refused
             + self.failed;
-        OperationSuccess::DotfilesApplied {
+        OperationSuccess::DotfilesDeployed {
             deployed_count: self.deployed,
             up_to_date_count: self.up_to_date,
             dry_run: dry_run.then_some(self.previewed),
@@ -243,32 +243,32 @@ impl ApplyTally {
     }
 }
 
-/// Everything an apply needs that does not vary from package to package.
+/// Everything a deploy needs that does not vary from package to package.
 ///
-/// Grouped because they travel together: `handle_apply` needs all seven, and
-/// builds a [`SecretApply`] from them once per package.
+/// Grouped because they travel together: `handle_deploy` needs all seven, and
+/// builds a [`SecretDeploy`] from them once per package.
 // Passed individually, these exceed clippy's too_many_arguments limit.
 #[derive(Clone, Copy)]
-pub(super) struct ApplyContext<'a, F, CR> {
+pub(super) struct DeployContext<'a, F, CR> {
     pub(super) filesystem: &'a F,
     pub(super) runner: &'a CR,
     pub(super) config: &'a SelfieConfig,
     pub(super) sender: &'a EventSender,
-    pub(super) options: &'a ApplyOptions,
+    pub(super) options: &'a DeployOptions,
     /// Waited on before a conflict is put to the resolver.
     pub(super) settle: &'a Settle,
-    /// The caller's live token. See [`SecretApply::token`].
+    /// The caller's live token. See [`SecretDeploy::token`].
     pub(super) token: &'a CancellationToken,
 }
 
-/// Core logic for applying config files
+/// Core logic for deploying config files
 ///
-/// Applies every package in `packages`, over the scope `scope` says. `None`
+/// Deploys every package in `packages`, over the scope `scope` says. `None`
 /// when the run was canceled part way, so the caller reports a cancellation
 /// rather than a result.
-pub(super) async fn handle_apply<F, CR>(
+pub(super) async fn handle_deploy<F, CR>(
     packages: &[Package],
-    ctx: &ApplyContext<'_, F, CR>,
+    ctx: &DeployContext<'_, F, CR>,
     scope: Scope,
     catalog: Catalog<'_>,
 ) -> Option<OperationResult>
@@ -276,7 +276,7 @@ where
     F: FileSystem,
     CR: CommandRunner,
 {
-    let ApplyContext {
+    let DeployContext {
         filesystem,
         runner,
         config,
@@ -343,7 +343,7 @@ where
     // number that means both "nothing to do" and "selfie declined": that
     // conflation is what let `selfie apply` exit 0 having deployed nothing
     // (selfie-c28).
-    let mut tally = ApplyTally::default();
+    let mut tally = DeployTally::default();
     // Whether an in-sync record's base, source or package was set or corrected,
     // for the one save at the end.
     let mut placed = false;
@@ -351,7 +351,7 @@ where
     // Set when the run stops early. Held rather than returned so every stop
     // reports through the one failure below.
     //
-    // Every refusal and failure goes through `ApplyTally::unfinished`, which
+    // Every refusal and failure goes through `DeployTally::unfinished`, which
     // decides whether it stops the run. A failed state record stops the run whatever
     // `stop_on_error` says, because the next entry would fail the same way.
     let mut stopped: Option<Stop> = None;
@@ -368,7 +368,7 @@ where
             Unfinished::Refused,
             config,
             token,
-            Stop::Refused(ApplyStop::Collection(refusal.clone())),
+            Stop::Refused(DeployStop::Collection(refusal.clone())),
         );
         if stopped.is_some() {
             break;
@@ -398,7 +398,7 @@ where
                     &places,
                     packages,
                     config,
-                    crate::package::collect::unchecked::Checking::Apply,
+                    crate::package::collect::unchecked::Checking::Deploy,
                 )
                 .await;
             }
@@ -406,7 +406,7 @@ where
     }
 
     // Packages refused whole are known before any is walked, through the one
-    // function that answers whether apply refuses a package at all, so they are
+    // function that answers whether deploy refuses a package at all, so they are
     // reported together and, under `stop_on_error`, stop the run before anything
     // deploys. A `configs:` or a `_dotfiles:` anchor leaves the list selfie read
     // empty or short, so the `is_empty` check below would pass over such a package
@@ -420,7 +420,7 @@ where
                 Unfinished::Refused,
                 config,
                 token,
-                Stop::Refused(ApplyStop::Package {
+                Stop::Refused(DeployStop::Package {
                     name: package.name().to_string(),
                 }),
             );
@@ -478,7 +478,7 @@ where
             // A named package with nothing for this environment would otherwise
             // complete with every count at zero, which reads as "already up to
             // date". The run says so instead, and does not fail: on a machine
-            // where the package declares nothing, nothing to apply is the right
+            // where the package declares nothing, nothing to deploy is the right
             // answer.
             if matches!(scope, Scope::Named(..)) {
                 sender
@@ -488,7 +488,7 @@ where
                             .name(package.name())
                             .text("' has no dotfiles for environment '")
                             .name(config.environment())
-                            .text("'; nothing to apply"),
+                            .text("'; nothing to deploy"),
                     )
                     .await;
             }
@@ -500,7 +500,7 @@ where
         let base_dir = super::classify::base_dir(package);
         let source_base = super::classify::source_base(config, package);
 
-        let secret_apply = SecretApply {
+        let secret_deploy = SecretDeploy {
             base_dir: &base_dir,
             package: package.name(),
             filesystem,
@@ -525,7 +525,7 @@ where
             // The stop any refusal of this entry calls for, when `stop_on_error`
             // is on.
             let failed = || {
-                Stop::Refused(ApplyStop::Entry {
+                Stop::Refused(DeployStop::Entry {
                     target: entry.target().as_path().into(),
                 })
             };
@@ -576,11 +576,11 @@ where
                             sender
                                 .send_dotfile_refused(package.name(), entry.target(), refusal)
                                 .await;
-                            secret_apply
+                            secret_deploy
                                 .leave_unresolved(&secret, &mut write_back, SecretOutcome::Refused)
                                 .await
                         } else {
-                            secret_apply.apply(&secret, &mut write_back).await
+                            secret_deploy.deploy(&secret, &mut write_back).await
                         };
                         break 'entry match ended {
                             SecretOutcome::Deployed => EntryOutcome::Deployed,
@@ -939,17 +939,17 @@ where
 mod tests {
     use super::*;
 
-    // A refused stop is the run's failure, worded by its ApplyStop, and a
+    // A refused stop is the run's failure, worded by its DeployStop, and a
     // canceled run reports none.
     #[test]
     fn a_stop_is_the_runs_failure() {
-        let stop = ApplyStop::Package {
+        let stop = DeployStop::Package {
             name: "tool".to_string(),
         };
 
         assert!(matches!(
             Stop::Refused(stop).into_failure(),
-            Some(OperationFailure::Stopped(ApplyStop::Package { name })) if name == "tool"
+            Some(OperationFailure::Stopped(DeployStop::Package { name })) if name == "tool"
         ));
         assert!(Stop::Canceled.into_failure().is_none());
     }
