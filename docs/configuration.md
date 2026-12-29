@@ -589,11 +589,12 @@ the files. Running as root _without_ `sudo` — a container, a CI job, or root m
 dotfiles — is not affected and needs no flag, and neither is a process that merely inherited
 `SUDO_UID` from a session running as you.
 
-| command                  | why it is refused                                                                                                       |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| `dotfiles deploy`        | the whole run is written by the other user, including the entries under your home directory                             |
-| `dotfiles track`         | the same, plus a spec and deploy state you can no longer rewrite                                                        |
-| `sync push`, `sync pull` | commits, fetches and merges as that user, leaving objects, refs and index entries you do not own in a repository you do |
+| command                             | why it is refused                                                                                                       |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `dotfiles deploy`                   | the whole run is written by the other user, including the entries under your home directory                             |
+| `dotfiles track`                    | the same, plus a spec and deploy state you can no longer rewrite                                                        |
+| `package install --deploy-dotfiles` | the same as `dotfiles deploy`. It is refused before anything installs                                                   |
+| `sync push`, `sync pull`            | commits, fetches and merges as that user, leaving objects, refs and index entries you do not own in a repository you do |
 
 The sync case is the one that does not repair itself. A deploy-state file owned by the wrong user is
 replaced on the next successful run, because it is written from a temporary file you own; git
@@ -602,8 +603,9 @@ objects are not, and the next ordinary `git` fails on them.
 ### What is not refused
 
 Read-only commands — `dotfiles drift`, `dotfiles list`, `sync status`, `package status`, everything
-under `spec` — are unaffected: they write nothing. So is `package install`, even though it very much
-writes: the commands it runs are yours, and some of them genuinely need `sudo`.
+under `spec` — are unaffected: they write nothing. So is `package install` without
+`--deploy-dotfiles`, even though it very much writes: the commands it runs are yours, and some of
+them genuinely need `sudo`.
 
 ```bash
 sudo selfie --allow-sudo dotfiles deploy

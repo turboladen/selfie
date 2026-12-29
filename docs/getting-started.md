@@ -246,6 +246,10 @@ selfie package list --not-installed
 selfie package install --all --dry-run
 selfie package install --all
 
+# Set up a new machine: install every missing package, then deploy the dotfiles of
+# every installed one
+selfie package install --all --deploy-dotfiles
+
 # Create a new package
 selfie spec create my-tool
 

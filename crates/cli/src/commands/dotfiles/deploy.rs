@@ -4,7 +4,7 @@
 //! dotfiles defined in package YAML files to their target
 //! locations on the system.
 
-use crate::terminal_text::{Literal, Prose, Shown, lit, shown};
+use crate::terminal_text::{Literal, Prose, Shown, lit, noted, shown};
 use std::sync::{Arc, Mutex};
 
 use selfie::package::event::{ConflictReport, DotfileSource, ModeDifference, PlannedEntry};
@@ -69,7 +69,7 @@ fn reveal_body(incoming: &[u8], current: &[u8], target: &str) -> RevealBody {
 /// target. For a private entry, it
 /// shows a summary of each side's shape and additionally offers to reveal the
 /// content.
-struct InteractiveConflictResolver {
+pub(crate) struct InteractiveConflictResolver {
     display: DisplayManager,
     private_diffs: PrivateDiffs,
     // The conflicts skipped because there was no terminal to ask on.
@@ -78,8 +78,8 @@ struct InteractiveConflictResolver {
 
 /// Conflicts left as they are because there was no terminal to ask on, by what
 /// would settle them.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-struct Unasked {
+#[derive(Debug, Default)]
+pub(crate) struct Unasked {
     /// Repository-file conflicts, which `--yes` overwrites.
     files: usize,
     /// Conflicts of private entries that copy a repository file, which only a
@@ -87,15 +87,58 @@ struct Unasked {
     private: usize,
     /// Secret-bearing conflicts, which only a terminal can accept.
     secrets: usize,
+    /// How many conflicts of any kind each package of an install had, in the order
+    /// the packages were deployed. A deploy, which names no package, has none.
+    by_package: Vec<(String, usize)>,
 }
 
 impl Unasked {
+    /// Count one more conflict of `package`.
+    fn count_for(&mut self, package: String) {
+        // An install deploys its packages one after another, so a package's
+        // conflicts are counted together.
+        match self.by_package.last_mut() {
+            Some((last, count)) if *last == package => *count += 1,
+            _ => self.by_package.push((package, 1)),
+        }
+    }
+
+    /// Tell the user of `package install` how to settle what was left unasked, one
+    /// package at a time.
+    // One line for every kind: an install has no flag that settles any of them. Each
+    // line's command names its package, since a deploy without a name would also
+    // deploy packages that failed to install or had no part in the run.
+    pub(crate) fn report_after_install(&self, display: &DisplayManager) {
+        for (package, count) in &self.by_package {
+            let count = *count;
+            let line = shown!(
+                "{} {} left as {} with no terminal to ask on.",
+                count,
+                crate::formatters::plural(count, lit!("conflict was"), lit!("conflicts were")),
+                crate::formatters::plural(count, lit!("it is"), lit!("they are"))
+            );
+            display.print_suggestion(match crate::received::deploy_command(package) {
+                Some(command) => noted(
+                    shown!(
+                        "{} Settle {} in a terminal with: {}",
+                        line,
+                        crate::formatters::plural(count, lit!("it"), lit!("them")),
+                        command
+                    ),
+                    &command,
+                ),
+                None => line,
+            });
+        }
+    }
+
     /// Tell the user what settles each kind left unasked.
     fn report(&self, display: &DisplayManager) {
         let Self {
             files,
             private,
             secrets,
+            by_package: _,
         } = *self;
         if files > 0 {
             display.print_suggestion(shown!(
@@ -177,6 +220,21 @@ enum Answer {
 }
 
 impl InteractiveConflictResolver {
+    /// A resolver asking on `display`, with the count of the conflicts it could
+    /// not ask about, which it adds to as the run goes.
+    pub(crate) fn new(
+        display: &DisplayManager,
+        private_diffs: PrivateDiffs,
+    ) -> (Arc<Self>, Arc<Mutex<Unasked>>) {
+        let unasked = Arc::new(Mutex::new(Unasked::default()));
+        let resolver = Self {
+            display: display.clone(),
+            private_diffs,
+            unasked: Arc::clone(&unasked),
+        };
+        (Arc::new(resolver), unasked)
+    }
+
     /// Ask how to resolve, offering reveal only for a conflict that asked for it.
     ///
     /// Accept is never the default, and reveal is never reachable by accepting a
@@ -222,6 +280,11 @@ impl InteractiveConflictResolver {
             Err(PromptFailure::NoTerminal | PromptFailure::TooSmall) => {
                 if let Ok(mut count) = self.unasked.lock() {
                     unasked(&mut count);
+                    if let PrivateDiffs::HiddenByInstall(underway) = &self.private_diffs
+                        && let Some(package) = underway.name()
+                    {
+                        count.count_for(package);
+                    }
                 }
                 None
             }
@@ -368,7 +431,7 @@ impl ConflictResolver for InteractiveConflictResolver {
 
                 match report {
                     ConflictReport::Private { diff, .. }
-                        if self.private_diffs == PrivateDiffs::Hidden =>
+                        if !matches!(self.private_diffs, PrivateDiffs::Shown) =>
                     {
                         self.ask_hidden(
                             |reveal| Prompt::PrivateFile { reveal },
@@ -449,20 +512,16 @@ pub(crate) async fn handle_deploy(
     display: &DisplayManager,
     cancellation_token: CancellationToken,
 ) -> Exit {
-    let unasked = Arc::new(Mutex::new(Unasked::default()));
     let private_diffs = if args.show_private_diffs {
         PrivateDiffs::Shown
     } else {
         PrivateDiffs::Hidden
     };
+    let (resolver, unasked) = InteractiveConflictResolver::new(display, private_diffs.clone());
     let options = DeployOptions {
         dry_run: args.dry_run,
         auto_accept: args.yes,
-        conflict_resolver: Some(Arc::new(InteractiveConflictResolver {
-            display: display.clone(),
-            private_diffs,
-            unasked: Arc::clone(&unasked),
-        })),
+        conflict_resolver: Some(resolver),
     };
 
     // The shared constructor, so deploy runs provider commands under the same

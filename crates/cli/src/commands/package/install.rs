@@ -1,83 +1,136 @@
 use crate::terminal_text::{Name, lit, shown};
-use selfie::package::{
-    event::{OperationFailure, OperationResult, PackageEvent},
-    port::PackageError,
-    service::{InstallOptions, PackageService},
+use selfie::{
+    install_deploy::InstallDeployService,
+    package::{
+        event::{EventStream, OperationFailure, OperationResult, PackageEvent},
+        port::PackageError,
+        service::{InstallOptions, PackageService},
+    },
 };
 use tracing::info;
 
 use crate::{
-    commands::presentation,
+    commands::{dotfiles::deploy::InteractiveConflictResolver, presentation},
     config::CliConfig,
     display_manager::DisplayManager,
-    event_processor::{EventProcessor, Exit},
+    event_processor::{EventProcessor, Exit, PackageUnderway, PrivateDiffs, print_not_deployed},
 };
 
+/// What `package install` was asked to install.
+pub(crate) enum Install<'a> {
+    /// One named package.
+    One {
+        name: &'a str,
+        options: InstallOptions,
+    },
+    /// Every package that is not installed, or with `dry_run` what that would do.
+    All { dry_run: bool },
+}
+
+/// Install packages.
 pub(crate) async fn handle_install(
     service: &impl PackageService,
-    package_name: &str,
-    options: InstallOptions,
+    what: Install<'_>,
     config: &CliConfig,
     display: &DisplayManager,
 ) -> Exit {
-    info!("Installing package: {}", package_name);
-
-    let event_stream = service.install(package_name, options).await;
-
+    let (name, stream) = match what {
+        Install::One { name, options } => {
+            info!("Installing package: {}", name);
+            (Some(name), service.install(name, options).await)
+        }
+        Install::All { dry_run } => {
+            info!("Installing every package not installed, dry run: {dry_run}");
+            (None, service.install_all(dry_run).await)
+        }
+    };
     let processor = EventProcessor::new(display.clone());
-    let result = processor
-        .process_events(event_stream, |event| {
-            // Check for environment errors in Completed events
-            if let PackageEvent::Completed {
-                result: OperationResult::Failure(failure),
-                ..
-            } = event
-                && failure.is_environment_error()
-            {
-                display_environment_error(package_name, failure, config, display);
-                return true;
-            }
-
-            false
-        })
-        .await;
-
-    result.exit
+    show_install(processor, stream, name, config, display).await
 }
 
-/// Install every package that is not installed, or show what that would do.
-pub(crate) async fn handle_install_all(
-    service: &impl PackageService,
-    dry_run: bool,
+/// Install packages, then deploy the dotfiles of those that ended installed.
+pub(crate) async fn handle_install_and_deploy(
+    service: &impl InstallDeployService,
+    what: Install<'_>,
+    config: &CliConfig,
     display: &DisplayManager,
 ) -> Exit {
-    info!("Installing every package not installed, dry run: {dry_run}");
+    let private_diffs = PrivateDiffs::HiddenByInstall(PackageUnderway::default());
+    let (resolver, unasked) = InteractiveConflictResolver::new(display, private_diffs.clone());
+    let (name, stream) = match what {
+        Install::One { name, options } => {
+            info!("Installing package and deploying dotfiles: {}", name);
+            let stream = service.install(name, options, Some(resolver)).await;
+            (Some(name), stream)
+        }
+        Install::All { dry_run } => {
+            info!("Installing every package and deploying dotfiles, dry run: {dry_run}");
+            (None, service.install_all(dry_run, Some(resolver)).await)
+        }
+    };
+    let processor = EventProcessor::new(display.clone()).with_private_diffs(private_diffs);
+    let exit = show_install(processor, stream, name, config, display).await;
+    if let Ok(unasked) = unasked.lock() {
+        unasked.report_after_install(display);
+    }
+    exit
+}
 
-    let event_stream = service.install_all(dry_run).await;
-
+/// Show an install as it runs: of the package `name`, or of every package.
+async fn show_install(
+    processor: EventProcessor,
+    stream: EventStream,
+    name: Option<&str>,
+    config: &CliConfig,
+    display: &DisplayManager,
+) -> Exit {
     let mut notes = Vec::new();
-    let processor = EventProcessor::new(display.clone());
     let result = processor
-        .process_events(event_stream, |event| {
-            if let PackageEvent::PostInstallNote {
+        .process_events(stream, |event| match event {
+            // The prompt already showed a conflict the resolver declined.
+            PackageEvent::DotfileConflict { declined, .. } => *declined,
+            PackageEvent::PostInstallNote {
                 package_name, note, ..
-            } = event
-            {
+            } => {
                 notes.push((package_name.clone(), note.clone()));
+                false
             }
-            false
+            PackageEvent::Completed { result, .. } => {
+                let (install, not_deployed) = match result {
+                    // A deploy that ran has a result of its own to show, so the
+                    // default rendering shows both.
+                    OperationResult::InstallAndDeploy(both) if both.deploy.is_none() => {
+                        (&both.install, both.not_deployed.as_slice())
+                    }
+                    result => (result, [].as_slice()),
+                };
+                // An environment error says how to fix the spec.
+                let (Some(name), OperationResult::Failure(failure)) = (name, install) else {
+                    return false;
+                };
+                if !failure.is_environment_error() {
+                    return false;
+                }
+                display_environment_error(name, failure, config, display);
+                print_not_deployed(display, not_deployed);
+                true
+            }
+            _ => false,
         })
         .await;
 
     // Each note printed when its package installed, and the installs after it
-    // may have scrolled it away.
-    for (package_name, note) in &notes {
-        display.println(lit!(""));
-        display.print_info(shown!(
-            "📋 {}: {}",
-            Name::new(package_name),
-            crate::sentence::message(note)
-        ));
+    // may have scrolled it away. A run over one package shows few enough lines
+    // to need no second copy.
+    if name.is_none() {
+        for (package_name, note) in &notes {
+            display.println(lit!(""));
+            display.print_info(shown!(
+                "📋 {}: {}",
+                Name::new(package_name),
+                crate::sentence::message(note)
+            ));
+        }
     }
 
     result.exit
@@ -168,8 +221,10 @@ mod tests {
         // This will fail without proper setup, but tests that the function can be called
         let _result = handle_install(
             &service,
-            "test-package",
-            InstallOptions::default(),
+            Install::One {
+                name: "test-package",
+                options: InstallOptions::default(),
+            },
             &config,
             &display,
         )

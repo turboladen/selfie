@@ -6,7 +6,7 @@
 //! take the default rendering.
 
 use crate::received;
-use crate::terminal_text::{Command, DisplayPath, Name, Output, Prose, Shown, lit, shown};
+use crate::terminal_text::{Command, DisplayPath, Name, Output, Prose, Shown, lit, noted, shown};
 use futures::StreamExt;
 use selfie::commands::{LONGEST_WORD, LineCut};
 use selfie::package::{
@@ -18,6 +18,7 @@ use selfie::package::{
     port::{PackageError, PackageParseKind},
 };
 use selfie::parts::{Composed, Message, SuggestedCommand};
+use std::sync::{Arc, Mutex};
 
 use crate::display_manager::Channel;
 use crate::display_manager::{Diff, DisplayManager, ErrorDetail, StderrCopy};
@@ -113,25 +114,54 @@ pub struct EventProcessingResult {
     pub exit: Exit,
 }
 
+/// The package whose dotfiles an install is deploying, as its spec's file name
+/// spells it. Clones share it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PackageUnderway(Arc<Mutex<Option<String>>>);
+
+impl PackageUnderway {
+    /// The package, or `None` before the first.
+    pub(crate) fn name(&self) -> Option<String> {
+        self.0.lock().ok()?.clone()
+    }
+
+    fn begin(&self, name: &str) {
+        if let Ok(mut package) = self.0.lock() {
+            *package = Some(name.to_string());
+        }
+    }
+}
+
 /// Whether the conflict diff of a private entry is shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) enum PrivateDiffs {
     Shown,
     Hidden,
+    /// Hidden in a run of `package install`, which has no flag that shows it.
+    HiddenByInstall(PackageUnderway),
 }
 
 impl PrivateDiffs {
     /// Print on `display` what goes under the row of the conflict `report` describes.
-    pub(crate) fn print_under_row(self, report: &ConflictReport, display: &DisplayManager) {
+    pub(crate) fn print_under_row(&self, report: &ConflictReport, display: &DisplayManager) {
         let diff = match report {
             // The user's own terminal, so the diff is whole: neither masked nor cut.
             ConflictReport::Diff(diff) => Diff::new(diff.as_str()),
             ConflictReport::Private { diff, .. } => match self {
                 Self::Shown => Diff::new(diff.as_str()),
                 Self::Hidden => {
-                    // Not as a diff, which would indent the summary a second time.
-                    display.println(Shown::from(Prose::new(&report.to_string())));
+                    print_hidden(report, display);
                     display.println(lit!("  pass --show-private-diffs to show the diff"));
+                    return;
+                }
+                Self::HiddenByInstall(package) => {
+                    print_hidden(report, display);
+                    // Only ever a command for this one package: without a name it
+                    // would print the private diffs of every spec.
+                    if let Some(command) = package.name().and_then(|name| show_diffs_of(&name)) {
+                        display
+                            .println(noted(shown!("  show the diff with: {}", command), &command));
+                    }
                     return;
                 }
             },
@@ -139,6 +169,27 @@ impl PrivateDiffs {
         };
         display.print_diff(diff);
     }
+}
+
+// Prints what a conflict's report says of content it hides.
+fn print_hidden(report: &ConflictReport, display: &DisplayManager) {
+    // Not as a diff, which would indent the summary a second time.
+    display.println(Shown::from(Prose::new(&report.to_string())));
+}
+
+// The command that shows the private diffs of the package `name` alone, or `None`
+// when no shell word can carry the name. It is a dry run, since a user who only
+// looks at a diff has not asked for anything to be written.
+fn show_diffs_of(name: &str) -> Option<Command> {
+    crate::formatters::selfie_command(
+        &[
+            lit!("dotfiles"),
+            lit!("deploy"),
+            lit!("--dry-run"),
+            lit!("--show-private-diffs"),
+        ],
+        name,
+    )
 }
 
 /// A reusable event processor for handling package operation events
@@ -485,6 +536,9 @@ impl EventProcessor {
             // show prints nothing.
             PackageEvent::DotfilesOfPackage { package_name, .. } => {
                 self.display.begin_package(Name::new(&package_name));
+                if let PrivateDiffs::HiddenByInstall(package) = &self.private_diffs {
+                    package.begin(&package_name);
+                }
             }
 
             PackageEvent::DotfileDeployed {
@@ -931,7 +985,7 @@ impl EventProcessor {
 
 /// Name each package in `left` on stderr, with the command that deploys its
 /// dotfiles where only its check kept the run from it.
-fn print_not_deployed(display: &DisplayManager, left: &[NotDeployed]) {
+pub(crate) fn print_not_deployed(display: &DisplayManager, left: &[NotDeployed]) {
     let not_installed: Vec<Name> = left
         .iter()
         .filter(|package| package.reason == NotDeployedReason::NotInstalled)
@@ -954,14 +1008,8 @@ fn print_not_deployed(display: &DisplayManager, left: &[NotDeployed]) {
             Name::new(&package.package_name),
             why
         );
-        display.print_warning(match SuggestedCommand::deploy(&package.package_name) {
-            Some(command) => {
-                let command = received::suggested(&command);
-                crate::terminal_text::noted(
-                    shown!("{}. Deploy them with: {}", line, command),
-                    &command,
-                )
-            }
+        display.print_warning(match received::deploy_command(&package.package_name) {
+            Some(command) => noted(shown!("{}. Deploy them with: {}", line, command), &command),
             None => line,
         });
     }
@@ -4444,30 +4492,32 @@ mod tests {
         assert_eq!(lines[3], "conflict      b → /h/.b", "{lines:?}");
     }
 
-    // What the conflict of a repository file whose diff is `diff` shows, for a private
-    // entry or for any other.
-    fn conflict_shown(private: bool, private_diffs: PrivateDiffs, diff: &str) -> String {
-        use selfie::package::event::{ConflictDiff, PrivateDiff};
-
-        let detail = if private {
-            ConflictReport::Private {
-                because: selfie::package::PrivateBecause::OwnerOnlyMode,
-                diff: PrivateDiff::new(diff.to_string()),
-                resolved_lines: 1,
-                current_lines: 2,
-            }
-        } else {
-            ConflictReport::Diff(ConflictDiff::new(diff.to_string()))
-        };
-        let display = DisplayManager::new(false);
-        let mut processor = EventProcessor::new(display.clone()).with_private_diffs(private_diffs);
-        processor.handle_event(PackageEvent::DotfileConflict {
+    fn private_conflict(diff: &str) -> PackageEvent {
+        PackageEvent::DotfileConflict {
             operation_info: make_operation_info("p"),
             source: package_file("b"),
             target: "/h/.b".to_string(),
-            detail,
+            detail: ConflictReport::Private {
+                because: selfie::package::PrivateBecause::OwnerOnlyMode,
+                diff: selfie::package::event::PrivateDiff::new(diff.to_string()),
+                resolved_lines: 1,
+                current_lines: 2,
+            },
             declined: false,
-        });
+        }
+    }
+
+    // What the conflict of a repository file whose diff is `diff` shows, for a private
+    // entry or for any other.
+    fn conflict_shown(private: bool, private_diffs: PrivateDiffs, diff: &str) -> String {
+        let mut event = private_conflict(diff);
+        if !private && let PackageEvent::DotfileConflict { detail, .. } = &mut event {
+            *detail =
+                ConflictReport::Diff(selfie::package::event::ConflictDiff::new(diff.to_string()));
+        }
+        let display = DisplayManager::new(false);
+        let mut processor = EventProcessor::new(display.clone()).with_private_diffs(private_diffs);
+        processor.handle_event(event);
         lines(&display).join("\n")
     }
 
@@ -4486,6 +4536,48 @@ mod tests {
             assert!(shown.contains("-git@old"), "{shown}");
             assert!(shown.contains(&long), "{shown}");
             assert!(!shown.contains("--show-private-diffs"), "{shown}");
+        }
+    }
+
+    // The command an install offers for a hidden diff names the package whose
+    // conflict it is, whatever the name holds. With no package to name there is no
+    // command, since one without a name shows every spec's private files.
+    #[test]
+    fn a_diff_an_install_hides_is_shown_by_a_command_for_its_package_alone() {
+        for (names, command) in [
+            (vec!["lib"], Some("lib")),
+            (vec!["lib", "app"], Some("app")),
+            (vec!["-lib"], Some("-- -lib")),
+            (vec!["my app; ls"], Some("'my app; ls'")),
+            (vec!["a\0b"], None),
+            (vec![], None),
+        ] {
+            let display = DisplayManager::new(false);
+            let hidden = PrivateDiffs::HiddenByInstall(PackageUnderway::default());
+            let mut processor = EventProcessor::new(display.clone()).with_private_diffs(hidden);
+            for name in &names {
+                processor.handle_event(PackageEvent::DotfilesOfPackage {
+                    operation_info: make_operation_info("asked-for"),
+                    package_name: (*name).to_string(),
+                });
+            }
+            processor.handle_event(private_conflict("@@ -1 +1 @@\n-token\n+x\n"));
+
+            let lines = lines(&display);
+            assert!(!lines.concat().contains("token"), "{lines:?}");
+            let offered: Vec<&String> = lines
+                .iter()
+                .filter(|line| line.contains("--show-private-diffs"))
+                .collect();
+            let expected: Vec<String> = command
+                .map(|name| {
+                    format!(
+                        "  show the diff with: selfie dotfiles deploy --dry-run --show-private-diffs {name}"
+                    )
+                })
+                .into_iter()
+                .collect();
+            assert_eq!(offered, expected.iter().collect::<Vec<_>>(), "{names:?}");
         }
     }
 
