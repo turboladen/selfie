@@ -623,8 +623,8 @@ async fn test_service_install_no_post_install_note_when_already_installed() {
     );
 }
 
-// `install`, `check` and `installed-by` load a spec and then look up the environment's
-// command in it. A key shadowing `environments:` makes that lookup miss, so the
+// `install` and `check` load a spec and then look up the environment's command in
+// it. A key shadowing `environments:` makes that lookup miss, so the
 // command they run is not the one the file's author wrote -- the install-side
 // version of the harm deploy was taught to refuse.
 //
@@ -727,18 +727,6 @@ mod a_spec_selfie_cannot_read {
         let service = create_service_test_service(&temp_dir);
 
         let events = collect_events(service.check("shadowed").await).await;
-
-        assert_failed_operation(&events);
-        assert_refused_over_the_shadowing_key(&events);
-    }
-
-    #[tokio::test]
-    async fn installed_by_refuses_it() {
-        let temp_dir = TempDir::new().unwrap();
-        write_shadowed(&temp_dir, "shadowed");
-        let service = create_service_test_service(&temp_dir);
-
-        let events = collect_events(service.installed_by("shadowed").await).await;
 
         assert_failed_operation(&events);
         assert_refused_over_the_shadowing_key(&events);
@@ -1134,7 +1122,7 @@ mod a_spec_selfie_cannot_read {
         .unwrap();
         let service = create_service_test_service(&temp_dir);
         let reason = "in environment 'test': unknown field 'w\u{200B}k'; expected one of: \
-                      install, check, installed_by, dependencies, recommends, dotfiles";
+                      install, check, dependencies, recommends, dotfiles";
 
         let events = collect_events(service.check("hostile").await).await;
         let Some(OperationResult::Failure(failure)) = get_operation_result(&events) else {
@@ -1181,13 +1169,14 @@ mod a_spec_selfie_cannot_read {
         assert_eq!(gap.reason().to_string(), format!("is refused: {reason}"));
     }
 
+    // Control: only the shadowing key gets the spec refused.
     #[tokio::test]
-    async fn the_same_spec_without_the_key_still_reports_its_installers() {
+    async fn the_same_spec_without_the_key_is_checked() {
         let temp_dir = TempDir::new().unwrap();
         create_test_package_file(&temp_dir, "clean", true);
         let service = create_service_test_service(&temp_dir);
 
-        let events = collect_events(service.installed_by("clean").await).await;
+        let events = collect_events(service.check("clean").await).await;
 
         assert_successful_operation(&events);
     }
@@ -2807,7 +2796,6 @@ mod validate_all_covers_standalone_specs {
                     name: environment.to_string(),
                     install: "true".to_string(),
                     check: None,
-                    installed_by: None,
                     dependencies: Vec::new(),
                     recommends: Vec::new(),
                 }),
@@ -3299,49 +3287,6 @@ async fn a_failed_command_warning_names_the_command() {
     );
 }
 
-// `installed-by --all` reports the packages it leaves out once per reason, naming
-// each, and counts every one as a refusal.
-#[tokio::test]
-async fn an_installed_by_check_of_every_package_groups_the_packages_it_refuses() {
-    let temp_dir = TempDir::new().unwrap();
-    for (name, key) in [("a", "version"), ("b", "audt"), ("c", "version")] {
-        std::fs::write(
-            temp_dir.path().join(format!("{name}.yaml")),
-            format!("name: {name}\n{key}: 1\nenvironments:\n  test:\n    install: \"true\"\n"),
-        )
-        .unwrap();
-    }
-    let service = create_service_test_service(&temp_dir);
-
-    let events = collect_events(service.installed_by_all().await).await;
-
-    let refused: Vec<(String, Vec<String>)> = events
-        .iter()
-        .filter_map(|e| match e {
-            PackageEvent::PackagesRefused {
-                reason, packages, ..
-            } => Some((
-                reason.to_string(),
-                packages.iter().map(|p| p.name.clone()).collect(),
-            )),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(refused.len(), 2, "{refused:#?}");
-    assert!(refused[0].0.contains("version"), "{refused:#?}");
-    assert_eq!(refused[0].1, ["a", "c"]);
-    assert_eq!(refused[1].1, ["b"]);
-    match get_operation_result(&events) {
-        Some(OperationResult::Success(
-            selfie::package::event::OperationSuccess::AllPackageInstalledByChecked {
-                refused_count,
-                ..
-            },
-        )) => assert_eq!(*refused_count, 3, "{events:#?}"),
-        other => panic!("expected an installed-by result, got {other:?}"),
-    }
-}
-
 // A cancel during the recommends names every recommend it left untried, in
 // the order listed. The cancel lands in `r1`, which started, so it is not
 // named; `r2`, `r3` and `r4` come after it and never start or run a command.
@@ -3617,18 +3562,13 @@ async fn a_recommend_whose_command_failed_under_a_cancel_is_reported_failed() {
 }
 
 // A blank command is one with no words once whitespace and comments are set
-// aside. It runs nothing, so install, check and installed-by treat it as no command
-// rather than running it and reporting what an empty shell returns.
+// aside. It runs nothing, so install and check treat it as no command rather than running it and reporting what an empty shell returns.
 mod blank_commands {
     use selfie::{
         fs::RealFileSystem,
         package::{
-            Package,
-            event::{InstalledByResult, OperationSuccess},
-            git_adapter::GixGitStatusProvider,
-            port::PackageError,
-            repository::YamlPackageRepository,
-            service::PackageServiceImpl,
+            Package, event::OperationSuccess, git_adapter::GixGitStatusProvider,
+            port::PackageError, repository::YamlPackageRepository, service::PackageServiceImpl,
         },
     };
     use test_common::{FakeCommandRunner, create_service_test_service_with_runner};
@@ -4011,33 +3951,6 @@ mod blank_commands {
             panic!("expected no check command: {events:?}");
         };
         assert_eq!(other_envs_with_check, &["third".to_string()]);
-        assert_eq!(runner.calls(), Vec::new());
-    }
-
-    #[tokio::test]
-    async fn a_blank_installed_by_command_is_no_installed_by_command() {
-        let dir = TempDir::new().unwrap();
-        spec(
-            &dir,
-            "app",
-            "    install: \"true\"\n    installed_by: \"\"\n",
-        );
-        let runner = FakeCommandRunner::new();
-
-        let events = collect_events(service(&dir, &runner).installed_by("app").await).await;
-
-        assert!(
-            matches!(
-                get_operation_result(&events),
-                Some(OperationResult::Success(
-                    OperationSuccess::PackageInstalledByChecked {
-                        installed_by_result: InstalledByResult::NoInstalledByCommand,
-                        ..
-                    }
-                ))
-            ),
-            "{events:?}"
-        );
         assert_eq!(runner.calls(), Vec::new());
     }
 

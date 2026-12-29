@@ -24,8 +24,8 @@ Package operations:
 
 - **Validate**: Check that a package file follows the spec.
 - **Check**: Run the user-defined check command to see if a package is installed.
-- **Installed by**: Run the user-defined `installed_by` command to report which package managers
-  installed the package, and flag conflicts.
+- **Installed by**: Work out from the paths of a package's programs which package manager installed
+  it, and flag conflicts. `package status` and `package list` show it; no spec command runs.
 - **List**: List all YAML files in the configured package directory.
 - **Create / Edit / Info / Update / Remove**: CRUD for package files in `package_directory`.
 - **Deploy**: Deploy dotfiles defined in a package's `dotfiles` field to their target locations.

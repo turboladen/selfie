@@ -14,9 +14,9 @@ use selfie::config::ConfigLoadError;
 use selfie::fs::FileMode;
 use selfie::package::event::{
     CheckResult, CheckResultData, DependencyStatus, DriftType, EnvironmentStatus,
-    EnvironmentStatusData, InstalledByResult, InstalledByResultData, ModeDifference, OperationInfo,
-    PackageInfoData, PendingUntil, RefusedSpec, SkipReason, SpecListItem, SpecUse, Uncreatable,
-    ValidationIssueData, ValidationResultData,
+    EnvironmentStatusData, ModeDifference, OperationInfo, PackageInfoData, PendingUntil,
+    RefusedSpec, SkipReason, SpecListItem, SpecUse, Uncreatable, ValidationIssueData,
+    ValidationResultData,
 };
 use selfie::package::event::{OperationFailure, OperationSuccess, UncheckedSource, UnknownStatus};
 use selfie::package::port::{PackageParseError, PackageParseKind};
@@ -119,74 +119,8 @@ impl From<&CheckResultData> for Check {
     }
 }
 
-/// An installed-by check's result, as a command shows it.
-pub(crate) struct InstalledBy {
-    pub(crate) package: Name,
-    pub(crate) environment: Name,
-    pub(crate) command: Option<Command>,
-    pub(crate) finding: InstalledByFinding,
-}
-
-/// What an installed-by check found.
-pub(crate) enum InstalledByFinding {
-    Clean {
-        installed_by: Vec<Name>,
-    },
-    Conflicts {
-        installed_by: Vec<Name>,
-        expected: Vec<Name>,
-        /// The installers the spec does not expect.
-        unexpected: Vec<Name>,
-    },
-    NotInstalled,
-    NoInstalledByCommand,
-    /// The installed-by command failed, with what it printed, or could not run, with why.
-    Error(Shown),
-}
-
 fn names(texts: &[impl AsRef<str>]) -> Vec<Name> {
     texts.iter().map(|text| Name::new(text.as_ref())).collect()
-}
-
-impl From<&InstalledByResultData> for InstalledBy {
-    fn from(data: &InstalledByResultData) -> Self {
-        let finding = match &data.result {
-            InstalledByResult::Clean { installed_by } => InstalledByFinding::Clean {
-                installed_by: names(installed_by),
-            },
-            InstalledByResult::Conflicts {
-                installed_by,
-                expected,
-            } => InstalledByFinding::Conflicts {
-                installed_by: names(installed_by),
-                expected: names(expected),
-                unexpected: installed_by
-                    .iter()
-                    .map(AsRef::as_ref)
-                    .filter(|installer| {
-                        !InstalledByResult::is_expected_installer(installer, expected)
-                    })
-                    .map(Name::new)
-                    .collect(),
-            },
-            InstalledByResult::NotInstalled => InstalledByFinding::NotInstalled,
-            InstalledByResult::NoInstalledByCommand => InstalledByFinding::NoInstalledByCommand,
-            InstalledByResult::Error(error) => InstalledByFinding::Error(composed(error)),
-            InstalledByResult::Unconfigured(message) => {
-                InstalledByFinding::Error(composed(message))
-            }
-            // selfie's sentence naming the command, so prose: a carriage return
-            // or an escape sequence in the command shows as an escape, where a
-            // tool's output would keep only what follows the last return.
-            InstalledByResult::CouldNotRun(failure) => InstalledByFinding::Error(composed(failure)),
-        };
-        Self {
-            package: Name::new(&data.package_name),
-            environment: Name::new(&data.environment),
-            command: command(data.installed_by_command.as_deref()),
-            finding,
-        }
-    }
 }
 
 /// A spec's validation result, as a command shows it.

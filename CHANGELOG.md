@@ -22,8 +22,8 @@ use instead of replacing them.
 #### Packages
 
 - A package is one YAML file with an install command for each environment you name, such as `macos`,
-  `ubuntu` or `work`. Each environment can also have a check command, an installed-by command,
-  dependencies and recommended packages.
+  `ubuntu` or `work`. Each environment can also have a check command, dependencies and recommended
+  packages.
 - `selfie package install` installs a package and its dependencies, skips what is already installed,
   and runs the check again afterward to confirm the install took. A recommended package that fails
   is a warning, and `--no-recommends` skips them all. Each package, dependency and recommended
@@ -44,18 +44,16 @@ use instead of replacing them.
   and warn when a tool has two copies or came from another installer than the spec uses.
   `package list --conflicts` lists only those. A spec's `executables` names its programs when they
   differ from the package's name.
-- `selfie package installed-by` reports where a package was installed from and flags conflicting
-  installers.
 - Commands run in the package directory through your login shell. A command that asks for a password
   can ask it on your terminal.
 - `selfie spec create`, `edit`, `remove`, `list`, `search`, `info` and `validate` manage the package
   files. Validation reports unknown keys, circular or missing dependencies, and two specs that
   deploy the same file.
 - `--all` stands for every package a command can act on, in place of one named:
-  `spec validate --all` checks every spec file, and `package installed-by --all` checks the
-  installers of every package for the current environment. `spec list` and `package list` take
-  `--all-environments` to list the other environments too. A gap in another environment, such as a
-  blank install command or a dependency with no entry for it, is a notice and blocks nothing.
+  `package install --all` installs every package that is not installed, and `spec validate --all`
+  checks every spec file. `spec list` and `package list` take `--all-environments` to list the other
+  environments too. A gap in another environment, such as a blank install command or a dependency
+  with no entry for it, is a notice and blocks nothing.
 
 #### Dotfiles
 
@@ -118,7 +116,7 @@ use instead of replacing them.
   the call, and `run_in_terminal` names the command to run where you can type. It adds
   `--no-recommends` when the call installs no recommended packages. When the tools that check every
   package meet a check that asks, they report that it gave no answer and name no command.
-- Canceling an install, check, installed-by or dotfile call stops the commands it started.
+- Canceling an install, check or dotfile call stops the commands it started.
 - A secret-bearing dotfile's content is never sent to the assistant, and an assistant cannot
   overwrite a conflicting one. The diff of a private entry is withheld too, and only you can accept
   its conflict.

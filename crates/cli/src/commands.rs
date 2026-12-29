@@ -157,15 +157,6 @@ async fn dispatch_package_command(
         PackageSubcommands::Check { package_name } => {
             package::check::handle_check(&service, package_name, config, &display).await
         }
-        PackageSubcommands::InstalledBy { package_name, all } => {
-            if *all {
-                package::installed_by::handle_installed_by_all(&service, &display).await
-            } else {
-                // clap enforces: package_name is required unless --all
-                let name = package_name.as_ref().unwrap();
-                package::installed_by::handle_installed_by(&service, name, config, &display).await
-            }
-        }
         PackageSubcommands::List {
             all_environments,
             not_installed,

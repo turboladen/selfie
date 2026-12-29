@@ -105,26 +105,6 @@ pub(crate) fn format_not_installed(exit_code: Option<i32>) -> Shown {
     StatusText::not_installed(exit_code).shown()
 }
 
-/// Format a status check error indicator
-pub(crate) fn format_status_error() -> Shown {
-    format_status_indicator(lit!("✗"), lit!("Error"), |s| s.red())
-}
-
-/// Format a "clean" installed-by status indicator
-pub(crate) fn format_installed_by_clean() -> Shown {
-    format_status_indicator(lit!("✓"), lit!("Clean"), |s| s.green())
-}
-
-/// Format a "conflicts detected" installed-by status indicator
-pub(crate) fn format_installed_by_conflicts() -> Shown {
-    format_status_indicator(lit!("⚠"), lit!("Conflicts Detected"), |s| s.yellow())
-}
-
-/// Format a "no installed-by command" status indicator
-pub(crate) fn format_no_installed_by_command() -> Shown {
-    format_status_indicator(lit!("⚠"), lit!("No installed-by command"), |s| s.yellow())
-}
-
 /// The status cell of a `package list` row: a few words, styled, with no
 /// marker. The row's marker cell is separate.
 pub(crate) fn format_list_status(status: &EnvironmentStatus) -> Shown {
@@ -307,37 +287,10 @@ mod tests {
     }
 
     #[test]
-    fn test_format_status_error() {
-        let result = format_status_error();
-        assert!(result.contains("Error"));
-    }
-
-    #[test]
     fn test_format_valid() {
         let result = format_valid();
         assert!(result.contains("Valid"));
         assert!(result.contains("✓"));
-    }
-
-    #[test]
-    fn test_format_installed_by_clean() {
-        let result = format_installed_by_clean();
-        assert!(result.contains("Clean"));
-        assert!(result.contains("✓"));
-    }
-
-    #[test]
-    fn test_format_installed_by_conflicts() {
-        let result = format_installed_by_conflicts();
-        assert!(result.contains("Conflicts Detected"));
-        assert!(result.contains("⚠"));
-    }
-
-    #[test]
-    fn test_format_no_installed_by_command() {
-        let result = format_no_installed_by_command();
-        assert!(result.contains("No installed-by command"));
-        assert!(result.contains("⚠"));
     }
 
     // Every status carries its styling; the printer removes it for a stream
@@ -351,10 +304,6 @@ mod tests {
             format_valid(),
             format_not_installed(None),
             format_not_installed(Some(127)),
-            format_status_error(),
-            format_installed_by_clean(),
-            format_installed_by_conflicts(),
-            format_no_installed_by_command(),
             format_list_status(&EnvironmentStatus::Installed),
             format_list_status(&EnvironmentStatus::NotInstalled { exit_code: None }),
             format_list_status(&EnvironmentStatus::Unknown(UnknownStatus::NoCheckCommand)),

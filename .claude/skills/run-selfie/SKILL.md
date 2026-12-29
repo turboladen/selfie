@@ -41,9 +41,9 @@ Each `list-tools` or `call` spawns one fresh `selfie-mcp` and tears it down, so 
 in that `HOME` carries over between invocations.
 
 The sandbox covers config and filesystem reads, not execution. `selfie-mcp` uses a real
-`ShellCommandRunner`: `selfie_package_install`, `check`, `installed_by` and any package's `command:`
-dotfile source run for real on this machine, and `selfie_dotfiles_deploy` can write to any absolute
-target path a package spec names. Fixtures must use inert commands (`true`, `echo ...`).
+`ShellCommandRunner`: `selfie_package_install`, `check` and any package's `command:` dotfile source
+run for real on this machine, and `selfie_dotfiles_deploy` can write to any absolute target path a
+package spec names. Fixtures must use inert commands (`true`, `echo ...`).
 
 `cargo run -p selfie-mcp` reads and writes your real `$HOME`, and blocks waiting for a JSON-RPC
 client on stdin. It is meant to be launched by an MCP host, not run by hand.

@@ -118,7 +118,6 @@ impl PackageBuilder {
 pub struct EnvironmentConfigBuilder {
     install: String,
     check: Option<String>,
-    installed_by: Option<String>,
     dependencies: Vec<String>,
     recommends: Vec<String>,
     dotfiles: Vec<DotfileEntry>,
@@ -140,18 +139,6 @@ impl EnvironmentConfigBuilder {
     #[must_use]
     pub fn check_some<T: AsRef<str>>(mut self, check: T) -> Self {
         self.check = Some(check.as_ref().to_string());
-        self
-    }
-
-    #[must_use]
-    pub fn installed_by<T: AsRef<str>>(mut self, installed_by: Option<T>) -> Self {
-        self.installed_by = installed_by.map(|a| a.as_ref().to_string());
-        self
-    }
-
-    #[must_use]
-    pub fn installed_by_some<T: AsRef<str>>(mut self, installed_by: T) -> Self {
-        self.installed_by = Some(installed_by.as_ref().to_string());
         self
     }
 
@@ -188,7 +175,6 @@ impl EnvironmentConfigBuilder {
         EnvironmentConfig {
             install: self.install,
             check: self.check,
-            installed_by: self.installed_by,
             dependencies: self.dependencies,
             recommends: self.recommends,
             dotfiles: self.dotfiles,

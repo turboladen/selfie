@@ -14,11 +14,11 @@ on total run time cannot tell the two apart. Any value short enough to catch a h
 short for a long build, and a value long enough for every build waits that long on every hang.
 
 Install commands stream their stdout and stderr through selfie as they run, so selfie sees each sign
-of progress when it happens. Check, installed-by and finder commands and dotfile `command:` sources
-are buffered. They are short, and the ones that wait on a person (a biometric or password prompt)
-print nothing while they wait, so a silence limit would behave the same as a total limit there. For
-a content provider, a total limit is also the only bound on a command that never stops printing,
-because its whole output is buffered.
+of progress when it happens. Check and finder commands and dotfile `command:` sources are buffered.
+They are short, and the ones that wait on a person (a biometric or password prompt) print nothing
+while they wait, so a silence limit would behave the same as a total limit there. For a content
+provider, a total limit is also the only bound on a command that never stops printing, because its
+whole output is buffered.
 
 These options were considered:
 
@@ -41,8 +41,8 @@ waiting for the caller to take the command's output. Once such a wait ends, the 
 the time it had left, and starts over at the next output. An install command has no limit on total
 run time.
 
-Every other command (check, installed-by, finder, dotfile `command:` sources and template bindings)
-is stopped after `command_timeout` seconds in total.
+Every other command (check, finder, dotfile `command:` sources and template bindings) is stopped
+after `command_timeout` seconds in total.
 
 A timeout names the limit that stopped it. An install that was silent too long is reported as having
 produced no output for N seconds, and any other command as having timed out after N seconds. Both

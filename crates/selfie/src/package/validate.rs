@@ -863,29 +863,15 @@ impl Package {
                     Some("Give it a command, such as 'brew install package-name'."),
                 ));
             }
-            for (field, written, runnable) in [
-                ("check", env_config.check.as_deref(), env_config.check()),
-                (
-                    "installed_by",
-                    env_config.installed_by.as_deref(),
-                    env_config.installed_by(),
-                ),
-            ] {
-                // A note, not a warning: a blank optional command means no
-                // command, which is a valid spec.
-                if written.is_some() && runnable.is_none() {
-                    issues.push(ValidationIssue::info(
-                        ValidationErrorCategory::InvalidValue,
-                        &environment_field(env_name, field),
-                        Message::from(
-                            Parts::new()
-                                .text("The ")
-                                .text(field)
-                                .text(" command is blank, so selfie treats it as absent"),
-                        ),
-                        Some(&format!("Remove the `{field}` key, or give it a command.")),
-                    ));
-                }
+            // A note, not a warning: a blank check means no command, which is a
+            // valid spec.
+            if env_config.check.is_some() && env_config.check().is_none() {
+                issues.push(ValidationIssue::info(
+                    ValidationErrorCategory::InvalidValue,
+                    &environment_field(env_name, "check"),
+                    "The check command is blank, so selfie treats it as absent",
+                    Some("Remove the `check` key, or give it a command."),
+                ));
             }
 
             // Validate dependencies (check for empty names)
@@ -981,13 +967,6 @@ impl Package {
                 issues.extend(single_command_issues(
                     check_cmd,
                     &environment_field(env_name, "check"),
-                ));
-            }
-
-            if let Some(installed_by_cmd) = &env_config.installed_by {
-                issues.extend(single_command_issues(
-                    installed_by_cmd,
-                    &environment_field(env_name, "installed_by"),
                 ));
             }
         }
@@ -2834,7 +2813,6 @@ dotfiles:
         let env_config = EnvironmentConfig {
             install: String::new(),
             check: None,
-            installed_by: None,
             dependencies: vec![],
             recommends: vec![],
             dotfiles: vec![],
@@ -2854,8 +2832,8 @@ dotfiles:
 
     // Every blank spelling of a command is reported, never as an error: the spec
     // still loads, and spec create's comment-only template has to save. A blank
-    // install is a warning, since install refuses it; a blank check or installed-by command is a
-    // note, since it means no command, which is valid.
+    // install is a warning, since install refuses it; a blank check is a note, since it means no
+    // command, which is valid.
     #[test]
     fn a_blank_command_is_reported_in_any_spelling() {
         for blank in [
@@ -2867,9 +2845,7 @@ dotfiles:
         ] {
             let package = PackageBuilder::default()
                 .name("test-package")
-                .environment("test-env", |b| {
-                    b.install(blank).check_some(blank).installed_by_some(blank)
-                })
+                .environment("test-env", |b| b.install(blank).check_some(blank))
                 .build();
 
             let issues = package.validate_environments_contents("test-env");
@@ -2879,19 +2855,14 @@ dotfiles:
                 fields,
                 [
                     "environments.test-env.install",
-                    "environments.test-env.check",
-                    "environments.test-env.installed_by"
+                    "environments.test-env.check"
                 ],
                 "{blank:?}: {issues:?}"
             );
             let levels: Vec<ValidationLevel> = issues.iter().map(ValidationIssue::level).collect();
             assert_eq!(
                 levels,
-                [
-                    ValidationLevel::Warning,
-                    ValidationLevel::Info,
-                    ValidationLevel::Info
-                ],
+                [ValidationLevel::Warning, ValidationLevel::Info],
                 "{blank:?}: {issues:?}"
             );
         }
@@ -2934,9 +2905,7 @@ dotfiles:
         let package = PackageBuilder::default()
             .name("test-package")
             .environment("test-env", |b| {
-                b.install("true # note")
-                    .check_some("true")
-                    .installed_by_some("echo 'open")
+                b.install("true # note").check_some("echo 'open")
             })
             .build();
 
@@ -3370,7 +3339,7 @@ dotfiles:
 environments:
   home:
     install: "echo i"
-    installed_by: "echo a"
+    check: "echo a"
   work:
     install: "echo i"
     surces: "echo a"
@@ -3387,7 +3356,7 @@ environments:
         // compiles, reads as a plausible message and changes no field path.
         assert_eq!(
             issues[0].message(),
-            "unknown field 'surces'; expected one of: install, check, installed_by, dependencies, \
+            "unknown field 'surces'; expected one of: install, check, dependencies, \
              recommends, dotfiles"
         );
     }
@@ -3768,14 +3737,13 @@ environments:
 
     #[test]
     fn known_environment_fields_matches_the_struct() {
-        // `check`, `installed_by`, `recommends` and `dotfiles` are all
+        // `check`, `recommends` and `dotfiles` are all
         // `skip_serializing_if`, so every one has to be populated or the reverse
         // direction below cannot see it. Built literally rather than through
         // `new`, which forces `dotfiles` empty and so could not emit that key.
         let full = EnvironmentConfig {
             install: "echo install".to_string(),
             check: Some("echo check".to_string()),
-            installed_by: Some("echo installed-by".to_string()),
             dependencies: vec!["dep".to_string()],
             recommends: vec!["rec".to_string()],
             dotfiles: vec![DotfileEntry::new("src", "~/.t")],

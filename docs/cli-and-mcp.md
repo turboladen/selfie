@@ -53,7 +53,7 @@ These do the same thing under different names:
 | `package list --all-environments`                      | `all_environments` on `selfie_package_list`                                            |
 | `package list --not-installed`                         | `not_installed` on `selfie_package_list`                                               |
 | `package list --conflicts`                             | `conflicts` on `selfie_package_list`                                                   |
-| `spec validate --all`, `package installed-by --all`    | `selfie_spec_validate_all`, `selfie_package_installed_by_all`                          |
+| `spec validate --all`                                  | `selfie_spec_validate_all`                                                             |
 | `package install --all`, with `--dry-run`              | `selfie_package_install_all`, with `dry_run`                                           |
 | `dotfiles deploy`, `drift` and `list` with a name      | `name` on `selfie_dotfiles_deploy`, `selfie_dotfiles_drift` and `selfie_dotfiles_list` |
 | `dotfiles track`: `--package`, `--name`                | `package`, `name` on `selfie_dotfiles_track`                                           |

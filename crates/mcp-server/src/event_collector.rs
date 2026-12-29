@@ -5,9 +5,9 @@ use selfie::package::PrivateBecause;
 use selfie::package::SpecOrigin;
 use selfie::package::event::{
     BulkOutcome, CheckFailure, CollectionRefusal, CommandFailure, ConflictReport, Coverage,
-    DotfileSource, EnvironmentStatus, EventStream, Gap, InstalledByResult, LeftOut, LinkAtTarget,
-    NoSuchPackageReason, OperationFailure, OperationInfo, OperationResult, OperationSuccess,
-    OperationType, Outcome, PackageEvent, RefusalKind, SkipReason,
+    DotfileSource, EnvironmentStatus, EventStream, Gap, LeftOut, LinkAtTarget, NoSuchPackageReason,
+    OperationFailure, OperationInfo, OperationResult, OperationSuccess, OperationType, Outcome,
+    PackageEvent, RefusalKind, SkipReason,
 };
 use selfie::package::installer::{InstalledBy, InstalledFrom};
 use selfie::parts::SuggestedCommand;
@@ -288,8 +288,8 @@ fn completed_json(result: &OperationResult, operation: Option<&OperationInfo>) -
                     "message": format!("{s}"),
                 }),
             ),
-            // A result that ran and could not answer, such as an installed-by check whose
-            // command failed.
+            // A result that ran and could not answer, such as a check whose
+            // command could not run.
             Outcome::Failed => (
                 false,
                 serde_json::json!({ "status": "failed", "message": format!("{s}") }),
@@ -815,23 +815,6 @@ fn event_to_json(event: &PackageEvent, package: Option<&str>) -> Vec<Value> {
                 check_failure_fields(&status),
             ))
         }
-        PackageEvent::InstalledByResultCompleted {
-            installed_by_result,
-            ..
-        } => Some(with_fields(
-            serde_json::json!({
-                "type": "installed_by_result",
-                "package": &installed_by_result.package_name,
-                "environment": &installed_by_result.environment,
-                "command": &installed_by_result.installed_by_command,
-                "status": installed_by_result.result.label(),
-                "details": installed_by_details(&installed_by_result.result),
-            }),
-            failure_fields(match &installed_by_result.result {
-                InstalledByResult::CouldNotRun(failure) => Some(failure),
-                _ => None,
-            }),
-        )),
         PackageEvent::PackageInfoLoaded { package_info, .. } => {
             let dotfiles: Vec<Value> = package_info
                 .dotfiles
@@ -1597,7 +1580,7 @@ fn exit_code_json(status: &EnvironmentStatus) -> Value {
     }
 }
 
-/// Renders why a check or installed-by command gave no answer as `kind`, `reason`,
+/// Renders why a check command gave no answer as `kind`, `reason`,
 /// `working_directory`, and for a timeout `timeout_seconds` and `limit`, each
 /// null where it does not apply.
 fn failure_fields(
@@ -1723,37 +1706,14 @@ fn status_fields(status: &EnvironmentStatus) -> serde_json::Map<String, Value> {
     fields
 }
 
-fn installed_by_details(result: &InstalledByResult) -> Value {
-    match result {
-        InstalledByResult::Clean { installed_by } => {
-            serde_json::json!({ "installed_by": installed_by })
-        }
-        InstalledByResult::Conflicts {
-            installed_by,
-            expected,
-        } => {
-            serde_json::json!({ "installed_by": installed_by, "expected": expected })
-        }
-        InstalledByResult::NotInstalled | InstalledByResult::NoInstalledByCommand => Value::Null,
-        InstalledByResult::Error(error) => serde_json::json!({ "error": error.to_string() }),
-        InstalledByResult::CouldNotRun(failure) => {
-            serde_json::json!({ "error": failure.to_string() })
-        }
-        InstalledByResult::Unconfigured(message) => {
-            serde_json::json!({ "error": message.to_string() })
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_samples::{ambiguous, directory_unreadable, not_found, unloadable};
     use futures::stream;
     use selfie::package::event::{
-        CheckResult, CheckResultData, DriftType, InstalledByResultData, OperationContext,
-        OperationFailure, OperationInfo, OperationSuccess, RefusalKind, RepoPath, StepCount,
-        metadata::OperationType,
+        CheckResult, CheckResultData, DriftType, OperationContext, OperationFailure, OperationInfo,
+        OperationSuccess, RefusalKind, RepoPath, StepCount, metadata::OperationType,
     };
     use selfie::package::event::{ConflictDiff, PrivateDiff};
     use std::time::Instant;
@@ -3184,9 +3144,9 @@ mod tests {
     // that came with no operation, name no command.
     #[test]
     fn an_operation_without_a_command_of_its_own_names_none() {
-        let installed_by_all = operation(OperationType::PackageInstalledBy, "");
+        let list = operation(OperationType::PackageList, "");
 
-        for operation in [Some(&installed_by_all), None] {
+        for operation in [Some(&list), None] {
             let payload = failure_json(&asked_for_input(), operation);
 
             assert_eq!(payload["kind"], "input_required");
@@ -3634,74 +3594,6 @@ mod tests {
         assert!(result.success);
         assert_eq!(result.data["result"]["status"], "found");
         assert_eq!(result.data["result"]["outcome"], "found");
-    }
-
-    // An installed-by check whose command failed, and one that could not run, are each a
-    // success value that cannot answer the question and refused nothing: an
-    // error result, with a status of its own.
-    #[tokio::test]
-    async fn an_installed_by_check_that_could_not_run_is_an_error_result_with_a_failed_status() {
-        use selfie::package::event::{CheckFailure, InstalledByError, OperationSuccess, StepCount};
-
-        for installed_by_result in [
-            InstalledByResult::Error(InstalledByError::CommandFailed {
-                exit_code: Some(1),
-                stderr: selfie::commands::BoundedText::bound(b""),
-            }),
-            InstalledByResult::CouldNotRun(CheckFailure::CouldNotStart {
-                message: test_common::message("spawn failed"),
-            }),
-        ] {
-            let events = vec![PackageEvent::Completed {
-                operation_info: test_op_info(),
-                result: OperationResult::Success(OperationSuccess::PackageInstalledByChecked {
-                    package_name: "p".to_string(),
-                    environment: "test".to_string(),
-                    installed_by_result,
-                    steps_completed: StepCount::new(1, 1),
-                }),
-            }];
-
-            let result = collect_events(Box::pin(stream::iter(events))).await;
-
-            assert!(!result.success);
-            assert_eq!(result.data["result"]["status"], "failed");
-            assert_eq!(result.data["result"]["outcome"], "failed");
-        }
-    }
-
-    // An installed-by check that gave no answer keeps its published status and says why
-    // with the fields a check row carries.
-    #[tokio::test]
-    async fn an_installed_by_check_that_gave_no_answer_says_why_as_a_check_does() {
-        use selfie::commands::runner::{CommandError, UnusableDirectory};
-        use selfie::package::event::{CheckFailure, InstalledByResultData};
-
-        let failure = CheckFailure::from(&CommandError::WorkingDirectoryUnusable(
-            UnusableDirectory::new(
-                "installed-by-p",
-                "/gone",
-                std::sync::Arc::new(std::io::Error::other("missing")),
-            ),
-        ));
-        let events = vec![PackageEvent::InstalledByResultCompleted {
-            operation_info: test_op_info(),
-            installed_by_result: InstalledByResultData {
-                package_name: "p".to_string(),
-                environment: "test".to_string(),
-                installed_by_command: Some("installed-by-p".to_string()),
-                result: InstalledByResult::CouldNotRun(failure.clone()),
-            },
-        }];
-
-        let result = collect_events(Box::pin(stream::iter(events))).await;
-
-        let row = &result.data["data"][0];
-        assert_eq!(row["status"], "with errors", "{row}");
-        assert_eq!(row["kind"], "working_directory_unusable", "{row}");
-        assert_eq!(row["reason"], failure.to_string(), "{row}");
-        assert_eq!(row["working_directory"], "/gone", "{row}");
-        assert_eq!(row["details"]["error"], failure.to_string(), "{row}");
     }
 
     // A check that ran and found the package missing answered the question, so
@@ -5438,40 +5330,6 @@ mod tests {
 
         assert!(!result.success);
         assert_eq!(result.data["result"]["status"], "unknown");
-    }
-
-    #[tokio::test]
-    async fn test_collect_installed_by_result() {
-        let events = vec![
-            PackageEvent::InstalledByResultCompleted {
-                operation_info: test_op_info(),
-                installed_by_result: InstalledByResultData {
-                    package_name: "prettier".to_string(),
-                    environment: "macos".to_string(),
-                    installed_by_command: Some("installed-by-cmd".to_string()),
-                    result: InstalledByResult::Conflicts {
-                        installed_by: ["bun", "npm"]
-                            .map(selfie::commands::RedactedText::new)
-                            .to_vec(),
-                        expected: vec!["bun".to_string(), "prettier".to_string()],
-                    },
-                },
-            },
-            PackageEvent::Completed {
-                operation_info: test_op_info(),
-                result: OperationResult::Success(test_common::plain_success()),
-            },
-        ];
-
-        let stream: EventStream = Box::pin(stream::iter(events));
-        let result = collect_events(stream).await;
-
-        assert!(result.success);
-        assert_eq!(result.data["data"][0]["type"], "installed_by_result");
-        assert_eq!(result.data["data"][0]["status"], "with conflicts");
-        assert_eq!(result.data["data"][0]["details"]["installed_by"][0], "bun");
-        assert_eq!(result.data["data"][0]["details"]["installed_by"][1], "npm");
-        assert_eq!(result.data["data"][0]["details"]["expected"][0], "bun");
     }
 
     #[tokio::test]

@@ -32,8 +32,7 @@ fn write_bat(dir: &std::path::Path) {
              environments:\n\
              \x20 {SELFIE_ENV}:\n\
              \x20   install: \"true\"\n\
-             \x20   check: \"true\"\n\
-             \x20   installed_by: \"echo brew\"\n"
+             \x20   check: \"true\"\n"
         ),
     )
     .unwrap();
@@ -155,20 +154,12 @@ fn a_command_that_waits_says_so_once_on_stderr() {
             &["package", "check", "bat"][..],
             "Running the check command for bat",
         ),
-        (
-            &["package", "installed-by", "bat"][..],
-            "Running the installed-by command for bat",
-        ),
     ] {
         let out = run(&temp_dir, args);
 
         assert_eq!(count(&out.stderr, waiting), 1, "{args:?}: {}", out.stderr);
         assert_eq!(count(&out.stdout, waiting), 0, "{args:?}: {}", out.stdout);
-        for inferred in [
-            "Checking status of",
-            "Checking bat...",
-            "Checking the installers of bat",
-        ] {
+        for inferred in ["Checking status of", "Checking bat..."] {
             assert_eq!(
                 count(&out.stdout, inferred) + count(&out.stderr, inferred),
                 0,
@@ -178,38 +169,6 @@ fn a_command_that_waits_says_so_once_on_stderr() {
             );
         }
     }
-}
-
-#[test]
-fn an_installed_by_check_of_every_package_names_each_one() {
-    let temp_dir = setup_default_test_config();
-    write_bat(temp_dir.path());
-    write_spec(
-        temp_dir.path(),
-        "fd",
-        "    install: \"true\"\n    installed_by: \"echo brew\"\n",
-    );
-
-    let out = run(&temp_dir, &["package", "installed-by", "--all"]);
-
-    assert_eq!(
-        count(&out.stderr, "Running the installed-by command for bat"),
-        1,
-        "{}",
-        out.stderr
-    );
-    assert_eq!(
-        count(&out.stderr, "Running the installed-by command for fd"),
-        1,
-        "{}",
-        out.stderr
-    );
-    assert_eq!(
-        count(&out.stderr, "Checking all installers"),
-        0,
-        "{}",
-        out.stderr
-    );
 }
 
 #[test]

@@ -1152,7 +1152,6 @@ pub(crate) enum PackageField {
 pub(crate) enum EnvironmentField {
     Install,
     Check,
-    InstalledBy,
     Dependencies,
     Recommends,
     Dotfiles,
@@ -1726,10 +1725,6 @@ pub struct EnvironmentConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) check: Option<String>,
 
-    /// Optional command that prints where the package was installed from
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) installed_by: Option<String>,
-
     /// Dependencies that must be installed before this package
     #[serde(default)]
     pub(crate) dependencies: Vec<String>,
@@ -1772,7 +1767,7 @@ pub(crate) fn is_program_name(name: &str) -> bool {
 /// and comments are set aside, such as `""`, `"  "`, `"# TODO"` or a lone
 /// zero-width space.
 ///
-/// install, check and installed-by treat a blank command as no command at all.
+/// install and check treat a blank command as no command at all.
 #[must_use]
 pub fn is_blank_command(command: &str) -> bool {
     // Every shell selfie runs commands through treats `#` as a comment, so a
@@ -1813,7 +1808,6 @@ impl<'de> Deserialize<'de> for EnvironmentConfig {
             {
                 let mut install = None;
                 let mut check = None;
-                let mut installed_by = None;
                 let mut dependencies = None;
                 let mut recommends = None;
                 let mut dotfiles = None;
@@ -1835,7 +1829,6 @@ impl<'de> Deserialize<'de> for EnvironmentConfig {
                     match key.parse::<EnvironmentField>() {
                         Ok(EnvironmentField::Install) => once!(install, "install"),
                         Ok(EnvironmentField::Check) => once!(check, "check"),
-                        Ok(EnvironmentField::InstalledBy) => once!(installed_by, "installed_by"),
                         Ok(EnvironmentField::Dependencies) => once!(dependencies, "dependencies"),
                         Ok(EnvironmentField::Recommends) => once!(recommends, "recommends"),
                         Ok(EnvironmentField::Dotfiles) => once!(dotfiles, "dotfiles"),
@@ -1851,7 +1844,6 @@ impl<'de> Deserialize<'de> for EnvironmentConfig {
                 Ok(EnvironmentConfig {
                     install: install.ok_or_else(|| M::Error::missing_field("install"))?,
                     check: check.flatten(),
-                    installed_by: installed_by.flatten(),
                     dependencies: dependencies.unwrap_or_default(),
                     recommends: recommends.unwrap_or_default(),
                     dotfiles: dotfiles.unwrap_or_default(),
@@ -1870,14 +1862,12 @@ impl EnvironmentConfig {
     pub fn new(
         install: String,
         check: Option<String>,
-        installed_by: Option<String>,
         dependencies: Vec<String>,
         recommends: Vec<String>,
     ) -> Self {
         Self {
             install,
             check,
-            installed_by,
             dependencies,
             recommends,
             dotfiles: Vec::new(),
@@ -1908,13 +1898,6 @@ impl EnvironmentConfig {
     #[must_use]
     pub fn check(&self) -> Option<&str> {
         self.check.as_deref().and_then(runnable)
-    }
-
-    /// The installed-by command for this environment, or `None` when there is none or
-    /// it is blank, as [`install`](Self::install) defines blank.
-    #[must_use]
-    pub fn installed_by(&self) -> Option<&str> {
-        self.installed_by.as_deref().and_then(runnable)
     }
 
     /// Get the list of dependencies for this environment
@@ -1974,7 +1957,6 @@ impl Package {
             EnvironmentConfig {
                 install: format!("# TODO: Add install command for {name}"),
                 check: Some(format!("# TODO: Add check command for {name}")),
-                installed_by: None,
                 dependencies: Vec::new(),
                 recommends: Vec::new(),
                 dotfiles: Vec::new(),
@@ -2478,14 +2460,12 @@ mod package_tests {
             let env = EnvironmentConfig::new(
                 command.to_string(),
                 Some(command.to_string()),
-                Some(command.to_string()),
                 Vec::new(),
                 Vec::new(),
             );
             let expected = runs.then_some(command);
             assert_eq!(env.install(), expected, "install {command:?}");
             assert_eq!(env.check(), expected, "check {command:?}");
-            assert_eq!(env.installed_by(), expected, "installed_by {command:?}");
         }
     }
 
@@ -2529,7 +2509,7 @@ mod package_tests {
     // A programmatically built environment has no text to misspell.
     #[test]
     fn a_built_environment_records_no_unknown_keys() {
-        let env = EnvironmentConfig::new("echo i".to_string(), None, None, vec![], vec![]);
+        let env = EnvironmentConfig::new("echo i".to_string(), None, vec![], vec![]);
         assert!(env.unknown_keys().is_empty());
     }
 

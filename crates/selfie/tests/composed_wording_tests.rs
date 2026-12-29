@@ -8,39 +8,6 @@ use std::sync::Arc;
 
 use selfie::fs::{AbsentReason, IoFailure};
 
-// How a single installed-by check ended, for each result whose words do not follow
-// "installed-by check completed" as they are, and one whose words do.
-#[test]
-fn an_installed_by_result_is_worded_whole() {
-    use selfie::package::event::{
-        InstalledByError, InstalledByResult, OperationSuccess, StepCount,
-    };
-
-    let shown = [
-        InstalledByResult::NotInstalled,
-        InstalledByResult::NoInstalledByCommand,
-        InstalledByResult::Error(InstalledByError::PackageNotLoaded),
-    ]
-    .map(|result| {
-        OperationSuccess::package_installed_by_checked(
-            "tool".to_string(),
-            "env".to_string(),
-            result,
-            StepCount::new(1, 1),
-        )
-        .to_string()
-    });
-
-    assert_worded(
-        &shown,
-        &[
-            "Package 'tool' installed-by check completed and found it not installed in environment 'env'",
-            "Package 'tool' has no installed-by command defined in environment 'env'",
-            "Package 'tool' installed-by check completed with errors in environment 'env'",
-        ],
-    );
-}
-
 // A dry run's summary says what it would do, also when that is nothing, and
 // names entries it could not verify only when there are some.
 #[test]
@@ -84,8 +51,6 @@ fn assert_worded(shown: &[String], expected: &[&str]) {
 
 const SUCCESSES: &[&str] = &[
     "Package 'tool' check completed successfully in environment 'env'",
-    "Package 'tool' installed-by check completed clean in environment 'env'",
-    "Installed-by check completed for 3 package(s) in environment 'env': 1 with conflicts, 1 not installed, 0 could not be checked, 1 spec(s) left out",
     "Package 'tool' was already installed in environment 'env', at /p/tool.yml",
     "Package 'tool' installed in environment 'env'; could not answer for: tool (refused); selfie failed for: tool (an unexpected lookup error)",
     "Installed 1 of 3 packages in environment 'env'; needed by them: tool; failed: tool; not tried: tool; left out with no check command: tool; could not answer for: tool (refused); selfie failed for: tool (an unexpected lookup error)",

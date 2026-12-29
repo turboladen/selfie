@@ -26,7 +26,7 @@ const RESPONSE_DEADLINE: Duration = Duration::from_secs(30);
 const EXIT_DEADLINE: Duration = Duration::from_secs(10);
 
 // Every tool the server registers, sorted.
-const TOOLS: [&str; 23] = [
+const TOOLS: [&str; 21] = [
     "selfie_config_get",
     "selfie_dotfiles_deploy",
     "selfie_dotfiles_drift",
@@ -35,8 +35,6 @@ const TOOLS: [&str; 23] = [
     "selfie_package_check",
     "selfie_package_install",
     "selfie_package_install_all",
-    "selfie_package_installed_by",
-    "selfie_package_installed_by_all",
     "selfie_package_list",
     "selfie_package_status",
     "selfie_spec_create",
@@ -422,8 +420,7 @@ fn a_failing_command_sends_the_client_no_url_credential() {
     std::fs::write(
         packages.join("leaky.yaml"),
         format!(
-            "name: leaky\nenvironments:\n  sandbox:\n    install: \"{command}\"\n    \
-             installed_by: \"{command}\"\ndotfiles:\n  - command: \"{command}\"\n    \
+            "name: leaky\nenvironments:\n  sandbox:\n    install: \"{command}\"\ndotfiles:\n  - command: \"{command}\"\n    \
              target: \"~/deployed\"\n"
         ),
     )
@@ -435,7 +432,6 @@ fn a_failing_command_sends_the_client_no_url_credential() {
     for (tool, arguments, copies) in [
         // Both pipes of an install are forwarded.
         ("selfie_package_install", &named, 2),
-        ("selfie_package_installed_by", &named, 1),
         ("selfie_dotfiles_deploy", &json!({}), 1),
     ] {
         let (body, failed) = server.call_with(tool, arguments);
@@ -455,105 +451,8 @@ fn a_failing_command_sends_the_client_no_url_credential() {
     assert_secret_free(&logged, FIXTURE_TOKEN, "the server's log");
 }
 
-// Both installed-by tools give a failing command's error as one string: selfie's
-// words, then what the command wrote, its escape sequences removed.
-#[test]
-fn a_failing_installed_by_commands_error_keeps_selfies_words() {
-    let (_temp, home) = sandbox();
-    let packages = home.join("packages");
-    std::fs::write(
-        packages.join("tool.yaml"),
-        "name: tool\nenvironments:\n  sandbox:\n    install: \"true\"\n    \
-         installed_by: \"cat words >&2; exit 3\"\n",
-    )
-    .unwrap();
-    let mut server = Server::spawn(&home);
-    server.initialize();
-
-    let end = "\n".repeat(1000);
-    let blank = "\n".repeat(3000);
-    let buried = format!("{0}error: x{0}", "\n".repeat(1500));
-    let cut = |elided| format!(": {end}… ({elided} bytes elided) …{end}");
-    for (stderr, wrote) in [
-        ("10%\r50%\rdone", ": 10%\r50%\rdone"),
-        ("one\r\ntwo\r\n", ": one\r\ntwo\r\n"),
-        ("a\u{1b}[2Jb", ": ab"),
-        ("", ""),
-        ("\n", ""),
-        // What was cut from between two blank ends may show, so its marker stays.
-        (&blank, &cut(1000)),
-        (&buried, &cut(1008)),
-    ] {
-        std::fs::write(packages.join("words"), stderr).unwrap();
-        let expected = json!(format!("Installed-by command failed (exit code 3){wrote}"));
-        for (tool, arguments) in [
-            ("selfie_package_installed_by", json!({ "package": "tool" })),
-            ("selfie_package_installed_by_all", json!({})),
-        ] {
-            let (body, failed) = server.call_with(tool, &arguments);
-            assert!(failed, "{tool}: {body}");
-            assert!(holds(&body, &expected), "{tool}, {stderr:?}: {body}");
-        }
-    }
-}
-
-// Whether `value` is, or holds at any depth, `wanted`.
-fn holds(value: &serde_json::Value, wanted: &serde_json::Value) -> bool {
-    value == wanted
-        || match value {
-            serde_json::Value::Array(items) => items.iter().any(|item| holds(item, wanted)),
-            serde_json::Value::Object(fields) => fields.values().any(|item| holds(item, wanted)),
-            _ => false,
-        }
-}
-
-// The installers a successful command prints reach the client. A name holding an `@`
-// is no credential, so it still matches the package it names.
-#[test]
-fn a_successful_installed_by_check_sends_the_client_no_url_credential() {
-    let (_temp, home) = sandbox();
-    let packages = home.join("packages");
-    std::fs::write(packages.join("leaky.txt"), leaky_text()).unwrap();
-    for (name, command) in [
-        ("leaky", "cat leaky.txt"),
-        ("python@3.14", "echo python@3.14"),
-    ] {
-        std::fs::write(
-            packages.join(format!("{name}.yaml")),
-            format!(
-                "name: \"{name}\"\nenvironments:\n  sandbox:\n    install: \"true\"\n    \
-                 installed_by: \"{command}\"\n"
-            ),
-        )
-        .unwrap();
-    }
-    let mut server = Server::spawn(&home);
-    server.initialize();
-
-    let (body, failed) = server.call_with(
-        "selfie_package_installed_by",
-        &json!({ "package": "leaky" }),
-    );
-    let text = body.to_string();
-    assert!(!failed, "{text}");
-    assert_eq!(body["result"]["outcome"], "found", "{text}");
-    assert_secret_free(&text, FIXTURE_TOKEN, "the installers");
-    for line in LEAKY_TEXT_REDACTED {
-        assert!(text.contains(line), "no {line:?}: {text}");
-    }
-
-    let (body, failed) = server.call_with(
-        "selfie_package_installed_by",
-        &json!({ "package": "python@3.14" }),
-    );
-    let text = body.to_string();
-    assert!(!failed, "{text}");
-    assert_eq!(body["result"]["outcome"], "clean", "{text}");
-    assert!(text.contains(r#""installed_by":["python@3.14"]"#), "{text}");
-}
-
 // A file's lines reach the client as a diff, which hides whatever stands before an
-// `@`. A command's output keeps the same `python@3.14`, as the test above shows.
+// `@`. A command's output keeps the same `python@3.14`.
 #[test]
 fn a_conflicts_diff_sends_the_client_nothing_before_an_at_sign() {
     let (_temp, home) = sandbox();

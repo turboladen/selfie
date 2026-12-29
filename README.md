@@ -79,9 +79,10 @@ Selfie knows your current environment and runs the right commands. No more remem
 inconsistency.
 
 A package can also carry its dotfiles, the packages it needs, the packages that go well with it, and
-a command that says how it was installed:
+the names of the programs it installs:
 
 ```yaml
+executables: [rg] # what to look for, since the package is not named rg
 dotfiles:
   - source: ripgrep/ripgreprc # a file beside this spec, in ~/.selfie/packages/ripgrep/
     target: ~/.config/ripgrep/config
@@ -90,18 +91,14 @@ environments:
   macos:
     install: brew install ripgrep
     check: which rg
-    installed_by: |
-      brew list ripgrep >/dev/null 2>&1 && echo homebrew
-      test -x ~/.cargo/bin/rg && echo cargo
-      true
     dependencies: [homebrew] # installed first
     recommends: [bat] # installed after, and allowed to fail
 ```
 
 `homebrew` and `bat` are packages too, each with a spec of its own. The
 [example packages](docs/examples/) include `homebrew`. `selfie dotfiles deploy ripgrep` deploys the
-dotfile, and `selfie package installed-by ripgrep` reports a conflict when ripgrep was installed any
-other way than through Homebrew, one of its dependencies.
+dotfile, and `selfie package status ripgrep` shows what installed ripgrep, with a warning when that
+was anything but Homebrew, which its install command uses.
 
 ## Key Benefits
 
@@ -332,8 +329,6 @@ to `63`; `64` to `78` (the `sysexits.h` codes) and `126` and up (reserved by she
 | `package install --all`             | every missing package installed; nothing was missing; a package with no check command is left out                  | a package left out because its check gave no answer or its spec could not be used; one that installed and whose check then gave no answer ([ADR 0023](docs/adr/0023-a-bulk-install-tries-each-package-once-and-follows-no-recommends.md)) | a package failed, or was not tried because one it needs failed; with `--dry-run`, a missing package that cannot be installed here                                                                                                                                                 |
 | `package install --deploy-dotfiles` | the install and the deploy are both clean; a skipped conflict is clean, and so is a package left out of the deploy | the install would exit `3` without the flag, and the deploy did not fail                                                                                                                                                                  | the install would exit `1` without the flag; a refused or failed entry; an error in the deploy                                                                                                                                                                                    |
 | `package check`                     | the check command exited 0                                                                                         | the check command exited non-zero, for any reason (not installed)                                                                                                                                                                         | no check command; selfie's own timeout; the command could not be started                                                                                                                                                                                                          |
-| `package installed-by`              | no conflict                                                                                                        | a conflict; not installed                                                                                                                                                                                                                 | the installed-by command exited non-zero; no installed-by command                                                                                                                                                                                                                 |
-| `package installed-by --all`        | every package checked clean; a package with no installed-by command is skipped                                     | a conflict; not installed                                                                                                                                                                                                                 | an installed-by command exited non-zero; a spec left out, such as a name two files claim                                                                                                                                                                                          |
 | `spec validate`                     | no warnings                                                                                                        | warnings                                                                                                                                                                                                                                  | errors; the spec does not parse                                                                                                                                                                                                                                                   |
 | `config validate`                   | no warnings                                                                                                        | warnings, including unrecognized keys                                                                                                                                                                                                     | errors; the file cannot be loaded                                                                                                                                                                                                                                                 |
 | `spec create`                       | created                                                                                                            | never                                                                                                                                                                                                                                     | declined at the "already exists" menu; an error                                                                                                                                                                                                                                   |
@@ -345,10 +340,8 @@ to `63`; `64` to `78` (the `sysexits.h` codes) and `126` and up (reserved by she
 A configured command's exit status is all selfie knows about it. Your shell reports a command killed
 by a signal as an ordinary non-zero status, so a check that was killed reads as "not installed". A
 check that exits 127 or 126, a POSIX shell's or fish's codes for a command it could not find or
-execute, also reads as "not installed", and says which. An installed-by check reports "not
-installed" when its command exits 0 and prints no installer; an installed-by command that exits
-non-zero is a failure. An informational note, such as the one saying `dotfiles deploy` runs a spec's
-commands, never makes a run exit `3`.
+execute, also reads as "not installed", and says which. An informational note, such as the one
+saying `dotfiles deploy` runs a spec's commands, never makes a run exit `3`.
 
 `selfie dotfiles deploy <name>` matches the name against package file names, ignoring case, the same
 way `selfie package install` does. A name that matches no package, names a package file that could
@@ -392,10 +385,10 @@ unrecognized key at the top level or in the environment being used, a package fi
 re-read to check for one, or a package-directory spec that declares no environment. See
 [Package Files](docs/package-files.md#the-same-rule-applies-to-a-packages-top-level-keys).
 
-`selfie package install`, `check` and `installed-by` refuse the same files, and exit non-zero rather
-than running a command the file's author did not write — a key hiding `environments:` costs them the
-very mapping they take that command from. Each was given one package name, so a refusal leaves them
-nothing to do.
+`selfie package install` and `check` refuse the same files, and exit non-zero rather than running a
+command the file's author did not write — a key hiding `environments:` costs them the very mapping
+they take that command from. Each was given one package name, so a refusal leaves them nothing to
+do.
 
 `selfie dotfiles drift` follows the same rule for an entry it did not compare: an entry a deploy
 would refuse, a source that escapes the package directory or cannot be read, and a target that is a
@@ -427,8 +420,8 @@ anything is still reported, and still exits `1`. A preview whose job is to tell 
 
 The MCP server applies the same contract: a refusal comes back as an error result with
 `"status": "refused"`, so an assistant is not told the deploy worked. A result that could not answer
-without refusing anything, such as an installed-by check whose command failed, is an error result
-with `"status": "failed"`. A finding is a successful call with `"status": "found"`, and a canceled
+without refusing anything, such as a check whose command timed out, is an error result with
+`"status": "failed"`. A finding is a successful call with `"status": "found"`, and a canceled
 operation an error result with `"status": "canceled"`. Every result also carries `outcome`:
 `"clean"`, `"found"` or `"failed"`, or `"canceled"` for a canceled operation.
 
@@ -520,8 +513,8 @@ release contains.
 
 ### What works
 
-- **Packages**: install, check, list, status and installed-by, with dependencies, recommended
-  packages and different commands for each environment.
+- **Packages**: install, check, list and status, with dependencies, recommended packages and
+  different commands for each environment.
 - **Package files**: create, edit, search, inspect, validate and remove.
 - **Dotfiles**: deploy, track, list and check for drift. selfie reports a file you changed as a
   conflict, with a diff, and overwrites it only when you accept that or pass `--yes`, which leaves a

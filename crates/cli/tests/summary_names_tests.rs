@@ -27,8 +27,7 @@ fn sandbox(environment: &str) -> TempDir {
         packages.join("tool.yml"),
         format!(
             "name: tool\ndotfiles:\n  - source: tool.conf\n    target: \"~/.toolrc\"\n\
-             environments:\n  \"{environment}\":\n    install: \"true\"\n    check: \"true\"\n    \
-             installed_by: \"echo brew\"\n"
+             environments:\n  \"{environment}\":\n    install: \"true\"\n    check: \"true\"\n"
         ),
     )
     .unwrap();
@@ -90,22 +89,6 @@ fn spec_validate_all_names_the_environment_escaped() {
 #[test]
 fn package_check_names_the_environment_escaped() {
     assert_summary_names_the_environment_escaped(&["package", "check", "tool"], "check completed");
-}
-
-#[test]
-fn package_installed_by_names_the_environment_escaped() {
-    assert_summary_names_the_environment_escaped(
-        &["package", "installed-by", "tool"],
-        "installed-by check completed",
-    );
-}
-
-#[test]
-fn package_installed_by_all_names_the_environment_escaped() {
-    assert_summary_names_the_environment_escaped(
-        &["package", "installed-by", "--all"],
-        "Installed-by check completed for",
-    );
 }
 
 #[test]

@@ -60,8 +60,7 @@ fn torture() -> tempfile::TempDir {
              dotfiles:\n  - source: \"src\\e[2Jfile\"\n    target: \"~/.t{HOSTILE}\"\n\
              \x20 - source: \"x\\n✓ fake\"\n    target: \"~/.fake\"\n\
              environments:\n  {SELFIE_ENV}:\n    install: \"touch installed\"\n\
-             \x20   check: \"test -e installed && echo 'k{HOSTILE}' # c{HOSTILE}\"\n\
-             \x20   installed_by: \"echo 'a{HOSTILE}'\"\n"
+             \x20   check: \"test -e installed && echo 'k{HOSTILE}' # c{HOSTILE}\"\n"
         ),
     )
     .unwrap();
@@ -296,11 +295,6 @@ const COMMANDS: &[(&[&str], &str, bool)] = &[
     (&["spec", "validate", "--all"], r"bad\u{1b}[2Jname", false),
     (&["package", "list"], r"bad\u{1b}[2Jname", false),
     (&["package", "check", "torture"], "torture", false),
-    (
-        &["package", "installed-by", "torture"],
-        r"a\u{202e}\u{200b}",
-        false,
-    ),
     (&["package", "status", "torture"], r"c\u{1b}[2J", false),
     (
         &["package", "install", "torture"],
@@ -2370,58 +2364,6 @@ fn a_carriage_return_erases_nothing_of_a_failures_reason() {
             printed.lines().any(|line| line.ends_with(reason)),
             "{printed:?}"
         );
-    }
-}
-
-// A carriage return in what a failing installed-by command wrote acts on that text
-// alone: selfie's own words before it stay, whichever command shows them.
-#[test]
-fn an_installed_by_commands_stderr_leaves_selfies_words_whole() {
-    let temp = setup_default_test_config();
-    let words = temp.path().join("words");
-    fs::write(
-        temp.path().join("packages/tool.yml"),
-        format!(
-            "name: tool\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n    \
-             installed_by: \"cat '{}' >&2; exit 3\"\n",
-            words.display()
-        ),
-    )
-    .unwrap();
-
-    let blank = "\n".repeat(3000);
-    let buried = format!("{0}error: x{0}", "\n".repeat(1500));
-    for (stderr, first, rest) in [
-        ("10%\r50%\rdone\n", ": 10% | 50% | done", None),
-        ("one\r\ntwo\r\n", ": one", Some("two")),
-        ("a\u{1b}[2Jb\u{1b}]0;pwn\u{7}c\n", ": abc", None),
-        // A command that wrote nothing to show leaves no colon and no blank.
-        ("", "", None),
-        (" \n\u{200B}\n", "", None),
-        // What was cut from between two blank ends may show, so its marker stays.
-        (&blank, ": … (1000 bytes elided) …", None),
-        (&buried, ": … (1008 bytes elided) …", None),
-    ] {
-        fs::write(&words, stderr).unwrap();
-        for args in [
-            ["package", "installed-by", "tool"],
-            ["package", "installed-by", "--all"],
-        ] {
-            let printed = printed(&temp, &args);
-            let sentence = format!("Installed-by command failed (exit code 3){first}");
-            let lines: Vec<&str> = printed.lines().collect();
-            let at = lines
-                .iter()
-                .position(|line| line.ends_with(&sentence))
-                .unwrap_or_else(|| panic!("{args:?}: {printed:?}"));
-            if let Some(rest) = rest {
-                assert_eq!(lines[at + 1].trim(), rest, "{args:?}: {printed:?}");
-            }
-            assert!(
-                !printed.contains(['\r', '\u{1b}', '\u{7}']),
-                "{args:?}: {printed:?}"
-            );
-        }
     }
 }
 

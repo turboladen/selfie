@@ -11,7 +11,6 @@ use crate::tables::SafeTable;
 pub(crate) enum PackageCommand {
     Install,
     Check,
-    InstalledBy,
 }
 
 impl PackageCommand {
@@ -20,7 +19,6 @@ impl PackageCommand {
         match self {
             Self::Install => lit!("install"),
             Self::Check => lit!("check"),
-            Self::InstalledBy => lit!("installed-by"),
         }
     }
 }
@@ -194,13 +192,9 @@ mod tests {
         let package = cli
             .find_subcommand("package")
             .expect("selfie has a package command");
-        for command in [
-            PackageCommand::Install,
-            PackageCommand::Check,
-            PackageCommand::InstalledBy,
-        ] {
+        for command in [PackageCommand::Install, PackageCommand::Check] {
             match command {
-                PackageCommand::Install | PackageCommand::Check | PackageCommand::InstalledBy => {}
+                PackageCommand::Install | PackageCommand::Check => {}
             }
             let word = command.word().as_str();
             assert!(package.find_subcommand(word).is_some(), "{word}");

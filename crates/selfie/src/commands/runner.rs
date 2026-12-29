@@ -1670,7 +1670,7 @@ fn is_blank(text: &[u8]) -> bool {
 /// pipe's decoded text.
 ///
 /// Only the streaming install step builds one, so a value of this type cannot
-/// hold a check's, an installed-by check's or a finder's output.
+/// hold a check's or a finder's output.
 // The counterpart of `StreamedOutput` for a command that has no exit status to
 // report. `OperationFailure::install_timed_out` takes nothing else.
 #[derive(Debug, Clone)]
