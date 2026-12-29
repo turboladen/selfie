@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::SelfieConfig;
 use crate::package::{
-    Package,
+    Package, SpecOrigin,
     collect::{
         Listed, UnplacedSpec,
         warning::{CollectionRefusal, Finding},
@@ -25,6 +25,13 @@ pub(crate) enum Unchecked {
         paths: Vec<PathBuf>,
         base: BaseKind,
     },
+    /// A spec that loaded and is refused whole, so no entry of it is compared, and
+    /// the directory it is in.
+    Refused {
+        path: PathBuf,
+        base: BaseKind,
+        reason: Message,
+    },
     /// The package directory, which could not be listed.
     PackageDirectory(PackageListError),
     /// The dotfiles directory, which could not be listed or checked.
@@ -39,6 +46,8 @@ pub(crate) enum Checking {
     /// Deploy, about the targets it deploys. Names spec files as `packages/<file>`
     /// or `dotfiles/<file>`.
     Deploy,
+    /// Drift, about the targets it checks. Names spec files as deploy does.
+    Drift,
     /// Validate, about the one spec it validates. Names spec files as deploy does.
     Validate,
 }
@@ -68,6 +77,7 @@ impl Checking {
         match self {
             Self::Track => "an entry deploying this file",
             Self::Deploy => "an entry deploying to a target this run deploys",
+            Self::Drift => "an entry deploying to a target this run checks",
             Self::Validate => "an entry deploying to a target this spec deploys",
         }
     }
@@ -77,19 +87,19 @@ impl Checking {
     fn name(self, path: &Path, base: BaseKind) -> Parts<'static> {
         match self {
             Self::Track => Parts::new().path(path.to_path_buf()),
-            Self::Deploy | Self::Validate => {
+            Self::Deploy | Self::Drift | Self::Validate => {
                 Parts::new().name(UncheckedSource::spec_file(path, base).to_string())
             }
         }
     }
 
     /// Whether any of `packages` has an entry this command could see share a
-    /// target with a spec it could not use. Deploy and track deploy or write in the
+    /// target with a spec it could not use. Deploy, drift and track look at the
     /// environment in use. A validation compares in every environment any spec
     /// declares, so a spec with an entry in any environment it declares can meet one.
     fn sees_entries_in(self, packages: &[Package], environment: &str) -> bool {
         match self {
-            Self::Track | Self::Deploy => any_deploys_in(packages, environment),
+            Self::Track | Self::Deploy | Self::Drift => any_deploys_in(packages, environment),
             Self::Validate => packages
                 .iter()
                 .any(Package::has_dotfiles_in_any_environment),
@@ -106,11 +116,44 @@ fn any_deploys_in(packages: &[Package], environment: &str) -> bool {
         .any(|package| !package.is_refused(environment) && package.has_dotfiles_in(environment))
 }
 
+/// What a run over `covered` alone could not compare its targets with: each of
+/// `refusals`, then each other package of `collected` refused whole in
+/// `environment`.
+///
+/// A refused package the run covers is left out, since the run reports it as a
+/// refusal of its own.
+pub(crate) fn beside(
+    refusals: &[CollectionRefusal],
+    collected: &[Package],
+    covered: &[Package],
+    environment: &str,
+) -> Vec<Unchecked> {
+    let refused = collected
+        .iter()
+        .filter(|package| !covered.iter().any(|own| own.path() == package.path()))
+        .filter_map(|package| {
+            let reason = package.spec_refusal(environment)?;
+            Some(Unchecked::Refused {
+                path: package.path().clone(),
+                base: match package.origin() {
+                    SpecOrigin::DotfilesDirectory => BaseKind::DotfilesDirectory,
+                    SpecOrigin::PackageDirectory | SpecOrigin::Memory => BaseKind::PackageDirectory,
+                },
+                reason: Message::of(&reason),
+            })
+        });
+    refusals
+        .iter()
+        .map(Unchecked::from)
+        .chain(refused)
+        .collect()
+}
+
 impl Unchecked {
     /// The spec files this place is, if it is any.
     fn files(&self) -> Vec<&PathBuf> {
         match self {
-            Self::Unloadable { path, .. } => vec![path],
+            Self::Unloadable { path, .. } | Self::Refused { path, .. } => vec![path],
             Self::Ambiguous { paths, .. } => paths.iter().collect(),
             Self::PackageDirectory(_) | Self::DotfilesDirectory(_) => Vec::new(),
         }
@@ -135,6 +178,12 @@ impl Unchecked {
                 .text(": they all claim the name '")
                 .name(name)
                 .text("', so none of them is used"),
+            Self::Refused { path, base, reason } => could_not_check
+                .append(checking.name(path, *base))
+                .text(" for ")
+                .text(subject)
+                .text(": ")
+                .append(reason.parts()),
             Self::PackageDirectory(error) => could_not_check
                 .text("the package specs for ")
                 .text(subject)
@@ -179,7 +228,8 @@ pub(crate) async fn send_unchecked_line(
 /// Name each of `places`, saying why, when any of `packages` has an entry
 /// `checking` could see shared.
 // A run asked for one package sends it, since it sent no finding of its own
-// about a spec of another name. A deploy and a validation of one spec both do.
+// about a spec of another name. A deploy, a drift check and a validation of one
+// spec all do.
 pub(crate) async fn send_unchecked_warnings(
     sender: &EventSender,
     places: &[Unchecked],
@@ -417,6 +467,33 @@ mod tests {
         assert_eq!(warnings.len(), 1, "{warnings:?}");
     }
 
+    // A run reports the refusal of a package it covers itself, so only the refused
+    // packages beside it are places left unchecked. A readable one never is.
+    #[test]
+    fn only_a_refused_package_the_run_does_not_cover_is_left_unchecked() {
+        let package = |name: &str, key: &str| {
+            let yaml =
+                format!("name: {name}\n{key}environments:\n  test:\n    install: \"true\"\n");
+            let mut package: Package = crate::yaml::parse(&yaml).expect("fixture must parse");
+            package.set_source(
+                PathBuf::from(format!("/packages/{name}.yml")),
+                yaml,
+                SpecOrigin::PackageDirectory,
+            );
+            package
+        };
+        let collected = [
+            package("covered", "configs: []\n"),
+            package("beside", "configs: []\n"),
+            package("readable", ""),
+        ];
+
+        let places = beside(&[], &collected, &collected[..1], "test");
+
+        let files: Vec<_> = places.iter().flat_map(Unchecked::files).collect();
+        assert_eq!(files, [&PathBuf::from("/packages/beside.yml")]);
+    }
+
     // Each place's warning, whole, so a change to how it is built cannot change
     // its words.
     #[test]
@@ -463,6 +540,17 @@ mod tests {
                 "Could not check dotfiles/n.yml and dotfiles/n.yaml for an entry deploying to a \
                  target this run deploys: they all claim the name 'n\u{200B}m', so none of \
                  them is used"
+                    .to_string(),
+            ),
+            (
+                Unchecked::Refused {
+                    path: PathBuf::from("/d\u{200B}f/x\u{200B}.yml"),
+                    base: BaseKind::DotfilesDirectory,
+                    reason: Parts::new().text("it has a key").into(),
+                },
+                Checking::Drift,
+                "Could not check dotfiles/x\u{200B}.yml for an entry deploying to a target this \
+                 run checks: it has a key"
                     .to_string(),
             ),
             (

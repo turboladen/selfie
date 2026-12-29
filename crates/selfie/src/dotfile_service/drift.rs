@@ -5,6 +5,7 @@
 //! count is never read as a clean result.
 
 use crate::package::collect::CrossSpecCollisions;
+use crate::package::collect::unchecked::{self, Checking};
 use crate::package::collect::warning::CollectionRefusal;
 
 use tokio_util::sync::CancellationToken;
@@ -14,6 +15,7 @@ use crate::{
     dotfile_service::{deploy::compute_checksum, state::DeployState},
     fs::filesystem::FileSystem,
     package::{
+        Package,
         event::{DriftType, EventSender, OperationResult, OperationSuccess, StepCount},
         refusal::refuse_up_front,
     },
@@ -23,9 +25,22 @@ use super::classify::{
     Classified, PackageCollisions, Purpose, RepoRead, ResolvedHome, classify_entry,
     planned_entries, read_repo_file,
 };
+use super::deploy_run::no_dotfiles_here;
 use super::orphan::{self, Catalog};
 use super::state_file::{DeployStateWarning, StateLoad, load_deploy_state};
 use super::target_mode::difference;
+
+/// Which packages a drift check covers.
+pub(super) enum Checked<'a> {
+    /// Every package in the catalog.
+    All,
+    /// The packages a user asked for by name.
+    Named {
+        /// The name, lowercased.
+        name: String,
+        packages: &'a [Package],
+    },
+}
 
 /// Core logic for checking drift, or `None` if the run was canceled part way.
 ///
@@ -37,9 +52,10 @@ use super::target_mode::difference;
 ///
 /// `collection_refusals` is what collecting the catalog's packages refused, such
 /// as a dotfiles directory it could not list or a name several spec files claim.
-/// Each counts as one refusal, and each is named as something no target was
-/// compared with.
+/// Each is named as something no target was compared with, and in a check of
+/// everything each counts as one refusal.
 pub(super) async fn handle_check_drift<F>(
+    checked: Checked<'_>,
     catalog: Catalog<'_>,
     filesystem: &F,
     config: &SelfieConfig,
@@ -77,9 +93,13 @@ where
 
     // One refusal for each thing collection refused, as deploy counts them: a drift
     // report missing every standalone dotfile, or a package it never examined,
-    // must not read as all clear.
+    // must not read as all clear. A check by name found its package, so it lost
+    // nothing to them.
     let mut tally = DriftTally {
-        refused: collection_refusals.len(),
+        refused: match checked {
+            Checked::All => collection_refusals.len(),
+            Checked::Named { .. } => 0,
+        },
         ..DriftTally::default()
     };
 
@@ -90,14 +110,26 @@ where
     if token.is_cancelled() {
         return None;
     }
-    // Sent where deploy sends it, once the run is known to carry on.
-    crate::package::collect::unchecked::send_unchecked_line(
-        sender,
-        collection_refusals,
-        catalog.packages,
-        config,
-    )
-    .await;
+    // Sent where deploy sends it, once the run is known to carry on. A check by
+    // name sent no finding about another spec, so it says why for each.
+    let selected = match &checked {
+        Checked::All => {
+            unchecked::send_unchecked_line(sender, collection_refusals, catalog.packages, config)
+                .await;
+            catalog.packages
+        }
+        Checked::Named { packages, .. } => {
+            let places = unchecked::beside(
+                collection_refusals,
+                catalog.packages,
+                packages,
+                config.environment(),
+            );
+            unchecked::send_unchecked_warnings(sender, &places, packages, config, Checking::Drift)
+                .await;
+            packages
+        }
+    };
 
     // Asked once, so every package compares targets against the same home.
     let home = ResolvedHome::of(filesystem);
@@ -117,7 +149,7 @@ where
     // refuses it is worse than either answer alone: it sends a reader to run the
     // command that will not run. A package refused whole has no entry examined
     // at all, so its reason is reported against the package.
-    let (packages, refused) = refuse_up_front(catalog.packages, config.environment(), sender).await;
+    let (packages, refused) = refuse_up_front(selected, config.environment(), sender).await;
     tally.refused += refused.len();
     // As deploy announces: only for a run still going.
     if token.is_cancelled() {
@@ -145,7 +177,18 @@ where
         // The same collisions deploy refuses, so drift refuses the same entries.
         let collisions = PackageCollisions::of(package, &home, config.environment(), &across);
 
-        for scoped in &package.effective_dotfiles(&home, Some(config.environment())) {
+        let dotfiles = package.effective_dotfiles(&home, Some(config.environment()));
+        // Zero counts alone would read as a package found in sync.
+        if dotfiles.is_empty() && matches!(checked, Checked::Named { .. }) {
+            sender
+                .send_warning(no_dotfiles_here(
+                    package,
+                    config.environment(),
+                    "nothing to check",
+                ))
+                .await;
+        }
+        for scoped in &dotfiles {
             // Between entries. Drift reads and checksums every tracked file, so
             // over a large repository an unchecked run goes on long after the
             // receiver is gone.
@@ -279,7 +322,19 @@ where
     }
     // Drift reports and writes nothing, so a gone orphan's record is left for a
     // deploy to drop.
-    let findings = orphan::check(filesystem, catalog, config, &deploy_state, None, sender).await;
+    let owners = match checked {
+        Checked::All => None,
+        Checked::Named { name, .. } => Some([name]),
+    };
+    let findings = orphan::check(
+        filesystem,
+        catalog,
+        config,
+        &deploy_state,
+        owners.as_ref().map(<[String; 1]>::as_slice),
+        sender,
+    )
+    .await;
     tally.orphaned = findings.reported;
     tally.unjudged = findings.unjudged;
     // The token is asked again after the orphans are reported: a cancel that

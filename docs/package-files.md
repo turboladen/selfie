@@ -1248,8 +1248,9 @@ spec by the same name, a package is refused whole, a dotfiles directory cannot b
 `dotfiles_directory` is missing, or a `~` target cannot be resolved for want of a home directory. It
 also happens when no package deploys anything in the current environment, which is what a mistyped
 `package_directory` looks like. `selfie dotfiles drift` exits `3` when it could not judge a record,
-since part of what it was asked went unanswered, except when no package deploys anything here: then
-there was nothing to judge, and it exits `0`.
+since part of what it was asked went unanswered, except when it checks every spec and no package
+deploys anything here: then there was nothing to judge, and it exits `0`. With a name, it exits `3`
+there too, since it found the spec and could not judge a target last deployed from it.
 
 ### How targets are written
 

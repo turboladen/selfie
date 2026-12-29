@@ -3342,6 +3342,14 @@ mod tests {
     struct DriftCanceled;
 
     impl DotfileService for DriftCanceled {
+        async fn list_of(&self, _: &str) -> EventStream {
+            unreachable!("status() does not list dotfiles")
+        }
+
+        async fn check_drift_of(&self, _: &str) -> EventStream {
+            unreachable!("status() checks every dotfile")
+        }
+
         async fn list(&self) -> EventStream {
             unreachable!("status() does not list dotfiles")
         }
@@ -3390,6 +3398,14 @@ mod tests {
     struct DriftEmittingWarningsAndSkip;
 
     impl DotfileService for DriftEmittingWarningsAndSkip {
+        async fn list_of(&self, _: &str) -> EventStream {
+            unreachable!("status() does not list dotfiles")
+        }
+
+        async fn check_drift_of(&self, _: &str) -> EventStream {
+            unreachable!("status() checks every dotfile")
+        }
+
         async fn list(&self) -> EventStream {
             unreachable!("status() does not list dotfiles")
         }
@@ -3646,6 +3662,14 @@ mod tests {
     struct DriftEmittingTwoSkippedSpecs;
 
     impl DotfileService for DriftEmittingTwoSkippedSpecs {
+        async fn list_of(&self, _: &str) -> EventStream {
+            unreachable!("status() does not list dotfiles")
+        }
+
+        async fn check_drift_of(&self, _: &str) -> EventStream {
+            unreachable!("status() checks every dotfile")
+        }
+
         async fn list(&self) -> EventStream {
             unreachable!("status() does not list dotfiles")
         }
@@ -3771,6 +3795,14 @@ mod tests {
     struct DriftEmittingOneWarning;
 
     impl DotfileService for DriftEmittingOneWarning {
+        async fn list_of(&self, _: &str) -> EventStream {
+            unreachable!("status() does not list dotfiles")
+        }
+
+        async fn check_drift_of(&self, _: &str) -> EventStream {
+            unreachable!("status() checks every dotfile")
+        }
+
         async fn list(&self) -> EventStream {
             unreachable!("status() does not list dotfiles")
         }
@@ -3848,6 +3880,14 @@ mod tests {
     }
 
     impl DotfileService for DriftCheckFailing {
+        async fn list_of(&self, _: &str) -> EventStream {
+            unreachable!("status() does not list dotfiles")
+        }
+
+        async fn check_drift_of(&self, _: &str) -> EventStream {
+            unreachable!("status() checks every dotfile")
+        }
+
         async fn list(&self) -> EventStream {
             unreachable!("status() does not list dotfiles")
         }
@@ -4013,6 +4053,14 @@ mod tests {
     struct DriftEmittingOneWarningAndTwoSkippedSpecs;
 
     impl DotfileService for DriftEmittingOneWarningAndTwoSkippedSpecs {
+        async fn list_of(&self, _: &str) -> EventStream {
+            unreachable!("status() does not list dotfiles")
+        }
+
+        async fn check_drift_of(&self, _: &str) -> EventStream {
+            unreachable!("status() checks every dotfile")
+        }
+
         async fn list(&self) -> EventStream {
             unreachable!("status() does not list dotfiles")
         }
@@ -4641,6 +4689,14 @@ mod credential_egress_tests {
     pub(super) struct UnusedDotfileService;
 
     impl DotfileService for UnusedDotfileService {
+        async fn list_of(&self, _: &str) -> EventStream {
+            unreachable!("status() does not list dotfiles")
+        }
+
+        async fn check_drift_of(&self, _: &str) -> EventStream {
+            unreachable!("status() checks every dotfile")
+        }
+
         async fn list(&self) -> EventStream {
             unreachable!("the push paths do not list dotfiles")
         }

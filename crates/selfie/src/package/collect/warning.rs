@@ -45,6 +45,16 @@ impl Finding {
         about.is_some_and(|about| about != name.to_lowercase())
     }
 
+    /// Whether this finding is about the dotfiles directory itself, and not about a
+    /// spec file or a name.
+    pub(crate) fn is_about_a_directory(&self) -> bool {
+        matches!(
+            self,
+            Self::Warning(DeployWarning::AbsentDotfilesDirectory { .. })
+                | Self::Refusal(CollectionRefusal::UnreadableDotfilesDirectory(_))
+        )
+    }
+
     /// Whether a run for the one package `name` reports this finding: not one
     /// about a spec of another name, and no ambiguity.
     pub(crate) fn reported_for(&self, name: &str) -> bool {
@@ -228,7 +238,7 @@ impl CollectionRefusal {
     }
 }
 
-/// The failure for a named deploy that no collected package answers.
+/// The failure for a run asked for one spec by a name no collected package has.
 pub(crate) fn no_such_package(
     name: &str,
     packages: &[crate::package::Package],

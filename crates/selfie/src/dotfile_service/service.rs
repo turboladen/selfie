@@ -17,8 +17,9 @@ use crate::{
         Package,
         event::metadata::OperationType,
         event::{
-            EventSender, EventStream, OperationContext, OperationFailure, OperationResult,
-            OperationSuccess, PackageEvent, RefusedSpec, Settle, create_settling_event_stream,
+            BaseKind, EventSender, EventStream, OperationContext, OperationFailure,
+            OperationResult, OperationSuccess, PackageEvent, RefusedSpec, Settle,
+            create_settling_event_stream,
         },
         port::{PackageListError, PackageRepository},
     },
@@ -26,7 +27,7 @@ use crate::{
 };
 
 use super::deploy_run::{DeployContext, Scope, handle_deploy};
-use super::drift::handle_check_drift;
+use super::drift::{Checked, handle_check_drift};
 use super::orphan::Catalog;
 use super::port::{DeployOptions, DotfileService, TrackMode};
 use super::track::{TrackRequest, handle_track_for_package, handle_track_standalone};
@@ -50,6 +51,33 @@ fn is_named(package: &Package, folded_name: &str) -> bool {
 /// standalone dotfile spec of that name is not: an install never installs one.
 fn is_installable_as(package: &Package, folded_name: &str) -> bool {
     package.origin() == SpecOrigin::PackageDirectory && is_named(package, folded_name)
+}
+
+/// The specs in `packages` that `name` names.
+///
+/// `findings` and `unrefused_ambiguities` are what collecting `packages` left
+/// out, which decide what the failure says.
+///
+/// # Errors
+///
+/// [`OperationFailure::NoSuchPackage`] when no usable spec has the name.
+fn find_named(
+    name: &str,
+    packages: &[Package],
+    findings: &[Finding],
+    unrefused_ambiguities: &[(String, Vec<std::path::PathBuf>, BaseKind)],
+) -> Result<Vec<Package>, Box<OperationFailure>> {
+    let folded_name = name.to_lowercase();
+    let named: Vec<Package> = packages
+        .iter()
+        .filter(|package| is_named(package, &folded_name))
+        .cloned()
+        .collect();
+    if named.is_empty() {
+        let failure = no_such_package(name, packages, findings, unrefused_ambiguities);
+        return Err(Box::new(failure));
+    }
+    Ok(named)
 }
 
 /// Concrete implementation of the [`DotfileService`] trait
@@ -327,15 +355,8 @@ where
             unrefused_ambiguities,
             ..
         } = collected;
-        let no_such = |name: &str, among: &[Package]| {
-            no_such_package(name, among, &findings, &unrefused_ambiguities)
-        };
-        let find = |folded_name: &str, answers: fn(&Package, &str) -> bool| {
-            packages
-                .iter()
-                .filter(|package| answers(package, folded_name))
-                .cloned()
-                .collect::<Vec<Package>>()
+        let find = |name: &str, among: &[Package]| {
+            find_named(name, among, &findings, &unrefused_ambiguities)
         };
         // Drained first, in the order found, so a skipped spec's own reason
         // precedes the failure it explains. A named deploy sends no finding about
@@ -365,37 +386,33 @@ where
         let (selected, scope): (&[Package], Scope) = match selection {
             Selection::All => (&packages, Scope::All(refusals)),
             Selection::Named(name) => {
-                let folded_name = name.to_lowercase();
-                selected = find(&folded_name, is_named);
                 // A name matching nothing has nothing to deploy. Completing as a
                 // success with every count at zero would read as "already up to
                 // date" to a user who mistyped the name.
-                if selected.is_empty() {
-                    return Some(OperationResult::Failure(no_such(&name, &packages)));
-                }
-                (&selected, Scope::Named(folded_name, refusals))
+                selected = match find(&name, &packages) {
+                    Ok(named) => named,
+                    Err(failure) => return Some(OperationResult::Failure(*failure)),
+                };
+                (&selected, Scope::Named(name.to_lowercase(), refusals))
             }
             Selection::Installed(installed) => {
                 // Two spellings of one name are one package, deployed once.
                 let names: IndexSet<String> =
                     installed.iter().map(|name| name.to_lowercase()).collect();
+                // An install command can remove a spec, and a standalone spec of
+                // the same name must not then be deployed or offered for it.
+                let installable: Vec<Package> = packages
+                    .iter()
+                    .filter(|package| package.origin() == SpecOrigin::PackageDirectory)
+                    .cloned()
+                    .collect();
                 let mut found = Vec::new();
                 let mut missing = Vec::new();
                 for name in &names {
-                    // An install command can remove a spec, and a standalone
-                    // spec of the same name must not then be deployed for it.
-                    let matching = find(name, is_installable_as);
-                    if matching.is_empty() {
-                        // Without the standalone specs, or the failure would
-                        // offer the one of that name as the package.
-                        let installable: Vec<Package> = packages
-                            .iter()
-                            .filter(|package| package.origin() == SpecOrigin::PackageDirectory)
-                            .cloned()
-                            .collect();
-                        missing.push((name.clone(), no_such(name, &installable)));
+                    match find(name, &installable) {
+                        Ok(named) => found.extend(named),
+                        Err(failure) => missing.push((name.clone(), *failure)),
                     }
-                    found.extend(matching);
                 }
                 selected = found;
                 let scope = Scope::Installed {
@@ -423,22 +440,15 @@ where
     }
 }
 
-impl<R, F, CR, P> DotfileService for DotfileServiceImpl<R, F, CR, P>
+impl<R, F, CR, P> DotfileServiceImpl<R, F, CR, P>
 where
-    R: PackageRepository + Clone + std::fmt::Debug + Send + Sync + 'static,
-    F: FileSystem + Clone + std::fmt::Debug + Send + Sync + 'static,
-    CR: CommandRunner + Clone + std::fmt::Debug + Send + Sync + 'static,
-    P: Privilege + Send + Sync,
+    R: PackageRepository + Clone + Send + Sync + 'static,
+    F: FileSystem + Clone + Send + Sync + 'static,
+    CR: CommandRunner + Clone + Send + Sync + 'static,
+    P: Privilege,
 {
-    async fn deploy_all(&self, options: DeployOptions) -> EventStream {
-        self.deploy_matching(None, options)
-    }
-
-    async fn deploy(&self, name: &str, options: DeployOptions) -> EventStream {
-        self.deploy_matching(Some(name.to_string()), options)
-    }
-
-    async fn check_drift(&self) -> EventStream {
+    /// Check every package for drift, or only the one named by `filter`.
+    fn check_drift_matching(&self, filter: Option<String>) -> EventStream {
         let collected = collect_all_packages(
             &self.package_repository,
             &self.dotfiles_repository,
@@ -455,7 +465,7 @@ where
             let sender = EventSender::new_with_context(
                 tx,
                 OperationType::DotfileDrift,
-                String::new(),
+                filter.clone().unwrap_or_default(),
                 config.environment().to_string(),
                 OperationContext::default(),
             );
@@ -467,18 +477,51 @@ where
                     let shortfall = super::orphan::shortfall(&collected);
                     let refused: Vec<CollectionRefusal> = collected.refusals().cloned().collect();
                     let Collected {
-                        packages, findings, ..
+                        packages,
+                        findings,
+                        unrefused_ambiguities,
+                        ..
                     } = collected;
-                    // Carries on with what it could collect, and
-                    // `handle_check_drift` counts what collection refused.
-                    for finding in &findings {
+                    // A check of everything carries on with what it could collect,
+                    // and `handle_check_drift` counts what collection refused. A
+                    // check by name sends no finding about another spec, as a
+                    // deploy by name does not.
+                    for finding in findings.iter().filter(|finding| {
+                        filter
+                            .as_ref()
+                            .is_none_or(|name| finding.reported_for(name))
+                    }) {
                         finding.send(&sender).await;
                     }
+                    let selected;
+                    let checked = match &filter {
+                        None => Checked::All,
+                        Some(name) => {
+                            selected = match find_named(
+                                name,
+                                &packages,
+                                &findings,
+                                &unrefused_ambiguities,
+                            ) {
+                                Ok(named) => named,
+                                Err(failure) => {
+                                    return sender
+                                        .send_completed(OperationResult::Failure(*failure))
+                                        .await;
+                                }
+                            };
+                            Checked::Named {
+                                name: name.to_lowercase(),
+                                packages: &selected,
+                            }
+                        }
+                    };
                     let catalog = Catalog {
                         packages: &packages,
                         shortfall,
                     };
-                    handle_check_drift(catalog, &fs, &config, &sender, &token, &refused).await
+                    handle_check_drift(checked, catalog, &fs, &config, &sender, &token, &refused)
+                        .await
                 }
                 Err(e) => Some(OperationResult::Failure(
                     crate::package::event::OperationFailure::PackageList(e),
@@ -500,7 +543,8 @@ where
         })
     }
 
-    async fn list(&self) -> EventStream {
+    /// List every package's dotfiles, or only those of the one named by `filter`.
+    fn list_matching(&self, filter: Option<String>) -> EventStream {
         // The collection deploy makes, so the listing shows what deploy would use
         // and says what deploy says about every file it would not.
         let collected = collect_all_packages(
@@ -515,7 +559,7 @@ where
             let sender = EventSender::new_with_context(
                 tx,
                 OperationType::DotfileList,
-                String::new(),
+                filter.clone().unwrap_or_default(),
                 config.environment().to_string(),
                 OperationContext::default(),
             );
@@ -563,7 +607,18 @@ where
                                 unread.refuse(RefusedSpec::ambiguous_file(name, path, paths));
                             }
                         };
-                    for finding in &findings {
+                    let named = filter.as_ref().map(|name| {
+                        let found = find_named(name, &packages, &findings, &unrefused_ambiguities);
+                        (name, found)
+                    });
+                    // A listing that found its spec says nothing about any other file,
+                    // one of the same name included. One that did not says what it
+                    // knows of the name, whose ambiguity is the failure itself.
+                    for finding in findings.iter().filter(|finding| match &named {
+                        None => true,
+                        Some((_, Ok(_))) => finding.is_about_a_directory(),
+                        Some((name, Err(_))) => finding.reported_for(name),
+                    }) {
                         match finding {
                             Finding::Refusal(CollectionRefusal::AmbiguousName {
                                 name,
@@ -579,20 +634,34 @@ where
                             _ => finding.send(&sender).await,
                         }
                     }
-                    // The listing spans every environment, so a name deploy leaves
-                    // unmentioned here, its files declaring no dotfiles in this
-                    // one, is refused rows too.
-                    for (name, paths, _) in &unrefused_ambiguities {
-                        refuse_name(&mut unread, name, paths);
-                    }
-
-                    if unreadable {
-                        return sender
-                            .send_completed(OperationResult::Failure(
-                                crate::package::event::OperationFailure::DotfilesUnlisted,
-                            ))
-                            .await;
-                    }
+                    let packages = if let Some((_, found)) = named {
+                        // A spec that was found is listed whole whatever else could
+                        // not be read, and the failure for one that was not names
+                        // a directory it may be in.
+                        match found {
+                            Ok(found) => found,
+                            Err(failure) => {
+                                return sender
+                                    .send_completed(OperationResult::Failure(*failure))
+                                    .await;
+                            }
+                        }
+                    } else {
+                        // The listing spans every environment, so a name deploy
+                        // leaves unmentioned here, its files declaring no dotfiles in
+                        // this one, is refused rows too.
+                        for (name, paths, _) in &unrefused_ambiguities {
+                            refuse_name(&mut unread, name, paths);
+                        }
+                        if unreadable {
+                            return sender
+                                .send_completed(OperationResult::Failure(
+                                    OperationFailure::DotfilesUnlisted,
+                                ))
+                                .await;
+                        }
+                        packages
+                    };
 
                     // Not `spec_refusal`: this listing spans every environment,
                     // so a reason keyed to one would refuse a package for a
@@ -633,6 +702,38 @@ where
 
             sender.send_completed(result).await;
         })
+    }
+}
+
+impl<R, F, CR, P> DotfileService for DotfileServiceImpl<R, F, CR, P>
+where
+    R: PackageRepository + Clone + std::fmt::Debug + Send + Sync + 'static,
+    F: FileSystem + Clone + std::fmt::Debug + Send + Sync + 'static,
+    CR: CommandRunner + Clone + std::fmt::Debug + Send + Sync + 'static,
+    P: Privilege + Send + Sync,
+{
+    async fn deploy_all(&self, options: DeployOptions) -> EventStream {
+        self.deploy_matching(None, options)
+    }
+
+    async fn deploy(&self, name: &str, options: DeployOptions) -> EventStream {
+        self.deploy_matching(Some(name.to_string()), options)
+    }
+
+    async fn check_drift(&self) -> EventStream {
+        self.check_drift_matching(None)
+    }
+
+    async fn check_drift_of(&self, name: &str) -> EventStream {
+        self.check_drift_matching(Some(name.to_string()))
+    }
+
+    async fn list(&self) -> EventStream {
+        self.list_matching(None)
+    }
+
+    async fn list_of(&self, name: &str) -> EventStream {
+        self.list_matching(Some(name.to_string()))
     }
 
     async fn track_standalone(
