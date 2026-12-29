@@ -2354,7 +2354,7 @@ fn no_such_package_parts<'a>(
         NoSuchPackageReason::NotLoaded => Parts::new()
             .text("Package '")
             .name(name)
-            .text("' could not be loaded, so nothing was deployed"),
+            .text("' could not be loaded"),
         NoSuchPackageReason::Ambiguous { conflicting_paths } => {
             crate::package::port::ambiguous_files_parts(name, conflicting_paths)
         }
@@ -6944,7 +6944,7 @@ mod tests {
             ),
             (
                 missing(NoSuchPackageReason::NotLoaded),
-                "Package 'p' could not be loaded, so nothing was deployed",
+                "Package 'p' could not be loaded",
             ),
             (
                 OperationFailure::BlankInstallCommand,
