@@ -14,10 +14,10 @@ glorified command runner, scoped to user-defined environments.
 
 Package files are YAML, represented by `selfie::package::Package`. Each package file defines
 per-environment install and check commands. Packages may also declare `dotfiles` (dotfile mappings
-deployed via `selfie apply`), `post_install_note` (first-install guidance), and per-environment
-`recommends` (soft dependencies that warn on failure instead of failing the parent). Example:
-`bash-language-server` might use Homebrew on macOS and `npm` on Ubuntu -- the user decides per
-environment, then just runs `selfie package install bash-language-server` regardless of which
+deployed via `selfie dotfiles deploy`), `post_install_note` (first-install guidance), and
+per-environment `recommends` (soft dependencies that warn on failure instead of failing the parent).
+Example: `bash-language-server` might use Homebrew on macOS and `npm` on Ubuntu -- the user decides
+per environment, then just runs `selfie package install bash-language-server` regardless of which
 machine they're on.
 
 Package operations:
@@ -28,7 +28,7 @@ Package operations:
   installed the package, and flag conflicts.
 - **List**: List all YAML files in the configured package directory.
 - **Create / Edit / Info / Update / Remove**: CRUD for package files in `package_directory`.
-- **Apply**: Deploy dotfiles defined in a package's `dotfiles` field to their target locations.
+- **Deploy**: Deploy dotfiles defined in a package's `dotfiles` field to their target locations.
 
 A dotfile's content comes from one of three sources: a repository file (`source`), a repository file
 rendered by substituting named values (`source` plus `vars`), or the whole stdout of a command
@@ -49,7 +49,7 @@ Core settings (top-level, read by `SelfieConfig`):
 
 - `environment`: The current environment label.
 - `package_directory`: Directory containing selfie package files.
-- `dotfiles_directory`: Directory containing dotfile source files for `selfie apply`.
+- `dotfiles_directory`: Directory containing dotfile source files for `selfie dotfiles deploy`.
 - `state_directory`: Directory for deploy state tracking (checksums, drift detection).
 - `command_timeout`, `stop_on_error`, `max_concurrency`: Execution settings.
 

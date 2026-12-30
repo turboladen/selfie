@@ -58,7 +58,7 @@ decide how to display information about that event to the user in the current UI
 - **Event consumer tests** (e.g., `EventProcessor`) should construct `EventStream` directly via
   `stream::iter(vec![...])`, not spin up a real service. This avoids adapter dependencies.
 - **Validation reads an entry's fields directly (`source()`, `command()`, `vars()`), never
-  `content_source()`.** That answers apply's question — may this deploy — so gating a check on it
+  `content_source()`.** That answers deploy's question — may this deploy — so gating a check on it
   lets one defect suppress every other diagnostic for the same entry.
 - **Exit codes come from the CLI's `Exit` enum, never a bare integer.** 0 clean, 1 failed, 2 usage,
   3 found what was asked about, 130 canceled; `docs/adr/0006-command-output-contract.md` says which

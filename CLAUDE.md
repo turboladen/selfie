@@ -88,10 +88,11 @@ reads **your** real config. Any run that changes `HOME` also sets `SELFIE_CONFIG
 
 `just sandbox-run` mints a **new** `HOME` per invocation and never reuses one, and leaves it behind
 under `TMPDIR` for inspection, where `just clean-scratch` deletes it after three idle days. Nothing
-carries over between calls: `just sandbox-run apply` followed by `just sandbox-run dotfiles drift`
-reads an empty deploy state, because the second run is a different machine as far as selfie is
-concerned. One invocation runs exactly one selfie command, arguments passed through verbatim, so to
-watch state change, drive the binary against the printed sandbox directory yourself.
+carries over between calls: `just sandbox-run dotfiles deploy` followed by
+`just sandbox-run dotfiles drift` reads an empty deploy state, because the second run is a different
+machine as far as selfie is concerned. One invocation runs exactly one selfie command, arguments
+passed through verbatim, so to watch state change, drive the binary against the printed sandbox
+directory yourself.
 
 Both `just sandbox-run` and `.claude/skills/run-selfie/driver.mjs` pin `SHELL=/bin/sh`, so neither
 can show shell-dependent behavior. Run the binary under `env -i` with your own `SHELL`, pointed at a

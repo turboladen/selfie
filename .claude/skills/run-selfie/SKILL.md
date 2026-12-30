@@ -20,7 +20,7 @@ home=$(node .claude/skills/run-selfie/driver.mjs sandbox)
 # -> /var/folders/.../selfie-mcp-sandbox.XXXXXX
 
 node .claude/skills/run-selfie/driver.mjs list-tools "$home"
-# -> selfie_apply_dotfiles - Deploy dotfiles to their target locations. ...
+# -> selfie_dotfiles_deploy - Deploy dotfiles to their target locations. ...
 
 node .claude/skills/run-selfie/driver.mjs call "$home" selfie_package_list '{}'
 # -> { "data": [ { "environments": ["sandbox"], "name": "sandbox-sentinel",
@@ -42,7 +42,7 @@ in that `HOME` carries over between invocations.
 
 The sandbox covers config and filesystem reads, not execution. `selfie-mcp` uses a real
 `ShellCommandRunner`: `selfie_package_install`, `check`, `installed_by` and any package's `command:`
-dotfile source run for real on this machine, and `selfie_apply_dotfiles` can write to any absolute
+dotfile source run for real on this machine, and `selfie_dotfiles_deploy` can write to any absolute
 target path a package spec names. Fixtures must use inert commands (`true`, `echo ...`).
 
 `cargo run -p selfie-mcp` reads and writes your real `$HOME`, and blocks waiting for a JSON-RPC
