@@ -1179,10 +1179,10 @@ in your scrollback and in any recording of the session.
 
 The MCP server's `selfie_dotfiles_deploy` returns the same line counts and the reason for such a
 conflict, and has no parameter that returns the diff. Its `auto_accept`, like `--yes`, leaves such a
-conflict alone; to accept it, run `selfie dotfiles deploy` in a terminal. For any other conflict it
-returns the diff, with [whatever stands before an `@`](#credentials-in-command-output) in a URL or
-an address shown as `***`, control characters shown as escapes such as `\u{1b}`, and the middle of a
-long diff cut out.
+conflict alone; to accept it, run `selfie dotfiles deploy <name>` in a terminal. For any other
+conflict it returns the diff, with [whatever stands before an `@`](#credentials-in-command-output)
+in a URL or an address shown as `***`, control characters shown as escapes such as `\u{1b}`, and the
+middle of a long diff cut out.
 
 A repository-file target that selfie cannot read is not a conflict, and it is not empty. That
 includes a target behind a parent directory selfie is not allowed to search, or below a symlink

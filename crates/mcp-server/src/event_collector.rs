@@ -6,7 +6,7 @@ use selfie::package::event::{
     BulkOutcome, CheckFailure, CollectionRefusal, CommandFailure, ConflictReport, Coverage,
     DotfileSource, EnvironmentStatus, EventStream, Gap, InstallAndDeploy, InstalledByResult,
     LinkAtTarget, NoSuchPackageReason, NotDeployedReason, OperationFailure, OperationInfo,
-    OperationResult, Outcome, PackageEvent, RefusalKind, SkipReason,
+    OperationResult, OperationType, Outcome, PackageEvent, RefusalKind, SkipReason,
 };
 use selfie::parts::SuggestedCommand;
 use selfie::validation::{ValidationErrorCategory, ValidationLevel};
@@ -19,8 +19,8 @@ pub struct EventCollectorResult {
 
 /// What a conflict row carries instead of a diff: how many lines each side
 /// holds, `reason`, a label for why no content is shown, and `message`, which says
-/// who can accept the conflict. `package` is the one an install is deploying, and
-/// the command in `message` then deploys that package alone.
+/// who can accept the conflict. `package` is the one the run is deploying, when it
+/// is known, and the command in `message` then deploys that package alone.
 fn hidden_content(
     reason: &str,
     resolved_lines: usize,
@@ -32,7 +32,7 @@ fn hidden_content(
         Some(name) => SuggestedCommand::deploy(name).map(|command| command.to_string()),
     };
     // A name no shell word can carry has no command. One without the name would
-    // deploy packages the install never covered.
+    // deploy packages the run never covered.
     let how = command.map_or_else(String::new, |command| {
         format!(", by running `{command}` in a terminal")
     });
@@ -662,6 +662,14 @@ fn refused_package_json(
     })
 }
 
+/// The name `operation` was asked to deploy, or `None` for a deploy of everything
+/// and for any other operation.
+fn name_deployed(operation: &OperationInfo) -> Option<&str> {
+    let name = operation.package_name.as_str();
+    let deploys = matches!(operation.operation_type, OperationType::DotfileDeploy);
+    (deploys && !name.is_empty()).then_some(name)
+}
+
 /// The JSON rows one event contributes: none for an event a tool caller does
 /// not act on, one for most, and one per package for a group of refusals, so a
 /// caller reads each refused package's row as it would any other.
@@ -1046,12 +1054,13 @@ fn event_to_json(event: &PackageEvent, package: Option<&str>) -> Vec<Value> {
         // content is left out. Each is null in the other. An assistant's
         // transcript leaves this machine, so a private entry sends no content.
         PackageEvent::DotfileConflict {
+            operation_info,
             source,
             target,
             detail,
             declined,
-            ..
         } => {
+            let package = package.or_else(|| name_deployed(operation_info));
             let (diff, hidden) = match detail {
                 ConflictReport::Diff(diff) => (Value::from(diff.to_string()), Value::Null),
                 ConflictReport::Private {
@@ -2542,6 +2551,45 @@ mod tests {
                 ".",
             ]
         );
+    }
+
+    // A deploy by name offers the command for that name alone, and a deploy of
+    // everything the command without one. An install's own package, which its
+    // conflicts can differ from, is never taken for the one being deployed.
+    #[tokio::test]
+    async fn a_hidden_conflict_of_a_deploy_names_what_was_asked_for() {
+        for (operation_type, asked_for, command) in [
+            (OperationType::DotfileDeploy, "lib", "deploy lib"),
+            (OperationType::DotfileDeploy, "-lib", "deploy -- -lib"),
+            (OperationType::DotfileDeploy, "", "deploy"),
+            (OperationType::PackageInstall, "app", "deploy"),
+        ] {
+            let conflict = PackageEvent::DotfileConflict {
+                operation_info: OperationInfo {
+                    operation_type,
+                    package_name: asked_for.to_string(),
+                    ..test_op_info()
+                },
+                source: package_file("bat/config"),
+                target: "/home/u/.batrc".to_string(),
+                detail: ConflictReport::Hidden {
+                    resolved_lines: 1,
+                    current_lines: 12,
+                },
+                declined: false,
+            };
+
+            let result = collect_events(Box::pin(stream::iter([conflict]))).await;
+
+            assert_eq!(
+                result.data["data"][0]["hidden"]["message"],
+                format!(
+                    "auto_accept has no effect on this conflict. Only the user can accept it, \
+                     by running `selfie dotfiles {command}` in a terminal."
+                ),
+                "{asked_for:?}"
+            );
+        }
     }
 
     // A diff an assistant is sent is cut to a bound, and a URL's credential is
