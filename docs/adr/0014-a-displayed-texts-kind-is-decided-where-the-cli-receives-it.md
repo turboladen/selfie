@@ -436,15 +436,16 @@ writer escapes every escape sequence (§1.8).
    is not a `Sentence` (§2.2), so `sentence()` refuses it at compile time, and a source rule (§7.4)
    keeps every `Composed` type off the list of `Sentence`s.
 5. A `Command` part is a `SuggestedCommand`, built only by its three constructors.
-   `SuggestedCommand::apply` quotes a name as one shell word, after `--` when it starts with a dash,
-   through `selfie::fs::shell_operand`; `make_directory` quotes a path through
-   `selfie::fs::shell_quote`, which keeps a leading `~/` outside the quotes; `track_dotfile` quotes
-   a spec name and a target each as one shell word, with one `--` ahead of both when either starts
-   with a dash. Each refuses an operand that holds NUL, since no shell word can carry one. A part
-   therefore always holds its operands' words, and the CLI shows them and never quotes an operand
-   again, so the library's `Display` and the CLI quote each once, the same way. A sentence that
-   offers a command leaves out the clause offering it when the constructor refuses. The program is a
-   closed enum, and the CLI's match over it has no catch-all.
+   `SuggestedCommand::deploy` quotes a name as one shell word, after `--` when it starts with a
+   dash, through `selfie::fs::shell_operand`; `make_directory` quotes a path through
+   `selfie::fs::shell_quote`, which keeps a leading `~/` outside the quotes; `track_for_package`
+   quotes a spec name as the value of `--package` through `selfie::fs::shell_option`, joined with
+   `=` when the name starts with a dash, and quotes a target as `deploy` quotes a name. Each refuses
+   an operand that holds NUL, since no shell word can carry one. A part therefore always holds its
+   operands' words, and the CLI shows them and never quotes an operand again, so the library's
+   `Display` and the CLI quote each once, the same way. A sentence that offers a command leaves out
+   the clause offering it when the constructor refuses. The program is a closed enum, and the CLI's
+   match over it has no catch-all.
 6. The MCP server writes each value's `Display`, which is its parts written raw. It therefore shows
    the same words as the CLI, without the CLI's escapes.
 7. These types are `Composed`: `OperationSuccess`; the deploy state's `StateLoadFailure`,

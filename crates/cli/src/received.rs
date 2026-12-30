@@ -398,7 +398,7 @@ pub(crate) fn drift(content: Option<&DriftType>, mode: Option<ModeDifference>) -
     }
 }
 
-/// The mode an apply gave `target`, or with `dry_run` would give it.
+/// The mode a deploy gave `target`, or with `dry_run` would give it.
 pub(crate) fn mode_set(target: &str, difference: ModeDifference, dry_run: bool) -> Shown {
     shown!(
         "{} mode of {} from {} to {}",
@@ -462,9 +462,9 @@ pub(crate) struct Info {
     pub(crate) name: Name,
     pub(crate) description: Option<Prose>,
     pub(crate) homepage: Option<Name>,
-    /// Why apply would refuse the spec here.
+    /// Why deploy would refuse the spec here.
     pub(crate) refusal: Option<Shown>,
-    /// Why apply would refuse the spec in another environment.
+    /// Why deploy would refuse the spec in another environment.
     pub(crate) refusal_elsewhere: Option<Shown>,
     pub(crate) current_environment: Name,
 }
@@ -641,7 +641,7 @@ mod tests {
             refusal: None,
             refusal_elsewhere: None,
             dotfiles: Vec::new(),
-            apply_commands: 0,
+            deploy_commands: 0,
         }
     }
 
@@ -1197,7 +1197,7 @@ mod tests {
         assert_renders_as_its_display(&causes);
         assert_renders_as_its_display(&state_paths);
         assert_renders_as_its_display(&absences);
-        // A command part, so the CLI's `selfie apply` and its quoting of a
+        // A command part, so the CLI's `selfie dotfiles deploy` and its quoting of a
         // name, a dash-led one included, read as the library's.
         let tracks: Vec<DeployStateFailure> = ["tool", "my app", "-x"]
             .into_iter()
@@ -1320,7 +1320,7 @@ mod tests {
         }
     }
 
-    // Track's unrecorded failure names `selfie apply` as a command, its name
+    // Track's unrecorded failure names `selfie dotfiles deploy` as a command, its name
     // quoted as one shell word, and reads as the library words it whatever the
     // name, so the CLI and MCP offer the same command or none.
     #[test]
@@ -1336,7 +1336,7 @@ mod tests {
         assert!(
             composed(&failure("my app"))
                 .as_str()
-                .ends_with("record the deployment with: selfie apply 'my app'"),
+                .ends_with("record the deployment with: selfie dotfiles deploy 'my app'"),
             "{}",
             composed(&failure("my app")).as_str()
         );
@@ -1365,12 +1365,12 @@ mod tests {
         commands.extend(
             ["tool", "my app", "-x", "~t"]
                 .into_iter()
-                .filter_map(SuggestedCommand::apply),
+                .filter_map(SuggestedCommand::deploy),
         );
         commands.extend(
             [("bat", "~/.batrc"), ("my app", "/a b"), ("-x", "/y")]
                 .into_iter()
-                .filter_map(|(spec, target)| SuggestedCommand::track_dotfile(spec, target)),
+                .filter_map(|(spec, target)| SuggestedCommand::track_for_package(spec, target)),
         );
         commands.extend(SuggestedCommand::push_upstream("origin", "a b"));
         commands.extend(SuggestedCommand::track_upstream("origin", "a b"));
@@ -1395,16 +1395,16 @@ mod tests {
     fn a_command_note_goes_under_the_line_that_holds_it() {
         use selfie::parts::{Part, Parts, SuggestedCommand};
 
-        let apply = SuggestedCommand::apply("a\u{200B}b").expect("no NUL");
-        let note = r"Escaped: selfie apply 'a\u{200b}b'";
+        let deploy = SuggestedCommand::deploy("a\u{200B}b").expect("no NUL");
+        let note = r"Escaped: selfie dotfiles deploy 'a\u{200b}b'";
         let broken: Parts = [
             Part::Text("Run `".into()),
-            Part::Command(apply.clone()),
+            Part::Command(deploy.clone()),
             Part::Text("` now.\nThen check it.\n".into()),
         ]
         .into_iter()
         .collect();
-        let whole: Parts = [Part::Text("Run ".into()), Part::Command(apply)]
+        let whole: Parts = [Part::Text("Run ".into()), Part::Command(deploy)]
             .into_iter()
             .collect();
 
@@ -1414,7 +1414,7 @@ mod tests {
                 .lines()
                 .collect::<Vec<_>>(),
             [
-                "Run `selfie apply 'a\u{200B}b'` now.",
+                "Run `selfie dotfiles deploy 'a\u{200B}b'` now.",
                 note,
                 "Then check it."
             ]
@@ -1424,7 +1424,7 @@ mod tests {
                 .as_str()
                 .lines()
                 .collect::<Vec<_>>(),
-            ["Run selfie apply 'a\u{200B}b'", note]
+            ["Run selfie dotfiles deploy 'a\u{200B}b'", note]
         );
     }
 
@@ -1455,27 +1455,31 @@ mod tests {
         assert_eq!(shown("/d/ab"), "Create it with: mkdir -p -- /d/ab");
     }
 
-    // This gives one stop of each kind that apply makes under `stop_on_error`,
+    // This gives one stop of each kind that deploy makes under `stop_on_error`,
     // naming `target`, `name` and paths under `root` wherever its kind names one.
-    fn every_stop(target: &str, name: &str, root: &str) -> Vec<selfie::dotfile_service::ApplyStop> {
-        use selfie::dotfile_service::ApplyStop;
+    fn every_stop(
+        target: &str,
+        name: &str,
+        root: &str,
+    ) -> Vec<selfie::dotfile_service::DeployStop> {
+        use selfie::dotfile_service::DeployStop;
         use selfie::package::event::{BaseKind, CollectionRefusal, UnreadableDotfilesDirectory};
         use selfie::package::port::{PackageListError, PackageParseError, PackageParseKind};
 
         let stops = vec![
-            ApplyStop::Entry {
+            DeployStop::Entry {
                 target: target.into(),
             },
-            ApplyStop::Package {
+            DeployStop::Package {
                 name: name.to_string(),
             },
-            ApplyStop::Collection(CollectionRefusal::UnreadableDotfilesDirectory(
+            DeployStop::Collection(CollectionRefusal::UnreadableDotfilesDirectory(
                 UnreadableDotfilesDirectory::Unlistable(PackageListError::new(
                     format!("{root}/dots").into(),
                     selfie::fs::DirectoryState::Unlistable(test_common::permission_denied()),
                 )),
             )),
-            ApplyStop::Collection(CollectionRefusal::AmbiguousName {
+            DeployStop::Collection(CollectionRefusal::AmbiguousName {
                 name: name.to_string(),
                 paths: vec![
                     format!("{root}/a.yml").into(),
@@ -1483,7 +1487,7 @@ mod tests {
                 ],
                 base: BaseKind::PackageDirectory,
             }),
-            ApplyStop::Collection(CollectionRefusal::UnloadableSpec {
+            DeployStop::Collection(CollectionRefusal::UnloadableSpec {
                 error: PackageParseError::new(
                     format!("{root}/bad.yml"),
                     PackageParseKind::Unreadable(
@@ -1502,9 +1506,9 @@ mod tests {
         // has a fixture.
         for stop in &stops {
             match stop {
-                ApplyStop::Entry { .. }
-                | ApplyStop::Package { .. }
-                | ApplyStop::Collection(
+                DeployStop::Entry { .. }
+                | DeployStop::Package { .. }
+                | DeployStop::Collection(
                     CollectionRefusal::UnreadableDotfilesDirectory(_)
                     | CollectionRefusal::AmbiguousName { .. }
                     | CollectionRefusal::UnloadableSpec { .. },
@@ -1543,7 +1547,7 @@ mod tests {
         // directory's path may reach it.
         assert_eq!(
             shown[2],
-            "Stopped before applying anything: the standalone dotfiles directory could not be \
+            "Stopped before deploying anything: the standalone dotfiles directory could not be \
              read (stop_on_error is enabled)"
         );
         assert!(shown[3].contains(r"the name 'a\u{a0}b'"), "{}", shown[3]);
@@ -1736,10 +1740,11 @@ mod tests {
         let lines: Vec<&str> = hidden.lines().collect();
         assert_eq!(lines.len(), 2, "{hidden:?}");
         assert!(
-            lines[0].starts_with("Error: ") && lines[0].contains("selfie apply 'a\u{200B}b'"),
+            lines[0].starts_with("Error: ")
+                && lines[0].contains("selfie dotfiles deploy 'a\u{200B}b'"),
             "{hidden:?}"
         );
-        assert_eq!(lines[1], r"Escaped: selfie apply 'a\u{200b}b'");
+        assert_eq!(lines[1], r"Escaped: selfie dotfiles deploy 'a\u{200b}b'");
     }
 
     // A name in a composed sentence escapes a blank other than a space, as it

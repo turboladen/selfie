@@ -64,13 +64,13 @@ impl LoadedState {
     }
 
     /// What a command that writes nothing tells the user about this state, or
-    /// `None`: the directory's warning, or why an apply could not write the state.
+    /// `None`: the directory's warning, or why a deploy could not write the state.
     pub(super) fn reader_warning(&self) -> Option<DeployStateWarning> {
         // A missing directory's warning already says why it cannot be created.
         self.directory_warning.clone().or_else(|| {
             self.creation_refusal
                 .clone()
-                .map(DeployStateWarning::ApplyWouldStop)
+                .map(DeployStateWarning::DeployWouldStop)
         })
     }
 
@@ -514,8 +514,8 @@ pub enum DeployStateWarning {
     /// A command that only reads the state could not use it, and goes on as
     /// though nothing had been deployed.
     ReadingPast(StateLoadFailure),
-    /// A command that writes nothing found a state an apply could not write.
-    ApplyWouldStop(StateLoadFailure),
+    /// A command that writes nothing found a state a deploy could not write.
+    DeployWouldStop(StateLoadFailure),
     /// A target was deployed or found in sync, and the state recording it could
     /// not be written.
     NotRecorded {
@@ -524,7 +524,7 @@ pub enum DeployStateWarning {
         error: StateSaveError,
     },
     /// The state could not be written after the run's housekeeping, which the
-    /// next apply redoes.
+    /// next deploy redoes.
     Untidied(StateSaveError),
 }
 
@@ -552,8 +552,8 @@ impl Composed for DeployStateWarning {
             Self::ReadingPast(failure) => parts
                 .append(failure.parts())
                 .text("; continuing as though nothing had been deployed"),
-            Self::ApplyWouldStop(failure) => parts.append(failure.parts()).text(
-                ". A real apply stops before its first write, including recording a file already \
+            Self::DeployWouldStop(failure) => parts.append(failure.parts()).text(
+                ". A real deploy stops before its first write, including recording a file already \
                  in place",
             ),
             // `error` already names the state file, so the sentence does not repeat it.
@@ -569,7 +569,7 @@ impl Composed for DeployStateWarning {
                 .append(error.parts()),
             Self::Untidied(error) => parts
                 .text(
-                    "Could not tidy the deploy state after the run, so the next apply tries \
+                    "Could not tidy the deploy state after the run, so the next deploy tries \
                      again: ",
                 )
                 .append(error.parts()),
@@ -577,7 +577,7 @@ impl Composed for DeployStateWarning {
     }
 }
 
-/// What a target was when apply recorded it.
+/// What a target was when deploy recorded it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recorded {
     /// The target was written.
@@ -600,16 +600,16 @@ impl std::fmt::Display for Recorded {
 pub enum DeployStateFailure {
     /// The state could not be used, so the command did nothing.
     Unusable(StateLoadFailure),
-    /// An apply could not write the state back before its first write, so
+    /// A deploy could not write the state back before its first write, so
     /// nothing was written.
     StoppedBeforeWriting(StateLoadFailure),
-    /// An apply wrote `target` and could not record it, and stopped there.
+    /// A deploy wrote `target` and could not record it, and stopped there.
     StoppedAfterRecording { target: PathBuf },
     /// A track could not write the state back before its first write, so
     /// nothing was tracked.
     NothingTracked(StateLoadFailure),
     /// A track wrote the copy at `copy` and the entry in `spec_path`, and could
-    /// not record the deployment of `target`. `selfie apply <name>` records it.
+    /// not record the deployment of `target`. `selfie dotfiles deploy <name>` records it.
     TrackUnrecorded {
         error: StateSaveError,
         name: String,
@@ -665,7 +665,7 @@ impl Composed for DeployStateFailure {
 }
 
 // What a track that wrote its copy and its spec says of the deployment it did not
-// record: why, when the sentences ahead do not say, and the apply that records it
+// record: why, when the sentences ahead do not say, and the deploy that records it
 // once `when` holds. The command ends the text, since its name can hold any delimiter.
 pub(crate) fn unrecorded_parts<'a>(
     why: Option<Parts<'a>>,
@@ -679,7 +679,7 @@ pub(crate) fn unrecorded_parts<'a>(
     }
     .text(".");
     // A name holding NUL has no shell word, so no command is offered.
-    match SuggestedCommand::apply(name) {
+    match SuggestedCommand::deploy(name) {
         Some(command) => said
             .text(" Once ")
             .text(when)
@@ -775,7 +775,7 @@ fn deploy_state_path<F: FileSystem>(
         // Said out loud when the user named the path, because the two ways to reach
         // this are a first run and a typo, and they are indistinguishable from the
         // run's output otherwise: a mistyped directory reports every deployed
-        // dotfile as untracked, and an `apply -y` then overwrites edited targets
+        // dotfile as untracked, and a `deploy -y` then overwrites edited targets
         // instead of reporting conflicts. An unnamed default needs no warning, since
         // a first run is its ordinary state and nothing was typed to get it wrong.
         StateDirectoryVerdict::NotThereYet => {
@@ -1011,7 +1011,7 @@ mod tests {
     // is quoted, a leading dash is ended as an option, and a name holding NUL gets
     // no command at all.
     #[test]
-    fn a_track_that_could_not_record_names_a_runnable_apply() {
+    fn a_track_that_could_not_record_names_a_runnable_deploy() {
         let remedy = |name: &str| {
             DeployStateFailure::TrackUnrecorded {
                 error: StateSaveError::Serialize(crate::yaml::SerializeFailure::Value),
@@ -1024,22 +1024,23 @@ mod tests {
         };
 
         assert!(
-            remedy("my app").ends_with("record the deployment with: selfie apply 'my app'"),
+            remedy("my app")
+                .ends_with("record the deployment with: selfie dotfiles deploy 'my app'"),
             "{}",
             remedy("my app")
         );
         assert!(
-            remedy("-x").ends_with("record the deployment with: selfie apply -- -x"),
+            remedy("-x").ends_with("record the deployment with: selfie dotfiles deploy -- -x"),
             "{}",
             remedy("-x")
         );
         assert!(
-            remedy("tool").ends_with("record the deployment with: selfie apply tool"),
+            remedy("tool").ends_with("record the deployment with: selfie dotfiles deploy tool"),
             "{}",
             remedy("tool")
         );
         assert!(
-            !remedy("a\0b").contains("selfie apply"),
+            !remedy("a\0b").contains("selfie dotfiles deploy"),
             "{}",
             remedy("a\0b")
         );
@@ -1111,7 +1112,7 @@ mod tests {
 
     // The warning promises the first write creates the directory only when it can.
     // Where the parent refuses, it says why instead, so `dotfiles drift` does not
-    // promise a write `apply` will refuse.
+    // promise a write `deploy` will refuse.
     #[test]
     fn a_state_directory_that_cannot_be_created_is_not_promised_a_first_write() {
         let mut fs = MockFileSystem::default();

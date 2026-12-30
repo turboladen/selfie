@@ -117,7 +117,7 @@ pub(crate) async fn handle_create(
     let edit_later = || {
         display.print_info(then_command(
             lit!("Package created. You can edit it later with `selfie spec edit`.").into(),
-            selfie_command(&[lit!("spec"), lit!("edit")], &created_name, &[]).as_ref(),
+            selfie_command(&[lit!("spec"), lit!("edit")], &created_name).as_ref(),
         ));
     };
     match edit_now {
@@ -361,12 +361,8 @@ fn get_valid_package_name(
                                          create` with a different name."
                                     )
                                     .into(),
-                                    selfie_command(
-                                        &[lit!("spec"), lit!("edit")],
-                                        &current_name,
-                                        &[],
-                                    )
-                                    .as_ref(),
+                                    selfie_command(&[lit!("spec"), lit!("edit")], &current_name)
+                                        .as_ref(),
                                 ),
                             ));
                         }

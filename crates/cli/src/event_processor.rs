@@ -329,7 +329,7 @@ impl EventProcessor {
             }
 
             // One line per skipped file, whatever the reason. A source window
-            // belongs to a command asked about one spec: `apply` over N unparsable
+            // belongs to a command asked about one spec: `deploy` over N unparsable
             // specs would print N windows, which is the output that made
             // `package list` unreadable, and each is text from a file the reader
             // never asked about.
@@ -2747,7 +2747,7 @@ mod tests {
         for (reason, expected) in [
             (Cancellation::BeforeStart, "Operation canceled before start"),
             (Cancellation::Operation, "Operation canceled"),
-            (Cancellation::Apply, "Apply canceled"),
+            (Cancellation::Deploy, "Deploy canceled"),
             (Cancellation::DriftCheck, "Drift check canceled"),
         ] {
             let printed = printed_for(
@@ -3602,7 +3602,7 @@ mod tests {
         assert_eq!(display.printed().len(), 2, "{:?}", display.printed());
     }
 
-    // A provider command that fails is never shown as done, even though apply
+    // A provider command that fails is never shown as done, even though deploy
     // itself completes.
     #[tokio::test]
     async fn a_failed_provider_step_never_shows_done() {
@@ -3621,7 +3621,7 @@ mod tests {
             },
             PackageEvent::Completed {
                 operation_info: make_operation_info("bat"),
-                result: OperationResult::Success(OperationSuccess::DotfilesApplied {
+                result: OperationResult::Success(OperationSuccess::DotfilesDeployed {
                     deployed_count: 0,
                     up_to_date_count: 0,
                     dry_run: None,
@@ -4074,17 +4074,17 @@ mod tests {
         assert!(named.contains("bytes elided"), "{named}");
     }
 
-    // A completed apply that refused an entry exits non-zero.
+    // A completed deploy that refused an entry exits non-zero.
     //
     // The library counts the refusal; this asserts the adapter acts on it. A
     // script checking `$?` is the caller this matters for.
     #[tokio::test]
-    async fn a_completed_apply_that_refused_something_exits_non_zero() {
+    async fn a_completed_deploy_that_refused_something_exits_non_zero() {
         use selfie::package::event::{OperationResult, OperationSuccess, StepCount};
 
         let events: Vec<PackageEvent> = vec![PackageEvent::Completed {
-            operation_info: make_operation_info("apply"),
-            result: OperationResult::Success(OperationSuccess::DotfilesApplied {
+            operation_info: make_operation_info("deploy"),
+            result: OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 deployed_count: 0,
                 up_to_date_count: 0,
                 dry_run: None,
@@ -4113,15 +4113,15 @@ mod tests {
 
     // Control: the same event with nothing refused still exits 0.
     //
-    // Without this, an implementation that failed every completed apply would
+    // Without this, an implementation that failed every completed deploy would
     // satisfy the test above.
     #[tokio::test]
-    async fn a_completed_apply_that_refused_nothing_exits_zero() {
+    async fn a_completed_deploy_that_refused_nothing_exits_zero() {
         use selfie::package::event::{OperationResult, OperationSuccess, StepCount};
 
         let events: Vec<PackageEvent> = vec![PackageEvent::Completed {
-            operation_info: make_operation_info("apply"),
-            result: OperationResult::Success(OperationSuccess::DotfilesApplied {
+            operation_info: make_operation_info("deploy"),
+            result: OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 deployed_count: 1,
                 up_to_date_count: 0,
                 dry_run: None,

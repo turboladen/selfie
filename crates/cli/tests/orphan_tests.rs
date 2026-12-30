@@ -1,4 +1,4 @@
-//! What `selfie apply` and `selfie dotfiles drift` print for a target no entry
+//! What `selfie dotfiles deploy` and `selfie dotfiles drift` print for a target no entry
 //! deploys to any more, and what they exit with.
 
 pub mod common;
@@ -33,7 +33,7 @@ fn run(temp: &tempfile::TempDir, args: &[&str]) -> (Option<i32>, String, String)
 fn moved_target() -> tempfile::TempDir {
     let temp = sandbox();
     write_package(&temp, "~/.old");
-    let (code, stdout, stderr) = run(&temp, &["apply", "-y"]);
+    let (code, stdout, stderr) = run(&temp, &["dotfiles", "deploy", "-y"]);
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
     assert!(temp.path().join(".old").exists());
     assert!(temp.path().join("state/deploy-state.yml").exists());
@@ -42,10 +42,10 @@ fn moved_target() -> tempfile::TempDir {
 }
 
 #[test]
-fn apply_names_the_orphan_and_exits_zero() {
+fn deploy_names_the_orphan_and_exits_zero() {
     let temp = moved_target();
 
-    let (code, stdout, stderr) = run(&temp, &["apply", "-y"]);
+    let (code, stdout, stderr) = run(&temp, &["dotfiles", "deploy", "-y"]);
     assert_eq!(
         code,
         Some(CLEAN),
@@ -79,7 +79,7 @@ fn apply_names_the_orphan_and_exits_zero() {
 fn drift_warns_in_its_summary_and_exits_three() {
     let temp = moved_target();
     // Deploys the new target, so the orphan is the only thing drift can find.
-    let (code, stdout, stderr) = run(&temp, &["apply", "-y"]);
+    let (code, stdout, stderr) = run(&temp, &["dotfiles", "deploy", "-y"]);
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
 
     let (code, stdout, stderr) = run(&temp, &["dotfiles", "drift"]);
@@ -165,13 +165,13 @@ fn an_orphan_whose_record_names_no_base_shows_its_spelling() {
     );
 }
 
-// Apply warns about an orphan on stderr, so its heading is on stderr too: a
+// Deploy warns about an orphan on stderr, so its heading is on stderr too: a
 // reader of that stream alone can resolve the path.
 #[test]
-fn apply_heads_an_orphan_on_its_own_stream() {
+fn deploy_heads_an_orphan_on_its_own_stream() {
     let temp = moved_target();
 
-    let (code, stdout, stderr) = run(&temp, &["apply", "-y"]);
+    let (code, stdout, stderr) = run(&temp, &["dotfiles", "deploy", "-y"]);
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
     let lines: Vec<&str> = stderr.lines().collect();
     let heading = lines.iter().position(|l| l.contains("Packages: "));

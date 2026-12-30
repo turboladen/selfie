@@ -175,7 +175,7 @@ name: "incomplete-package"
     let mut cmd = sandboxed_command(&temp_dir);
     cmd.args(["package", "list"]);
 
-    // The package parses, and apply refuses it for declaring no environment.
+    // The package parses, and deploy refuses it for declaring no environment.
     // The listing says so rather than leaving it out, and exits as a finding for it.
     cmd.assert()
         .code(FOUND)
@@ -205,9 +205,9 @@ fn spec_info_by_a_name_field_suggests_the_file_name() {
     ));
 }
 
-// A named apply prints the same hint.
+// A named deploy prints the same hint.
 #[test]
-fn apply_by_a_name_field_suggests_the_file_name() {
+fn deploy_by_a_name_field_suggests_the_file_name() {
     let temp_dir = setup_default_test_config();
     fs::write(
         temp_dir.path().join("packages").join("nvim.yml"),
@@ -216,7 +216,7 @@ fn apply_by_a_name_field_suggests_the_file_name() {
     .unwrap();
 
     let mut cmd = sandboxed_command(&temp_dir);
-    cmd.args(["apply", "neovim"]);
+    cmd.args(["dotfiles", "deploy", "neovim"]);
 
     cmd.assert().code(FAILED).stderr(predicate::str::contains(
         "packages/nvim.yml declares `name: NeoVim`; a package is named by its file, so use 'nvim'",

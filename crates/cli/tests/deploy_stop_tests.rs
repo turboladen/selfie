@@ -1,4 +1,4 @@
-//! What `apply` says when `stop_on_error` stops it.
+//! What `deploy` says when `stop_on_error` stops it.
 
 pub mod common;
 
@@ -38,12 +38,12 @@ fn a_stop_on_a_refused_entry_names_its_target_as_a_path() {
     std::fs::create_dir_all(temp.path().join("t\u{200B}x\ny")).unwrap();
     write_config(&temp, &packages);
 
-    let output = run_sandboxed(&temp, &["--no-color", "apply"]);
+    let output = run_sandboxed(&temp, &["--no-color", "dotfiles", "deploy"]);
     let both = format!("{}{}", output.stdout, output.stderr);
 
     let failure = both
         .lines()
-        .find(|line| line.contains("Stopped after failing to apply dotfile"))
+        .find(|line| line.contains("Stopped after failing to deploy dotfile"))
         .unwrap_or_else(|| panic!("no stop: {both}"));
     assert!(
         failure.contains(r"dotfile '~/t\u{200b}x\ny' (stop_on_error is enabled)"),
@@ -52,7 +52,7 @@ fn a_stop_on_a_refused_entry_names_its_target_as_a_path() {
     assert!(!failure.contains('\u{200B}'), "a raw U+200B: {failure:?}");
 }
 
-// A spec that cannot be loaded stops the run before anything is applied, and
+// A spec that cannot be loaded stops the run before anything is deployed, and
 // the failure names the spec as a path.
 #[test]
 fn a_stop_on_an_unloadable_spec_names_it_as_a_path() {
@@ -62,12 +62,12 @@ fn a_stop_on_an_unloadable_spec_names_it_as_a_path() {
     std::fs::write(packages.join("bad.yml"), "environments: {oops\n").unwrap();
     write_config(&temp, &packages);
 
-    let output = run_sandboxed(&temp, &["--no-color", "apply"]);
+    let output = run_sandboxed(&temp, &["--no-color", "dotfiles", "deploy"]);
     let both = format!("{}{}", output.stdout, output.stderr);
 
     let failure = both
         .lines()
-        .find(|line| line.contains("Stopped before applying anything: spec"))
+        .find(|line| line.contains("Stopped before deploying anything: spec"))
         .unwrap_or_else(|| panic!("no stop: {both}"));
     assert!(
         failure.contains(r"p\u{200b}kgs/bad.yml' could not be loaded"),

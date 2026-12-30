@@ -116,7 +116,7 @@ pub(super) fn warning(target: &TargetPath, during: During) -> Message {
             .path(target.path())
             .text("' changed while selfie was writing it"),
     };
-    what.text(", and was left in place. Run apply again to settle it.")
+    what.text(", and was left in place. Deploy again to settle it.")
         .into()
 }
 
@@ -132,7 +132,7 @@ fn gone_again(during: During) -> FailedOperation {
         During::Rewrite => "it was removed while selfie was writing it; nothing was written",
     };
     FailedOperation::new(EntryOperation::Write, Parts::new().text(cause))
-        .with_remedy(Parts::new().text("Run apply again."))
+        .with_remedy(Parts::new().text("Deploy again."))
 }
 
 #[cfg(test)]
@@ -151,7 +151,7 @@ mod tests {
         assert_eq!(
             failure.message.to_string(),
             "'bat' dotfile '~/my rc': Failed to write: something appeared there while \
-             selfie was writing it, and is gone again; nothing was written. Run apply again."
+             selfie was writing it, and is gone again; nothing was written. Deploy again."
         );
         assert_eq!(
             failure.error.to_string(),
@@ -169,7 +169,7 @@ mod tests {
         assert_eq!(
             failure.message.to_string(),
             "'bat' dotfile '~/my rc': Failed to write: it was removed while selfie was \
-             writing it; nothing was written. Run apply again."
+             writing it; nothing was written. Deploy again."
         );
     }
 
@@ -181,16 +181,16 @@ mod tests {
         assert_eq!(
             warning(&target, During::Write).to_string(),
             "Something appeared at '/home/u/my rc' while selfie was writing it, and was left in \
-             place. Run apply again to settle it."
+             place. Deploy again to settle it."
         );
         assert_eq!(
             warning(&target, During::Prompt).to_string(),
-            "'/home/u/my rc' changed while selfie was asking about it, and was left in place. Run \
-             apply again to settle it."
+            "'/home/u/my rc' changed while selfie was asking about it, and was left in place. Deploy \
+             again to settle it."
         );
         assert_eq!(
             warning(&target, During::Rewrite).to_string(),
-            "'/home/u/my rc' changed while selfie was writing it, and was left in place. Run apply \
+            "'/home/u/my rc' changed while selfie was writing it, and was left in place. Deploy \
              again to settle it."
         );
     }

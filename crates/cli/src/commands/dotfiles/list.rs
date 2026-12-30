@@ -127,7 +127,7 @@ fn render_listing(data: &DotfileListData, config: &CliConfig, display: &DisplayM
 /// cell's second line.
 pub(crate) fn source_cell(entry: &selfie::package::DotfileEntry) -> Shown {
     // A refused entry is shown as the reason it was refused rather than omitted:
-    // it is in the package file, `selfie apply` will report skipping it, and a
+    // it is in the package file, `selfie dotfiles deploy` will report skipping it, and a
     // listing that hid it would leave the user looking for a dotfile the table
     // says does not exist. The brief form, since a cell cannot hold the anchor
     // advice.

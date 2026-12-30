@@ -184,7 +184,7 @@ pub trait PackageRepository: Send + Sync {
     /// Where a file written at `target` would land, relative to the repository
     /// that holds `directories`. Reads no file and writes nothing.
     ///
-    /// For a validation that must say what `selfie apply` would refuse.
+    /// For a validation that must say what `selfie dotfiles deploy` would refuse.
     fn locate_in_repository(
         &self,
         directories: &RepositoryDirectories,
@@ -624,7 +624,7 @@ impl PackageRepoError {
             | Self::ChangedSinceLoad { .. }
             | Self::AnotherFileAnswers { .. }
             | Self::NotLoaded { .. }
-            // Raised by `dotfiles track`, never by a lookup.
+            // Raised by `dotfiles track --name`, never by a lookup.
             | Self::FileSystemError(_) => None,
         }
     }
@@ -897,7 +897,7 @@ impl Composed for PackageListError {
 /// it, as parts in which the name and each file's name are names and the
 /// directory is a path.
 ///
-/// The one wording, for install and for apply and drift alike. `directory` is
+/// The one wording, for install and for deploy and drift alike. `directory` is
 /// where the files are, and `paths` the files.
 pub(crate) fn ambiguous_name_parts<'a>(
     name: &'a str,
@@ -1030,8 +1030,8 @@ pub(crate) fn name_field_hint_parts(declared: &[NameDeclaration]) -> Parts<'_> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UntrustedLevel {
     /// Dotfile entries carry these keys, e.g. `dotfiles[0].var`. Such a key is
-    /// what makes apply refuse the entry, so a rewrite dropping it would turn an
-    /// entry apply skips into one it deploys.
+    /// what makes deploy refuse the entry, so a rewrite dropping it would turn an
+    /// entry deploy skips into one it deploys.
     DotfileFields {
         /// The offending field paths.
         fields: Vec<String>,

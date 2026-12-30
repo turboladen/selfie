@@ -42,7 +42,7 @@ fn a_failing_command_reports_its_stderr_with_no_url_credential() {
     for (args, exit) in [
         (["package", "check", "p"].as_slice(), FOUND),
         (["package", "installed-by", "p"].as_slice(), FAILED),
-        (["apply", "--yes"].as_slice(), FAILED),
+        (["dotfiles", "deploy", "--yes"].as_slice(), FAILED),
     ] {
         let output = run_sandboxed(&temp, args);
         let shown = format!("{}{}", output.stdout, output.stderr);
@@ -97,7 +97,7 @@ fn a_successful_installed_by_check_shows_its_installers_with_no_url_credential()
 fn a_provider_deploys_a_url_credential_byte_for_byte() {
     let temp = sandbox("cat leaky.txt");
 
-    let output = run_sandboxed(&temp, &["apply", "--yes"]);
+    let output = run_sandboxed(&temp, &["dotfiles", "deploy", "--yes"]);
 
     let shown = format!("{}{}", output.stdout, output.stderr);
     assert_eq!(output.code, Some(CLEAN), "{shown}");
@@ -105,7 +105,7 @@ fn a_provider_deploys_a_url_credential_byte_for_byte() {
         std::fs::read_to_string(temp.path().join("deployed")).unwrap(),
         leaky_text()
     );
-    assert_secret_free(&shown, FIXTURE_TOKEN, "a successful apply");
+    assert_secret_free(&shown, FIXTURE_TOKEN, "a successful deploy");
 }
 
 // A template's value is a command's stdout too.
@@ -127,7 +127,7 @@ fn a_template_deploys_a_url_credential_byte_for_byte() {
     )
     .unwrap();
 
-    let output = run_sandboxed(&temp, &["apply", "--yes"]);
+    let output = run_sandboxed(&temp, &["dotfiles", "deploy", "--yes"]);
 
     let shown = format!("{}{}", output.stdout, output.stderr);
     assert_eq!(output.code, Some(CLEAN), "{shown}");

@@ -36,10 +36,10 @@ pub(crate) enum Unchecked {
 pub(crate) enum Checking {
     /// Track, about the one file it tracks. Names spec files by full path.
     Track,
-    /// Apply, about the targets it deploys. Names spec files as `packages/<file>`
+    /// Deploy, about the targets it deploys. Names spec files as `packages/<file>`
     /// or `dotfiles/<file>`.
-    Apply,
-    /// Validate, about the one spec it validates. Names spec files as apply does.
+    Deploy,
+    /// Validate, about the one spec it validates. Names spec files as deploy does.
     Validate,
 }
 
@@ -67,7 +67,7 @@ impl Checking {
     fn subject(self) -> &'static str {
         match self {
             Self::Track => "an entry deploying this file",
-            Self::Apply => "an entry deploying to a target this apply deploys",
+            Self::Deploy => "an entry deploying to a target this run deploys",
             Self::Validate => "an entry deploying to a target this spec deploys",
         }
     }
@@ -77,19 +77,19 @@ impl Checking {
     fn name(self, path: &Path, base: BaseKind) -> Parts<'static> {
         match self {
             Self::Track => Parts::new().path(path.to_path_buf()),
-            Self::Apply | Self::Validate => {
+            Self::Deploy | Self::Validate => {
                 Parts::new().name(UncheckedSource::spec_file(path, base).to_string())
             }
         }
     }
 
     /// Whether any of `packages` has an entry this command could see share a
-    /// target with a spec it could not use. Apply and track deploy or write in the
+    /// target with a spec it could not use. Deploy and track deploy or write in the
     /// environment in use. A validation compares in every environment any spec
     /// declares, so a spec with an entry in any environment it declares can meet one.
     fn sees_entries_in(self, packages: &[Package], environment: &str) -> bool {
         match self {
-            Self::Track | Self::Apply => any_deploys_in(packages, environment),
+            Self::Track | Self::Deploy => any_deploys_in(packages, environment),
             Self::Validate => packages
                 .iter()
                 .any(Package::has_dotfiles_in_any_environment),
@@ -179,7 +179,7 @@ pub(crate) async fn send_unchecked_line(
 /// Name each of `places`, saying why, when any of `packages` has an entry
 /// `checking` could see shared.
 // A run asked for one package sends it, since it sent no finding of its own
-// about a spec of another name. An apply and a validation of one spec both do.
+// about a spec of another name. A deploy and a validation of one spec both do.
 pub(crate) async fn send_unchecked_warnings(
     sender: &EventSender,
     places: &[Unchecked],
@@ -459,9 +459,9 @@ mod tests {
                     ],
                     base: BaseKind::DotfilesDirectory,
                 },
-                Checking::Apply,
+                Checking::Deploy,
                 "Could not check dotfiles/n.yml and dotfiles/n.yaml for an entry deploying to a \
-                 target this apply deploys: they all claim the name 'n\u{200B}m', so none of \
+                 target this run deploys: they all claim the name 'n\u{200B}m', so none of \
                  them is used"
                     .to_string(),
             ),
@@ -527,7 +527,7 @@ mod tests {
             base: BaseKind::DotfilesDirectory,
         };
         assert_eq!(
-            kinds(&ambiguous, Checking::Apply),
+            kinds(&ambiguous, Checking::Deploy),
             [
                 ("name", "dotfiles/n\u{200B}.yml".to_string()),
                 ("name", "dotfiles/n\u{200B}.yaml".to_string()),

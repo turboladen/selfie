@@ -49,7 +49,8 @@ and sync push need its answer. Its refusals carry no facts of their own: two of 
 warning sent separately, so a refusal added without its warning compiles and loses a message.
 
 Separately, a spec file's `name:` field is shown by every listing and decides nothing. A user who
-reads `neovim` in `package list` and runs `selfie apply neovim` is told no such package exists.
+reads `neovim` in `package list` and runs `selfie dotfiles deploy neovim` is told no such package
+exists.
 
 ## Decision
 
@@ -147,7 +148,7 @@ standalone-track refusal for a shared directory is skipped.
 
 Package identity stays the file name. A lookup that finds no file for a name, and finds specs whose
 `name:` field folds to it, says so in its failure: "No package named 'neovim' was found. nvim.yml
-declares `name: neovim`; a package is named by its file, so run `selfie apply nvim`."
+declares `name: neovim`; a package is named by its file, so run `selfie dotfiles deploy nvim`."
 
 There are two not-found answers, and both carry the hint. A named apply or drift answers from the
 packages it already collected from both directories. The named lookup behind every other command

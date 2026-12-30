@@ -184,7 +184,7 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
             environment: environment.to_string(),
             steps_completed: steps(),
         },
-        OperationSuccess::DotfilesApplied {
+        OperationSuccess::DotfilesDeployed {
             deployed_count: 1,
             up_to_date_count: 1,
             dry_run: None,
@@ -268,7 +268,7 @@ fn variant(success: &OperationSuccess) -> usize {
         OperationSuccess::PackageRemoved { .. } => 11,
         OperationSuccess::SpecListGenerated { .. } => 12,
         OperationSuccess::SpecsValidated { .. } => 13,
-        OperationSuccess::DotfilesApplied { .. } => 14,
+        OperationSuccess::DotfilesDeployed { .. } => 14,
         OperationSuccess::DotfileDriftChecked { .. } => 15,
         OperationSuccess::DotfileTracked { .. } => 16,
         OperationSuccess::SyncPushComplete { .. } => 17,

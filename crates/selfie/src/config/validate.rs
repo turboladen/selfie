@@ -1740,7 +1740,7 @@ mod tests {
         assert!(issue.is_none(), "{issue:?}");
     }
 
-    // apply stops before its first write over a state directory that will not
+    // deploy stops before its first write over a state directory that will not
     // take a new file, and a run that writes nothing is not stopped, so validate
     // warns about it.
     #[test]

@@ -24,10 +24,10 @@ use crate::{
     privilege::{Privilege, SudoPolicy, SudoRefusal, WriteScope},
 };
 
-use super::apply::{ApplyContext, Scope, handle_apply};
+use super::deploy_run::{DeployContext, Scope, handle_deploy};
 use super::drift::handle_check_drift;
 use super::orphan::Catalog;
-use super::port::{ApplyOptions, DotfileService, TrackMode};
+use super::port::{DeployOptions, DotfileService, TrackMode};
 use super::track::{TrackRequest, handle_track_for_package, handle_track_standalone};
 use super::unread::Unread;
 use crate::package::collect::unchecked::collect_others;
@@ -77,7 +77,7 @@ where
     ///
     /// `cancellation_token` is required rather than defaulted, mirroring
     /// [`PackageServiceImpl::new`](crate::package::service::PackageServiceImpl::new).
-    /// Apply runs the user's provider commands, so an adapter that cannot supply
+    /// Deploy runs the user's provider commands, so an adapter that cannot supply
     /// a live token has to say so at its own boundary — where it is visible —
     /// instead of a fresh token being conjured deep in the resolve path, which is
     /// what made Ctrl+C a no-op here for as long as this path could run commands.
@@ -89,7 +89,7 @@ where
     ///
     /// `dotfiles_repository`, which shares `package_repository`'s type and so
     /// must follow it, reads the standalone dotfiles directory. `list`,
-    /// `apply`, `apply_all` and `check_drift` read it alongside the package
+    /// `deploy`, `deploy_all` and `check_drift` read it alongside the package
     /// repository, and `track_standalone` writes a new spec into it. Pass it
     /// whether or not its directory exists: each of those operations decides for
     /// itself what a missing or unlistable directory means.
@@ -173,8 +173,8 @@ where
     CR: CommandRunner + Clone + std::fmt::Debug + Send + Sync + 'static,
     P: Privilege + Send + Sync,
 {
-    /// Apply every package, or only the one named by `filter`.
-    fn apply_matching(&self, filter: Option<String>, options: ApplyOptions) -> EventStream {
+    /// Deploy every package, or only the one named by `filter`.
+    fn deploy_matching(&self, filter: Option<String>, options: DeployOptions) -> EventStream {
         // Refused before collecting, so a run that will write nothing does not
         // read and parse every spec in both repositories first.
         let prepared = match self.sudo_refusal() {
@@ -195,7 +195,7 @@ where
         Self::create_settling_event_stream(move |tx, settle| async move {
             let sender = EventSender::new_with_context(
                 tx,
-                OperationType::DotfileApply,
+                OperationType::DotfileDeploy,
                 filter.clone().unwrap_or_default(),
                 config.environment().to_string(),
                 OperationContext::default(),
@@ -238,11 +238,11 @@ where
                             no_such_package(name, &packages, &findings, &unrefused_ambiguities)
                         });
                     // Drained first, in the order found, so a skipped spec's own
-                    // reason precedes the failure it explains. A named apply sends
+                    // reason precedes the failure it explains. A named deploy sends
                     // no finding about a name it was not asked for, and counts none
                     // of the refusals: its own is the failure. It does not send an
                     // ambiguity either, since its failure already names the files.
-                    // `handle_apply` names what it could not check for a shared
+                    // `handle_deploy` names what it could not check for a shared
                     // target, once it is known to be deploying something.
                     for finding in &findings {
                         if filter
@@ -257,7 +257,7 @@ where
                             .send_completed(OperationResult::Failure(failure))
                             .await;
                     }
-                    let ctx = ApplyContext {
+                    let ctx = DeployContext {
                         filesystem: &fs,
                         runner: &runner,
                         config: &config,
@@ -266,9 +266,9 @@ where
                         settle: &settle,
                         token: &token,
                     };
-                    // Applying everything carries on with what it could collect
+                    // Deploying everything carries on with what it could collect
                     // and counts what collection refused as refusals. A named
-                    // apply that finds its package lost nothing to those, so it
+                    // deploy that finds its package lost nothing to those, so it
                     // counts none, and only names them as unchecked.
                     let scope = match filter.as_deref() {
                         None => Scope::All(refusals),
@@ -278,7 +278,7 @@ where
                         packages: &packages,
                         shortfall,
                     };
-                    handle_apply(selected, &ctx, scope, catalog).await
+                    handle_deploy(selected, &ctx, scope, catalog).await
                 }
                 Err(failure) => Some(OperationResult::Failure(failure)),
             };
@@ -289,7 +289,7 @@ where
                 Some(result) => sender.send_completed(result).await,
                 None => {
                     sender
-                        .send_canceled(crate::package::event::Cancellation::Apply)
+                        .send_canceled(crate::package::event::Cancellation::Deploy)
                         .await
                 }
             }
@@ -304,12 +304,12 @@ where
     CR: CommandRunner + Clone + std::fmt::Debug + Send + Sync + 'static,
     P: Privilege + Send + Sync,
 {
-    async fn apply_all(&self, options: ApplyOptions) -> EventStream {
-        self.apply_matching(None, options)
+    async fn deploy_all(&self, options: DeployOptions) -> EventStream {
+        self.deploy_matching(None, options)
     }
 
-    async fn apply(&self, name: &str, options: ApplyOptions) -> EventStream {
-        self.apply_matching(Some(name.to_string()), options)
+    async fn deploy(&self, name: &str, options: DeployOptions) -> EventStream {
+        self.deploy_matching(Some(name.to_string()), options)
     }
 
     async fn check_drift(&self) -> EventStream {
@@ -321,7 +321,7 @@ where
         );
         let fs = self.filesystem.clone();
         let config = self.config.clone();
-        // The caller's live token, cloned as `apply_matching` clones it. A fresh
+        // The caller's live token, cloned as `deploy_matching` clones it. A fresh
         // one here would leave Ctrl+C with nothing to reach.
         let token = self.cancellation_token.clone();
 
@@ -375,8 +375,8 @@ where
     }
 
     async fn list(&self) -> EventStream {
-        // The collection apply makes, so the listing shows what apply would use
-        // and says what apply says about every file it would not.
+        // The collection deploy makes, so the listing shows what deploy would use
+        // and says what deploy says about every file it would not.
         let collected = collect_all_packages(
             &self.package_repository,
             &self.dotfiles_repository,
@@ -399,7 +399,7 @@ where
             let result = match collected {
                 Ok(collected) => {
                     // A directory selfie found and could not list is fatal HERE.
-                    // Apply and drift still have the package dotfiles to act on,
+                    // Deploy and drift still have the package dotfiles to act on,
                     // so they count it as a refusal and carry on. A listing has
                     // nothing to carry on to except a table missing every
                     // standalone dotfile.
@@ -453,7 +453,7 @@ where
                             _ => finding.send(&sender).await,
                         }
                     }
-                    // The listing spans every environment, so a name apply leaves
+                    // The listing spans every environment, so a name deploy leaves
                     // unmentioned here, its files declaring no dotfiles in this
                     // one, is refused rows too.
                     for (name, paths, _) in &unrefused_ambiguities {
@@ -519,7 +519,7 @@ where
 
         let refusal = self.sudo_refusal();
         // A directory configured as both is read as the package directory, so a
-        // standalone spec written there declares no environment and apply
+        // standalone spec written there declares no environment and deploy
         // refuses it. The track is refused before anything is written.
         let shared_directory = crate::package::collect::same_directory(
             &self.package_repository,

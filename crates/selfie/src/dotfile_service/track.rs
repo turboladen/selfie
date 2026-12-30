@@ -143,9 +143,11 @@ fn tracked_elsewhere_refusal(target: &str, trackers: &[Tracker]) -> Message {
                 origin: SpecOrigin::PackageDirectory,
                 ..
             },
-        ] if let Some(command) = SuggestedCommand::track_dotfile(spec_name, target) => Parts::new()
-            .text("Remove that entry first, or track it there with: ")
-            .command(command),
+        ] if let Some(command) = SuggestedCommand::track_for_package(spec_name, target) => {
+            Parts::new()
+                .text("Remove that entry first, or track it there with: ")
+                .command(command)
+        }
         _ => Parts::new().text("Remove the entry from the spec that should not deploy it first."),
     };
     Parts::new()
@@ -153,7 +155,9 @@ fn tracked_elsewhere_refusal(target: &str, trackers: &[Tracker]) -> Message {
         .path(Path::new(target))
         .text("': ")
         .append(named)
-        .text(" already deploys it, and two specs deploying one file are both refused by apply. ")
+        .text(
+            " already deploys it, and two specs deploying one file are both refused by a deploy. ",
+        )
         .append(remedy)
         .into()
 }
@@ -181,7 +185,7 @@ fn unsafe_name_failure(name: &str) -> Option<OperationFailure> {
 // A name reaches the package path from a spec file in the repository, and
 // `spec_name_from_file_name` splits on the last dot: `...yml` yields `..` and
 // `..yml` yields `.`. The first writes the copy outside the package directory and
-// records a `source:` starting `../` that apply's containment guard then refuses
+// records a `source:` starting `../` that deploy's containment guard then refuses
 // forever; the second writes it beside the specs and records a `source:` naming a
 // directory that is not there.
 //
@@ -231,7 +235,7 @@ fn unusable_copy_directory(spec_path: &Path, name: &str) -> Option<OperationFail
     None
 }
 
-// Both track handlers word a refused track. Same `FileSystemError` apply renders,
+// Both track handlers word a refused track. Same `FileSystemError` deploy renders,
 // plus the remedy that only applies while the entry does not exist yet.
 fn track_refusal(refusal: &FileSystemError) -> Message {
     refusal
@@ -312,7 +316,7 @@ pub fn already_tracked_refusal<F: FileSystem>(
 // Not `track_refusal`, whose remedy is about creating an entry: "track the path
 // it points to" describes something the user cannot do once the entry exists.
 //
-// Claims nothing about what a later apply does, because that differs by entry
+// Claims nothing about what a later deploy does, because that differs by entry
 // kind: a repository-file entry is refused, while a secret-bearing one is written
 // by the private writer, which replaces a symlink at the final component. This
 // breaks the silence and leaves the verdict to the command that has one.
@@ -662,7 +666,7 @@ where
     let spec_path = package_blob.file_path().to_path_buf();
 
     // The spec file's own stem, not the argument. Package lookup folds case, so
-    // `track-dotfile BAT` resolves `packages/bat.yml`, and the copy belongs beside
+    // `track --package BAT` resolves `packages/bat.yml`, and the copy belongs beside
     // that spec: composing the directory from the argument puts one package's
     // copies under two directories on a case-sensitive filesystem, and on a
     // case-insensitive one leaves the recorded `source:` spelling disagreeing with
@@ -723,7 +727,7 @@ where
     // First of the three refusals, and ahead of the guard for a reason of its own:
     // this one touches no filesystem at all, while the guard's stats and the read
     // would each resolve a relative path against the *process working directory*
-    // -- which is what made track record entries every later apply refuses
+    // -- which is what made track record entries every later deploy refuses
     // (selfie-q9t3). It therefore also sits ahead of all three writes.
     //
     // Ahead of the already-tracked answer below as well: an entry recording a
@@ -735,7 +739,7 @@ where
         }
     };
 
-    // An entry for this target that apply deploys in the current environment,
+    // An entry for this target deployed in the current environment,
     // whether shared or under `environments.<env>.dotfiles`: appending a shared
     // entry beside one would give that environment two entries for one target.
     // An entry scoped to another environment does not count, since nothing
@@ -771,7 +775,7 @@ where
         }
 
         // The entry's own paths, not the argument and not the target: "already
-        // tracking X" should name what the spec says, which is what a later apply
+        // tracking X" should name what the spec says, which is what a later deploy
         // will use, and `source_path` means the file in the repository in every
         // other arm of this event.
         return OperationResult::Success(OperationSuccess::DotfileTracked {
@@ -786,9 +790,9 @@ where
     }
 
     // Another spec with an entry for this file, in any environment, makes this
-    // track a second one, and apply refuses both. Specs this check could not read
+    // track a second one, and deploy refuses both. Specs this check could not read
     // are named and the track goes on: refusing it for an unrelated broken spec
-    // helps nobody, and apply still refuses a collision it would make.
+    // helps nobody, and deploy still refuses a collision it would make.
     for unchecked in &others.unchecked {
         sender
             .send_warning(unchecked.sentence(Checking::Track))
@@ -834,10 +838,10 @@ where
         }
     }
 
-    // The one read of the target, through the classifier apply and drift use, so a
+    // The one read of the target, through the classifier deploy and drift use, so a
     // directory and a vanished file are named for what they are.
     //
-    // Text, as apply reads the repository copy back: a file that is not UTF-8 would
+    // Text, as deploy reads the repository copy back: a file that is not UTF-8 would
     // track and then never deploy.
     let (content, found) = match read_target_state(filesystem, &expanded_target) {
         TargetState::Readable { bytes, mode } => match String::from_utf8(bytes) {
@@ -1098,7 +1102,7 @@ where
     }
 
     // Not recorded: a record holds the name of one spec, and which file keeps the name
-    // is the user's to settle. The apply the failure names records it then.
+    // is the user's to settle. The deploy the failure names records it then.
     if let Created::NameShared(shared) = created {
         return OperationResult::Failure(OperationFailure::NameShared {
             shared,
@@ -1110,7 +1114,7 @@ where
     }
 
     let checksum = compute_checksum(content.as_bytes());
-    // The folded name from the spec's path, as apply records it. `spec.name` is
+    // The folded name from the spec's path, as deploy records it. `spec.name` is
     // the name as typed, which may differ in case.
     loaded.state_mut().record_deployment(
         &expanded_target.state_key(),
@@ -1131,7 +1135,7 @@ where
     // Last, and nothing is rolled back for it: the copy and the entry are both
     // correct and only the record is missing, so the failure names what exists and
     // what recovers it rather than undoing two good writes. It sends the user to
-    // `selfie apply`, whose in-sync skip arm records the entry without asking. It
+    // `selfie dotfiles deploy`, whose in-sync skip arm records the entry without asking. It
     // says nothing about re-running track: with the entry saved, a second
     // `track_for_package` answers "already tracking" having recorded nothing, and
     // a second standalone track is refused by the spec-collision guard, so naming
@@ -1325,7 +1329,7 @@ mod tests {
         assert!(
             failure.ends_with(
                 "The deployment was not recorded. Once one file claims the name, record the \
-                 deployment with: selfie apply fresh"
+                 deployment with: selfie dotfiles deploy fresh"
             ),
             "{failure}"
         );
@@ -1857,7 +1861,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(commands, ["selfie package track-dotfile bat '~/t\u{200B}'"]);
+        assert_eq!(
+            commands,
+            ["selfie dotfiles track --package bat '~/t\u{200B}'"]
+        );
     }
 
     // A cause ending in a path gets exactly one stop from the frame: only a text

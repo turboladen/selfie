@@ -244,11 +244,11 @@ fn deployed_in_a_git_repo() -> tempfile::TempDir {
     // `git status` working.
     fs::write(temp_dir.path().join(".gitignore"), "*\n").unwrap();
     git(temp_dir.path(), &["init", "-q", "-b", "main"]);
-    let applied = sandboxed_command(&temp_dir)
-        .args(["apply", "-y"])
+    let deployed = sandboxed_command(&temp_dir)
+        .args(["dotfiles", "deploy", "-y"])
         .output()
         .unwrap();
-    assert_eq!(applied.status.code(), Some(CLEAN), "{applied:?}");
+    assert_eq!(deployed.status.code(), Some(CLEAN), "{deployed:?}");
     temp_dir
 }
 
@@ -322,7 +322,8 @@ fn sync_status_lists_a_new_entry_apart_from_a_drifted_one() {
         "{stdout}"
     );
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("Run 'selfie apply' to deploy the new"),
+        String::from_utf8_lossy(&output.stderr)
+            .contains("Run 'selfie dotfiles deploy' to deploy the new"),
         "{output:?}"
     );
 }

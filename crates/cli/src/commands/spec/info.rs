@@ -40,7 +40,7 @@ pub(crate) async fn handle_info(
                     print_dotfiles(package_info, &info, display);
                     if let Some(reason) = info.refusal_elsewhere {
                         display.print_info(shown!(
-                            "selfie apply would refuse this spec in another environment: {}",
+                            "selfie dotfiles deploy would refuse this spec in another environment: {}",
                             reason
                         ));
                     }
@@ -77,7 +77,10 @@ fn create_package_info_table(package_info: &PackageInfoData, info: &received::In
     // A refused spec's environments cannot be trusted, so the reason stands in
     // for them rather than an empty list that reads as "declares none".
     if let Some(refusal) = &info.refusal {
-        let text = shown!("selfie apply would refuse this spec here: {}", refusal);
+        let text = shown!(
+            "selfie dotfiles deploy would refuse this spec here: {}",
+            refusal
+        );
         table.add_row([
             key(lit!("Refused")),
             status_style::styled_text(text, |s| s.red()).into(),
@@ -101,7 +104,7 @@ fn create_package_info_table(package_info: &PackageInfoData, info: &received::In
 }
 
 /// The spec's dotfile entries and where each one's content comes from, then
-/// how many commands apply would run for them here.
+/// how many commands deploy would run for them here.
 fn print_dotfiles(package_info: &PackageInfoData, info: &received::Info, display: &DisplayManager) {
     if package_info.dotfiles.is_empty() {
         return;
@@ -123,14 +126,14 @@ fn print_dotfiles(package_info: &PackageInfoData, info: &received::Info, display
     }
     display.println(shown!("\n{}", table));
 
-    // A reader may take a package file for data, and applying this one runs
+    // A reader may take a package file for data, and deploying this one runs
     // commands.
-    if package_info.apply_commands > 0 {
+    if package_info.deploy_commands > 0 {
         display.print_warning(shown!(
-            "selfie apply runs {} {} in environment '{}' to produce this package's dotfiles",
-            package_info.apply_commands,
+            "selfie dotfiles deploy runs {} {} in environment '{}' to produce this package's dotfiles",
+            package_info.deploy_commands,
             crate::formatters::plural(
-                package_info.apply_commands,
+                package_info.deploy_commands,
                 lit!("command"),
                 lit!("commands")
             ),

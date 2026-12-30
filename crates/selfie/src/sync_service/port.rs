@@ -302,8 +302,8 @@ pub enum PushIssueCategory {
     FileError,
     /// The spec file is not valid YAML for a package.
     ParseError,
-    /// `selfie apply` would refuse the package.
-    ApplyRefusal,
+    /// `selfie dotfiles deploy` would refuse the package.
+    DeployRefusal,
 }
 
 impl std::fmt::Display for PushIssueCategory {
@@ -313,7 +313,7 @@ impl std::fmt::Display for PushIssueCategory {
             Self::NameCollision => f.write_str("name collision"),
             Self::FileError => f.write_str("file error"),
             Self::ParseError => f.write_str("parse error"),
-            Self::ApplyRefusal => f.write_str("apply refusal"),
+            Self::DeployRefusal => f.write_str("deploy refusal"),
         }
     }
 }

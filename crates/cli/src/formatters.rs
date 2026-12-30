@@ -3,14 +3,13 @@
 use crate::terminal_text::{Command, Literal, Shown, Word, lit};
 
 /// Returns the selfie command naming a spec: `selfie` and `words`, then `name`
-/// quoted as one shell word, after `--` when it starts with a dash, then
-/// `tail`. Returns `None` when `name` holds NUL, which no shell word can carry.
-pub(crate) fn selfie_command(words: &[Literal], name: &str, tail: &[Literal]) -> Option<Command> {
+/// quoted as one shell word, after `--` when it starts with a dash. Returns
+/// `None` when `name` holds NUL, which no shell word can carry.
+pub(crate) fn selfie_command(words: &[Literal], name: &str) -> Option<Command> {
     Command::composed(
         std::iter::once(Word::Literal(lit!("selfie")))
             .chain(words.iter().copied().map(Word::Literal))
-            .chain([Word::Operand(name)])
-            .chain(tail.iter().copied().map(Word::Literal)),
+            .chain([Word::Operand(name)]),
     )
 }
 
@@ -45,23 +44,13 @@ mod tests {
     #[test]
     fn a_selfie_command_runs_as_shown() {
         let edit = |name| {
-            selfie_command(&[lit!("spec"), lit!("edit")], name, &[])
+            selfie_command(&[lit!("spec"), lit!("edit")], name)
                 .expect("no NUL")
                 .to_string()
         };
         assert_eq!(edit("tool"), "selfie spec edit tool");
         assert_eq!(edit("café"), "selfie spec edit 'café'");
         assert_eq!(edit("-tool"), "selfie spec edit -- -tool");
-        assert!(selfie_command(&[lit!("spec"), lit!("edit")], "a\0b", &[]).is_none());
-        assert_eq!(
-            selfie_command(
-                &[lit!("package"), lit!("track-dotfile")],
-                "x",
-                &[lit!("<file>")]
-            )
-            .expect("no NUL")
-            .to_string(),
-            "selfie package track-dotfile x <file>"
-        );
+        assert!(selfie_command(&[lit!("spec"), lit!("edit")], "a\0b").is_none());
     }
 }

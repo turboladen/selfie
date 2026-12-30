@@ -3379,7 +3379,7 @@ mod content_tests {
     async fn a_profile_holding_the_conventional_descriptors_is_harmless() {
         // `exec 3>somewhere` is an ordinary debugging idiom and `exec 3>&1` an
         // ordinary logging one; the first is handed the credential and the second
-        // breaks every apply if the content travels on the descriptor it took.
+        // breaks every deploy if the content travels on the descriptor it took.
         // 9 is `flock`'s. None of the three may be the one selfie uses.
         let dir = tempfile::tempdir().unwrap();
         let stolen = dir.path().join("stolen.log");

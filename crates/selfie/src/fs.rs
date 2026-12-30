@@ -10,7 +10,8 @@ pub use self::filesystem::FileSystemError;
 pub use self::filesystem::{
     AbsentReason, DirectoryState, EnvironmentDirectory, ExecuteBits, FileIdentity, IfPresent,
     IoFailure, IrregularKind, ModeSet, OpenRefusal, OwnerExecute, Placed, PrivateMode, Removal,
-    RepositoryRead, TargetRead, WriteMode, shell_operand, shell_operands, shell_quote, shell_word,
+    RepositoryRead, TargetRead, WriteMode, shell_operand, shell_operands, shell_option,
+    shell_quote, shell_word,
 };
 pub use self::mode::{FileMode, InvalidMode};
 pub use self::real::RealFileSystem;

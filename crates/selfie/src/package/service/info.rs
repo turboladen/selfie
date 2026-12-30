@@ -79,13 +79,13 @@ where
         }
     };
 
-    // The rule every other command asks: what apply would say about this spec
+    // The rule every other command asks: what deploy would say about this spec
     // here. A refused spec is still described, since its name and description
     // came through, but what the key may be hiding is left out rather than shown
-    // as the file's, and apply would run none of its commands.
+    // as the file's, and deploy would run none of its commands.
     let package = &package_blob.package;
     let refusal = package.spec_refusal(config.environment());
-    let (environments, dotfiles, apply_commands, refusal_elsewhere) = if refusal.is_some() {
+    let (environments, dotfiles, deploy_commands, refusal_elsewhere) = if refusal.is_some() {
         (Vec::new(), Vec::new(), 0, None)
     } else {
         (
@@ -100,8 +100,8 @@ where
                 })
                 .collect(),
             // The current environment's effective set, overrides replacing the
-            // shared entries they target, against the home apply uses, since that
-            // is what apply deploys.
+            // shared entries they target, against the home deploy uses, since that
+            // is what a run deploys.
             package
                 .dotfiles_for_environment(&RepoHome(repo), config.environment())
                 .iter()
@@ -129,7 +129,7 @@ where
         refusal: refusal.map(|reason| crate::parts::Message::of(&reason)),
         refusal_elsewhere,
         dotfiles,
-        apply_commands,
+        deploy_commands,
     };
 
     sender.send_package_info(package_info).await;
@@ -568,7 +568,7 @@ mod tests {
         assert!(found_info, "Expected PackageInfoLoaded event");
     }
 
-    // The count is apply's, so it takes apply's home: a shared `~/.c` and an
+    // The count is deploy's, so it takes deploy's home: a shared `~/.c` and an
     // environment `/home/me/.c` are one entry on that home, and one command.
     #[tokio::test]
     async fn spec_info_counts_commands_against_the_real_home() {
@@ -631,7 +631,7 @@ environments:
         let mut counted = None;
         while let Some(event) = rx.recv().await {
             if let PackageEvent::PackageInfoLoaded { package_info, .. } = event {
-                counted = Some(package_info.apply_commands);
+                counted = Some(package_info.deploy_commands);
             }
         }
         assert_eq!(counted, Some(1));

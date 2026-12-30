@@ -2808,7 +2808,7 @@ mod no_follow_write_tests {
         // replace has to create a sibling, so it cannot, and the original must
         // survive the failure untouched.
         //
-        // The failure has to say which file it was writing: an apply over many
+        // The failure has to say which file it was writing: a deploy over many
         // dotfiles otherwise reports "Permission denied" and nothing else. It
         // names the directory too, since that is what refused the temporary file.
         #[test]
@@ -3011,7 +3011,7 @@ mod irregular_targets {
     //
     // The whole reason this question is asked with a *following* stat. With
     // `symlink_metadata` — the syscall `symlink_refusal` uses — this answers
-    // `None`, the target read follows the link, and apply hangs exactly as it
+    // `None`, the target read follows the link, and deploy hangs exactly as it
     // did before the guard existed. The guard would have looked present and
     // done nothing.
     #[test]

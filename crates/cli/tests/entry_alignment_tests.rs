@@ -6,7 +6,7 @@ use std::path::Path;
 use common::{CLEAN, FOUND, SELFIE_ENV, sandboxed_command, setup_default_test_config};
 use console::measure_text_width;
 
-// `apply` and `dotfiles drift` print a table, one row per entry, its columns
+// `deploy` and `dotfiles drift` print a table, one row per entry, its columns
 // fixed before the first row. Columns are measured from the start of the line
 // as a terminal shows it.
 
@@ -111,7 +111,7 @@ fn a_dry_runs_rows_line_up_by_display_width() {
          - command: echo token\n    target: \"~/.token\"\n",
     );
 
-    let (code, stdout, stderr) = run(&temp_dir, &["apply", "--dry-run"]);
+    let (code, stdout, stderr) = run(&temp_dir, &["dotfiles", "deploy", "--dry-run"]);
 
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
     assert_eq!(rows(&stdout).len(), 5, "{stdout}");
@@ -132,7 +132,7 @@ fn a_deployed_row_lines_up_with_a_conflict() {
     let temp_dir = setup_default_test_config();
     let root = temp_dir.path();
     package(root, "app", &["a", "much/longer-name"], "");
-    let (code, stdout, stderr) = run(&temp_dir, &["apply"]);
+    let (code, stdout, stderr) = run(&temp_dir, &["dotfiles", "deploy"]);
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
     // Both repository files change, and only the second target was edited too, so
     // the first is overwritten, keeping a copy, and the second is a conflict.
@@ -140,7 +140,7 @@ fn a_deployed_row_lines_up_with_a_conflict() {
     fs::write(root.join(".much-longer-name"), "mine\n").unwrap();
     fs::write(root.join("packages/app/much/longer-name"), "changed\n").unwrap();
 
-    let (code, stdout, stderr) = run(&temp_dir, &["apply"]);
+    let (code, stdout, stderr) = run(&temp_dir, &["dotfiles", "deploy"]);
 
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
     let rows = rows(&stdout);
@@ -174,7 +174,7 @@ fn a_drifted_row_lines_up_with_an_unverified_one() {
         &["conf"],
         "  - command: echo token\n    target: \"~/.a-token\"\n",
     );
-    let (code, stdout, stderr) = run(&temp_dir, &["apply"]);
+    let (code, stdout, stderr) = run(&temp_dir, &["dotfiles", "deploy"]);
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
     fs::write(root.join(".conf"), "edited\n").unwrap();
 
@@ -197,16 +197,16 @@ fn a_drifted_row_lines_up_with_an_unverified_one() {
     );
 }
 
-// A plain apply of fresh targets keeps no copy and settles no conflict, and
+// A plain deploy of fresh targets keeps no copy and settles no conflict, and
 // still names every file it wrote. No line announces an entry before its
 // deploy, which would name it twice.
 #[test]
-fn a_plain_apply_names_each_file_it_deployed() {
+fn a_plain_deploy_names_each_file_it_deployed() {
     let temp_dir = setup_default_test_config();
     let root = temp_dir.path();
     package(root, "app", &["a", "much/longer-name"], "");
 
-    let (code, stdout, stderr) = run(&temp_dir, &["apply"]);
+    let (code, stdout, stderr) = run(&temp_dir, &["dotfiles", "deploy"]);
 
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
     let rows = outcome_rows(&stdout);
@@ -241,12 +241,12 @@ fn an_accepted_overwrite_ends_in_a_deployed_row_naming_its_copy() {
     let temp_dir = setup_default_test_config();
     let root = temp_dir.path();
     package(root, "app", &["a"], "");
-    let (code, stdout, stderr) = run(&temp_dir, &["apply"]);
+    let (code, stdout, stderr) = run(&temp_dir, &["dotfiles", "deploy"]);
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
     fs::write(root.join(".a"), "mine\n").unwrap();
     fs::write(root.join("packages/app/a"), "changed\n").unwrap();
 
-    let (code, stdout, stderr) = run(&temp_dir, &["apply", "--yes"]);
+    let (code, stdout, stderr) = run(&temp_dir, &["dotfiles", "deploy", "--yes"]);
 
     assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
     let rows = outcome_rows(&stdout);

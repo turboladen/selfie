@@ -626,7 +626,7 @@ async fn test_service_install_no_post_install_note_when_already_installed() {
 // `install`, `check` and `installed-by` load a spec and then look up the environment's
 // command in it. A key shadowing `environments:` makes that lookup miss, so the
 // command they run is not the one the file's author wrote -- the install-side
-// version of the harm apply was taught to refuse.
+// version of the harm deploy was taught to refuse.
 //
 // The fixture carries a real `environments:` as well as the shadowing key, so
 // these tests exercise the unknown-key rule alone. A file with only
@@ -872,10 +872,10 @@ mod a_spec_selfie_cannot_read {
     }
 
     // The rule follows the environments a listing shows. Without `--all-environments` it is
-    // apply's question here: a key only in 'work' leaves the spec readable, and a
+    // deploy's question here: a key only in 'work' leaves the spec readable, and a
     // spec declaring no environment is refused. With `--all-environments`, or in a search,
     // every environment is shown, so the key in 'work' refuses the spec too. A
-    // spec declaring no environment is refused in both, as apply refuses it in
+    // spec declaring no environment is refused in both, as deploy refuses it in
     // every environment.
     fn write_mode_fixtures(dir: &TempDir) {
         std::fs::write(
@@ -1014,12 +1014,12 @@ mod a_spec_selfie_cannot_read {
         assert!(reason.contains("_environments"), "got: {reason}");
         assert!(info.environments.is_empty(), "{:?}", info.environments);
         assert!(info.dotfiles.is_empty());
-        assert_eq!(info.apply_commands, 0);
+        assert_eq!(info.deploy_commands, 0);
     }
 
     // The same rule as every other command: a key in an environment this run
     // does not use leaves the spec readable here. Spec info shows it in full and
-    // says, separately, that apply would refuse it in that environment.
+    // says, separately, that deploy would refuse it in that environment.
     #[tokio::test]
     async fn spec_info_shows_a_spec_refused_only_elsewhere_and_names_why() {
         let temp_dir = TempDir::new().unwrap();
@@ -1055,7 +1055,7 @@ mod a_spec_selfie_cannot_read {
             elsewhere.contains("work") && elsewhere.contains("audt"),
             "{elsewhere}"
         );
-        // Each entry says whether apply would deploy it where it is declared.
+        // Each entry says whether deploy would deploy it where it is declared.
         let refused: Vec<(Option<&str>, bool)> = info
             .dotfiles
             .iter()
@@ -1476,13 +1476,13 @@ async fn a_cancel_during_the_recommends_ends_the_stream_canceled() {
 }
 
 // `spec info` reports where each dotfile's content comes from, and how many
-// commands apply would run here to produce it. The fixture varies the count
+// commands deploy would run here to produce it. The fixture varies the count
 // along each axis a wrong count could take: a template with two vars (counted
 // once, it reads 1), a shared command overridden here by a plain file (counted
 // from the shared list, it adds 1), and a command in another environment
 // (counted across environments, it adds 1).
 #[tokio::test]
-async fn spec_info_reports_dotfile_sources_and_the_commands_apply_runs() {
+async fn spec_info_reports_dotfile_sources_and_the_commands_deploy_runs() {
     let temp_dir = TempDir::new().unwrap();
     std::fs::write(
         temp_dir.path().join("sourced.yml"),
@@ -1522,7 +1522,7 @@ environments:
         })
         .expect("the info must be sent");
     assert_eq!(
-        info.apply_commands, 2,
+        info.deploy_commands, 2,
         "two vars, and nothing else runs here"
     );
     let rows: Vec<(Option<&str>, &str)> = info
@@ -1542,11 +1542,11 @@ environments:
     );
 }
 
-// A package spec declaring no environment is refused by apply, so apply runs
+// A package spec declaring no environment is refused by deploy, so deploy runs
 // none of its commands however many its entries name, and spec info says why
 // in place of the entries.
 #[tokio::test]
-async fn spec_info_counts_no_commands_for_a_spec_apply_refuses() {
+async fn spec_info_counts_no_commands_for_a_spec_deploy_refuses() {
     let temp_dir = TempDir::new().unwrap();
     std::fs::write(
         temp_dir.path().join("unscoped.yml"),
@@ -1573,11 +1573,11 @@ async fn spec_info_counts_no_commands_for_a_spec_apply_refuses() {
         info.refusal
     );
     assert!(info.dotfiles.is_empty());
-    assert_eq!(info.apply_commands, 0);
+    assert_eq!(info.deploy_commands, 0);
 }
 
-// `spec validate --all` validates what apply collects: the package specs and the
-// standalone dotfile specs beside them, with apply's rules for which files it
+// `spec validate --all` validates what deploy collects: the package specs and the
+// standalone dotfile specs beside them, with deploy's rules for which files it
 // would use.
 mod validate_all_covers_standalone_specs {
     use std::path::Path;
@@ -1680,7 +1680,7 @@ mod validate_all_covers_standalone_specs {
             .collect()
     }
 
-    // Two specs deploying one file are an error on each, naming both, as apply's
+    // Two specs deploying one file are an error on each, naming both, as deploy's
     // refusal names them; a package and a standalone spec meet too.
     #[tokio::test]
     async fn validate_all_reports_a_collision_across_specs_on_each_member() {
@@ -1855,7 +1855,7 @@ mod validate_all_covers_standalone_specs {
             issues[0].1.starts_with(
                 "Dotfile entries package 'alpha' (dotfiles[0]), package 'beta' (dotfiles[0]) \
                  and standalone dotfile 'gem' (dotfiles[0]) all deploy to '~/.gemrc' in \
-                 environment 'test', so apply deploys none of them there"
+                 environment 'test', so none of them is deployed there"
             ),
             "{issues:?}"
         );
@@ -1883,7 +1883,7 @@ mod validate_all_covers_standalone_specs {
         assert_eq!(results(&events), [("gemrc".to_string(), Outcome::Failed)]);
     }
 
-    // The package spec wins the name, as it does for apply, so the dotfiles copy
+    // The package spec wins the name, as it does for deploy, so the dotfiles copy
     // is warned about and its own defect is not reported.
     #[tokio::test]
     async fn a_standalone_spec_a_package_spec_shadows_is_warned_about_and_not_validated() {
@@ -2132,7 +2132,7 @@ mod validate_all_covers_standalone_specs {
         }
     }
 
-    // Apply deploys nothing from a spec behind an unparsable package spec, so one
+    // Deploy deploys nothing from a spec behind an unparsable package spec, so one
     // sharing its target collides with nothing.
     #[tokio::test]
     async fn a_standalone_spec_behind_an_unparsable_package_spec_collides_with_nothing() {
@@ -2159,7 +2159,7 @@ mod validate_all_covers_standalone_specs {
 
     // Two files claiming one name are refused, as install refuses them, and
     // neither is validated: which one a report describes would be a guess. The
-    // failure names the cause. Both files are install-only, so apply would let
+    // failure names the cause. Both files are install-only, so deploy would let
     // the ambiguity through, and a count that ignored it would pass the run.
     #[tokio::test]
     async fn an_ambiguous_name_fails_the_run_without_validating_either_file() {
@@ -2288,7 +2288,7 @@ mod validate_all_covers_standalone_specs {
         );
     }
 
-    // Apply ignores an unparsable dotfiles spec whose name a package spec
+    // Deploy ignores an unparsable dotfiles spec whose name a package spec
     // claims, so the run reports it without failing over it.
     #[tokio::test]
     async fn an_unparsable_standalone_spec_a_package_spec_shadows_does_not_fail_the_run() {
@@ -2307,7 +2307,7 @@ mod validate_all_covers_standalone_specs {
         );
     }
 
-    // A key apply would refuse in another machine's environment is reported
+    // A key deploy would refuse in another machine's environment is reported
     // from this one.
     #[tokio::test]
     async fn a_spec_refused_only_in_another_environment_is_validated() {
@@ -2450,7 +2450,7 @@ mod validate_all_covers_standalone_specs {
     // order, whichever of the two a run is about.
     const AAA_AND_ZETA: &str = "Dotfile entries package 'aaa' (dotfiles[0]) and package 'zeta' \
                                 (dotfiles[0]) both deploy to '~/.gemrc' in environment 'test', so \
-                                apply deploys none of them there";
+                                none of them is deployed there";
 
     // The named spec is judged where collection lists it, so a run about the spec
     // listed first still names it first.
@@ -2592,7 +2592,7 @@ mod validate_all_covers_standalone_specs {
     }
 
     // Two files claiming a name that deploy only in another environment are
-    // ignored by an apply here, but a collision in that environment can still hide
+    // ignored by a deploy here, but a collision in that environment can still hide
     // in them, so they are named.
     #[tokio::test]
     async fn files_claiming_one_name_are_named_even_when_they_deploy_elsewhere() {
@@ -2689,7 +2689,7 @@ mod validate_all_covers_standalone_specs {
 
     // With the package directory gone, a name several standalone files claim is still
     // used by none of them: they are named as not checked, and no collision is
-    // reported against one apply would never use.
+    // reported against one deploy would never use.
     #[tokio::test]
     async fn files_claiming_one_standalone_name_are_not_compared_when_the_package_directory_is_gone()
      {
@@ -2799,7 +2799,7 @@ mod validate_all_covers_standalone_specs {
 
         use super::*;
 
-        const COLLISION: &str = "so apply deploys none of them there";
+        const COLLISION: &str = "so none of them is deployed there";
 
         fn add(environment: &str) -> PackageUpdateFields {
             PackageUpdateFields {
@@ -2859,7 +2859,7 @@ mod validate_all_covers_standalone_specs {
         }
 
         // A package spec declaring no environment, with one shared `target`, which
-        // collection leaves out of every scan as a spec apply refuses whole.
+        // collection leaves out of every scan as a spec deploy refuses whole.
         fn write_without_environments(dirs: &Dirs, target: &str) -> std::path::PathBuf {
             let path = dirs.packages.join("alpha.yml");
             std::fs::write(
@@ -2968,10 +2968,10 @@ mod validate_all_covers_standalone_specs {
             );
         }
 
-        // An unknown key in `test` has apply refuse alpha there, so on this machine
+        // An unknown key in `test` has deploy refuse alpha there, so on this machine
         // only gem deploys `~/.gemrc`, though alpha's shared entry collides with it
         // in `a`. Removing `test` takes the key with it, and alpha's shared entry
-        // then takes part in `test`, where apply would refuse gem's too.
+        // then takes part in `test`, where deploy would refuse gem's too.
         #[tokio::test]
         async fn removing_the_environment_that_hid_a_collision_is_refused() {
             let dirs = dirs();
@@ -3030,7 +3030,7 @@ mod validate_all_covers_standalone_specs {
         }
 
         // `beta` declares `test` and `prod`, so both are asked before the update, and
-        // alpha's shared entry already meets beta's in each: apply refuses both entries
+        // alpha's shared entry already meets beta's in each: deploy refuses both entries
         // in `prod` whether or not alpha declares it. Adding `prod` brings in nothing.
         #[tokio::test]
         async fn adding_an_environment_another_spec_already_collides_in_saves_and_reports_it() {
@@ -3262,7 +3262,7 @@ mod validate_all_covers_standalone_specs {
                     "dotfiles[0].target".to_string(),
                     "Dotfile entries package 'aaa' (dotfiles[0]), package 'mmm' (dotfiles[0]) \
                      and package 'zeta' (dotfiles[0]) all deploy to '~/.gemrc' in environment \
-                     'test', so apply deploys none of them there"
+                     'test', so none of them is deployed there"
                         .to_string()
                 )]
             );

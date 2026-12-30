@@ -301,7 +301,7 @@ impl Package {
     pub(crate) fn requires_environments(&self) -> bool {
         // Keyed away from the dotfiles directory, so a spec built in memory, such
         // as one a caller is about to save as a package, is held to the rule
-        // apply will hold its file to.
+        // deploy will hold its file to.
         self.origin() != SpecOrigin::DotfilesDirectory
     }
 
@@ -314,7 +314,7 @@ impl Package {
     }
 
     // Only a package spec must declare one. A standalone dotfile spec has no
-    // environments because `dotfiles track` writes it that way: it deploys from
+    // environments because `dotfiles track --name` writes it that way: it deploys from
     // the shared list and an environment would have nothing to say about it.
     // Refusing those would refuse every dotfile anyone has tracked, and no test
     // in this workspace fails when it does -- the rule is keyed on the origin
@@ -375,7 +375,7 @@ impl Package {
 /// The environments a listing shows, which decide when it refuses a spec.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Shown<'a> {
-    /// The current environment only: a spec is refused when apply would refuse
+    /// The current environment only: a spec is refused when deploy would refuse
     /// it here.
     Current(&'a str),
     /// Every environment: a spec is refused when a key in any of them, or at its
@@ -582,7 +582,7 @@ mod tests {
         assert!(!standalone.is_refused("work") && standalone.spec_refusal("work").is_none());
     }
 
-    // The same file, loaded as `dotfiles track` writes it: no environments, and
+    // The same file, loaded as `dotfiles track --name` writes it: no environments, and
     // read back from the dotfiles directory rather than the package directory.
     fn standalone_from(yaml: &str) -> Package {
         let mut package: Package = crate::yaml::parse(yaml).expect("fixture must parse");
@@ -594,7 +594,7 @@ mod tests {
         package
     }
 
-    // The rendered clause, which is what apply and drift put after their colon.
+    // The rendered clause, which is what deploy and drift put after their colon.
     fn reason(yaml: &str, environment: &str) -> Option<String> {
         package_from(yaml)
             .spec_refusal(environment)
@@ -662,7 +662,7 @@ environments:
     }
 
     #[test]
-    fn a_shadowing_key_in_the_applied_environment_is_refused() {
+    fn a_shadowing_key_in_the_current_environment_is_refused() {
         let yaml = r#"name: myapp
 environments:
   test:
@@ -732,7 +732,7 @@ environments:
         );
     }
 
-    // What `selfie dotfiles track` writes: a target and a source, and nothing
+    // What `selfie dotfiles track --name` writes: a target and a source, and nothing
     // else. It deploys from the shared list, so it declares no environment and
     // never needed one.
     const TRACKED_STANDALONE: &str = r#"name: gemrc
@@ -758,7 +758,7 @@ environments: {}
 
     // The same bytes from the other directory. A package spec that declares no
     // environment cannot be installed in one, which is why `spec validate`
-    // already errors on it -- this is apply agreeing with it.
+    // already errors on it -- this is deploy agreeing with it.
     #[test]
     fn a_package_spec_declaring_no_environment_is_refused() {
         let mut package: Package =
@@ -902,10 +902,10 @@ environments: {}
         );
     }
 
-    // Apply names the top level and the environment it applies, and still leaves
+    // Deploy names the top level and the environment it applies, and still leaves
     // out an environment the run does not touch.
     #[test]
-    fn apply_names_the_top_level_and_the_applied_environment_only() {
+    fn deploy_names_the_top_level_and_the_current_environment_only() {
         let yaml = "name: myapp\nconfigs: []\nenvironments:\n  work:\n    install: \"echo i\"\n    \
                     audt: x\n  home:\n    install: \"echo i\"\n    chk: x\n";
         let rendered = reason(yaml, "work").expect("the top level and 'work' carry unknown keys");
@@ -917,7 +917,7 @@ environments: {}
         );
         assert!(
             !rendered.contains("'home'") && !rendered.contains("chk"),
-            "an environment apply does not touch is named, got: {rendered}"
+            "an environment deploy does not touch is named, got: {rendered}"
         );
     }
 

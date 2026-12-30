@@ -1,7 +1,7 @@
 //! Whether the running process holds privilege it was not meant to write with.
 //!
 //! selfie never elevates, so a target it cannot write fails cleanly. The hazard
-//! is the workaround: `sudo selfie apply` has no per-entry scope, so every entry
+//! is the workaround: `sudo selfie dotfiles deploy` has no per-entry scope, so every entry
 //! in the run is written as root — including the `~/` ones, which land
 //! root-owned inside the user's own home directory.
 //!
@@ -11,7 +11,7 @@
 //! - `~` does not resolve to a fixed place under sudo. Expansion reads `$HOME`
 //!   first, and sudo's `$HOME` handling is a sudoers policy that varies by
 //!   platform, so on an `env_reset` machine the dotfiles land in `/root` and
-//!   apply reports **success**. There is nothing for a warning to key on.
+//!   deploy reports **success**. There is nothing for a warning to key on.
 //! - The damage outlives the run. Deploy state is written owner-only, so a sudo
 //!   run leaves it `root:root 0600`; the next ordinary run cannot read it and
 //!   proceeds with an empty state, re-prompting every conflict. If the state
@@ -332,7 +332,7 @@ mod tests {
         // The case this rule exists for.
         assert_eq!(classify(ROOT, Some("501")), Elevation::Sudo);
 
-        // selfie-04fl: `sudo -u alice selfie apply`. Not root at all, and the
+        // selfie-04fl: `sudo -u alice selfie dotfiles deploy`. Not root at all, and the
         // reason the rule compares uids instead of asking whether SUDO_UID is
         // set — the earlier version allowed this, writing alice-owned files
         // through the invoker's home directory.

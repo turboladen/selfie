@@ -123,24 +123,24 @@ impl fmt::Display for ForeignText<'_> {
 /// A `selfie` subcommand a sentence offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subcommand {
-    /// `selfie apply`.
-    Apply,
+    /// `selfie dotfiles deploy`.
+    DotfilesDeploy,
+    /// `selfie dotfiles track`.
+    DotfilesTrack,
     /// `selfie package check`.
     PackageCheck,
     /// `selfie package install`.
     PackageInstall,
-    /// `selfie package track-dotfile`.
-    PackageTrackDotfile,
 }
 
 impl Subcommand {
-    // The subcommand as it is typed, such as `apply`.
+    // The subcommand as it is typed, such as `dotfiles deploy`.
     fn word(self) -> &'static str {
         match self {
-            Self::Apply => "apply",
+            Self::DotfilesDeploy => "dotfiles deploy",
+            Self::DotfilesTrack => "dotfiles track",
             Self::PackageCheck => "package check",
             Self::PackageInstall => "package install",
-            Self::PackageTrackDotfile => "package track-dotfile",
         }
     }
 }
@@ -165,7 +165,7 @@ pub enum Program {
 }
 
 impl fmt::Display for Program {
-    /// Writes the words before the operand or operands: `selfie apply`,
+    /// Writes the words before the operand or operands: `selfie dotfiles deploy`,
     /// `mkdir -p --`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -192,13 +192,13 @@ pub struct SuggestedCommand {
 }
 
 impl SuggestedCommand {
-    /// The command running `selfie apply` on `operand`, quoted as one shell word
+    /// The command running `selfie dotfiles deploy` on `operand`, quoted as one shell word
     /// after `--` when it starts with a dash, or `None` when `operand` holds
     /// NUL, which no shell word can carry.
     #[must_use]
-    pub fn apply(operand: &str) -> Option<Self> {
+    pub fn deploy(operand: &str) -> Option<Self> {
         crate::fs::shell_operand(operand).map(|word| Self {
-            program: Program::Selfie(Subcommand::Apply),
+            program: Program::Selfie(Subcommand::DotfilesDeploy),
             word,
         })
     }
@@ -223,13 +223,15 @@ impl SuggestedCommand {
     }
 
     /// The command tracking `target` into the package `spec`, each quoted as one
-    /// shell word, after one `--` when either starts with a dash, or `None` when
-    /// either holds NUL.
+    /// shell word, or `None` when either holds NUL. Neither is read as an option
+    /// when it starts with a dash.
     #[must_use]
-    pub fn track_dotfile(spec: &str, target: &str) -> Option<Self> {
-        crate::fs::shell_operands(&[spec, target]).map(|word| Self {
-            program: Program::Selfie(Subcommand::PackageTrackDotfile),
-            word,
+    pub fn track_for_package(spec: &str, target: &str) -> Option<Self> {
+        let package = crate::fs::shell_option("--package", spec)?;
+        let target = crate::fs::shell_operand(target)?;
+        Some(Self {
+            program: Program::Selfie(Subcommand::DotfilesTrack),
+            word: format!("{package} {target}"),
         })
     }
 
@@ -893,7 +895,7 @@ mod tests {
         let mkdir = |path: &str| {
             SuggestedCommand::make_directory(Path::new(path)).map(|command| command.to_string())
         };
-        let apply = |name: &str| SuggestedCommand::apply(name).map(|command| command.to_string());
+        let deploy = |name: &str| SuggestedCommand::deploy(name).map(|command| command.to_string());
         let some = |text: &str| Some(text.to_string());
 
         assert_eq!(
@@ -907,36 +909,36 @@ mod tests {
         assert_eq!(mkdir("~/my dir"), some("mkdir -p -- ~/'my dir'"));
         assert_eq!(mkdir("-foo"), some("mkdir -p -- -foo"));
         assert_eq!(mkdir("/a\0b"), None);
-        assert_eq!(apply("~tool"), some("selfie apply '~tool'"));
-        assert_eq!(apply("-x"), some("selfie apply -- -x"));
-        assert_eq!(apply("a\0b"), None);
+        assert_eq!(deploy("~tool"), some("selfie dotfiles deploy '~tool'"));
+        assert_eq!(deploy("-x"), some("selfie dotfiles deploy -- -x"));
+        assert_eq!(deploy("a\0b"), None);
     }
 
-    // A track command quotes each operand as one word, puts one `--` ahead of
-    // both when either starts with a dash, and does not exist when either holds
-    // NUL.
+    // A track command quotes the package and the file as one word each. A dash
+    // that starts the package joins it to its flag, one that starts the file puts
+    // `--` ahead of it, and the command does not exist when either holds NUL.
     #[test]
-    fn a_track_command_quotes_each_operand_once() {
+    fn a_track_command_quotes_its_package_and_file_once() {
         let track = |spec: &str, target: &str| {
-            SuggestedCommand::track_dotfile(spec, target).map(|command| command.to_string())
+            SuggestedCommand::track_for_package(spec, target).map(|command| command.to_string())
         };
         let some = |text: &str| Some(text.to_string());
 
         assert_eq!(
             track("bat", "/home/me/.batrc"),
-            some("selfie package track-dotfile bat /home/me/.batrc")
+            some("selfie dotfiles track --package bat /home/me/.batrc")
         );
         assert_eq!(
             track("bat", "/home/me/my rc"),
-            some("selfie package track-dotfile bat '/home/me/my rc'")
+            some("selfie dotfiles track --package bat '/home/me/my rc'")
         );
         assert_eq!(
             track("-bat", "/x"),
-            some("selfie package track-dotfile -- -bat /x")
+            some("selfie dotfiles track --package=-bat /x")
         );
         assert_eq!(
             track("bat", "-x"),
-            some("selfie package track-dotfile -- bat -x")
+            some("selfie dotfiles track --package bat -- -x")
         );
         assert_eq!(track("b\0at", "/x"), None);
         assert_eq!(track("bat", "/x\0"), None);

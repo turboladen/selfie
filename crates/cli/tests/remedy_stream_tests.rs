@@ -159,7 +159,7 @@ fn sync_status_keeps_its_drift_list_and_moves_its_advice() {
     );
     package_repo_with_remote(&temp_dir);
     assert_eq!(
-        run_sandboxed(&temp_dir, &["apply", "--yes"]).code,
+        run_sandboxed(&temp_dir, &["dotfiles", "deploy", "--yes"]).code,
         Some(CLEAN)
     );
     fs::write(temp_dir.path().join(".batrc"), "edited\n").unwrap();

@@ -222,7 +222,7 @@ fn handle_list_event(
                 + package_list.refused.len();
             // Named before the table, whose refused rows give paths relative to
             // it, so output cut short still says where they are; worded as
-            // `dotfiles list` and apply name the same directory.
+            // `dotfiles list` and deploy name the same directory.
             display.println(base_directory_line(BaseKind::PackageDirectory, package_dir));
             if rows > 0 {
                 display.println(shown!("{}", table));

@@ -84,7 +84,7 @@ where
         .collect()
 }
 
-/// The issues of the secret-bearing entries of `package` that apply refuses here for
+/// The issues of the secret-bearing entries of `package` that deploy refuses here for
 /// where their target is: an error for one in the repository, and a warning for one
 /// that cannot be placed. Runs no command.
 ///
@@ -124,7 +124,7 @@ where
                             .text("selfie could not determine whether the target '")
                             .path(target)
                             .text(
-                                "' is in the repository, so apply will not write a credential \
+                                "' is in the repository, so a deploy will not write a credential \
                                  there: ",
                             )
                             .append(why),
@@ -150,7 +150,7 @@ where
                     Message::from(
                         inside
                             .parts()
-                            .text(", so apply will not write a credential there"),
+                            .text(", so a deploy will not write a credential there"),
                     ),
                     Some(inside.remedy()),
                     location,
@@ -484,7 +484,7 @@ async fn validate_set_aside<PR>(
         .iter()
         .filter(|package| package.spec_name().as_deref() == Some(name.as_str()));
     for package in behind {
-        // Compared with no other spec: apply deploys none of its entries, so they
+        // Compared with no other spec: none of its entries is deployed, so they
         // collide with nothing.
         let issues = spec_issues(package, dotfiles_repo, repo, Vec::new(), config, sender).await;
         sender
@@ -515,8 +515,8 @@ where
     progress.next(sender, "Loading package definition").await;
 
     // A name the package directory does not hold may be a standalone dotfile
-    // spec, which apply deploys too. The package directory is asked first, and
-    // wins a name both hold, as it does for apply. The dotfiles directory's
+    // spec, which is deployed too. The package directory is asked first, and
+    // wins a name both hold, as it does for deploy. The dotfiles directory's
     // answer is given only when it found the spec, or a file by that name it
     // could not use. Otherwise the package directory's is, since any other
     // failure says nothing about a name the user may simply have mistyped.
@@ -786,7 +786,12 @@ pub(super) mod tests {
                     validation_result
                         .issues
                         .into_iter()
-                        .filter(|issue| issue.message.to_string().contains("so apply deploys none"))
+                        .filter(|issue| {
+                            issue
+                                .message
+                                .to_string()
+                                .contains("so none of them is deployed")
+                        })
                         .map(|issue| issue.field),
                 );
             }

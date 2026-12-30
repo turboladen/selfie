@@ -1,7 +1,7 @@
-//! `selfie apply` against a package file whose unknown-key check cannot run.
+//! `selfie dotfiles deploy` against a package file whose unknown-key check cannot run.
 //!
 //! The check re-reads the file into a map of keys, and a file that parses as a
-//! package can still fail that read. Apply refuses such a package whether or
+//! package can still fail that read. Deploy refuses such a package whether or
 //! not it has entries, because the key that could not be ruled out is what
 //! decides whether those entries are the right ones.
 //!
@@ -43,12 +43,12 @@ environments:
 }
 
 #[test]
-fn apply_fails_the_run_for_an_unchecked_file_that_has_dotfiles() {
+fn deploy_fails_the_run_for_an_unchecked_file_that_has_dotfiles() {
     let temp = setup_default_test_config();
     write_package(&temp);
 
     let output = sandboxed_command(&temp)
-        .args(["apply", "-y"])
+        .args(["dotfiles", "deploy", "-y"])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -79,7 +79,7 @@ fn apply_fails_the_run_for_an_unchecked_file_that_has_dotfiles() {
 // is the count that means both "nothing to do" and "selfie declined", so the
 // exit status has to say declined here as much as it does above.
 #[test]
-fn apply_fails_the_run_when_an_unchecked_file_deploys_nothing() {
+fn deploy_fails_the_run_when_an_unchecked_file_deploys_nothing() {
     let temp = setup_default_test_config();
     std::fs::write(
         temp.path().join("packages/myapp.yaml"),
@@ -94,7 +94,7 @@ fn apply_fails_the_run_when_an_unchecked_file_deploys_nothing() {
     .unwrap();
 
     let output = sandboxed_command(&temp)
-        .args(["apply", "-y"])
+        .args(["dotfiles", "deploy", "-y"])
         .output()
         .unwrap();
     let text = format!(
@@ -114,7 +114,7 @@ fn apply_fails_the_run_when_an_unchecked_file_deploys_nothing() {
     );
 }
 
-// `dotfiles drift` asks the same question apply does, and a refusal has to reach
+// `dotfiles drift` asks the same question deploy does, and a refusal has to reach
 // the exit status there too.
 //
 // This is the half no library test can see: a `refused_count` assertion in the

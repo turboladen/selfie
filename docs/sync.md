@@ -62,7 +62,7 @@ When changes exist:
    new      ~/.config/bat/config
    drifted  ~/.config/starship.toml  target changed
    Run 'selfie dotfiles drift' for details.
-   Run 'selfie apply' to deploy the new ones and redeploy the drifted ones; it asks before it overwrites a file you changed.
+   Run 'selfie dotfiles deploy' to deploy the new ones and redeploy the drifted ones; it asks before it overwrites a file you changed.
 ```
 
 A new entry has never been deployed, and nothing is at its target. A drifted one says why, in the
@@ -70,7 +70,8 @@ words `selfie dotfiles drift` uses; [Drift types](cli-and-mcp.md#drift-types) li
 
 A target that already matches, with no record of selfie deploying it, is not drift. The line counts
 it apart, as in `3 up to date, 2 matching but not recorded`, and still reads as clean.
-`selfie dotfiles drift` lists such targets, and `selfie apply` records them without changing them.
+`selfie dotfiles drift` lists such targets, and `selfie dotfiles deploy` records them without
+changing them.
 
 When the branch has no upstream, there is nothing to count commits against, so the status says that
 in place of "up to date":
@@ -250,8 +251,8 @@ Before proposing commits, push validates every changed spec in the package direc
 dotfiles directory, and refuses to push one with errors or warnings. The dotfiles directory counts
 only when it is inside the repository, since push carries nothing outside it. A spec there is
 checked as a standalone dotfile spec, which declares no environments, unless a package spec has its
-name: `selfie apply` does not use it then, so push neither checks it nor scans its name for
-collisions.
+name: `selfie dotfiles deploy` does not use it then, so push neither checks it nor scans its name
+for collisions.
 
 **What a commit records.** Each commit records exactly the files in its group, staged from disk as
 `git add` stages them, so your `.gitattributes` filters (git-crypt, LFS) and line-ending settings
@@ -345,13 +346,13 @@ commit, whichever environment the entry is for. A file whose entry has no `mode`
 warning of its own, when only you can access the file or the target it is deployed to in this
 environment. Git keeps no more of a file's permissions than the execute bit, so on your other
 machines neither may be owner-only and push then says nothing: the `mode` key is the only thing that
-travels. The file of an entry `selfie apply` refuses, for a misspelled key or an invalid `mode` for
-example, is named too, with the reason, since the entry may have meant to be private. Another
-warning names each spec that does not load, or that has an unknown key outside its dotfile entries,
-when a changed file below its directory could be its. When a file holds a secret, press Ctrl+C at
-any of the message prompts: nothing is committed or pushed until you have answered them all. The
-prompt edits the message and asks nothing else, so an `n` typed there becomes part of it and the
-commit is made. Once you have stopped the push, deploy that file with a
+travels. The file of an entry `selfie dotfiles deploy` refuses, for a misspelled key or an invalid
+`mode` for example, is named too, with the reason, since the entry may have meant to be private.
+Another warning names each spec that does not load, or that has an unknown key outside its dotfile
+entries, when a changed file below its directory could be its. When a file holds a secret, press
+Ctrl+C at any of the message prompts: nothing is committed or pushed until you have answered them
+all. The prompt edits the message and asks nothing else, so an `n` typed there becomes part of it
+and the commit is made. Once you have stopped the push, deploy that file with a
 [`command` or `vars` entry](package-files.md#provider-sourced-and-templated-dotfiles) instead. `-y`
 prints the warning and pushes.
 
@@ -435,7 +436,7 @@ the remote-tracking branch then, because it can be the last name those commits h
 If dotfile source files changed, suggests redeploying:
 
 ```
-⚠ Dotfile sources changed — run 'selfie apply' to deploy updates
+⚠ Dotfile sources changed — run 'selfie dotfiles deploy' to deploy updates
 ```
 
 ## Typical Workflow
@@ -445,9 +446,9 @@ If dotfile source files changed, suggests redeploying:
 selfie sync status        # See what changed
 selfie sync push          # Per-package commits, pushed to the remote
 
-# On machine B: pull and apply
+# On machine B: pull and deploy
 selfie sync pull          # Get latest specs
-selfie apply              # Deploy updated dotfiles
+selfie dotfiles deploy              # Deploy updated dotfiles
 ```
 
 ## MCP Tools

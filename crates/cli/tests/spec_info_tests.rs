@@ -4,11 +4,11 @@ use std::fs;
 
 use common::{CLEAN, SELFIE_ENV, sandboxed_command, setup_default_test_config};
 
-// `spec info` names each entry's content source, and warns that apply runs
+// `spec info` names each entry's content source, and warns that deploy runs
 // commands for them. Nothing here runs a command: the fixture's commands are
 // listed, never executed, and `echo` keeps them inert if that ever changes.
 #[test]
-fn spec_info_lists_dotfile_sources_and_warns_that_apply_runs_commands() {
+fn spec_info_lists_dotfile_sources_and_warns_that_deploy_runs_commands() {
     let temp_dir = setup_default_test_config();
     fs::write(
         temp_dir.path().join("packages").join("sourced.yml"),
@@ -47,7 +47,7 @@ fn spec_info_lists_dotfile_sources_and_warns_that_apply_runs_commands() {
     assert!(text.contains("command: echo other"), "{text}");
     assert!(
         text.contains(&format!(
-            "selfie apply runs 2 commands in environment '{SELFIE_ENV}'"
+            "selfie dotfiles deploy runs 2 commands in environment '{SELFIE_ENV}'"
         )),
         "{text}"
     );
@@ -61,7 +61,7 @@ fn spec_info_lists_dotfile_sources_and_warns_that_apply_runs_commands() {
 
 // A spec with only repository files runs nothing, and must not say it does.
 #[test]
-fn spec_info_says_nothing_about_commands_when_apply_runs_none() {
+fn spec_info_says_nothing_about_commands_when_deploy_runs_none() {
     let temp_dir = setup_default_test_config();
     fs::write(
         temp_dir.path().join("packages").join("plain.yml"),
@@ -86,11 +86,11 @@ fn spec_info_says_nothing_about_commands_when_apply_runs_none() {
         + &String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(CLEAN), "{text}");
     assert!(text.contains("a.conf"), "{text}");
-    assert!(!text.contains("selfie apply runs"), "{text}");
+    assert!(!text.contains("selfie dotfiles deploy runs"), "{text}");
 }
 
 // A key in an environment this run does not use leaves the spec described in
-// full, with one line saying apply would refuse it there.
+// full, with one line saying deploy would refuse it there.
 #[test]
 fn spec_info_names_a_refusal_in_another_environment() {
     let temp_dir = setup_default_test_config();
@@ -121,7 +121,7 @@ fn spec_info_names_a_refusal_in_another_environment() {
     assert_eq!(output.status.code(), Some(CLEAN), "{text}");
     assert!(text.contains("Environments"), "{text}");
     assert!(
-        text.contains("selfie apply would refuse this spec in another environment"),
+        text.contains("selfie dotfiles deploy would refuse this spec in another environment"),
         "{text}"
     );
     assert!(text.contains("audt"), "{text}");
@@ -150,7 +150,7 @@ fn spec_info_refuses_a_package_spec_that_declares_no_environment() {
     assert_eq!(output.status.code(), Some(CLEAN), "{text}");
     assert!(
         text.contains(
-            "selfie apply would refuse this spec here: At least one environment must be defined."
+            "selfie dotfiles deploy would refuse this spec here: At least one environment must be defined."
         ),
         "{text}"
     );

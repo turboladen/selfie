@@ -3,7 +3,6 @@
 //! Every handler returns the [`Exit`] its run ended with; `main` turns it into
 //! the process's exit code.
 
-pub(crate) mod apply;
 pub(crate) mod common;
 pub(crate) mod completion;
 pub(crate) mod config;
@@ -12,7 +11,6 @@ pub(crate) mod package;
 pub(crate) mod presentation;
 pub(crate) mod spec;
 pub(crate) mod sync;
-pub(crate) mod track;
 pub(crate) mod validation_display;
 
 use common::create_package_service;
@@ -32,8 +30,6 @@ use crate::{
     display_manager::DisplayManager,
     event_processor::Exit,
 };
-use apply::handle_apply;
-
 use completion::generate_completion;
 
 /// Primary command dispatcher that routes to the appropriate command handler
@@ -47,7 +43,6 @@ pub(crate) async fn dispatch_command(
     debug!("Dispatching command: {:?}", command);
 
     match command {
-        ClapCommands::Apply(args) => handle_apply(args, config, &display, cancellation_token).await,
         ClapCommands::Dotfiles(dotfiles_cmd) => {
             dispatch_dotfiles_command(&dotfiles_cmd.command, config, &display, cancellation_token)
                 .await
@@ -61,9 +56,6 @@ pub(crate) async fn dispatch_command(
         }
         ClapCommands::Sync(sync_cmd) => {
             dispatch_sync_command(&sync_cmd.command, config, &display, cancellation_token).await
-        }
-        ClapCommands::Track { file, mode } => {
-            track::handle_track(file, mode.into(), config, &display, cancellation_token).await
         }
         ClapCommands::Config(config_cmd) => {
             dispatch_config_command(&config_cmd.command, display, fs)
@@ -135,7 +127,7 @@ async fn dispatch_package_command(
 ) -> Exit {
     debug!("Handling package command: {:?}", command);
 
-    let service = create_package_service(config, &display, cancellation_token.clone());
+    let service = create_package_service(config, &display, cancellation_token);
 
     match command {
         PackageSubcommands::Install {
@@ -186,21 +178,6 @@ async fn dispatch_package_command(
         PackageSubcommands::Status { package_name } => {
             package::status::handle_status(&service, package_name, &display).await
         }
-        PackageSubcommands::TrackDotfile {
-            package_name,
-            file,
-            mode,
-        } => {
-            package::track_dotfile::handle_track_dotfile(
-                package_name,
-                file,
-                mode.into(),
-                config,
-                &display,
-                cancellation_token,
-            )
-            .await
-        }
     }
 }
 
@@ -214,22 +191,46 @@ async fn dispatch_dotfiles_command(
     debug!("Handling dotfiles command: {:?}", command);
 
     match command {
+        DotfilesSubcommands::Deploy(args) => {
+            dotfiles::deploy::handle_deploy(args, config, display, cancellation_token).await
+        }
         DotfilesSubcommands::Drift => {
             dotfiles::drift::handle_drift(config, display, cancellation_token).await
         }
         DotfilesSubcommands::List => {
             dotfiles::list::handle_list(config, display, cancellation_token).await
         }
-        DotfilesSubcommands::Track { name, file, mode } => {
-            dotfiles::track::handle_track(
-                name,
-                file,
-                mode.into(),
-                config,
-                display,
-                cancellation_token,
-            )
-            .await
+        DotfilesSubcommands::Track {
+            file,
+            package,
+            name,
+            mode,
+        } => {
+            let mode = mode.into();
+            // clap refuses the two flags together.
+            if let Some(package) = package {
+                common::handle_track_for_package(
+                    package,
+                    file,
+                    mode,
+                    config,
+                    display,
+                    cancellation_token,
+                )
+                .await
+            } else if let Some(name) = name {
+                common::handle_track_standalone(
+                    name,
+                    file,
+                    mode,
+                    config,
+                    display,
+                    cancellation_token,
+                )
+                .await
+            } else {
+                dotfiles::track::handle_track(file, mode, config, display, cancellation_token).await
+            }
         }
     }
 }

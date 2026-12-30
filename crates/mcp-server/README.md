@@ -140,15 +140,14 @@ field the update wrote or one the save would refuse; nothing is written then. Se
 
 ### Dotfile tools
 
-| Tool                           | Description                                                |
-| ------------------------------ | ---------------------------------------------------------- |
-| `selfie_apply_dotfiles`        | Deploy dotfiles to their targets, for one package or all   |
-| `selfie_dotfiles_drift`        | Check deployed dotfiles against the repository             |
-| `selfie_dotfiles_list`         | List dotfile mappings and where each one's content is from |
-| `selfie_dotfiles_track`        | Track a file as a standalone dotfile                       |
-| `selfie_package_track_dotfile` | Add a file to an existing package's dotfiles               |
+| Tool                     | Description                                                     |
+| ------------------------ | --------------------------------------------------------------- |
+| `selfie_dotfiles_deploy` | Deploy dotfiles to their targets, for one package or all        |
+| `selfie_dotfiles_drift`  | Check deployed dotfiles against the repository                  |
+| `selfie_dotfiles_list`   | List dotfile mappings and where each one's content is from      |
+| `selfie_dotfiles_track`  | Track a file, in an existing package or as a standalone dotfile |
 
-`selfie_apply_dotfiles` writes to the home directory. Its `dry_run` parameter previews the run.
+`selfie_dotfiles_deploy` writes to the home directory. Its `dry_run` parameter previews the run.
 `auto_accept` overwrites a target that conflicts, and keeps a copy of what was there. It never
 overwrites a target whose content comes from a command, one whose entry has an owner-only `mode`, or
 one whose entry has no `mode` while only you can access it or its repository file: a person has to

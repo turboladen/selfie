@@ -174,8 +174,8 @@ impl Composed for TrackDirectoryRefusal {
             Self::SharedWithPackages(path) => {
                 return parts.path(path).text(
                     " is the package directory, so selfie reads a spec there as a package spec, \
-                     and `selfie apply` refuses one that declares no environment. Track the file \
-                     into a package with `selfie track` or `selfie package track-dotfile`, or set \
+                     and `selfie dotfiles deploy` refuses one that declares no environment. Track the file \
+                     into a package with `selfie dotfiles track <file> --package <name>`, or set \
                      `dotfiles_directory` to a directory of its own.",
                 );
             }
@@ -655,14 +655,14 @@ mod tests {
         assert_eq!(
             TrackDirectoryRefusal::SharedWithPackages("/d/dots".into()).to_string(),
             "Cannot track a standalone dotfile: the dotfiles directory /d/dots is the package \
-             directory, so selfie reads a spec there as a package spec, and `selfie apply` \
+             directory, so selfie reads a spec there as a package spec, and `selfie dotfiles deploy` \
              refuses one that declares no environment. Track the file into a package with \
-             `selfie track` or `selfie package track-dotfile`, or set `dotfiles_directory` to a \
+             `selfie dotfiles track <file> --package <name>`, or set `dotfiles_directory` to a \
              directory of its own."
         );
     }
 
-    // Apply warns and track refuses about the same directory in one session, so
+    // Deploy warns and track refuses about the same directory in one session, so
     // the two must say different things while naming the same fix.
     #[test]
     fn the_warning_and_the_refusal_do_not_say_the_same_thing() {

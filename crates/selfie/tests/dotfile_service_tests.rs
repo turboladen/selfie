@@ -20,7 +20,7 @@ use test_common::{FakeCommandRunner, within_deadline};
 use selfie::{
     config::SelfieConfigBuilder,
     dotfile_service::{
-        port::{ApplyOptions, DotfileService, TrackMode},
+        port::{DeployOptions, DotfileService, TrackMode},
         service::DotfileServiceImpl,
         state::DeployState,
     },
@@ -40,7 +40,7 @@ use selfie::{
 //
 // Injected rather than read from the process, for the same reason `HomeAt`
 // exists below: the real answer depends on how the suite was invoked, so a
-// developer running `sudo cargo test` would otherwise fail every apply test.
+// developer running `sudo cargo test` would otherwise fail every deploy test.
 #[derive(Clone, Copy, Debug)]
 struct RunningAs(Elevation);
 
@@ -141,8 +141,8 @@ impl selfie::dotfile_service::port::ConflictResolver for Counting {
 }
 
 // Options whose only setting is a `Counting` resolver that adds to `asked`.
-fn counting_resolver(asked: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> ApplyOptions {
-    ApplyOptions {
+fn counting_resolver(asked: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> DeployOptions {
+    DeployOptions {
         conflict_resolver: Some(std::sync::Arc::new(Counting(std::sync::Arc::clone(asked)))),
         ..Default::default()
     }
@@ -209,13 +209,13 @@ fn failures(events: &[PackageEvent]) -> Vec<EntryOperation> {
         .collect()
 }
 
-// Entries an apply tried to deploy where an operation failed.
+// Entries a deploy tried to deploy where an operation failed.
 fn failed_count(events: &[PackageEvent]) -> usize {
     match get_operation_result(events).expect("no Completed event") {
-        OperationResult::Success(OperationSuccess::DotfilesApplied { failed_count, .. }) => {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed { failed_count, .. }) => {
             *failed_count
         }
-        other => panic!("expected DotfilesApplied, got {other:?}"),
+        other => panic!("expected DotfilesDeployed, got {other:?}"),
     }
 }
 
@@ -254,24 +254,24 @@ fn unverified(events: &[PackageEvent]) -> usize {
     }
 }
 
-// Entries an apply was asked to deploy and declined, which is the counter that
+// Entries a deploy was asked to deploy and declined, which is the counter that
 // separates "selfie refused" from "there was nothing to do".
 fn refused_count(events: &[PackageEvent]) -> usize {
     match get_operation_result(events).expect("no Completed event") {
-        OperationResult::Success(OperationSuccess::DotfilesApplied { refused_count, .. }) => {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed { refused_count, .. }) => {
             *refused_count
         }
-        other => panic!("expected DotfilesApplied, got {other:?}"),
+        other => panic!("expected DotfilesDeployed, got {other:?}"),
     }
 }
 
-// Entries an apply found up to date, from its completion.
+// Entries a deploy found up to date, from its completion.
 fn entries_up_to_date_count(events: &[PackageEvent]) -> usize {
     match get_operation_result(events).expect("no Completed event") {
-        OperationResult::Success(OperationSuccess::DotfilesApplied {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed {
             up_to_date_count, ..
         }) => *up_to_date_count,
-        other => panic!("expected DotfilesApplied, got {other:?}"),
+        other => panic!("expected DotfilesDeployed, got {other:?}"),
     }
 }
 
@@ -2188,7 +2188,7 @@ async fn state_is_recorded_after_each_deploy_not_after_the_run() {
         dirs.sudo_policy,
     );
 
-    let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+    let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
     let message = failure_message(&events);
     assert!(
@@ -2219,7 +2219,7 @@ async fn state_is_recorded_after_each_deploy_not_after_the_run() {
 // The deploy state as one record, and as that record beside a second one that
 // another selfie run saved after this run loaded the state. The run's first save
 // of the state meets the second, as two overlapping runs would. Both targets
-// exist, so an apply keeps their records as orphans rather than dropping them.
+// exist, so a deploy keeps their records as orphans rather than dropping them.
 struct Overlap {
     state_file: PathBuf,
     seeded: String,
@@ -2265,10 +2265,10 @@ fn assert_state_holds(state_file: &std::path::Path, targets: &[&str]) {
     assert_eq!(state.entries().len(), targets.len(), "{written}");
 }
 
-// An apply whose state file another run saved to since it was loaded keeps that
+// A deploy whose state file another run saved to since it was loaded keeps that
 // run's record beside its own.
 #[tokio::test]
-async fn apply_keeps_a_record_another_run_saved_since_the_load() {
+async fn deploy_keeps_a_record_another_run_saved_since_the_load() {
     let dirs = TestDirs::new();
     let source_dir = dirs.package_dir.join("myapp");
     std::fs::create_dir_all(&source_dir).unwrap();
@@ -2282,7 +2282,7 @@ async fn apply_keeps_a_record_another_run_saved_since_the_load() {
     let overlap = overlapping_runs(&dirs);
     let service = dirs.service_with_fs(overlap.fs.clone(), FakeCommandRunner::new());
 
-    let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+    let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
     assert!(
         overlap.fs.rewritten(),
@@ -2330,7 +2330,7 @@ async fn track_keeps_a_record_another_run_saved_since_the_load() {
 }
 
 #[tokio::test]
-async fn test_apply_all_deploys_new_dotfile() {
+async fn test_deploy_all_deploys_new_dotfile() {
     let dirs = TestDirs::new();
 
     // Create a dotfile source file
@@ -2346,7 +2346,7 @@ async fn test_apply_all_deploys_new_dotfile() {
     );
 
     let service = dirs.service();
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let events = collect_events(stream).await;
 
     let has_deploying = events
@@ -2364,7 +2364,7 @@ async fn test_apply_all_deploys_new_dotfile() {
 
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
-        OperationResult::Success(OperationSuccess::DotfilesApplied {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed {
             deployed_count,
             up_to_date_count,
             conflict_count,
@@ -2374,12 +2374,12 @@ async fn test_apply_all_deploys_new_dotfile() {
             assert_eq!(*up_to_date_count, 0);
             assert_eq!(*conflict_count, 0);
         }
-        other => panic!("Expected DotfilesApplied success, got: {other:?}"),
+        other => panic!("Expected DotfilesDeployed success, got: {other:?}"),
     }
 }
 
 #[tokio::test]
-async fn test_apply_all_skips_when_up_to_date() {
+async fn test_deploy_all_skips_when_up_to_date() {
     let dirs = TestDirs::new();
 
     let source_dir = dirs.package_dir.join("myapp");
@@ -2395,12 +2395,12 @@ async fn test_apply_all_skips_when_up_to_date() {
 
     let service = dirs.service();
 
-    // First apply
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    // First deploy
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let _ = collect_events(stream).await;
 
-    // Second apply - should skip
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    // Second deploy - should skip
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let events = collect_events(stream).await;
 
     let has_skipped = events
@@ -2408,12 +2408,12 @@ async fn test_apply_all_skips_when_up_to_date() {
         .any(|e| matches!(e, PackageEvent::DotfileSkipped { .. }));
     assert!(
         has_skipped,
-        "Should emit DotfileSkipped event on second apply"
+        "Should emit DotfileSkipped event on second deploy"
     );
 
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
-        OperationResult::Success(OperationSuccess::DotfilesApplied {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed {
             deployed_count,
             up_to_date_count,
             ..
@@ -2421,7 +2421,7 @@ async fn test_apply_all_skips_when_up_to_date() {
             assert_eq!(*deployed_count, 0);
             assert_eq!(*up_to_date_count, 1);
         }
-        other => panic!("Expected DotfilesApplied success, got: {other:?}"),
+        other => panic!("Expected DotfilesDeployed success, got: {other:?}"),
     }
 }
 
@@ -2448,7 +2448,7 @@ async fn an_entry_that_was_secret_bearing_stays_private_by_its_mode() {
     .unwrap();
     let runner = FakeCommandRunner::new().succeeding("op read x", FIXTURE_TOKEN.as_bytes());
     let service = dirs.service_with_runner(runner);
-    collect_events(service.apply_all(ApplyOptions::default()).await).await;
+    collect_events(service.deploy_all(DeployOptions::default()).await).await;
     assert!(
         std::fs::read_to_string(&target)
             .unwrap()
@@ -2457,7 +2457,7 @@ async fn an_entry_that_was_secret_bearing_stays_private_by_its_mode() {
     );
 
     std::fs::write(&spec, plain).unwrap();
-    let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+    let events = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
     assert!(
         events.iter().any(|event| matches!(
@@ -2498,12 +2498,12 @@ async fn a_dry_run_reports_a_conflict_even_when_yes_would_accept_it() {
     );
 
     let service = dirs.service();
-    let options = ApplyOptions {
+    let options = DeployOptions {
         dry_run: true,
         auto_accept: true,
         ..Default::default()
     };
-    let events = collect_events(service.apply_all(options).await).await;
+    let events = collect_events(service.deploy_all(options).await).await;
 
     let conflict = events
         .iter()
@@ -2528,7 +2528,7 @@ async fn a_dry_run_reports_a_conflict_even_when_yes_would_accept_it() {
     );
 
     match get_operation_result(&events).expect("Should have a Completed event") {
-        OperationResult::Success(OperationSuccess::DotfilesApplied {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed {
             conflict_count,
             up_to_date_count,
             dry_run,
@@ -2540,7 +2540,7 @@ async fn a_dry_run_reports_a_conflict_even_when_yes_would_accept_it() {
             assert_eq!(*dry_run, Some(DryRunCounts::default()), "nor previewed");
             assert_eq!(*deployed_count, 0, "a dry run deploys nothing");
         }
-        other => panic!("expected DotfilesApplied, got: {other:?}"),
+        other => panic!("expected DotfilesDeployed, got: {other:?}"),
     }
 
     assert_eq!(
@@ -2569,11 +2569,11 @@ async fn yes_still_overwrites_a_conflict_when_it_is_not_a_dry_run() {
     );
 
     let service = dirs.service();
-    let options = ApplyOptions {
+    let options = DeployOptions {
         auto_accept: true,
         ..Default::default()
     };
-    let events = collect_events(service.apply_all(options).await).await;
+    let events = collect_events(service.deploy_all(options).await).await;
 
     assert_eq!(
         std::fs::read_to_string(&target_file).unwrap(),
@@ -2581,7 +2581,7 @@ async fn yes_still_overwrites_a_conflict_when_it_is_not_a_dry_run() {
         "--yes must still overwrite outside a dry run"
     );
     match get_operation_result(&events).expect("Should have a Completed event") {
-        OperationResult::Success(OperationSuccess::DotfilesApplied {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed {
             deployed_count,
             conflict_count,
             ..
@@ -2589,12 +2589,12 @@ async fn yes_still_overwrites_a_conflict_when_it_is_not_a_dry_run() {
             assert_eq!(*deployed_count, 1);
             assert_eq!(*conflict_count, 0);
         }
-        other => panic!("expected DotfilesApplied, got: {other:?}"),
+        other => panic!("expected DotfilesDeployed, got: {other:?}"),
     }
 }
 
 #[tokio::test]
-async fn test_apply_dry_run_does_not_write() {
+async fn test_deploy_dry_run_does_not_write() {
     let dirs = TestDirs::new();
 
     let source_dir = dirs.package_dir.join("myapp");
@@ -2609,11 +2609,11 @@ async fn test_apply_dry_run_does_not_write() {
     );
 
     let service = dirs.service();
-    let options = ApplyOptions {
+    let options = DeployOptions {
         dry_run: true,
         ..Default::default()
     };
-    let stream = service.apply_all(options).await;
+    let stream = service.deploy_all(options).await;
     let events = collect_events(stream).await;
 
     let has_skipped_dry_run = events
@@ -2640,7 +2640,7 @@ async fn test_apply_dry_run_does_not_write() {
     // The file it would write is counted as that, and as nothing else.
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
-        OperationResult::Success(OperationSuccess::DotfilesApplied {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed {
             deployed_count,
             up_to_date_count,
             dry_run,
@@ -2656,12 +2656,12 @@ async fn test_apply_dry_run_does_not_write() {
                 })
             );
         }
-        other => panic!("Expected DotfilesApplied success, got: {other:?}"),
+        other => panic!("Expected DotfilesDeployed success, got: {other:?}"),
     }
 }
 
 // A target and its source that both changed since the last deploy, to the same
-// content, are in place: no conflict, no drift. An apply records the content
+// content, are in place: no conflict, no drift. A deploy records the content
 // they now share, so a later change to the source alone deploys. Were the old
 // record kept, that change would read as one on both sides, and be a conflict.
 #[tokio::test]
@@ -2676,19 +2676,19 @@ async fn both_sides_changed_to_the_same_content_is_no_conflict() {
         &[("config.toml", target.to_str().unwrap())],
     );
     let counts = async |dry_run| {
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run,
             ..Default::default()
         };
-        let events = collect_events(dirs.service().apply_all(options).await).await;
+        let events = collect_events(dirs.service().deploy_all(options).await).await;
         match get_operation_result(&events).expect("the run must complete") {
-            OperationResult::Success(OperationSuccess::DotfilesApplied {
+            OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 deployed_count,
                 up_to_date_count,
                 conflict_count,
                 ..
             }) => (*deployed_count, *up_to_date_count, *conflict_count),
-            other => panic!("expected DotfilesApplied, got: {other:?}"),
+            other => panic!("expected DotfilesDeployed, got: {other:?}"),
         }
     };
     assert_eq!(counts(false).await, (1, 0, 0), "control: it deployed");
@@ -2732,15 +2732,15 @@ async fn a_dry_run_counts_what_it_would_do_apart_from_what_is_in_place() {
 
     let mut counts = Vec::new();
     for dry_run in [true, false] {
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run,
             ..Default::default()
         };
         let service =
             dirs.service_with_runner(FakeCommandRunner::new().succeeding("echo token", b"token\n"));
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
         match get_operation_result(&events).expect("the run must complete") {
-            OperationResult::Success(OperationSuccess::DotfilesApplied {
+            OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 deployed_count,
                 up_to_date_count,
                 dry_run,
@@ -2752,7 +2752,7 @@ async fn a_dry_run_counts_what_it_would_do_apart_from_what_is_in_place() {
                 *dry_run,
                 *steps_completed,
             )),
-            other => panic!("expected DotfilesApplied, got: {other:?}"),
+            other => panic!("expected DotfilesDeployed, got: {other:?}"),
         }
     }
 
@@ -2770,7 +2770,7 @@ async fn a_dry_run_counts_what_it_would_do_apart_from_what_is_in_place() {
 }
 
 #[tokio::test]
-async fn test_apply_specific_package() {
+async fn test_deploy_specific_package() {
     let dirs = TestDirs::new();
 
     let source_dir_a = dirs.package_dir.join("app-a");
@@ -2795,15 +2795,15 @@ async fn test_apply_specific_package() {
     );
 
     let service = dirs.service();
-    let stream = service.apply("app-a", ApplyOptions::default()).await;
+    let stream = service.deploy("app-a", DeployOptions::default()).await;
     let events = collect_events(stream).await;
 
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
-        OperationResult::Success(OperationSuccess::DotfilesApplied { deployed_count, .. }) => {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed { deployed_count, .. }) => {
             assert_eq!(*deployed_count, 1);
         }
-        other => panic!("Expected DotfilesApplied success, got: {other:?}"),
+        other => panic!("Expected DotfilesDeployed success, got: {other:?}"),
     }
 
     assert!(target_a.exists(), "app-a dotfile should be deployed");
@@ -2811,7 +2811,7 @@ async fn test_apply_specific_package() {
 }
 
 #[tokio::test]
-async fn test_apply_conflict_detected() {
+async fn test_deploy_conflict_detected() {
     let dirs = TestDirs::new();
 
     let source_dir = dirs.package_dir.join("myapp");
@@ -2828,15 +2828,15 @@ async fn test_apply_conflict_detected() {
     let service = dirs.service();
 
     // First deploy
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let _ = collect_events(stream).await;
 
     // Modify target and source
     std::fs::write(&target_file, "key = \"user-modified\"").unwrap();
     std::fs::write(source_dir.join("config.toml"), "key = \"updated-source\"").unwrap();
 
-    // Apply again without auto_accept
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    // Deploy again without auto_accept
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let events = collect_events(stream).await;
 
     let has_conflict = events
@@ -2849,7 +2849,7 @@ async fn test_apply_conflict_detected() {
 }
 
 #[tokio::test]
-async fn test_apply_conflict_auto_accept() {
+async fn test_deploy_conflict_auto_accept() {
     let dirs = TestDirs::new();
 
     let source_dir = dirs.package_dir.join("myapp");
@@ -2866,19 +2866,19 @@ async fn test_apply_conflict_auto_accept() {
     let service = dirs.service();
 
     // First deploy
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let _ = collect_events(stream).await;
 
     // Modify target and source
     std::fs::write(&target_file, "key = \"user-modified\"").unwrap();
     std::fs::write(source_dir.join("config.toml"), "key = \"updated-source\"").unwrap();
 
-    // Apply with auto_accept
-    let options = ApplyOptions {
+    // Deploy with auto_accept
+    let options = DeployOptions {
         auto_accept: true,
         ..Default::default()
     };
-    let stream = service.apply_all(options).await;
+    let stream = service.deploy_all(options).await;
     let events = collect_events(stream).await;
 
     let has_deployed = events
@@ -2906,12 +2906,12 @@ async fn auto_accept_overwrites_a_conflict_without_asking_the_resolver() {
         &[("app/a.conf", conflicted.to_str().unwrap())],
     );
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let options = ApplyOptions {
+    let options = DeployOptions {
         auto_accept: true,
         ..counting_resolver(&asked)
     };
 
-    let events = collect_events(dirs.service().apply_all(options).await).await;
+    let events = collect_events(dirs.service().deploy_all(options).await).await;
 
     assert_eq!(
         asked.load(std::sync::atomic::Ordering::SeqCst),
@@ -2926,7 +2926,7 @@ async fn auto_accept_overwrites_a_conflict_without_asking_the_resolver() {
 }
 
 #[tokio::test]
-async fn test_apply_conflict_resolver_accept() {
+async fn test_deploy_conflict_resolver_accept() {
     use selfie::dotfile_service::port::{ConflictDetail, ConflictResolution, ConflictResolver};
     use std::sync::Arc;
 
@@ -2954,19 +2954,19 @@ async fn test_apply_conflict_resolver_accept() {
     let service = dirs.service();
 
     // First deploy
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let _ = collect_events(stream).await;
 
     // Modify target and source to create a conflict
     std::fs::write(&target_file, "key = \"user-modified\"").unwrap();
     std::fs::write(source_dir.join("config.toml"), "key = \"updated-source\"").unwrap();
 
-    // Apply with a resolver that accepts
-    let options = ApplyOptions {
+    // Deploy with a resolver that accepts
+    let options = DeployOptions {
         conflict_resolver: Some(Arc::new(AlwaysAccept)),
         ..Default::default()
     };
-    let stream = service.apply_all(options).await;
+    let stream = service.deploy_all(options).await;
     let events = collect_events(stream).await;
 
     // Should deploy (not emit a conflict event)
@@ -2988,7 +2988,7 @@ async fn test_apply_conflict_resolver_accept() {
 }
 
 #[tokio::test]
-async fn test_apply_conflict_resolver_skip() {
+async fn test_deploy_conflict_resolver_skip() {
     use selfie::dotfile_service::port::{ConflictDetail, ConflictResolution, ConflictResolver};
     use std::sync::Arc;
 
@@ -3016,19 +3016,19 @@ async fn test_apply_conflict_resolver_skip() {
     let service = dirs.service();
 
     // First deploy
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let _ = collect_events(stream).await;
 
     // Modify target and source to create a conflict
     std::fs::write(&target_file, "key = \"user-modified\"").unwrap();
     std::fs::write(source_dir.join("config.toml"), "key = \"updated-source\"").unwrap();
 
-    // Apply with a resolver that skips
-    let options = ApplyOptions {
+    // Deploy with a resolver that skips
+    let options = DeployOptions {
         conflict_resolver: Some(Arc::new(AlwaysSkip)),
         ..Default::default()
     };
-    let stream = service.apply_all(options).await;
+    let stream = service.deploy_all(options).await;
     let events = collect_events(stream).await;
 
     // Should NOT deploy, should emit conflict event (resolver returned Skip)
@@ -3048,10 +3048,10 @@ async fn test_apply_conflict_resolver_skip() {
 // so a resolver called early sees the rows unread every time. The fixtures run
 // no real command: on the paused clock its timeout would fire at once.
 //
-// Applies with a resolver that snapshots what the consumer has taken each time
+// Deploys with a resolver that snapshots what the consumer has taken each time
 // it is asked, and skips. Returns the snapshots and every event taken, as
 // `Debug` text.
-async fn apply_with_a_slow_consumer(
+async fn deploy_with_a_slow_consumer(
     service: &impl DotfileService,
 ) -> (Vec<Vec<String>>, Vec<String>) {
     use selfie::dotfile_service::port::{ConflictDetail, ConflictResolution, ConflictResolver};
@@ -3071,14 +3071,14 @@ async fn apply_with_a_slow_consumer(
 
     let taken = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let options = ApplyOptions {
+    let options = DeployOptions {
         conflict_resolver: Some(Arc::new(Snapshot {
             taken: Arc::clone(&taken),
             seen: Arc::clone(&seen),
         })),
         ..Default::default()
     };
-    let mut stream = service.apply_all(options).await;
+    let mut stream = service.deploy_all(options).await;
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         let Some(event) = stream.next().await else {
@@ -3120,7 +3120,7 @@ async fn three_entries_ending_in_a_conflict(dirs: &TestDirs) -> PathBuf {
 
     // a and c deploy first; b joins afterwards, so the second run deploys it.
     create_package_with_dotfiles(&dirs.package_dir, "app", &[("app/a", &a), ("app/c", &c)]);
-    let _ = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+    let _ = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
     create_package_with_dotfiles(
         &dirs.package_dir,
         "app",
@@ -3136,7 +3136,7 @@ async fn a_conflict_is_put_to_the_resolver_only_after_every_earlier_event_is_tak
     let dirs = TestDirs::new();
     three_entries_ending_in_a_conflict(&dirs).await;
 
-    let (seen, taken) = apply_with_a_slow_consumer(&dirs.service()).await;
+    let (seen, taken) = deploy_with_a_slow_consumer(&dirs.service()).await;
     let before = every_earlier_event(&seen, &taken);
 
     // The fixture reaches both earlier outcomes, so the snapshot has rows to miss.
@@ -3152,15 +3152,15 @@ async fn a_conflict_is_put_to_the_resolver_only_after_every_earlier_event_is_tak
     );
 }
 
-// Applies with a counting resolver while a slow consumer cancels `token` as it
+// Deploys with a counting resolver while a slow consumer cancels `token` as it
 // takes each event. The consumer takes its first event only once the run is
 // waiting for it. Returns how often the resolver was asked, and the events.
-async fn apply_canceling_at_the_first_event(
+async fn deploy_canceling_at_the_first_event(
     service: &impl DotfileService,
     token: &CancellationToken,
 ) -> (usize, Vec<PackageEvent>) {
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut stream = service.apply_all(counting_resolver(&asked)).await;
+    let mut stream = service.deploy_all(counting_resolver(&asked)).await;
     let mut events = Vec::new();
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
@@ -3198,7 +3198,7 @@ async fn a_run_canceled_before_its_prompt_never_asks_the_resolver() {
     let token = CancellationToken::new();
     let service = dirs.service_with_runner_and_token(FakeCommandRunner::new(), token.clone());
 
-    let (asked, events) = apply_canceling_at_the_first_event(&service, &token).await;
+    let (asked, events) = deploy_canceling_at_the_first_event(&service, &token).await;
 
     assert_canceled_before_the_prompt(asked, &events);
     assert_eq!(
@@ -3215,7 +3215,7 @@ async fn a_run_whose_stream_is_dropped_before_its_prompt_never_asks_the_resolver
     let c = three_entries_ending_in_a_conflict(&dirs).await;
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
-    let mut stream = dirs.service().apply_all(counting_resolver(&asked)).await;
+    let mut stream = dirs.service().deploy_all(counting_resolver(&asked)).await;
     tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     assert!(stream.next().await.is_some());
     drop(stream);
@@ -3254,7 +3254,7 @@ async fn a_drift_event_names_the_source_it_compared() {
     );
 
     let service = dirs.service();
-    let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+    let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
     std::fs::write(&theme, "dark = false").unwrap();
 
     let events = collect_events(service.check_drift().await).await;
@@ -3297,7 +3297,7 @@ async fn test_check_drift_detects_target_change() {
     let service = dirs.service();
 
     // First deploy
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let _ = collect_events(stream).await;
 
     // Modify target externally
@@ -3344,7 +3344,7 @@ async fn test_check_drift_no_drift_when_up_to_date() {
     let service = dirs.service();
 
     // Deploy
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let _ = collect_events(stream).await;
 
     // Check drift - should be clean
@@ -3383,7 +3383,7 @@ async fn test_check_drift_missing_source_emits_warning() {
     let service = dirs.service();
 
     // First deploy
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let _ = collect_events(stream).await;
 
     // Delete the source file
@@ -3412,7 +3412,7 @@ async fn test_check_drift_missing_source_emits_warning() {
 }
 
 #[tokio::test]
-async fn test_apply_all_no_dotfiles_packages() {
+async fn test_deploy_all_no_dotfiles_packages() {
     let dirs = TestDirs::new();
 
     let yaml = r#"name: no-config-pkg
@@ -3424,12 +3424,12 @@ environments:
 
     let service = dirs.service();
 
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let events = collect_events(stream).await;
 
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
-        OperationResult::Success(OperationSuccess::DotfilesApplied {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed {
             deployed_count,
             up_to_date_count,
             conflict_count,
@@ -3439,12 +3439,12 @@ environments:
             assert_eq!(*up_to_date_count, 0);
             assert_eq!(*conflict_count, 0);
         }
-        other => panic!("Expected DotfilesApplied success, got: {other:?}"),
+        other => panic!("Expected DotfilesDeployed success, got: {other:?}"),
     }
 }
 
 #[tokio::test]
-async fn test_apply_rejects_path_traversal() {
+async fn test_deploy_rejects_path_traversal() {
     let dirs = TestDirs::new();
 
     let target_file = dirs.target_dir.join("secret.txt");
@@ -3458,7 +3458,7 @@ async fn test_apply_rejects_path_traversal() {
     );
 
     let service = dirs.service();
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let events = collect_events(stream).await;
 
     // Should be refused specifically for path traversal
@@ -3477,7 +3477,7 @@ async fn test_apply_rejects_path_traversal() {
 
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
-        OperationResult::Success(OperationSuccess::DotfilesApplied {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed {
             deployed_count,
             up_to_date_count,
             refused_count,
@@ -3490,12 +3490,12 @@ async fn test_apply_rejects_path_traversal() {
             assert_eq!(*up_to_date_count, 0);
             assert_eq!(*deployed_count, 0);
         }
-        other => panic!("Expected DotfilesApplied success, got: {other:?}"),
+        other => panic!("Expected DotfilesDeployed success, got: {other:?}"),
     }
 }
 
 #[tokio::test]
-async fn test_apply_missing_source_warns_and_skips() {
+async fn test_deploy_missing_source_warns_and_skips() {
     let dirs = TestDirs::new();
 
     let target_file = dirs.target_dir.join("config.toml");
@@ -3507,7 +3507,7 @@ async fn test_apply_missing_source_warns_and_skips() {
     );
 
     let service = dirs.service();
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let events = collect_events(stream).await;
 
     // Missing, so `Absent`: `Unreadable` is for a file that is there.
@@ -3520,7 +3520,7 @@ async fn test_apply_missing_source_warns_and_skips() {
 
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
-        OperationResult::Success(OperationSuccess::DotfilesApplied {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed {
             deployed_count,
             up_to_date_count,
             refused_count,
@@ -3533,12 +3533,12 @@ async fn test_apply_missing_source_warns_and_skips() {
             assert_eq!(*up_to_date_count, 0);
             assert_eq!(*deployed_count, 0);
         }
-        other => panic!("Expected DotfilesApplied success, got: {other:?}"),
+        other => panic!("Expected DotfilesDeployed success, got: {other:?}"),
     }
 }
 
 #[tokio::test]
-async fn test_apply_source_only_change_redeploys() {
+async fn test_deploy_source_only_change_redeploys() {
     let dirs = TestDirs::new();
 
     let source_dir = dirs.package_dir.join("myapp");
@@ -3555,19 +3555,19 @@ async fn test_apply_source_only_change_redeploys() {
     let service = dirs.service();
 
     // First deploy
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let _ = collect_events(stream).await;
 
     // Change ONLY the source file (target still matches last deploy)
     std::fs::write(source_dir.join("config.toml"), "key = \"updated\"").unwrap();
 
-    // Apply again — should redeploy (RepoChanged drift), not conflict
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    // Deploy again — should redeploy (RepoChanged drift), not conflict
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let events = collect_events(stream).await;
 
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
-        OperationResult::Success(OperationSuccess::DotfilesApplied {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed {
             deployed_count,
             conflict_count,
             ..
@@ -3575,14 +3575,14 @@ async fn test_apply_source_only_change_redeploys() {
             assert_eq!(*deployed_count, 1);
             assert_eq!(*conflict_count, 0);
         }
-        other => panic!("Expected DotfilesApplied success, got: {other:?}"),
+        other => panic!("Expected DotfilesDeployed success, got: {other:?}"),
     }
 
     let content = std::fs::read_to_string(&target_file).unwrap();
     assert_eq!(content, "key = \"updated\"");
 }
 
-// The apply failed for a name no package answers, for this reason.
+// The deploy failed for a name no package answers, for this reason.
 fn assert_no_such_package(
     events: &[PackageEvent],
     expected_name: &str,
@@ -3599,8 +3599,8 @@ fn assert_no_such_package(
     }
 }
 
-// The failure for a name only a `name:` field answers to, from apply.
-async fn apply_failure_for(declared: &str, requested: &str) -> String {
+// The failure for a name only a `name:` field answers to, from deploy.
+async fn deploy_failure_for(declared: &str, requested: &str) -> String {
     let dirs = TestDirs::new();
     write_package_yaml(
         &dirs.package_dir,
@@ -3609,7 +3609,7 @@ async fn apply_failure_for(declared: &str, requested: &str) -> String {
     );
     let events = collect_events(
         dirs.service()
-            .apply(requested, ApplyOptions::default())
+            .deploy(requested, DeployOptions::default())
             .await,
     )
     .await;
@@ -3622,9 +3622,9 @@ async fn apply_failure_for(declared: &str, requested: &str) -> String {
 // The hint names the file to use, compared with case folded, and never the
 // `name:` field as the thing to run.
 #[tokio::test]
-async fn apply_by_a_name_field_suggests_the_file_name() {
+async fn deploy_by_a_name_field_suggests_the_file_name() {
     assert_eq!(
-        apply_failure_for("NeoVim", "neovim").await,
+        deploy_failure_for("NeoVim", "neovim").await,
         "No package named 'neovim' was found. packages/nvim.yml declares `name: NeoVim`; a \
          package is named by its file, so use 'nvim'"
     );
@@ -3632,18 +3632,18 @@ async fn apply_by_a_name_field_suggests_the_file_name() {
 
 // With no `name:` field answering, the sentence carries no hint.
 #[tokio::test]
-async fn apply_by_an_unknown_name_has_no_hint() {
+async fn deploy_by_an_unknown_name_has_no_hint() {
     assert_eq!(
-        apply_failure_for("nvim", "neovim").await,
+        deploy_failure_for("nvim", "neovim").await,
         "No package named 'neovim' was found"
     );
 }
 
 #[tokio::test]
-async fn test_apply_nonexistent_package_name() {
+async fn test_deploy_nonexistent_package_name() {
     let dirs = TestDirs::new();
 
-    // Create a real package, but we'll apply a non-existent one
+    // Create a real package, but we'll deploy a non-existent one
     let source_dir = dirs.package_dir.join("myapp");
     std::fs::create_dir_all(&source_dir).unwrap();
     std::fs::write(source_dir.join("config.toml"), "key = \"value\"").unwrap();
@@ -3656,7 +3656,9 @@ async fn test_apply_nonexistent_package_name() {
     );
 
     let service = dirs.service();
-    let stream = service.apply("no-such-pkg", ApplyOptions::default()).await;
+    let stream = service
+        .deploy("no-such-pkg", DeployOptions::default())
+        .await;
     let events = collect_events(stream).await;
 
     // A success with every count at zero would read as "already up to date".
@@ -3675,15 +3677,15 @@ async fn test_apply_nonexistent_package_name() {
 // The package asked for may be a standalone dotfile in the directory selfie
 // could not list, so "not found" alone would send the user looking for a typo.
 #[tokio::test]
-async fn apply_by_name_says_an_unlistable_directory_may_hold_the_package() {
+async fn deploy_by_name_says_an_unlistable_directory_may_hold_the_package() {
     let Some((dirs, _target)) = dirs_with_an_unlistable_dotfiles_directory() else {
-        eprintln!("SKIP apply_by_name_says_an_unlistable_directory_may_hold_the_package");
+        eprintln!("SKIP deploy_by_name_says_an_unlistable_directory_may_hold_the_package");
         return;
     };
 
     let events = collect_events(
         dirs.service_with_dotfiles()
-            .apply("standalone", ApplyOptions::default())
+            .deploy("standalone", DeployOptions::default())
             .await,
     )
     .await;
@@ -3703,14 +3705,14 @@ async fn apply_by_name_says_an_unlistable_directory_may_hold_the_package() {
 // The pair with the test above is the point: two states, two reasons. A single test
 // asserting "some unreadable reason" would pass with both collapsed into one.
 #[tokio::test]
-async fn apply_by_name_says_an_unchecked_directory_is_unknown_rather_than_unlistable() {
+async fn deploy_by_name_says_an_unchecked_directory_is_unknown_rather_than_unlistable() {
     let dirs = TestDirs::new();
     std::fs::remove_dir_all(&dirs.dotfiles_dir).unwrap();
     std::os::unix::fs::symlink(&dirs.dotfiles_dir, &dirs.dotfiles_dir).unwrap();
 
     let events = collect_events(
         dirs.service_with_dotfiles()
-            .apply("standalone", ApplyOptions::default())
+            .deploy("standalone", DeployOptions::default())
             .await,
     )
     .await;
@@ -3725,11 +3727,11 @@ async fn apply_by_name_says_an_unchecked_directory_is_unknown_rather_than_unlist
 // A spec that failed to parse is dropped before the name is looked for, so "no
 // package named" would send the user looking for a file that is there.
 #[tokio::test]
-async fn apply_by_name_says_an_unparsable_spec_could_not_be_loaded() {
+async fn deploy_by_name_says_an_unparsable_spec_could_not_be_loaded() {
     let dirs = TestDirs::new();
     write_package_yaml(&dirs.package_dir, "bat", "name: bat\nenvironments: [\n");
 
-    let events = collect_events(dirs.service().apply("bat", ApplyOptions::default()).await).await;
+    let events = collect_events(dirs.service().deploy("bat", DeployOptions::default()).await).await;
 
     assert_no_such_package(
         &events,
@@ -3739,9 +3741,9 @@ async fn apply_by_name_says_an_unparsable_spec_could_not_be_loaded() {
 }
 
 // A package is named by its file, as package lookup resolves it, so a `name:`
-// field that differs from the file name does not hide the package from apply.
+// field that differs from the file name does not hide the package from deploy.
 #[tokio::test]
-async fn apply_by_name_matches_the_file_name_not_the_name_field() {
+async fn deploy_by_name_matches_the_file_name_not_the_name_field() {
     let dirs = TestDirs::new();
     std::fs::write(dirs.package_dir.join("init.lua"), "-- nvim").unwrap();
     let target = dirs.target_dir.join("init.lua");
@@ -3755,16 +3757,21 @@ async fn apply_by_name_matches_the_file_name_not_the_name_field() {
         ),
     );
 
-    let events = collect_events(dirs.service().apply("nvim", ApplyOptions::default()).await).await;
+    let events = collect_events(
+        dirs.service()
+            .deploy("nvim", DeployOptions::default())
+            .await,
+    )
+    .await;
 
     assert_eq!(refused_count(&events), 0, "events: {events:?}");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "-- nvim");
 }
 
-// Package files are matched ignoring case, so apply accepts a name the other
+// Package files are matched ignoring case, so deploy accepts a name the other
 // package commands accept.
 #[tokio::test]
-async fn apply_by_name_ignores_case() {
+async fn deploy_by_name_ignores_case() {
     let dirs = TestDirs::new();
     std::fs::write(dirs.package_dir.join("bat.conf"), "theme = dark").unwrap();
     let target = dirs.target_dir.join("bat.conf");
@@ -3774,7 +3781,7 @@ async fn apply_by_name_ignores_case() {
         &[("bat.conf", target.to_str().unwrap())],
     );
 
-    let events = collect_events(dirs.service().apply("BAT", ApplyOptions::default()).await).await;
+    let events = collect_events(dirs.service().deploy("BAT", DeployOptions::default()).await).await;
 
     assert_eq!(refused_count(&events), 0, "events: {events:?}");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "theme = dark");
@@ -3802,7 +3809,7 @@ async fn a_name_in_both_directories_differing_in_case_deploys_only_the_packages_
 
     let events = collect_events(
         dirs.service_with_dotfiles()
-            .apply_all(ApplyOptions::default())
+            .deploy_all(DeployOptions::default())
             .await,
     )
     .await;
@@ -3826,8 +3833,8 @@ async fn a_name_in_both_directories_differing_in_case_deploys_only_the_packages_
 }
 
 // A packages/ spec that failed to parse still claims its name. Deploying the
-// dotfiles/ spec of that name in its place would apply a file the user did not
-// mean, and applying the name says the packages/ spec could not be loaded.
+// dotfiles/ spec of that name in its place would deploy a file the user did not
+// mean, and deploying the name says the packages/ spec could not be loaded.
 #[tokio::test]
 async fn an_unparsable_packages_spec_keeps_its_dotfiles_namesake_from_deploying() {
     let dirs = TestDirs::new();
@@ -3842,7 +3849,7 @@ async fn an_unparsable_packages_spec_keeps_its_dotfiles_namesake_from_deploying(
 
     let all = collect_events(
         dirs.service_with_dotfiles()
-            .apply_all(ApplyOptions::default())
+            .deploy_all(DeployOptions::default())
             .await,
     )
     .await;
@@ -3862,7 +3869,7 @@ async fn an_unparsable_packages_spec_keeps_its_dotfiles_namesake_from_deploying(
 
     let named = collect_events(
         dirs.service_with_dotfiles()
-            .apply("bat", ApplyOptions::default())
+            .deploy("bat", DeployOptions::default())
             .await,
     )
     .await;
@@ -3895,32 +3902,32 @@ async fn test_deploy_state_persists_across_service_instances() {
 
     // Deploy with first service instance
     let service1 = dirs.service();
-    let stream = service1.apply_all(ApplyOptions::default()).await;
+    let stream = service1.deploy_all(DeployOptions::default()).await;
     let _ = collect_events(stream).await;
 
-    // Create a FRESH service instance and apply again
+    // Create a FRESH service instance and deploy again
     let service2 = dirs.service();
-    let stream = service2.apply_all(ApplyOptions::default()).await;
+    let stream = service2.deploy_all(DeployOptions::default()).await;
     let events = collect_events(stream).await;
 
     // Should skip (up to date), proving state was read from disk
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
-        OperationResult::Success(OperationSuccess::DotfilesApplied {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed {
             up_to_date_count, ..
         }) => {
             assert_eq!(*up_to_date_count, 1);
         }
-        other => panic!("Expected DotfilesApplied success, got: {other:?}"),
+        other => panic!("Expected DotfilesDeployed success, got: {other:?}"),
     }
 }
 
 // A state file in the shape selfie wrote before entries were keyed by target is
 // refused like any other unparsable file, with the repair named. Drift warns
-// and carries on; apply refuses and leaves the file as it was.
+// and carries on; deploy refuses and leaves the file as it was.
 //
 // The cost of that refusal is one run: once the file is moved aside, the next
-// apply records every target whose content already matches without a prompt.
+// deploy records every target whose content already matches without a prompt.
 #[tokio::test]
 async fn a_source_keyed_state_file_is_refused_with_the_repair_named() {
     let dirs = TestDirs::new();
@@ -3955,11 +3962,11 @@ async fn a_source_keyed_state_file_is_refused_with_the_repair_named() {
         "drift must report the old shape as unparsable and name the repair: {warnings:?}"
     );
 
-    let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+    let events = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
     let message = failure_message(&events);
     assert!(
         message.contains("Cannot parse deploy state") && message.contains("move it aside"),
-        "apply must refuse over the old shape and name the repair: {message}"
+        "deploy must refuse over the old shape and name the repair: {message}"
     );
     assert_eq!(
         std::fs::read_to_string(&state_file).unwrap(),
@@ -3970,9 +3977,9 @@ async fn a_source_keyed_state_file_is_refused_with_the_repair_named() {
     // The one-time cost: with the file gone, the matching target is recorded
     // through the skip arm and nothing is deployed or asked about.
     std::fs::remove_file(&state_file).unwrap();
-    let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+    let events = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
     match get_operation_result(&events).expect("no Completed event") {
-        OperationResult::Success(OperationSuccess::DotfilesApplied {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed {
             deployed_count,
             up_to_date_count,
             conflict_count,
@@ -4014,9 +4021,9 @@ async fn one_source_deployed_to_two_targets_records_both() {
         ],
     );
 
-    let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+    let events = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
     match get_operation_result(&events).expect("no Completed event") {
-        OperationResult::Success(OperationSuccess::DotfilesApplied { deployed_count, .. }) => {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed { deployed_count, .. }) => {
             assert_eq!(*deployed_count, 2);
         }
         other => panic!("expected both targets to deploy, got {other:?}"),
@@ -4039,7 +4046,7 @@ async fn one_source_deployed_to_two_targets_records_both() {
 }
 
 // A spec the collection could not parse leaves part of the check undone, so it
-// counts as one refusal and fails the check, as apply counts it. The count comes
+// counts as one refusal and fails the check, as deploy counts it. The count comes
 // from the same warnings the run relays, so the two cannot disagree.
 #[tokio::test]
 async fn check_drift_counts_a_spec_it_could_not_load() {
@@ -4089,32 +4096,32 @@ async fn test_dry_run_does_not_persist_state() {
         &[("myapp/config.toml", target_file.to_str().unwrap())],
     );
 
-    // Dry-run apply
+    // Dry-run deploy
     let service1 = dirs.service();
-    let options = ApplyOptions {
+    let options = DeployOptions {
         dry_run: true,
         ..Default::default()
     };
-    let stream = service1.apply_all(options).await;
+    let stream = service1.deploy_all(options).await;
     let _ = collect_events(stream).await;
 
-    // Create fresh service and do a real apply
+    // Create fresh service and do a real deploy
     let service2 = dirs.service();
-    let stream = service2.apply_all(ApplyOptions::default()).await;
+    let stream = service2.deploy_all(DeployOptions::default()).await;
     let events = collect_events(stream).await;
 
     // Should deploy (not skip), proving dry run didn't write state
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
-        OperationResult::Success(OperationSuccess::DotfilesApplied { deployed_count, .. }) => {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed { deployed_count, .. }) => {
             assert_eq!(*deployed_count, 1);
         }
-        other => panic!("Expected DotfilesApplied success, got: {other:?}"),
+        other => panic!("Expected DotfilesDeployed success, got: {other:?}"),
     }
 }
 
 #[tokio::test]
-async fn test_apply_multiple_dotfiles_in_one_package() {
+async fn test_deploy_multiple_dotfiles_in_one_package() {
     let dirs = TestDirs::new();
 
     let source_dir = dirs.package_dir.join("myapp");
@@ -4134,15 +4141,15 @@ async fn test_apply_multiple_dotfiles_in_one_package() {
     );
 
     let service = dirs.service();
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let events = collect_events(stream).await;
 
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
-        OperationResult::Success(OperationSuccess::DotfilesApplied { deployed_count, .. }) => {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed { deployed_count, .. }) => {
             assert_eq!(*deployed_count, 2);
         }
-        other => panic!("Expected DotfilesApplied success, got: {other:?}"),
+        other => panic!("Expected DotfilesDeployed success, got: {other:?}"),
     }
 
     assert!(target_file1.exists(), "First dotfile should be deployed");
@@ -4150,7 +4157,7 @@ async fn test_apply_multiple_dotfiles_in_one_package() {
 }
 
 #[tokio::test]
-async fn test_apply_target_parent_dir_is_file() {
+async fn test_deploy_target_parent_dir_is_file() {
     let dirs = TestDirs::new();
 
     let source_dir = dirs.package_dir.join("myapp");
@@ -4170,7 +4177,7 @@ async fn test_apply_target_parent_dir_is_file() {
     );
 
     let service = dirs.service();
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let events = collect_events(stream).await;
 
     assert_eq!(
@@ -4182,7 +4189,7 @@ async fn test_apply_target_parent_dir_is_file() {
 
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
-        OperationResult::Success(OperationSuccess::DotfilesApplied {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed {
             deployed_count,
             up_to_date_count,
             refused_count,
@@ -4195,18 +4202,18 @@ async fn test_apply_target_parent_dir_is_file() {
             assert_eq!(*up_to_date_count, 0);
             assert_eq!(*deployed_count, 0);
         }
-        other => panic!("Expected DotfilesApplied success, got: {other:?}"),
+        other => panic!("Expected DotfilesDeployed success, got: {other:?}"),
     }
 }
 
-// A state file selfie cannot parse is never written over: apply refuses before
+// A state file selfie cannot parse is never written over: deploy refuses before
 // it deploys anything, so the file is still there to repair.
 //
 // The positive control runs the same package once the file is usable, so a
 // refusal that fires for every state file, or a package that never deploys,
 // cannot pass this.
 #[tokio::test]
-async fn apply_refuses_over_an_unparsable_state_file_and_leaves_it_untouched() {
+async fn deploy_refuses_over_an_unparsable_state_file_and_leaves_it_untouched() {
     let dirs = TestDirs::new();
 
     let source_dir = dirs.package_dir.join("myapp");
@@ -4224,7 +4231,7 @@ async fn apply_refuses_over_an_unparsable_state_file_and_leaves_it_untouched() {
     let garbage = b"{{{{not valid yaml!!! garbage $$$";
     std::fs::write(&state_file, garbage).unwrap();
 
-    let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+    let events = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
     let message = failure_message(&events);
     assert!(
@@ -4243,9 +4250,9 @@ async fn apply_refuses_over_an_unparsable_state_file_and_leaves_it_untouched() {
 
     // Control: the same package deploys once the state file is usable.
     std::fs::write(&state_file, "deployed: {}\n").unwrap();
-    let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+    let events = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
     match get_operation_result(&events).expect("no Completed event") {
-        OperationResult::Success(OperationSuccess::DotfilesApplied { deployed_count, .. }) => {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed { deployed_count, .. }) => {
             assert_eq!(*deployed_count, 1);
         }
         other => panic!("control: expected the package to deploy, got {other:?}"),
@@ -4279,9 +4286,9 @@ async fn a_dry_run_over_an_unparsable_state_file_warns_and_writes_nothing() {
 
     let events = collect_events(
         dirs.service()
-            .apply_all(ApplyOptions {
+            .deploy_all(DeployOptions {
                 dry_run: true,
-                ..ApplyOptions::default()
+                ..DeployOptions::default()
             })
             .await,
     )
@@ -4352,7 +4359,7 @@ async fn test_check_drift_with_no_prior_deploys() {
 // ─── Dual-repository tests (packages/ + dotfiles/) ─────────────────────────
 
 #[tokio::test]
-async fn test_apply_deploys_from_both_packages_and_dotfiles_dirs() {
+async fn test_deploy_writes_from_both_packages_and_dotfiles_dirs() {
     let dirs = TestDirs::new();
 
     // Package dotfile: YAML + source in packages/
@@ -4381,15 +4388,15 @@ async fn test_apply_deploys_from_both_packages_and_dotfiles_dirs() {
 
     // Use the dual-repo service
     let service = dirs.service_with_dotfiles();
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let events = collect_events(stream).await;
 
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
-        OperationResult::Success(OperationSuccess::DotfilesApplied { deployed_count, .. }) => {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed { deployed_count, .. }) => {
             assert_eq!(*deployed_count, 2, "Should deploy from both repos");
         }
-        other => panic!("Expected DotfilesApplied success, got: {other:?}"),
+        other => panic!("Expected DotfilesDeployed success, got: {other:?}"),
     }
 
     assert!(pkg_target.exists(), "Package dotfile should be deployed");
@@ -4405,7 +4412,7 @@ async fn test_apply_deploys_from_both_packages_and_dotfiles_dirs() {
 }
 
 #[tokio::test]
-async fn test_apply_specific_name_finds_standalone_dotfile() {
+async fn test_deploy_specific_name_finds_standalone_dotfile() {
     let dirs = TestDirs::new();
 
     // Only a standalone dotfile in dotfiles/, nothing in packages/
@@ -4421,15 +4428,15 @@ async fn test_apply_specific_name_finds_standalone_dotfile() {
     );
 
     let service = dirs.service_with_dotfiles();
-    let stream = service.apply("dprint", ApplyOptions::default()).await;
+    let stream = service.deploy("dprint", DeployOptions::default()).await;
     let events = collect_events(stream).await;
 
     let result = get_operation_result(&events).expect("Should have a Completed event");
     match result {
-        OperationResult::Success(OperationSuccess::DotfilesApplied { deployed_count, .. }) => {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed { deployed_count, .. }) => {
             assert_eq!(*deployed_count, 1);
         }
-        other => panic!("Expected DotfilesApplied success, got: {other:?}"),
+        other => panic!("Expected DotfilesDeployed success, got: {other:?}"),
     }
 
     assert!(dot_target.exists(), "Standalone dotfile should be deployed");
@@ -4442,7 +4449,7 @@ async fn test_apply_specific_name_finds_standalone_dotfile() {
 //
 // Every other standalone fixture in this file goes through
 // `create_package_with_dotfiles`, which writes an `environments:` block. So this
-// is the only test that fails when apply stops distinguishing the two, and the
+// is the only test that fails when deploy stops distinguishing the two, and the
 // pair below is what makes the distinction rather than the absence itself
 // observable: the same bytes, refused from the other directory.
 mod a_spec_declaring_no_environment {
@@ -4470,7 +4477,7 @@ mod a_spec_declaring_no_environment {
 
         let events = collect_events(
             dirs.service_with_dotfiles()
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -4497,7 +4504,7 @@ mod a_spec_declaring_no_environment {
 
         let events = collect_events(
             dirs.service_with_dotfiles()
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -4536,7 +4543,7 @@ async fn test_check_drift_covers_standalone_dotfiles() {
     let service = dirs.service_with_dotfiles();
 
     // Deploy first
-    let stream = service.apply_all(ApplyOptions::default()).await;
+    let stream = service.deploy_all(DeployOptions::default()).await;
     let _ = collect_events(stream).await;
 
     // Modify the target externally
@@ -5352,7 +5359,7 @@ async fn a_tracked_target_under_home_is_recorded_relative_to_it() {
     );
 
     // The recorded form has to survive the reader, or track writes a spec that
-    // apply cannot use. `~` alone is YAML's null.
+    // deploy cannot use. `~` alone is YAML's null.
     let reread = YamlPackageRepository::new(
         RealFileSystem,
         dirs.dotfiles_dir.clone(),
@@ -5472,7 +5479,7 @@ async fn a_tracked_target_outside_home_keeps_its_absolute_path() {
 // ─── Secret-bearing dotfiles ────────────────────────────────────────────────
 //
 // Content that comes from a command, or from a template with `vars`, is resolved
-// at apply time, compared in memory, and never recorded. See ADR-0003.
+// at deploy time, compared in memory, and never recorded. See ADR-0003.
 
 mod secret_bearing {
     use super::*;
@@ -5483,7 +5490,7 @@ mod secret_bearing {
     // A value distinctive enough that finding it anywhere is unambiguous.
     pub(super) const SECRET: &str = "s3cr3t-v4lue-DO-NOT-LEAK";
 
-    // What a pre-existing target holds before an apply that must not write over it.
+    // What a pre-existing target holds before a deploy that must not write over it.
     // Each control below overwrites the same seed, so the tests it controls and the
     // control itself always start from identical bytes.
     const PROVIDER_SEED: &str = "previous-credential-abc123";
@@ -5542,8 +5549,8 @@ mod secret_bearing {
         }
     }
 
-    pub(super) fn accepting() -> ApplyOptions {
-        ApplyOptions {
+    pub(super) fn accepting() -> DeployOptions {
+        DeployOptions {
             conflict_resolver: Some(Arc::new(AlwaysAcceptSecret)),
             ..Default::default()
         }
@@ -5553,10 +5560,10 @@ mod secret_bearing {
         dirs.state_dir.join("deploy-state.yml")
     }
 
-    // A provider entry's command is something outside selfie that apply waits
+    // A provider entry's command is something outside selfie that deploy waits
     // on, and the step names the target it produces. A dry run runs nothing.
     #[tokio::test]
-    async fn apply_waits_on_a_provider_command_and_a_dry_run_does_not() {
+    async fn deploy_waits_on_a_provider_command_and_a_dry_run_does_not() {
         use selfie::package::event::StepEnding;
         use selfie::package::event::StepKind;
 
@@ -5579,7 +5586,7 @@ mod secret_bearing {
 
         let dry = dirs.service_with_runner(FakeCommandRunner::new());
         let events = collect_events(
-            dry.apply_all(ApplyOptions {
+            dry.deploy_all(DeployOptions {
                 dry_run: true,
                 ..Default::default()
             })
@@ -5590,7 +5597,7 @@ mod secret_bearing {
 
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
         assert_eq!(
             waits(&events),
             vec![format!(
@@ -5618,7 +5625,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
 
         let service = dirs.service_with_runner(runner);
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         let step = events
             .iter()
@@ -5670,7 +5677,7 @@ mod secret_bearing {
 
         let events = collect_events(
             dirs.service_with_fs(fs, runner.clone())
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -5709,7 +5716,7 @@ mod secret_bearing {
 
         let events = collect_events(
             dirs.service_with_fs_and_token(fs, runner.clone(), token.clone())
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -5737,7 +5744,7 @@ mod secret_bearing {
 
         let runner = FakeCommandRunner::new().failing("op read x", b"no session");
         let service = dirs.service_with_runner(runner);
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             endings(&events),
@@ -5764,7 +5771,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(std::fs::read_to_string(&target).unwrap(), SECRET);
         assert!(
@@ -5792,7 +5799,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().stdout_read_failing("op read x");
         let service = dirs.service_with_runner(runner);
 
-        let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert!(
             !target.exists(),
@@ -5820,7 +5827,7 @@ mod secret_bearing {
         // skipped when there is no resolver, and the target would then survive for a
         // reason that has nothing to do with the read.
         let asked = Arc::new(AtomicUsize::new(0));
-        let events = collect_events(service.apply_all(counting_resolver(&asked)).await).await;
+        let events = collect_events(service.deploy_all(counting_resolver(&asked)).await).await;
 
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
@@ -5851,7 +5858,7 @@ mod secret_bearing {
 
     #[tokio::test]
     async fn the_same_provider_fixture_does_write_when_the_read_succeeds() {
-        // This is the control for both tests above. Without it they pass if apply
+        // This is the control for both tests above. Without it they pass if deploy
         // never reached the entry at all.
         //
         // It also controls the pre-existing-target tests,
@@ -5870,7 +5877,7 @@ mod secret_bearing {
 
         let asked = Arc::new(AtomicUsize::new(0));
         let options = counting_resolver(&asked);
-        let _ = collect_events(service.apply_all(options).await).await;
+        let _ = collect_events(service.deploy_all(options).await).await;
 
         assert_eq!(std::fs::read_to_string(&target).unwrap(), SECRET);
         assert_eq!(
@@ -5896,7 +5903,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().stdout_read_failing("op read x");
         let service = dirs.service_with_runner(runner);
 
-        let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert!(
             !target.exists(),
@@ -5923,7 +5930,7 @@ mod secret_bearing {
         // The resolver accepts, for the reason the provider case gives: with no
         // resolver the differing target would be skipped as a conflict.
         let asked = Arc::new(AtomicUsize::new(0));
-        let events = collect_events(service.apply_all(counting_resolver(&asked)).await).await;
+        let events = collect_events(service.deploy_all(counting_resolver(&asked)).await).await;
 
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
@@ -5950,7 +5957,7 @@ mod secret_bearing {
     #[tokio::test]
     async fn the_same_binding_fixture_does_write_when_the_read_succeeds() {
         // This is the control for the two binding tests above. Without it they pass if
-        // apply never reached the entry at all.
+        // deploy never reached the entry at all.
         //
         // It also controls the pre-existing-target tests,
         // `a_binding_whose_output_could_not_be_read_leaves_a_pre_existing_target_intact`
@@ -5972,7 +5979,7 @@ mod secret_bearing {
 
         let asked = Arc::new(AtomicUsize::new(0));
         let options = counting_resolver(&asked);
-        let _ = collect_events(service.apply_all(options).await).await;
+        let _ = collect_events(service.deploy_all(options).await).await;
 
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
@@ -5994,7 +6001,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", b"v");
         let service = dirs.service_with_runner(runner.clone());
 
-        let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             runner.calls(),
@@ -6012,7 +6019,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         // `starts_with`, not equality: a target seeded by `std::fs::write` is
         // 0644, so this also takes the permissions-tightening branch, whose
@@ -6038,7 +6045,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert!(
             events
@@ -6061,7 +6068,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         // A stored checksum of a credential is a confirmation oracle: ADR-0003.
         let state = std::fs::read_to_string(state_file(&dirs)).unwrap_or_default();
@@ -6086,7 +6093,7 @@ mod secret_bearing {
         );
 
         let service = dirs.service();
-        let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         let state = std::fs::read_to_string(state_file(&dirs)).unwrap();
         assert!(state.contains("myapp/config.toml"), "got: {state}");
@@ -6105,7 +6112,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let _ = collect_events(service.apply_all(accepting()).await).await;
+        let _ = collect_events(service.deploy_all(accepting()).await).await;
 
         let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "credential targets must be owner-only");
@@ -6130,7 +6137,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(
@@ -6168,7 +6175,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "group-readable is not owner-only");
@@ -6180,7 +6187,7 @@ mod secret_bearing {
         use std::os::unix::fs::PermissionsExt as _;
 
         // The counterpart: tightening must be conditional. Rewriting a correct
-        // file on every apply would churn the inode and make "already in sync" a
+        // file on every deploy would churn the inode and make "already in sync" a
         // lie.
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("credentials");
@@ -6192,7 +6199,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             std::fs::metadata(&target).unwrap().ino(),
@@ -6221,7 +6228,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let _ = collect_events(service.apply_all(accepting()).await).await;
+        let _ = collect_events(service.deploy_all(accepting()).await).await;
 
         assert_eq!(
             std::fs::read_to_string(&elsewhere).unwrap(),
@@ -6270,11 +6277,11 @@ mod secret_bearing {
         let service = dirs.service_with_fs(fs, runner);
 
         let resolver = Arc::new(RecordingResolver::default());
-        let options = ApplyOptions {
+        let options = DeployOptions {
             conflict_resolver: Some(resolver.clone()),
             ..Default::default()
         };
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         let seen = resolver.seen.lock().unwrap().clone();
         for value in &seen {
@@ -6333,7 +6340,7 @@ mod secret_bearing {
         // so with no resolver that entry would be reported as a conflict and skipped.
         let asked = Arc::new(AtomicUsize::new(0));
         let options = counting_resolver(&asked);
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         assert!(
             warning_messages(&events)
@@ -6383,11 +6390,11 @@ mod secret_bearing {
         let service = dirs.service_with_runner(runner);
 
         let resolver = Arc::new(RecordingResolver::default());
-        let options = ApplyOptions {
+        let options = DeployOptions {
             conflict_resolver: Some(resolver.clone()),
             ..Default::default()
         };
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         // Both scans go through the shared helper, which matches the value as text
         // *and* as a byte array. A credential renders both ways and the two share no
@@ -6431,7 +6438,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert!(
             !std::fs::symlink_metadata(&target)
@@ -6456,7 +6463,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         let warnings = warning_messages(&events);
         assert!(
@@ -6495,7 +6502,7 @@ mod secret_bearing {
             );
             return;
         };
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         let warnings = warning_messages(&events);
         assert!(
@@ -6551,7 +6558,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let counted = runner.clone();
         let service = dirs.service_with_runner(runner);
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
         (counted.call_count(), warning_messages(&events))
     }
 
@@ -6709,7 +6716,7 @@ mod secret_bearing {
             "nothing may be created behind the link"
         );
 
-        // Drift refuses it too, since apply refuses it without running anything.
+        // Drift refuses it too, since deploy refuses it without running anything.
         let drift = collect_events(dirs.service().check_drift().await).await;
         assert_eq!(drift_summary(&drift).2, 1, "counted refused: {drift:?}");
         assert!(
@@ -6742,9 +6749,9 @@ mod secret_bearing {
         let counted = runner.clone();
         let service = dirs.service_with_runner(runner);
         let events = within_deadline(std::time::Duration::from_secs(10), move || async move {
-            collect_events(service.apply_all(ApplyOptions::default()).await).await
+            collect_events(service.deploy_all(DeployOptions::default()).await).await
         })
-        .expect("apply must not block on a fifo behind a link");
+        .expect("deploy must not block on a fifo behind a link");
         let (calls, warnings) = (counted.call_count(), warning_messages(&events));
 
         assert_eq!(
@@ -6792,11 +6799,11 @@ mod secret_bearing {
         let counted = runner.clone();
         let service = dirs.service_with_runner(runner);
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run: true,
             ..Default::default()
         };
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         assert_eq!(counted.call_count(), 0, "a preview must run no command");
         assert!(
@@ -6829,7 +6836,7 @@ mod secret_bearing {
         let result = get_operation_result(&events).expect("the run must complete");
         let rendered = format!("{result:?}");
         match result {
-            OperationResult::Success(OperationSuccess::DotfilesApplied {
+            OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 deployed_count,
                 up_to_date_count,
                 dry_run,
@@ -6851,7 +6858,7 @@ mod secret_bearing {
                 );
                 assert_eq!(*refused_count, 0, "nothing was refused: {rendered}");
             }
-            other => panic!("expected DotfilesApplied, got: {other:?}"),
+            other => panic!("expected DotfilesDeployed, got: {other:?}"),
         }
     }
 
@@ -6872,11 +6879,11 @@ mod secret_bearing {
         // what this test is about.
         let service = dirs.service_with_runner(runner);
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run: true,
             ..Default::default()
         };
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         assert_eq!(counted.call_count(), 0, "a preview must run no command");
         let warnings = warning_messages(&events);
@@ -6889,7 +6896,7 @@ mod secret_bearing {
 
         let result = get_operation_result(&events).expect("the run must complete");
         match result {
-            OperationResult::Success(OperationSuccess::DotfilesApplied {
+            OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 refused_count,
                 up_to_date_count,
                 ..
@@ -6897,7 +6904,7 @@ mod secret_bearing {
                 assert_eq!(*refused_count, 1, "counted as a refusal");
                 assert_eq!(*up_to_date_count, 0, "not counted as up to date as well");
             }
-            other => panic!("expected DotfilesApplied, got: {other:?}"),
+            other => panic!("expected DotfilesDeployed, got: {other:?}"),
         }
     }
 
@@ -6911,7 +6918,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read key", &bytes);
         let service = dirs.service_with_runner(runner);
 
-        let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(std::fs::read(&target).unwrap(), bytes);
     }
@@ -6932,7 +6939,7 @@ mod secret_bearing {
             .succeeding("teller get B", b"corp-token");
         let service = dirs.service_with_runner(runner);
 
-        let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
@@ -6974,7 +6981,7 @@ mod secret_bearing {
             .succeeding("read-b", b"BBBBBBBB");
         let service = dirs.service_with_runner(runner);
 
-        let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         let a = std::fs::read_to_string(&target_a).unwrap();
         let b = std::fs::read_to_string(&target_b).unwrap();
@@ -6987,7 +6994,7 @@ mod secret_bearing {
     }
 
     #[tokio::test]
-    async fn a_failing_provider_stops_the_apply_when_stop_on_error_is_set() {
+    async fn a_failing_provider_stops_the_deploy_when_stop_on_error_is_set() {
         let dirs = TestDirs::new().stopping_on_error(true);
         let target = dirs.target_dir.join("credentials");
         provider_package(&dirs.package_dir, target.to_str().unwrap(), "op read x");
@@ -6995,7 +7002,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().failing("op read x", b"not logged in");
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert!(
             matches!(
@@ -7016,7 +7023,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().failing("op read x", b"not logged in");
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert!(
             format!("{events:?}").contains("not logged in"),
@@ -7038,7 +7045,7 @@ mod secret_bearing {
         );
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_no_event_mentions(&events, SECRET);
     }
@@ -7059,7 +7066,7 @@ mod secret_bearing {
         // conflict and skipped.
         let asked = Arc::new(AtomicUsize::new(0));
         let options = counting_resolver(&asked);
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         assert!(
             warning_messages(&events)
@@ -7102,7 +7109,7 @@ mod secret_bearing {
         // replace the seed where the content assertion below sees it.
         let asked = Arc::new(AtomicUsize::new(0));
         let options = counting_resolver(&asked);
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         assert!(
             warning_messages(&events)
@@ -7132,11 +7139,11 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner.clone());
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run: true,
             ..Default::default()
         };
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         // Resolving is what runs the user's commands, and a preview must not do
         // that — it reaches a secret store and can raise a biometric prompt.
@@ -7171,7 +7178,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new();
         let service = dirs.service_with_runner(runner.clone());
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert!(
             format!("{events:?}").contains("exactly one of"),
@@ -7257,7 +7264,7 @@ mod secret_bearing {
     // ─── Leak regression ────────────────────────────────────────────────────
 
     #[tokio::test]
-    async fn no_event_carries_the_secret_across_a_full_apply() {
+    async fn no_event_carries_the_secret_across_a_full_deploy() {
         // Covers deploy, in-sync skip, and conflict in one run, for both a
         // whole-file provider and a templated entry.
         for existing in [None, Some(SECRET), Some("hand-edited")] {
@@ -7286,7 +7293,7 @@ mod secret_bearing {
                 .succeeding("op read y", SECRET.as_bytes());
             let service = dirs.service_with_runner(runner);
 
-            let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+            let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
             assert_no_event_mentions(&events, SECRET);
 
@@ -7314,7 +7321,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         let (source, conflict) = events
             .iter()
@@ -7352,7 +7359,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         let summary = events
             .iter()
@@ -7388,11 +7395,11 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             auto_accept: true,
             ..Default::default()
         };
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
@@ -7423,7 +7430,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(accepting()).await).await;
+        let events = collect_events(service.deploy_all(accepting()).await).await;
 
         // Control: the resolver accepted and the overwrite happened, so the run
         // really did reach the point where a copy would have been made.
@@ -7459,11 +7466,11 @@ mod secret_bearing {
         );
 
         let service = dirs.service();
-        let options = ApplyOptions {
+        let options = DeployOptions {
             auto_accept: true,
             ..Default::default()
         };
-        let _ = collect_events(service.apply_all(options).await).await;
+        let _ = collect_events(service.deploy_all(options).await).await;
 
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
@@ -7473,7 +7480,7 @@ mod secret_bearing {
 
     #[tokio::test]
     async fn a_template_source_escaping_the_package_directory_is_refused() {
-        // Apply never runs validation, so the static `..` check on `source` is not
+        // Deploy never runs validation, so the static `..` check on `source` is not
         // a gate. Without a runtime containment check, a crafted template source
         // splices the contents of a file outside the package directory into a
         // deployed dotfile.
@@ -7492,7 +7499,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert!(!target.exists(), "the escaping template must not deploy");
         assert!(
@@ -7521,7 +7528,7 @@ mod secret_bearing {
         );
 
         let service = dirs.service();
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert!(!target.exists(), "the escaping source must not deploy");
         assert!(
@@ -7531,10 +7538,10 @@ mod secret_bearing {
     }
 
     #[tokio::test]
-    async fn a_dry_run_refuses_a_relative_target_the_same_way_a_real_apply_does() {
+    async fn a_dry_run_refuses_a_relative_target_the_same_way_a_real_deploy_does() {
         // The dry-run short-circuit must sit after the checks that would refuse
         // the entry outright, or a preview claims it "would run N commands" for
-        // something a real apply would never touch.
+        // something a real deploy would never touch.
         let dirs = TestDirs::new();
         let yaml = "name: creds\nenvironments:\n  test:\n    install: \"echo i\"\ndotfiles:\n  \
                     - command: \"op read x\"\n    target: \"relative/credentials\"\n";
@@ -7543,20 +7550,20 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner.clone());
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run: true,
             ..Default::default()
         };
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         assert_eq!(runner.call_count(), 0);
         assert!(
             format!("{events:?}").contains("is not absolute"),
-            "a dry run should report the same refusal a real apply would, got: {events:?}"
+            "a dry run should report the same refusal a real deploy would, got: {events:?}"
         );
         // The refusal is counted as one, not as a skip. `stop_on_error` is off
         // by default, so the preview carries on and lists every refusal a real
-        // apply would make.
+        // deploy would make.
         assert_eq!(refused_count(&events), 1, "got: {events:?}");
         assert!(
             !format!("{events:?}").contains("would run"),
@@ -7565,10 +7572,10 @@ mod secret_bearing {
     }
 
     #[tokio::test]
-    async fn a_dry_run_refuses_an_escaping_template_the_same_way_a_real_apply_does() {
+    async fn a_dry_run_refuses_an_escaping_template_the_same_way_a_real_deploy_does() {
         // Containment is decidable from the path alone, so the preview can and must
-        // apply it. Same rule as the relative-target case above: a dry run that says
-        // it "would run 1 command(s)" for an entry a real apply refuses outright is
+        // deploy it. Same rule as the relative-target case above: a dry run that says
+        // it "would run 1 command(s)" for an entry a real deploy refuses outright is
         // describing something that will never happen.
         let dirs = TestDirs::new();
         let outside = dirs._temp.path().join("outside.tpl");
@@ -7585,16 +7592,16 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner.clone());
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run: true,
             ..Default::default()
         };
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         assert_eq!(runner.call_count(), 0);
         assert!(
             format!("{events:?}").contains("escapes the package directory"),
-            "a dry run should report the same refusal a real apply would, got: {events:?}"
+            "a dry run should report the same refusal a real deploy would, got: {events:?}"
         );
         assert!(
             !format!("{events:?}").contains("would run"),
@@ -7636,7 +7643,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().failing("op read x", b"not logged in");
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert!(
             matches!(
@@ -7659,7 +7666,7 @@ mod secret_bearing {
     }
 
     #[tokio::test]
-    async fn a_misspelled_dotfile_key_is_skipped_with_a_warning_while_the_package_still_applies() {
+    async fn a_misspelled_dotfile_key_is_skipped_with_a_warning_while_the_package_still_deploys() {
         // `var:` for `vars:` leaves a template indistinguishable from a plain
         // repository file. Deploying it would write the *unrendered* template —
         // literal `{{ api_key }}` — over the credentials target and record that
@@ -7691,7 +7698,7 @@ mod secret_bearing {
         std::fs::write(dirs.package_dir.join("creds.yml"), yaml).unwrap();
 
         let service = dirs.service();
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert!(
             !bad_target.exists(),
@@ -7715,7 +7722,7 @@ mod secret_bearing {
     async fn an_unparsable_package_is_named_rather_than_silently_dropped() {
         // `valid_packages()` drops parse failures. Without a warning, a package
         // directory holding exactly one unparsable package produces a successful
-        // apply that deployed nothing — and the user's credentials dotfile
+        // deploy that deployed nothing — and the user's credentials dotfile
         // quietly stops deploying, surfacing later as an auth failure nobody
         // traces back to the package file.
         //
@@ -7730,9 +7737,9 @@ mod secret_bearing {
         .unwrap();
 
         let service = dirs.service();
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
-        // The event, not its rendering. Apply's job here is to report the file at
+        // The event, not its rendering. Deploy's job here is to report the file at
         // all; what a reader sees is asserted where a reader sees it, in
         // `crates/cli/tests/skipped_spec_tests.rs`, against real output.
         //
@@ -7763,7 +7770,7 @@ mod secret_bearing {
     }
 
     #[tokio::test]
-    async fn a_valid_package_still_applies_alongside_an_unparsable_one() {
+    async fn a_valid_package_still_deploys_alongside_an_unparsable_one() {
         // The warning must not become an abort: one bad file should not stop the
         // rest of the directory deploying.
         //
@@ -7788,7 +7795,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(std::fs::read_to_string(&good_target).unwrap(), SECRET);
         assert!(
@@ -7819,7 +7826,7 @@ mod secret_bearing {
         );
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_no_event_mentions(&events, SECRET);
 
@@ -7846,7 +7853,7 @@ mod secret_bearing {
         );
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_no_event_mentions(&events, SECRET);
         assert!(
@@ -7873,7 +7880,7 @@ mod secret_bearing {
         );
         let service = dirs.service_with_runner(runner);
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_no_event_mentions(&events, SECRET);
         assert!(format!("{events:?}").contains("not logged in"));
@@ -7927,7 +7934,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner_and_token(runner, token.clone());
 
-        let (asked, events) = apply_canceling_at_the_first_event(&service, &token).await;
+        let (asked, events) = deploy_canceling_at_the_first_event(&service, &token).await;
 
         assert_canceled_before_the_prompt(asked, &events);
         assert_eq!(
@@ -7944,7 +7951,7 @@ mod secret_bearing {
         let creds = a_deployed_file_then_a_secret_conflict(&dirs);
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
 
-        let (seen, taken) = apply_with_a_slow_consumer(&dirs.service_with_runner(runner)).await;
+        let (seen, taken) = deploy_with_a_slow_consumer(&dirs.service_with_runner(runner)).await;
         let before = every_earlier_event(&seen, &taken);
 
         // The entry before the conflict deployed, so the snapshot has a row to miss.
@@ -7970,11 +7977,11 @@ mod secret_bearing {
         let service = dirs.service_with_runner(runner);
 
         let resolver = Arc::new(RecordingResolver::default());
-        let options = ApplyOptions {
+        let options = DeployOptions {
             conflict_resolver: Some(resolver.clone()),
             ..Default::default()
         };
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         let seen = resolver.seen.lock().unwrap().clone();
         assert!(
@@ -8033,7 +8040,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner.clone());
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             runner.call_count(),
@@ -8064,7 +8071,7 @@ mod secret_bearing {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_runner(runner.clone());
 
-        collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(runner.call_count(), 1, "got: {:?}", runner.calls());
         assert_eq!(
@@ -8105,7 +8112,7 @@ mod secret_bearing {
             let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
             let service = dirs.service_with_runner(runner.clone());
 
-            let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+            let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
             assert!(
                 !target.exists(),
@@ -8138,7 +8145,7 @@ mod secret_bearing {
         std::fs::write(dirs.package_dir.join("bat.yml"), yaml).unwrap();
 
         let service = dirs.service();
-        collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "fine\n");
     }
@@ -8202,7 +8209,7 @@ mod secret_bearing {
         // events.
         async fn deploy(
             template_mode: u32,
-            options: ApplyOptions,
+            options: DeployOptions,
             seed: impl FnOnce(&Path),
         ) -> (TestDirs, PathBuf, Vec<PackageEvent>) {
             let dirs = TestDirs::new();
@@ -8220,7 +8227,7 @@ mod secret_bearing {
             );
             let runner = FakeCommandRunner::new().succeeding("op read a", SECRET.as_bytes());
             let service = dirs.service_with_runner(runner);
-            let events = collect_events(service.apply_all(options).await).await;
+            let events = collect_events(service.deploy_all(options).await).await;
             (dirs, target, events)
         }
 
@@ -8242,7 +8249,7 @@ mod secret_bearing {
                 (0o644, 0o600),
             ] {
                 let (_dirs, target, _) =
-                    deploy(template_mode, ApplyOptions::default(), |_| {}).await;
+                    deploy(template_mode, DeployOptions::default(), |_| {}).await;
 
                 assert_eq!(
                     std::fs::read_to_string(&target).unwrap(),
@@ -8295,7 +8302,7 @@ mod secret_bearing {
                 "a_link_at_an_executable_templates_target_is_replaced_owner_executable"
             );
             let decoy = std::cell::OnceCell::new();
-            let (_dirs, target, _) = deploy(0o755, ApplyOptions::default(), |target| {
+            let (_dirs, target, _) = deploy(0o755, DeployOptions::default(), |target| {
                 let path = target.with_file_name("decoy");
                 std::fs::write(&path, "decoy").unwrap();
                 chmod(&path, 0o644);
@@ -8318,7 +8325,7 @@ mod secret_bearing {
 
         // An in-sync target is written only to tighten it, and then takes the
         // template's bit, gaining or dropping the owner's. One already owner-only
-        // is not written, so it keeps its mode whatever the template's: apply
+        // is not written, so it keeps its mode whatever the template's: deploy
         // compares its content only.
         #[tokio::test]
         async fn an_in_sync_target_takes_the_templates_bit_only_when_tightened() {
@@ -8344,7 +8351,7 @@ mod secret_bearing {
             ] {
                 let inode = std::cell::Cell::new(0);
                 let (_dirs, target, events) =
-                    deploy(template_mode, ApplyOptions::default(), |target| {
+                    deploy(template_mode, DeployOptions::default(), |target| {
                         std::fs::write(target, RENDERED).unwrap();
                         chmod(target, seeded);
                         inode.set(std::fs::metadata(target).unwrap().ino());
@@ -8374,16 +8381,16 @@ mod secret_bearing {
             let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
             let service = dirs.service_with_runner(runner);
 
-            let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+            let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
             assert_eq!(std::fs::read_to_string(&target).unwrap(), SECRET);
             assert_eq!(mode_of(&target), created_at(0o600));
         }
     }
 
-    // Ctrl+C during `selfie apply`.
+    // Ctrl+C during `selfie dotfiles deploy`.
     //
-    // Apply gained the ability to run commands after the cancellation token was
+    // Deploy gained the ability to run commands after the cancellation token was
     // threaded through the rest of the service layer, and did not inherit it:
     // the resolve path built a fresh `CancellationToken` nobody held, so an `op
     // read` blocked on a biometric prompt could only be escaped by waiting out
@@ -8597,12 +8604,12 @@ mod secret_bearing {
             )
         }
 
-        // Assert the run ended as a cancellation naming apply, with no result.
+        // Assert the run ended as a cancellation naming deploy, with no result.
         #[track_caller]
         fn assert_canceled(events: &[PackageEvent]) {
             super::super::assert_canceled_without_counts(
                 events,
-                selfie::package::event::Cancellation::Apply,
+                selfie::package::event::Cancellation::Deploy,
             );
         }
 
@@ -8640,7 +8647,7 @@ mod secret_bearing {
             );
             let service = dirs.service_with_runner_and_token(runner.clone(), token);
 
-            let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+            let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
             // Control: both bindings really ran, so the observation below is of
             // two real dispatches and not of an empty vector.
@@ -8659,7 +8666,7 @@ mod secret_bearing {
 
         // The third window: cancellation landing *between two bindings*.
         //
-        // Neither guard in `handle_apply` covers this. The between-entries guard
+        // Neither guard in `handle_deploy` covers this. The between-entries guard
         // has already run, the `Failed`-arm guard has not been reached, and
         // `resolve_content` iterates `vars` with no cancellation check.
         //
@@ -8692,7 +8699,7 @@ mod secret_bearing {
             .refusing_a_canceled_token();
             let service = dirs.service_with_runner_and_token(runner.clone(), token);
 
-            let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+            let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
             // Control: the run really did reach the second binding. Without this,
             // the assertions below would also hold if it had stopped at the first.
@@ -8718,7 +8725,7 @@ mod secret_bearing {
         // ── Between entries ──────────────────────────────────────────────────
 
         #[tokio::test]
-        async fn a_canceled_token_stops_apply_before_running_a_provider_command() {
+        async fn a_canceled_token_stops_deploy_before_running_a_provider_command() {
             let dirs = TestDirs::new();
             let target = dirs.target_dir.join("credentials");
             provider_package(&dirs.package_dir, target.to_str().unwrap(), "op read x");
@@ -8728,7 +8735,7 @@ mod secret_bearing {
             let runner = TokenObservingRunner::new(&token, Vec::new());
             let service = dirs.service_with_runner_and_token(runner.clone(), token);
 
-            let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+            let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
             assert_eq!(
                 runner.calls(),
@@ -8744,7 +8751,7 @@ mod secret_bearing {
 
         // The positive control for the test above.
         //
-        // Without it, that test passes just as well if apply were failing for
+        // Without it, that test passes just as well if deploy were failing for
         // some reason having nothing to do with the token.
         #[tokio::test]
         async fn an_uncanceled_token_runs_the_provider_command() {
@@ -8756,7 +8763,7 @@ mod secret_bearing {
             let runner = TokenObservingRunner::new(&token, Vec::new());
             let service = dirs.service_with_runner_and_token(runner.clone(), token);
 
-            let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+            let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
             assert_eq!(runner.calls(), vec!["op read x".to_string()]);
             assert_eq!(std::fs::read_to_string(&target).unwrap(), SECRET);
@@ -8775,7 +8782,7 @@ mod secret_bearing {
         //
         // `stop_on_error` is set here, and a canceled command fails -- so a
         // refusal that asked `stop_on_error` before the token would report
-        // "Stopped after failing to apply dotfile 'X' (stop_on_error is enabled)".
+        // "Stopped after failing to deploy dotfile 'X' (stop_on_error is enabled)".
         // That names the user's own interrupt as a spec problem and sends them
         // looking for one. Without the setting this passes whatever the order. The between-entries guard cannot help
         // here: the break happens in the same iteration the command died in.
@@ -8789,7 +8796,7 @@ mod secret_bearing {
             let runner = TokenObservingRunner::canceling_and_failing(&token);
             let service = dirs.service_with_runner_and_token(runner.clone(), token);
 
-            let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+            let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
             // The command really was dispatched and really did die, so what
             // follows is about attribution and not about an entry that never ran.
@@ -8847,7 +8854,7 @@ mod secret_bearing {
             );
             let service = dirs.service_with_runner_and_token(runner.clone(), token);
 
-            let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+            let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
             // Control: the entry really did run and really did deploy, so this is
             // the silent-success window and not an entry that never started.
@@ -8872,7 +8879,7 @@ mod secret_bearing {
         // entry. Not a dry run, because dry runs skip saving state entirely --
         // which would make the assertion pass for an unrelated reason.
         #[tokio::test]
-        async fn a_canceled_apply_still_records_what_it_already_deployed() {
+        async fn a_canceled_deploy_still_records_what_it_already_deployed() {
             let dirs = TestDirs::new();
             let first = dirs.target_dir.join("first.conf");
             let secret_target = dirs.target_dir.join("credentials");
@@ -8904,7 +8911,7 @@ mod secret_bearing {
             );
             let service = dirs.service_with_runner_and_token(runner, token);
 
-            let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+            let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
             assert_canceled(&events);
             assert!(
@@ -8990,7 +8997,7 @@ mod secret_bearing {
                 CancellationToken::new(),
             );
 
-            let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+            let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
             // The positive control: the credential really was produced and
             // written, so the scans below are not passing over an empty file.
@@ -9030,7 +9037,7 @@ mod secret_bearing {
                 CancellationToken::new(),
             );
 
-            let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+            let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
             assert_eq!(
                 std::fs::read_to_string(&target).unwrap(),
@@ -9077,7 +9084,7 @@ mod symlinked_targets {
     // conflict, and since selfie-c28 it is not a skip either.
     pub(super) fn deploy_counts(events: &[PackageEvent]) -> (usize, usize, usize, usize) {
         match get_operation_result(events).expect("no Completed event") {
-            OperationResult::Success(OperationSuccess::DotfilesApplied {
+            OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 deployed_count,
                 up_to_date_count,
                 conflict_count,
@@ -9089,7 +9096,7 @@ mod symlinked_targets {
                 *conflict_count,
                 *refused_count,
             ),
-            other => panic!("expected DotfilesApplied, got {other:?}"),
+            other => panic!("expected DotfilesDeployed, got {other:?}"),
         }
     }
 
@@ -9125,7 +9132,7 @@ mod symlinked_targets {
             ],
         );
 
-        let _ = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         // Deserialized rather than matched as text: the load-bearing assertion is
         // the negative one, and a substring of one source key can occur inside
@@ -9147,9 +9154,9 @@ mod symlinked_targets {
     // The routine path, and the reason a refusal beats replacing the link.
     //
     // `RepoChanged` routes to `DeployDecision::Deploy` with no conflict and no
-    // `--yes`, so this is the ordinary apply after any edit to a repository file
+    // `--yes`, so this is the ordinary deploy after any edit to a repository file
     // — not a rare case. Replacing the link here would silently discard it and
-    // orphan its destination on the first apply after any edit.
+    // orphan its destination on the first deploy after any edit.
     #[tokio::test]
     async fn a_symlinked_target_is_refused_on_a_routine_repo_update() {
         let dirs = TestDirs::new();
@@ -9163,19 +9170,20 @@ mod symlinked_targets {
 
         // Deploy to a plain file first, then migrate it to a link — the stow-style
         // layout a user adopts after using selfie — and edit the repository file: the
-        // ordinary apply after any edit.
-        let first = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        // ordinary deploy after any edit.
+        let first = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         assert_eq!(
             deploy_counts(&first),
             (1, 0, 0, 0),
-            "the fixture depends on this apply really writing: {first:?}"
+            "the fixture depends on this deploy really writing: {first:?}"
         );
         let destination = dirs.target_dir.join("destination");
         std::fs::rename(&target, &destination).unwrap();
         std::os::unix::fs::symlink(&destination, &target).unwrap();
         repo_source(&dirs, "myapp/config.toml", "V2");
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             std::fs::read_to_string(&destination).unwrap(),
@@ -9221,7 +9229,8 @@ mod symlinked_targets {
             &[("myapp/config.toml", target.to_str().unwrap())],
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert!(
             !never_created.exists(),
@@ -9248,11 +9257,11 @@ mod symlinked_targets {
             &[("myapp/config.toml", target.to_str().unwrap())],
         );
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             auto_accept: true,
             ..Default::default()
         };
-        let events = collect_events(dirs.service().apply_all(options).await).await;
+        let events = collect_events(dirs.service().deploy_all(options).await).await;
 
         assert_eq!(
             std::fs::read_to_string(&destination).unwrap(),
@@ -9265,7 +9274,7 @@ mod symlinked_targets {
     // A preview must report the refusal, not promise a deploy that will not happen.
     //
     // The same ordering rule the secret path already follows: checks that a real
-    // apply would refuse on come before the dry-run short-circuit, so a preview
+    // deploy would refuse on come before the dry-run short-circuit, so a preview
     // describes the run you are about to perform rather than a different one.
     #[tokio::test]
     async fn a_dry_run_reports_the_refusal_rather_than_previewing_a_deploy() {
@@ -9280,22 +9289,22 @@ mod symlinked_targets {
 
         // Same setup as the routine-update test: a tracked entry whose repository
         // file changed, which a preview would otherwise show as a deploy.
-        let first = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let first = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         assert_eq!(
             deploy_counts(&first),
             (1, 0, 0, 0),
-            "the fixture depends on this apply really writing: {first:?}"
+            "the fixture depends on this deploy really writing: {first:?}"
         );
         let destination = dirs.target_dir.join("destination");
         std::fs::rename(&target, &destination).unwrap();
         std::os::unix::fs::symlink(&destination, &target).unwrap();
         repo_source(&dirs, "myapp/config.toml", "V2");
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run: true,
             ..Default::default()
         };
-        let events = collect_events(dirs.service().apply_all(options).await).await;
+        let events = collect_events(dirs.service().deploy_all(options).await).await;
 
         let warnings = warning_messages(&events);
         assert!(
@@ -9342,11 +9351,11 @@ mod symlinked_targets {
         );
 
         let asked = Arc::new(AtomicBool::new(false));
-        let options = ApplyOptions {
+        let options = DeployOptions {
             conflict_resolver: Some(Arc::new(RecordsBeingAsked(Arc::clone(&asked)))),
             ..Default::default()
         };
-        let events = collect_events(dirs.service().apply_all(options).await).await;
+        let events = collect_events(dirs.service().deploy_all(options).await).await;
 
         assert!(
             !asked.load(Ordering::SeqCst),
@@ -9618,12 +9627,12 @@ mod symlinked_targets {
             SudoPolicy::new(RunningAs(Elevation::Unprivileged)),
         );
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             // Without this the entry is a conflict and never reaches the write.
             auto_accept: true,
             ..Default::default()
         };
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         // The control. Everything below is about what the writer did, so the test
         // has to establish that the writer ran at all — otherwise a green result
@@ -9663,7 +9672,8 @@ mod symlinked_targets {
             &[("myapp/config.toml", target.to_str().unwrap())],
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "REPO");
         assert_eq!(deploy_counts(&events), (1, 0, 0, 0));
@@ -9682,7 +9692,7 @@ mod symlinked_targets {
             &[("myapp/config.toml", target.to_str().unwrap())],
         );
 
-        let _ = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         // The control says what an ordinary write produces in this environment.
         // Under a umask of 077 an owner-only assertion passes whatever the code
@@ -9728,7 +9738,7 @@ mod symlinked_targets {
         std::fs::write(&state_file, "deployed: {}\n").unwrap();
         std::fs::set_permissions(&state_file, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let _ = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         // An implementation that opened the existing file and truncated it would
         // leave the old mode in place, since a creation mode applies only when the
@@ -9796,7 +9806,7 @@ mod target_expansion {
 // What `dotfiles drift` and `dotfiles track` say about a symlinked target, and
 // what the lexical containment guard does not say about a symlinked source.
 //
-// `apply` refuses to write through a symlinked target (selfie-4m9). These cover
+// `deploy` refuses to write through a symlinked target (selfie-4m9). These cover
 // the other two commands and the guard's documented limit. Unix-only:
 // `MockFileSystem` has no filesystem behind it, so none of this is observable
 // through it. Everything runs inside a `TempDir`.
@@ -9844,7 +9854,7 @@ mod symlink_consistency {
     // matching the link's destination exactly, which is the state a user reaches by
     // adopting a symlink layout after using selfie.
     async fn deploy_then_link_aside(dirs: &TestDirs, target: &Path) -> PathBuf {
-        collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         let destination = dirs.target_dir.join("destination");
         std::fs::rename(target, &destination).unwrap();
         std::os::unix::fs::symlink(&destination, target).unwrap();
@@ -9853,13 +9863,13 @@ mod symlink_consistency {
 
     // ── drift ───────────────────────────────────────────────────────────────
 
-    // Drift asks the same guard apply asks, before it reads, so a symlinked target
+    // Drift asks the same guard deploy asks, before it reads, so a symlinked target
     // is a refusal rather than a drift type computed from the link's destination.
     // Refused and not examined: counted, and left out of the total, so the check does
     // not claim to have compared a file it never read.
 
     // D1. Tracked, and the repository edited since: the case in selfie-qvwq's title.
-    // Refused, not reported as `repo changed`, which no apply could ever clear.
+    // Refused, not reported as `repo changed`, which no deploy could ever clear.
     #[tokio::test]
     async fn drift_refuses_a_symlinked_target_instead_of_calling_it_drift() {
         let dirs = TestDirs::new();
@@ -9889,7 +9899,7 @@ mod symlink_consistency {
         );
     }
 
-    // D2. Tracked and still matching: selfie-v7py. Apply refuses it on every run, so
+    // D2. Tracked and still matching: selfie-v7py. Deploy refuses it on every run, so
     // drift must too, rather than staying silent over a record selfie can no longer
     // honor.
     #[tokio::test]
@@ -9916,8 +9926,8 @@ mod symlink_consistency {
     }
 
     // D3. Never deployed, with differing and with matching content. Both refuse the
-    // same way, because the content is never read, and apply agrees on both. The
-    // matching case is the one a check gated on apply's decision would stay silent on.
+    // same way, because the content is never read, and deploy agrees on both. The
+    // matching case is the one a check gated on deploy's decision would stay silent on.
     #[tokio::test]
     async fn drift_refuses_a_never_deployed_symlinked_target_whatever_it_holds() {
         for content in ["SOMETHING ELSE", "V1"] {
@@ -9929,22 +9939,22 @@ mod symlink_consistency {
             package_targeting(&dirs, "V1", &target);
 
             let drift = collect_events(dirs.service().check_drift().await).await;
-            let apply =
-                collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+            let deploy =
+                collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
             assert_eq!(drift_types(&drift), Vec::<String>::new(), "{content}");
             assert_eq!(symlink_warnings(&drift).len(), 1, "{content}: {drift:?}");
             assert_eq!(drift_summary(&drift), (0, 0, 1), "{content}");
             assert_eq!(
-                symlink_warnings(&apply).len(),
+                symlink_warnings(&deploy).len(),
                 1,
-                "{content}: apply disagrees"
+                "{content}: deploy disagrees"
             );
         }
     }
 
     // D5. An escaping source is refused by the source check, which runs ahead of the
-    // guard in drift as in apply, so what is at the target does not change the
+    // guard in drift as in deploy, so what is at the target does not change the
     // counts, the warnings, or the exit code. This pins that the two runs agree, not
     // that their counts are right: drift keeps an escaping source in its total and
     // does not count it as refused, which is its own open question (selfie-ir68.14).
@@ -9987,11 +9997,11 @@ mod symlink_consistency {
         );
     }
 
-    // D4. Drift and apply describe the same refusal with the same sentence, because
+    // D4. Drift and deploy describe the same refusal with the same sentence, because
     // they call the same `refusal_for`. A user who runs one then the other must
     // not have to work out whether two different messages mean the same thing.
     #[tokio::test]
-    async fn drift_and_apply_word_the_refusal_identically() {
+    async fn drift_and_deploy_word_the_refusal_identically() {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("config.toml");
         package_targeting(&dirs, "V1", &target);
@@ -9999,13 +10009,14 @@ mod symlink_consistency {
         repo_source(&dirs, "myapp/config.toml", "V2");
 
         let drift = collect_events(dirs.service().check_drift().await).await;
-        let apply = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let deploy =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         let from_drift = symlink_warnings(&drift);
-        let from_apply = symlink_warnings(&apply);
+        let from_deploy = symlink_warnings(&deploy);
         assert_eq!(from_drift.len(), 1, "drift said nothing: {from_drift:?}");
-        assert_eq!(from_apply.len(), 1, "apply said nothing: {from_apply:?}");
-        assert_eq!(from_drift[0], from_apply[0]);
+        assert_eq!(from_deploy.len(), 1, "deploy said nothing: {from_deploy:?}");
+        assert_eq!(from_drift[0], from_deploy[0]);
     }
 
     // ── track ───────────────────────────────────────────────────────────────
@@ -10013,7 +10024,7 @@ mod symlink_consistency {
     // T1. Tracking a symlinked target is refused rather than recorded.
     //
     // There is no configuration in which tracking one does what the user asked:
-    // apply refuses to write through it, so the entry is either permanently inert or
+    // deploy refuses to write through it, so the entry is either permanently inert or
     // permanently broken. The refusal names the destination, because deciding what
     // to do about it needs to know where the link goes.
     #[tokio::test]
@@ -10179,7 +10190,7 @@ mod symlink_consistency {
             );
 
             let events =
-                collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+                collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
             assert!(
                 warning_messages(&events).is_empty(),
@@ -10221,7 +10232,7 @@ mod symlink_consistency {
             );
 
             let events =
-                collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+                collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
             assert!(
                 warning_messages(&events).is_empty(),
@@ -10238,8 +10249,8 @@ mod symlink_consistency {
 
 // The one target rule, as each command applies it.
 //
-// Four beads: `spec validate` accepting what apply refuses (selfie-jlum), track
-// accepting what apply refuses (selfie-q9t3), apply's refusal describing a rule
+// Four beads: `spec validate` accepting what deploy refuses (selfie-jlum), track
+// accepting what deploy refuses (selfie-q9t3), deploy's refusal describing a rule
 // the input satisfies (selfie-hkhb), and two entry-level refusals returning
 // different outcomes (selfie-m5dv). `deploy_target` is the reconciled rule.
 //
@@ -10260,7 +10271,7 @@ mod target_rule {
 
     // selfie-q9t3: track had no absoluteness guard, so a relative target resolved
     // against the process working directory, was recorded, and was refused by
-    // every later apply.
+    // every later deploy.
     //
     // Deleting the guard makes this fail with "Target file does not exist", so
     // the negative assertion discriminates rather than passing vacuously.
@@ -10379,7 +10390,7 @@ mod target_rule {
     // entry the rule refuses is not reported as tracked.
     //
     // Without this the short-circuit answers first and the command succeeds,
-    // telling the user selfie is managing a target no apply will ever deploy.
+    // telling the user selfie is managing a target no deploy will ever deploy.
     #[tokio::test]
     async fn tracking_an_already_recorded_bad_target_is_still_refused() {
         let dirs = TestDirs::new();
@@ -10431,7 +10442,7 @@ mod target_rule {
                 .succeeding("op read first", b"FIRST")
                 .succeeding("op read second", b"SECOND");
             let service = dirs.service_with_runner(runner);
-            let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+            let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
             (events, second, dirs)
         }
 
@@ -10459,14 +10470,15 @@ mod target_rule {
         );
     }
 
-    // Drift refuses in apply's words, so one spec defect does not read as two
+    // Drift refuses in deploy's words, so one spec defect does not read as two
     // problems depending on which command found it.
     #[tokio::test]
     async fn drift_refuses_a_target_in_applies_words() {
         let dirs = TestDirs::new();
         package_targeting(&dirs, "~alice/config.toml");
 
-        let applied = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let deployed =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         let drifted = collect_events(dirs.service().check_drift().await).await;
 
         let refusal = |events: &[PackageEvent]| {
@@ -10476,7 +10488,7 @@ mod target_rule {
                 .unwrap_or_else(|| panic!("no target refusal in {events:?}"))
         };
 
-        assert_eq!(refusal(&applied), refusal(&drifted));
+        assert_eq!(refusal(&deployed), refusal(&drifted));
     }
 }
 
@@ -10548,14 +10560,15 @@ mod deploy_state_diagnostics {
         );
     }
 
-    // Call site 1 of 4: `handle_apply`, which refuses.
+    // Call site 1 of 4: `handle_deploy`, which refuses.
     #[tokio::test]
-    async fn apply_refuses_a_corrupt_state_file() {
+    async fn deploy_refuses_a_corrupt_state_file() {
         let dirs = TestDirs::new();
         a_package_with_one_dotfile(&dirs);
         corrupt_the_state_file(&dirs);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_refused_over_the_corrupt_file(&dirs, &events);
         assert!(
@@ -10690,7 +10703,8 @@ mod deploy_state_diagnostics {
             .as_bytes(),
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         // Controls: the file really was parsed, the refusal really names it --
         // so scanning the failure below is not vacuous -- and it was reported as
@@ -10738,7 +10752,8 @@ mod deploy_state_diagnostics {
         let dirs = TestDirs::new();
         a_package_with_one_dotfile(&dirs);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             state_reports(&events),
@@ -10752,7 +10767,7 @@ mod deploy_state_diagnostics {
     // whether the user named the path or took the default, which is what ADR-0005
     // decision 8.2 settles.
     //
-    // Refusing here cost a working apply: a user who set `state_directory` had
+    // Refusing here cost a working deploy: a user who set `state_directory` had
     // every dotfile command refuse until they created the directory by hand, and
     // the refusal named a setting rather than saying what to do with it.
     #[tokio::test]
@@ -10761,7 +10776,8 @@ mod deploy_state_diagnostics {
         a_package_with_one_dotfile(&dirs);
         std::fs::remove_dir(&dirs.state_dir).unwrap();
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(refused_count(&events), 0, "events: {events:?}");
         assert!(
@@ -10788,13 +10804,14 @@ mod deploy_state_diagnostics {
     // remedy at all for a file in the way. Refused before the deploy, so the run
     // does not write dotfiles it cannot record.
     #[tokio::test]
-    async fn a_file_where_the_state_directory_belongs_refuses_apply() {
+    async fn a_file_where_the_state_directory_belongs_refuses_deploy() {
         let dirs = TestDirs::new();
         a_package_with_one_dotfile(&dirs);
         std::fs::remove_dir(&dirs.state_dir).unwrap();
         std::fs::write(&dirs.state_dir, "not a directory").unwrap();
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         let message = failure_message(&events);
         assert!(
@@ -10859,14 +10876,15 @@ mod deploy_state_diagnostics {
 
     // A file that exists and holds nothing is not a first run. Reading it as one
     // would make a state lost to an interrupted write look like a fresh machine,
-    // and the next apply would re-prompt for every dotfile with no explanation.
+    // and the next deploy would re-prompt for every dotfile with no explanation.
     #[tokio::test]
     async fn an_empty_state_file_is_refused_not_read_as_a_first_run() {
         let dirs = TestDirs::new();
         a_package_with_one_dotfile(&dirs);
         write_state_file(&dirs, b"");
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         let message = failure_message(&events);
         assert!(
@@ -10893,12 +10911,13 @@ mod deploy_state_diagnostics {
     // privileges the way a `chmod 000` file would. The directory is a regular
     // file's absence rather than an irregular file, so the wording is the read's.
     #[tokio::test]
-    async fn apply_refuses_an_unreadable_state_file() {
+    async fn deploy_refuses_an_unreadable_state_file() {
         let dirs = TestDirs::new();
         a_package_with_one_dotfile(&dirs);
         std::fs::create_dir(state_file(&dirs)).unwrap();
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         let message = failure_message(&events);
         assert!(
@@ -10916,7 +10935,7 @@ mod deploy_state_diagnostics {
     }
 }
 
-// What `selfie apply` reports when it refuses.
+// What `selfie dotfiles deploy` reports when it refuses.
 //
 // A refusal used to land in `up_to_date_count` beside "already in sync", so a
 // caller — a script reading the exit code, or an assistant reading the MCP
@@ -10928,7 +10947,7 @@ mod refusal_accounting {
     // `(deployed, skipped, conflict, refused)`.
     fn counts(events: &[PackageEvent]) -> (usize, usize, usize, usize) {
         match get_operation_result(events).expect("no Completed event") {
-            OperationResult::Success(OperationSuccess::DotfilesApplied {
+            OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 deployed_count,
                 up_to_date_count,
                 conflict_count,
@@ -10940,16 +10959,17 @@ mod refusal_accounting {
                 *conflict_count,
                 *refused_count,
             ),
-            other => panic!("expected DotfilesApplied, got {other:?}"),
+            other => panic!("expected DotfilesDeployed, got {other:?}"),
         }
     }
 
     fn steps(events: &[PackageEvent]) -> (usize, usize) {
         match get_operation_result(events).expect("no Completed event") {
-            OperationResult::Success(OperationSuccess::DotfilesApplied {
-                steps_completed, ..
+            OperationResult::Success(OperationSuccess::DotfilesDeployed {
+                steps_completed,
+                ..
             }) => (steps_completed.completed, steps_completed.total),
-            other => panic!("expected DotfilesApplied, got {other:?}"),
+            other => panic!("expected DotfilesDeployed, got {other:?}"),
         }
     }
 
@@ -10991,7 +11011,8 @@ dotfiles:
             ),
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(counts(&events), (0, 1, 0, 1));
         assert!(
@@ -11044,11 +11065,11 @@ dotfiles:
             &[("myapp/config.toml", target.to_str().unwrap())],
         );
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             auto_accept: true,
             ..Default::default()
         };
-        let events = collect_events(dirs.service().apply_all(options).await).await;
+        let events = collect_events(dirs.service().deploy_all(options).await).await;
 
         assert_eq!(
             counts(&events),
@@ -11108,7 +11129,8 @@ dotfiles:
             ),
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(counts(&events), (1, 1, 0, 1));
         assert_eq!(
@@ -11154,7 +11176,8 @@ dotfiles:
             return;
         };
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(counts(&events), (1, 1, 0, 0));
         assert_eq!(failed_count(&events), 1, "{events:?}");
@@ -11185,12 +11208,13 @@ dotfiles:
             return;
         };
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(failures(&events), vec![EntryOperation::Write]);
         assert!(!later.exists(), "the run must stop before the second entry");
         assert!(
-            failure_message(&events).contains("Stopped after failing to apply dotfile"),
+            failure_message(&events).contains("Stopped after failing to deploy dotfile"),
             "{events:?}"
         );
     }
@@ -11211,7 +11235,8 @@ dotfiles:
             &[("myapp/config.toml", target.to_str().unwrap())],
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         let clean = match get_operation_result(&events).unwrap() {
             OperationResult::Success(s) => s.had_refusals(),
             other => panic!("expected success, got {other:?}"),
@@ -11235,7 +11260,8 @@ dotfiles:
                 dirs.target_dir.join("other.toml").display()
             ),
         );
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         let refused = match get_operation_result(&events).unwrap() {
             OperationResult::Success(s) => s.had_refusals(),
             other => panic!("expected success, got {other:?}"),
@@ -11246,7 +11272,7 @@ dotfiles:
     // `--dry-run` exits non-zero for a refusal it only previewed.
     //
     // A deliberate contract decision rather than a side effect: a preview whose
-    // job is to say what `apply` would do must not report success for a run
+    // job is to say what `deploy` would do must not report success for a run
     // that would refuse. The refusal fires on the dry-run path because it is
     // decided from the entry alone, before anything is written.
     #[tokio::test]
@@ -11269,11 +11295,11 @@ dotfiles:
             ),
         );
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run: true,
             ..Default::default()
         };
-        let events = collect_events(dirs.service().apply_all(options).await).await;
+        let events = collect_events(dirs.service().deploy_all(options).await).await;
 
         assert_eq!(counts(&events), (0, 0, 0, 1));
         match get_operation_result(&events).unwrap() {
@@ -11283,14 +11309,14 @@ dotfiles:
     }
 }
 
-// A package file's top-level keys, and what `selfie apply` does about the ones a
+// A package file's top-level keys, and what `selfie dotfiles deploy` does about the ones a
 // package does not accept.
 //
 // `_dotfiles:` as an anchor leaves the package no dotfiles, and a plain
-// `configs:` does the same. Apply never runs validation, so it has to refuse
+// `configs:` does the same. Deploy never runs validation, so it has to refuse
 // them itself (selfie-g199, selfie-jt6m).
 //
-// Checking rereads the file, and one that parses can still fail that read. Apply
+// Checking rereads the file, and one that parses can still fail that read. Deploy
 // refuses that file too, whatever it appears to have left to deploy: the key it
 // may hide is what decides whether those entries are the right ones (selfie-5j5j).
 mod top_level_key_refusals {
@@ -11324,7 +11350,7 @@ environments:
 
     // selfie-ty9n, the same hazard one level down.
     //
-    // `_dotfiles:` inside the environment being applied leaves that environment's
+    // `_dotfiles:` inside the environment in use leaves that environment's
     // list empty, so `dotfiles_for_environment` falls back to the shared entry and
     // deploys the file this machine was meant to override -- reporting success.
     //
@@ -11333,7 +11359,7 @@ environments:
     // zero. Asserting only the warning would pass against a version that warned
     // and deployed anyway.
     #[tokio::test]
-    async fn apply_refuses_an_environment_carrying_a_shadowing_key() {
+    async fn deploy_refuses_an_environment_carrying_a_shadowing_key() {
         let dirs = TestDirs::new();
         std::fs::create_dir_all(dirs.package_dir.join("myapp")).unwrap();
         std::fs::write(dirs.package_dir.join("myapp/shared.toml"), "SHARED").unwrap();
@@ -11359,7 +11385,8 @@ environments:
             ),
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(refused_count(&events), 1);
         assert!(
@@ -11376,10 +11403,10 @@ environments:
         );
     }
 
-    // An environment this run does not apply cannot affect what it deploys, so a
+    // An environment this run does not deploy cannot affect what it deploys, so a
     // typo there is not a reason to refuse.
     #[tokio::test]
-    async fn apply_ignores_a_shadowing_key_in_another_environment() {
+    async fn deploy_ignores_a_shadowing_key_in_another_environment() {
         let dirs = TestDirs::new();
         std::fs::create_dir_all(dirs.package_dir.join("myapp")).unwrap();
         std::fs::write(dirs.package_dir.join("myapp/shared.toml"), "SHARED").unwrap();
@@ -11404,19 +11431,20 @@ environments:
             ),
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(refused_count(&events), 0);
         assert!(target.exists(), "the shared entry should still deploy");
     }
 
-    // Apply refuses the package and says why.
+    // Deploy refuses the package and says why.
     //
     // The target must not exist afterwards: the entry under `_dotfiles:` is not
     // deployed, which is the pre-existing behavior — what changes is that
     // selfie now says so instead of reporting success.
     #[tokio::test]
-    async fn apply_refuses_a_package_whose_dotfiles_key_is_shadowed() {
+    async fn deploy_refuses_a_package_whose_dotfiles_key_is_shadowed() {
         let dirs = TestDirs::new();
         std::fs::create_dir_all(dirs.package_dir.join("myapp")).unwrap();
         std::fs::write(dirs.package_dir.join("myapp/config.toml"), "REPO").unwrap();
@@ -11438,7 +11466,8 @@ _dotfiles:
             ),
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(refused_count(&events), 1);
         assert!(!target.exists(), "nothing should have been deployed");
@@ -11459,7 +11488,7 @@ _dotfiles:
     // and a check that refused every `_`-prefixed top-level key would pass the
     // test above and break every file using the documented pattern.
     #[tokio::test]
-    async fn apply_deploys_a_package_using_the_documented_target_anchor() {
+    async fn deploy_writes_a_package_using_the_documented_target_anchor() {
         let dirs = TestDirs::new();
         std::fs::create_dir_all(dirs.package_dir.join("myapp")).unwrap();
         std::fs::write(dirs.package_dir.join("myapp/config.toml"), "REPO").unwrap();
@@ -11483,7 +11512,8 @@ dotfiles:
             ),
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(refused_count(&events), 0, "{:?}", warning_messages(&events));
         assert_eq!(
@@ -11498,12 +11528,13 @@ dotfiles:
     // shadowed `environments:` costs the mapping, and the shared entry then
     // lands on the target an override was written for.
     #[tokio::test]
-    async fn apply_refuses_a_file_it_cannot_re_read_even_with_dotfiles() {
+    async fn deploy_refuses_a_file_it_cannot_re_read_even_with_dotfiles() {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("config.toml");
         package_that_cannot_be_re_read(&dirs, &target);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             refused_count(&events),
@@ -11531,7 +11562,7 @@ dotfiles:
     // `environments:` that keeps every check keyed on that mapping quiet. Deployed,
     // the shared content lands on the override's own target.
     #[tokio::test]
-    async fn apply_does_not_deploy_shared_content_over_a_hidden_override() {
+    async fn deploy_does_not_deploy_shared_content_over_a_hidden_override() {
         let dirs = TestDirs::new();
         std::fs::create_dir_all(dirs.package_dir.join("myapp")).unwrap();
         std::fs::write(dirs.package_dir.join("myapp/shared.conf"), "SHARED").unwrap();
@@ -11559,7 +11590,8 @@ environments:
             ),
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         // The harm first, so a regression reports the content that landed rather
         // than a count that only implies it.
@@ -11577,7 +11609,7 @@ environments:
     // above so the pair pins that what a package appears to have to deploy does
     // not enter the decision: both are refused, and for the same reason.
     #[tokio::test]
-    async fn apply_refuses_an_unchecked_file_that_would_deploy_nothing() {
+    async fn deploy_refuses_an_unchecked_file_that_would_deploy_nothing() {
         let dirs = TestDirs::new();
 
         write_package_yaml(
@@ -11591,7 +11623,8 @@ environments:
 "#,
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             refused_count(&events),
@@ -11613,24 +11646,25 @@ environments:
     // One file, and both surfaces speak about it -- neither may go quiet on a
     // check that never ran.
     //
-    // They speak at the same strength and in the same words. Apply refuses,
+    // They speak at the same strength and in the same words. Deploy refuses,
     // because it would otherwise deploy content the unread key may have changed,
     // and validate calls the file invalid for the same reason: no key of the top
     // level was examined, so an unrecognized one cannot be ruled out. One
     // sentence, so `sync push` reports the problem once rather than in two
     // wordings a reader cannot connect.
     #[tokio::test]
-    async fn apply_and_validate_both_report_a_file_that_cannot_be_re_read() {
+    async fn deploy_and_validate_both_report_a_file_that_cannot_be_re_read() {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("config.toml");
         package_that_cannot_be_re_read(&dirs, &target);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         assert!(
             warning_messages(&events)
                 .iter()
                 .any(|w| w.contains("cannot be ruled out")),
-            "apply stayed quiet: {:?}",
+            "deploy stayed quiet: {:?}",
             warning_messages(&events)
         );
 
@@ -11643,7 +11677,7 @@ environments:
         );
         let package = repo.get_package("myapp").expect("fixture must load");
         let result = package.package().validate("test");
-        // The same clause apply's warning carries, asserted on both sides above.
+        // The same clause deploy's warning carries, asserted on both sides above.
         // Wording the two separately is what made one problem arrive twice.
         assert!(
             result
@@ -11659,13 +11693,13 @@ environments:
     // A plain misspelling, no anchor involved: `configs:` for `dotfiles:`.
     //
     // `selfie spec validate` has always called this an error and the writer has
-    // always refused to rewrite over it, while apply deployed what was left and
+    // always refused to rewrite over it, while deploy deployed what was left and
     // exited zero -- so the file's own author was told three different things by
     // three commands (selfie-jt6m). The entry under the real `dotfiles:` key is
     // what makes the refusal observable: it would deploy if the package were not
     // refused.
     #[tokio::test]
-    async fn apply_refuses_a_plain_unrecognized_top_level_key() {
+    async fn deploy_refuses_a_plain_unrecognized_top_level_key() {
         let dirs = TestDirs::new();
         std::fs::create_dir_all(dirs.package_dir.join("myapp")).unwrap();
         std::fs::write(dirs.package_dir.join("myapp/config.toml"), "REPO").unwrap();
@@ -11691,7 +11725,8 @@ environments:
             ),
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(refused_count(&events), 1);
         assert!(
@@ -11724,7 +11759,7 @@ environments:
     // wired to the wrong level leaves this key unrefused. The `_dotfiles:` test
     // above cannot see that: `dotfiles` is a field at both levels.
     #[tokio::test]
-    async fn apply_refuses_a_top_level_anchor_named_like_any_package_field() {
+    async fn deploy_refuses_a_top_level_anchor_named_like_any_package_field() {
         let dirs = TestDirs::new();
         std::fs::create_dir_all(dirs.package_dir.join("myapp")).unwrap();
         std::fs::write(dirs.package_dir.join("myapp/config.toml"), "REPO").unwrap();
@@ -11748,7 +11783,8 @@ environments:
             ),
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(refused_count(&events), 1);
         assert!(!target.exists(), "nothing should have been deployed");
@@ -11780,7 +11816,8 @@ environments:
 "#,
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(refused_count(&events), 0);
         assert_eq!(warning_messages(&events), Vec::<String>::new());
@@ -11813,7 +11850,8 @@ environments:
             ),
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             refused_count(&events),
@@ -11830,7 +11868,7 @@ environments:
 
 // Targets that are neither absent nor a regular file.
 //
-// A fifo target hung `selfie apply` forever and a device node was written to
+// A fifo target hung `selfie dotfiles deploy` forever and a device node was written to
 // (selfie-qwj3). The hang is why every test here runs through `within_deadline`:
 // reaching the unguarded path must fail a test, not wedge it.
 mod irregular_targets {
@@ -11857,13 +11895,13 @@ mod irregular_targets {
         );
     }
 
-    // Apply refuses a fifo target instead of hanging on it.
+    // Deploy refuses a fifo target instead of hanging on it.
     //
     // Before the guard, the *checksum read* blocked — not the write. Opening a
     // fifo for reading waits for a writer exactly as opening it for writing waits
     // for a reader, and that read happens well before any write is attempted.
     #[test]
-    fn apply_refuses_a_fifo_target_without_hanging() {
+    fn deploy_refuses_a_fifo_target_without_hanging() {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("config.toml");
         make_fifo(&target);
@@ -11871,9 +11909,9 @@ mod irregular_targets {
 
         let service = dirs.service();
         let events = within_deadline(DEADLINE, move || async move {
-            collect_events(service.apply_all(ApplyOptions::default()).await).await
+            collect_events(service.deploy_all(DeployOptions::default()).await).await
         })
-        .expect("apply must not block on a fifo target");
+        .expect("deploy must not block on a fifo target");
 
         assert_eq!(refused_count(&events), 1);
         let warnings = warning_messages(&events);
@@ -11888,7 +11926,7 @@ mod irregular_targets {
     // The guard refuses the link before the target is read, so the read that
     // would follow the link and block on the fifo never happens.
     #[test]
-    fn apply_refuses_a_symlink_to_a_fifo_without_hanging() {
+    fn deploy_refuses_a_symlink_to_a_fifo_without_hanging() {
         let dirs = TestDirs::new();
         let fifo = dirs.target_dir.join("real-fifo");
         make_fifo(&fifo);
@@ -11898,9 +11936,9 @@ mod irregular_targets {
 
         let service = dirs.service();
         let events = within_deadline(DEADLINE, move || async move {
-            collect_events(service.apply_all(ApplyOptions::default()).await).await
+            collect_events(service.deploy_all(DeployOptions::default()).await).await
         })
-        .expect("apply must not block on a symlink to a fifo");
+        .expect("deploy must not block on a symlink to a fifo");
 
         assert_eq!(refused_count(&events), 1);
         let warnings = warning_messages(&events);
@@ -11913,17 +11951,17 @@ mod irregular_targets {
         );
     }
 
-    // Apply refuses a character device rather than writing to it.
+    // Deploy refuses a character device rather than writing to it.
     #[test]
-    fn apply_refuses_a_character_device_target() {
+    fn deploy_refuses_a_character_device_target() {
         let dirs = TestDirs::new();
         package_targeting(&dirs, Path::new("/dev/null"));
 
         let service = dirs.service();
         let events = within_deadline(DEADLINE, move || async move {
-            collect_events(service.apply_all(ApplyOptions::default()).await).await
+            collect_events(service.deploy_all(DeployOptions::default()).await).await
         })
-        .expect("apply must not block on a device target");
+        .expect("deploy must not block on a device target");
 
         assert_eq!(refused_count(&events), 1);
         let warnings = warning_messages(&events);
@@ -11935,7 +11973,7 @@ mod irregular_targets {
 
     // Drift refuses a fifo target instead of hanging on it.
     //
-    // Drift checksums the target exactly as apply does, so it hung on the same
+    // Drift checksums the target exactly as deploy does, so it hung on the same
     // open — which selfie-qwj3 does not mention and which the fix has to cover
     // for the two commands to keep agreeing.
     #[test]
@@ -11954,7 +11992,7 @@ mod irregular_targets {
         let warnings = warning_messages(&events);
         assert!(
             warnings.iter().any(|w| w.contains("named pipe (fifo)")),
-            "drift must refuse it the same way apply does: {warnings:?}"
+            "drift must refuse it the same way deploy does: {warnings:?}"
         );
     }
 
@@ -12024,7 +12062,7 @@ mod irregular_targets {
 
         let service = dirs.service();
         let events = within_deadline(DEADLINE, move || async move {
-            collect_events(service.apply_all(ApplyOptions::default()).await).await
+            collect_events(service.deploy_all(DeployOptions::default()).await).await
         })
         .expect("a regular target must not block");
 
@@ -12067,12 +12105,12 @@ mod write_failure_warnings {
         );
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             // Without this the entry is a conflict and never reaches the write.
             auto_accept: true,
             ..Default::default()
         };
-        let events = collect_events(dirs.service().apply_all(options).await).await;
+        let events = collect_events(dirs.service().deploy_all(options).await).await;
 
         // Restore before asserting, so a failure still leaves a removable
         // temporary directory behind.
@@ -12131,7 +12169,8 @@ mod write_failure_warnings {
         );
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         let mut lines: Vec<String> = warning_messages(&events)
@@ -12196,7 +12235,7 @@ mod symlinked_target_is_refused_before_it_is_read {
         let fs = RecordsTargetReads::new();
         let events = collect_events(
             dirs.service_with_fs(fs.clone(), FakeCommandRunner::new())
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -12243,12 +12282,12 @@ mod symlinked_target_is_refused_before_it_is_read {
             "myapp",
             &[("myapp/config.toml", target.to_str().unwrap())],
         );
-        let first = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
-        assert_eq!(refused_count(&first), 0, "control: the first apply deploys");
+        let first = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
+        assert_eq!(refused_count(&first), 0, "control: the first deploy writes");
         let recorded = recorded_state(&dirs)
             .get(target.to_str().unwrap())
             .map(|entry| entry.checksum().to_string())
-            .expect("control: the first apply recorded the deployment");
+            .expect("control: the first deploy recorded the deployment");
 
         let destination = dirs.target_dir.join("destination");
         std::fs::rename(&target, &destination).unwrap();
@@ -12256,7 +12295,7 @@ mod symlinked_target_is_refused_before_it_is_read {
 
         for run in 1..=2 {
             let events =
-                collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+                collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
             assert_eq!(refused_count(&events), 1, "run {run} did not refuse");
             let warnings = warning_messages(&events);
             assert!(
@@ -12356,7 +12395,7 @@ mod repository_writes_do_not_follow_symlinks {
 
         // The copy is attempted before the spec is saved, so a refused copy
         // leaves no spec at all. Reversing the two would write a spec naming a
-        // file that is not there, which every later apply and drift reports.
+        // file that is not there, which every later deploy and drift reports.
         assert!(
             !dirs.dotfiles_dir.join("gemrc.yml").exists(),
             "a refused copy still wrote the spec"
@@ -12404,7 +12443,7 @@ mod repository_writes_do_not_follow_symlinks {
         // The copy is attempted before the spec is saved, so a refused copy
         // leaves the spec byte-for-byte as it was. Reversing the two would add a
         // `dotfiles:` entry naming a file that is not there, which every later
-        // apply and drift reports. Compared as bytes rather than for an absent
+        // deploy and drift reports. Compared as bytes rather than for an absent
         // key, so a rewrite that changed anything at all fails here.
         assert_eq!(
             std::fs::read(&spec).unwrap(),
@@ -12451,7 +12490,7 @@ mod repository_writes_do_not_follow_symlinks {
 // same defect on the other side of the copy: a fifo committed into the
 // repository is read as a source, and reading one blocks until a writer arrives.
 //
-// Three reads: `read_repo_file`, which apply and drift share, `read_template`,
+// Three reads: `read_repo_file`, which deploy and drift share, `read_template`,
 // which classification reaches before `resolve_content`'s `Template` arm does, and
 // `read_referenced_file`. Each runs through `within_deadline`, so a read that blocks
 // fails its test. selfie-lwv5
@@ -12495,16 +12534,16 @@ mod irregular_sources {
     }
 
     #[test]
-    fn apply_refuses_a_fifo_source_without_hanging() {
+    fn deploy_refuses_a_fifo_source_without_hanging() {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("config.toml");
         package_with_fifo_source(&dirs, &target);
 
         let service = dirs.service();
         let events = within_deadline(DEADLINE, move || async move {
-            collect_events(service.apply_all(ApplyOptions::default()).await).await
+            collect_events(service.deploy_all(DeployOptions::default()).await).await
         })
-        .expect("apply must not block on a fifo source");
+        .expect("deploy must not block on a fifo source");
 
         assert_names_the_repository_file(&warning_messages(&events));
         assert!(
@@ -12534,7 +12573,7 @@ mod irregular_sources {
     // The bead guessed this path was unaffected because a provider resolves by
     // running a command. That is true of `command:` entries only -- a template
     // entry reads a repository file like any other, and this is the read that
-    // hangs while apply is handling a credential.
+    // hangs while deploy is handling a credential.
     #[test]
     fn a_fifo_template_is_refused_without_hanging() {
         let dirs = TestDirs::new();
@@ -12555,9 +12594,9 @@ mod irregular_sources {
 
         let service = dirs.service();
         let events = within_deadline(DEADLINE, move || async move {
-            collect_events(service.apply_all(ApplyOptions::default()).await).await
+            collect_events(service.deploy_all(DeployOptions::default()).await).await
         })
-        .expect("apply must not block on a fifo template");
+        .expect("deploy must not block on a fifo template");
 
         let warnings = warning_messages(&events);
         assert!(
@@ -12590,9 +12629,9 @@ mod irregular_sources {
 
         let service = dirs.service();
         let events = within_deadline(DEADLINE, move || async move {
-            collect_events(service.apply_all(ApplyOptions::default()).await).await
+            collect_events(service.deploy_all(DeployOptions::default()).await).await
         })
-        .expect("apply must not block");
+        .expect("deploy must not block");
 
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
@@ -12603,7 +12642,7 @@ mod irregular_sources {
     }
 }
 
-// selfie-tcu2: `sudo selfie apply` writes every entry as root, including the
+// selfie-tcu2: `sudo selfie dotfiles deploy` writes every entry as root, including the
 // `~/` ones, and on a machine where sudo resets `$HOME` it writes them to
 // `/root` and reports success. These pin the refusal, and — more importantly —
 // that nothing was written before it fired.
@@ -12643,11 +12682,12 @@ mod running_under_sudo {
     // The refusal is asserted by variant rather than by message, so rewording it
     // cannot silently turn this into a test of prose.
     #[tokio::test]
-    async fn apply_all_is_refused_and_writes_nothing() {
+    async fn deploy_all_is_refused_and_writes_nothing() {
         let dirs = TestDirs::new().running_as(Elevation::Sudo);
         let target = deployable(&dirs);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert!(
             was_refused(&events),
@@ -12665,12 +12705,16 @@ mod running_under_sudo {
     }
 
     #[tokio::test]
-    async fn apply_for_one_package_is_refused_and_writes_nothing() {
+    async fn deploy_for_one_package_is_refused_and_writes_nothing() {
         let dirs = TestDirs::new().running_as(Elevation::Sudo);
         let target = deployable(&dirs);
 
-        let events =
-            collect_events(dirs.service().apply("myapp", ApplyOptions::default()).await).await;
+        let events = collect_events(
+            dirs.service()
+                .deploy("myapp", DeployOptions::default())
+                .await,
+        )
+        .await;
 
         assert!(
             was_refused(&events),
@@ -12689,11 +12733,11 @@ mod running_under_sudo {
         let dirs = TestDirs::new().running_as(Elevation::Sudo);
         deployable(&dirs);
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run: true,
             ..Default::default()
         };
-        let events = collect_events(dirs.service().apply_all(options).await).await;
+        let events = collect_events(dirs.service().deploy_all(options).await).await;
 
         assert!(
             was_refused(&events),
@@ -12703,7 +12747,7 @@ mod running_under_sudo {
     }
 
     // Track writes into the dotfiles repository and the state file, so it is
-    // gated for the same reason apply is.
+    // gated for the same reason deploy is.
     #[tokio::test]
     async fn track_standalone_is_refused_and_writes_nothing() {
         let dirs = TestDirs::new().running_as(Elevation::Sudo);
@@ -12767,7 +12811,8 @@ mod running_under_sudo {
         let dirs = TestDirs::new().running_as(Elevation::Root);
         let target = deployable(&dirs);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert!(
             !was_refused(&events),
@@ -12786,7 +12831,8 @@ mod running_under_sudo {
         let target = deployable(&dirs);
 
         let dirs = dirs.allowing_sudo();
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert!(!was_refused(&events), "--allow-sudo must override the gate");
         assert!(
@@ -12827,7 +12873,7 @@ mod running_under_sudo {
 // next. Each test here deletes one surface's answer if the consult is removed --
 // which is the only way to know a shared predicate is actually shared, rather
 // than written once and called from one place.
-mod apply_and_drift_agree {
+mod deploy_and_drift_agree {
     use super::*;
 
     // A top-level key that shadows a real field. Selfie cannot tell it from a
@@ -12849,22 +12895,23 @@ mod apply_and_drift_agree {
         drift_summary(events).2
     }
 
-    // The state selfie-9a1h measured on main: apply refuses and names the key,
+    // The state selfie-9a1h measured on main: deploy refuses and names the key,
     // drift reports zero out of zero with a check mark.
     #[tokio::test]
-    async fn drift_refuses_the_package_apply_refuses() {
+    async fn drift_refuses_the_package_deploy_refuses() {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("config.toml");
         write_shadowed(&dirs.package_dir, &target);
 
-        let applied = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let deployed =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         let drifted = collect_events(dirs.service().check_drift().await).await;
 
         assert_eq!(
-            refused_count(&applied),
+            refused_count(&deployed),
             1,
-            "apply must refuse it: {:?}",
-            warning_messages(&applied)
+            "deploy must refuse it: {:?}",
+            warning_messages(&deployed)
         );
         assert_eq!(
             drift_refused(&drifted),
@@ -12883,10 +12930,11 @@ mod apply_and_drift_agree {
         let target = dirs.target_dir.join("config.toml");
         write_shadowed(&dirs.package_dir, &target);
 
-        let applied = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let deployed =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         let drifted = collect_events(dirs.service().check_drift().await).await;
 
-        let from_apply: Vec<String> = warning_messages(&applied)
+        let from_deploy: Vec<String> = warning_messages(&deployed)
             .into_iter()
             .filter(|m| m.contains("refused package"))
             .collect();
@@ -12896,19 +12944,19 @@ mod apply_and_drift_agree {
             .collect();
 
         assert_eq!(
-            from_apply.len(),
+            from_deploy.len(),
             1,
-            "apply must say it once: {from_apply:?}"
+            "deploy must say it once: {from_deploy:?}"
         );
         assert_eq!(
-            from_apply, from_drift,
+            from_deploy, from_drift,
             "the two commands must give one reason, not two"
         );
     }
 
     // The rule-4 control, extended to drift. A tracked dotfile has no
     // environments by design, and refusing it here would be as wrong as
-    // refusing it on apply -- with nothing else in the suite to notice.
+    // refusing it on deploy -- with nothing else in the suite to notice.
     #[tokio::test]
     async fn drift_does_not_refuse_a_tracked_dotfile() {
         let dirs = TestDirs::new();
@@ -12936,7 +12984,7 @@ mod apply_and_drift_agree {
 }
 
 // A target that exists but cannot be read is refused: never shown as empty,
-// never overwritten, and worded the same by apply and drift.
+// never overwritten, and worded the same by deploy and drift.
 //
 // The fixture is mode 0200 (owner write-only) rather than 0000. Today's
 // in-place writer and a rename-based one can both replace a 0200 file, so an
@@ -13025,21 +13073,21 @@ mod unreadable_targets {
     // A1. `--yes` accepts conflicts; it must not accept one selfie fabricated
     // from a read it could not perform.
     #[tokio::test]
-    async fn apply_with_auto_accept_refuses_a_target_it_cannot_read() {
+    async fn deploy_with_auto_accept_refuses_a_target_it_cannot_read() {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("config.toml");
         std::fs::write(&target, "EXISTING").unwrap();
         package_targeting(&dirs, "FROM REPO", &target);
         let Some(guard) = make_unreadable(&target) else {
-            skip("apply_with_auto_accept_refuses_a_target_it_cannot_read");
+            skip("deploy_with_auto_accept_refuses_a_target_it_cannot_read");
             return;
         };
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             auto_accept: true,
             ..Default::default()
         };
-        let events = collect_events(dirs.service().apply_all(options).await).await;
+        let events = collect_events(dirs.service().deploy_all(options).await).await;
 
         assert_eq!(
             count_of(&events, deployed),
@@ -13079,7 +13127,7 @@ mod unreadable_targets {
 
         let asked = Arc::new(AtomicUsize::new(0));
         let options = counting_resolver(&asked);
-        let events = collect_events(dirs.service().apply_all(options).await).await;
+        let events = collect_events(dirs.service().deploy_all(options).await).await;
 
         assert_eq!(
             asked.load(Ordering::SeqCst),
@@ -13099,13 +13147,13 @@ mod unreadable_targets {
     }
 
     // A3. Drift cannot say whether an unreadable target changed, so it says
-    // that, in apply's words, and counts the entry as one it could not check.
+    // that, in deploy's words, and counts the entry as one it could not check.
     #[tokio::test]
     async fn drift_reports_an_unreadable_target_rather_than_calling_it_changed() {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("config.toml");
         package_targeting(&dirs, "V1", &target);
-        collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "V1");
         let Some(guard) = make_unreadable(&target) else {
             skip("drift_reports_an_unreadable_target_rather_than_calling_it_changed");
@@ -13119,9 +13167,10 @@ mod unreadable_targets {
         // status` renders as deployed, would claim more than was checked.
         assert_eq!(drift_summary(&drift), (0, 0, 1));
 
-        let apply = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
-        let from_apply = the_unreadable_warning(&apply, &target);
-        assert_eq!(from_drift, from_apply);
+        let deploy =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
+        let from_deploy = the_unreadable_warning(&deploy, &target);
+        assert_eq!(from_drift, from_deploy);
 
         drop(guard);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "V1");
@@ -13130,7 +13179,7 @@ mod unreadable_targets {
     // A secret-bearing entry refuses a target it cannot read, as a repository-file
     // entry does, and before any command runs: a provider command can raise a
     // biometric prompt for a deploy that could only be refused. A dry run and drift
-    // refuse it in the same words, since each refuses whatever apply refuses
+    // refuse it in the same words, since each refuses whatever deploy refuses
     // without running anything. The resolver accepts everything and `auto_accept`
     // is set, so a target that reached either would be overwritten.
     #[tokio::test]
@@ -13151,12 +13200,12 @@ mod unreadable_targets {
         let counted = runner.clone();
         let service = dirs.service_with_runner(runner);
         let asked = Arc::new(AtomicUsize::new(0));
-        let options = ApplyOptions {
+        let options = DeployOptions {
             auto_accept: true,
             conflict_resolver: Some(Arc::new(Counting(Arc::clone(&asked)))),
             ..Default::default()
         };
-        let applied = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         assert_eq!(counted.call_count(), 0, "no command may run");
         assert_eq!(
@@ -13164,30 +13213,30 @@ mod unreadable_targets {
             0,
             "the resolver must not be asked"
         );
-        assert_eq!(count_of(&applied, deployed), 0, "got: {applied:?}");
-        assert_eq!(count_of(&applied, conflicted), 0, "got: {applied:?}");
-        let from_apply = the_unreadable_warning(&applied, &target);
+        assert_eq!(count_of(&events, deployed), 0, "got: {events:?}");
+        assert_eq!(count_of(&events, conflicted), 0, "got: {events:?}");
+        let from_deploy = the_unreadable_warning(&events, &target);
         assert!(
-            from_apply.ends_with(". No command was run."),
-            "{from_apply}"
+            from_deploy.ends_with(". No command was run."),
+            "{from_deploy}"
         );
-        assert_eq!(refused_count(&applied), 1);
+        assert_eq!(refused_count(&events), 1);
 
         let previewed = collect_events(
             service
-                .apply_all(ApplyOptions {
+                .deploy_all(DeployOptions {
                     dry_run: true,
                     ..Default::default()
                 })
                 .await,
         )
         .await;
-        assert_eq!(the_unreadable_warning(&previewed, &target), from_apply);
+        assert_eq!(the_unreadable_warning(&previewed, &target), from_deploy);
         assert_eq!(refused_count(&previewed), 1);
 
         let drift = collect_events(service.check_drift().await).await;
         let from_drift = the_unreadable_warning(&drift, &target);
-        assert_eq!(format!("{from_drift}. No command was run."), from_apply);
+        assert_eq!(format!("{from_drift}. No command was run."), from_deploy);
         assert_eq!(drift_summary(&drift).2, 1, "counted refused: {drift:?}");
 
         assert_eq!(
@@ -13225,14 +13274,14 @@ mod unreadable_targets {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let counted = runner.clone();
         let asked = Arc::new(AtomicUsize::new(0));
-        let options = ApplyOptions {
+        let options = DeployOptions {
             auto_accept: true,
             conflict_resolver: Some(Arc::new(Counting(Arc::clone(&asked)))),
             ..Default::default()
         };
         let fs = RecordsTargetReads::new().blind_to_open_refusals();
         let events =
-            collect_events(dirs.service_with_fs(fs, runner).apply_all(options).await).await;
+            collect_events(dirs.service_with_fs(fs, runner).deploy_all(options).await).await;
 
         assert_eq!(
             asked.load(Ordering::SeqCst),
@@ -13264,7 +13313,7 @@ mod unreadable_targets {
     // A4. A link whose destination cannot be read is a symlinked target first,
     // in both commands: that is the refusal every command already shares.
     #[tokio::test]
-    async fn drift_and_apply_refuse_a_symlink_to_an_unreadable_file_as_a_symlink() {
+    async fn drift_and_deploy_refuse_a_symlink_to_an_unreadable_file_as_a_symlink() {
         let dirs = TestDirs::new();
         let destination = dirs.target_dir.join("destination");
         std::fs::write(&destination, "EXISTING").unwrap();
@@ -13272,22 +13321,22 @@ mod unreadable_targets {
         std::os::unix::fs::symlink(&destination, &target).unwrap();
         package_targeting(&dirs, "FROM REPO", &target);
         let Some(guard) = make_unreadable(&destination) else {
-            skip("drift_and_apply_refuse_a_symlink_to_an_unreadable_file_as_a_symlink");
+            skip("drift_and_deploy_refuse_a_symlink_to_an_unreadable_file_as_a_symlink");
             return;
         };
 
         let drift = warning_messages(&collect_events(dirs.service().check_drift().await).await);
-        let apply = warning_messages(
-            &collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await,
+        let deploy = warning_messages(
+            &collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await,
         );
 
         assert_eq!(drift.len(), 1, "drift: {drift:?}");
-        assert_eq!(apply.len(), 1, "apply: {apply:?}");
-        assert_eq!(drift[0], apply[0]);
+        assert_eq!(deploy.len(), 1, "deploy: {deploy:?}");
+        assert_eq!(drift[0], deploy[0]);
         assert!(
-            apply[0].contains("is a symlink") && !apply[0].contains("could not be read"),
+            deploy[0].contains("is a symlink") && !deploy[0].contains("could not be read"),
             "a symlinked target is refused as a symlink: {}",
-            apply[0]
+            deploy[0]
         );
 
         drop(guard);
@@ -13304,7 +13353,8 @@ mod unreadable_targets {
         std::fs::write(&target, binary).unwrap();
         package_targeting(&dirs, "FROM REPO", &target);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(count_of(&events, conflicted), 1, "got: {events:?}");
         assert!(
@@ -13378,20 +13428,21 @@ mod target_classification {
         }
     }
 
-    // A directory at a repository-file target is named as one by apply, drift and
+    // A directory at a repository-file target is named as one by deploy, drift and
     // track, rather than as a read that failed with "Is a directory".
     #[tokio::test]
-    async fn a_directory_at_a_target_is_named_by_apply_drift_and_track() {
+    async fn a_directory_at_a_target_is_named_by_deploy_drift_and_track() {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("config.toml");
         std::fs::create_dir_all(target.join("inner")).unwrap();
         package_targeting(&dirs, "FROM REPO", &target);
 
-        let apply = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let deploy =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         let drift = collect_events(dirs.service().check_drift().await).await;
 
         for (command, warnings) in [
-            ("apply", warning_messages(&apply)),
+            ("deploy", warning_messages(&deploy)),
             ("drift", warning_messages(&drift)),
         ] {
             assert!(
@@ -13401,7 +13452,7 @@ mod target_classification {
                 "{command} must name the directory: {warnings:?}"
             );
         }
-        assert_eq!(refused_count(&apply), 1);
+        assert_eq!(refused_count(&deploy), 1);
         assert_eq!(
             drift_summary(&drift),
             (0, 0, 1),
@@ -13439,7 +13490,7 @@ mod target_classification {
         let fs = test_common::PlantsBeforeWrite::vanishing_at_first_read(&target);
         let events = collect_events(
             dirs.service_with_fs(fs.clone(), FakeCommandRunner::new())
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -13456,7 +13507,7 @@ mod target_classification {
     }
 
     // Below a regular file nothing can be written, which is the one condition
-    // whichever path meets it: apply refuses it before any write, as the secret
+    // whichever path meets it: deploy refuses it before any write, as the secret
     // path does, and drift refuses it rather than calling it untracked. It is not
     // "could not be read", which would claim something is there.
     #[tokio::test]
@@ -13467,21 +13518,22 @@ mod target_classification {
         let target = file.join("config.toml");
         package_targeting(&dirs, "FROM REPO", &target);
 
-        let apply = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let deploy =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         let drift = collect_events(dirs.service().check_drift().await).await;
 
         let below = vec![(Condition::NotADirectory, Location::AboveTarget)];
-        assert_eq!(refusals(&apply), below, "{:?}", warning_messages(&apply));
-        assert_eq!(refused_count(&apply), 1);
+        assert_eq!(refusals(&deploy), below, "{:?}", warning_messages(&deploy));
+        assert_eq!(refused_count(&deploy), 1);
         // Refused before the write, not by it: the writer's own refusal of the
         // same state comes after `dotfile_deploying`.
         assert!(
-            !apply
+            !deploy
                 .iter()
                 .any(|e| matches!(e, PackageEvent::DotfileDeploying { .. })),
-            "refused before any write: {apply:?}"
+            "refused before any write: {deploy:?}"
         );
-        let warnings = warning_messages(&apply);
+        let warnings = warning_messages(&deploy);
         assert!(
             warnings.iter().all(|w| !w.contains("could not be read")),
             "nothing is there to fail a read: {warnings:?}"
@@ -13503,7 +13555,7 @@ mod target_classification {
     }
 
     // A parent selfie cannot search hides what is at the target, so the target is
-    // unknown, not absent: refused as unreadable by apply and by drift.
+    // unknown, not absent: refused as unreadable by deploy and by drift.
     #[tokio::test]
     async fn a_target_behind_a_parent_that_denies_access_is_unreadable() {
         let dirs = TestDirs::new();
@@ -13523,18 +13575,19 @@ mod target_classification {
             return;
         }
 
-        let apply = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let deploy =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         let drift = collect_events(dirs.service().check_drift().await).await;
         drop(restore);
 
-        let warnings = warning_messages(&apply);
+        let warnings = warning_messages(&deploy);
         assert!(
             warnings
                 .iter()
                 .any(|w| w.contains("could not be read") && w.contains("ermission denied")),
-            "apply must refuse it as unreadable: {warnings:?}"
+            "deploy must refuse it as unreadable: {warnings:?}"
         );
-        assert_eq!(refused_count(&apply), 1);
+        assert_eq!(refused_count(&deploy), 1);
         assert_eq!(
             drift_summary(&drift),
             (0, 0, 1),
@@ -13552,17 +13605,18 @@ mod target_classification {
         let target = looped.join("config.toml");
         package_targeting(&dirs, "FROM REPO", &target);
 
-        let apply = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let deploy =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         let drift = collect_events(dirs.service().check_drift().await).await;
 
-        let warnings = warning_messages(&apply);
+        let warnings = warning_messages(&deploy);
         assert!(
             warnings.iter().any(|w| w.contains("could not be read")),
-            "apply must refuse it as unreadable: {warnings:?}"
+            "deploy must refuse it as unreadable: {warnings:?}"
         );
-        assert_eq!(refused_count(&apply), 1);
+        assert_eq!(refused_count(&deploy), 1);
         assert!(
-            !apply
+            !deploy
                 .iter()
                 .any(|e| matches!(e, PackageEvent::DotfileDeployed { .. })),
             "nothing is deployed below a loop"
@@ -13598,7 +13652,7 @@ mod target_classification {
                 RecordsTargetReads::new().blind_to_directory_at(&target),
                 runner,
             )
-            .apply_all(options)
+            .deploy_all(options)
             .await,
         )
         .await;
@@ -13689,7 +13743,7 @@ mod target_reads_never_follow {
         let asked = Arc::new(AtomicUsize::new(0));
         let events = collect_events(
             dirs.service_with_fs(fs.clone(), runner)
-                .apply_all(counting_resolver(&asked))
+                .deploy_all(counting_resolver(&asked))
                 .await,
         )
         .await;
@@ -13725,14 +13779,14 @@ mod target_reads_never_follow {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("config.toml");
         repo_package(&dirs, &[&target]);
-        let first = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
-        assert_eq!(refused_count(&first), 0, "control: the first apply deploys");
+        let first = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
+        assert_eq!(refused_count(&first), 0, "control: the first deploy writes");
         std::fs::write(dirs.package_dir.join("myapp/file0.toml"), "V2").unwrap();
 
         let fs = RecordsTargetReads::new();
         let events = collect_events(
             dirs.service_with_fs(fs.clone(), FakeCommandRunner::new())
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -13784,13 +13838,13 @@ mod target_reads_never_follow {
 
         let runner = FakeCommandRunner::new().succeeding("op read x", TOKEN.as_bytes());
         let asked = Arc::new(AtomicUsize::new(0));
-        let options = ApplyOptions {
+        let options = DeployOptions {
             conflict_resolver: Some(Arc::new(CountsAndDeclines(Arc::clone(&asked)))),
             ..Default::default()
         };
         let events = collect_events(
             dirs.service_with_fs(fs.clone(), runner)
-                .apply_all(options)
+                .deploy_all(options)
                 .await,
         )
         .await;
@@ -13833,7 +13887,7 @@ mod target_reads_never_follow {
         let runner = FakeCommandRunner::new().succeeding("op read x", TOKEN.as_bytes());
         let events = collect_events(
             dirs.service_with_fs(fs.clone(), runner)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -13887,7 +13941,7 @@ mod target_reads_never_follow {
         let service = dirs.service_with_fs(fs.clone(), runner);
         let options = counting_resolver(&asked);
         let events = within_deadline(DEADLINE, move || async move {
-            collect_events(service.apply_all(options).await).await
+            collect_events(service.deploy_all(options).await).await
         })
         .expect("the second look must not wait on the fifo");
 
@@ -13924,7 +13978,7 @@ mod target_reads_never_follow {
         let fs = RecordsTargetReads::new().blind_to_symlinks();
         let events = collect_events(
             dirs.service_with_fs(fs.clone(), FakeCommandRunner::new())
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -13952,7 +14006,7 @@ mod target_reads_never_follow {
     // through `within_deadline`, so losing both layers fails the test.
 
     #[test]
-    fn apply_never_opens_a_fifo_target() {
+    fn deploy_never_opens_a_fifo_target() {
         let dirs = TestDirs::new();
         let fifo = dirs.target_dir.join("fifo.toml");
         make_fifo(&fifo);
@@ -13963,9 +14017,9 @@ mod target_reads_never_follow {
         let fs = RecordsTargetReads::new();
         let service = dirs.service_with_fs(fs.clone(), FakeCommandRunner::new());
         let events = within_deadline(DEADLINE, move || async move {
-            collect_events(service.apply_all(ApplyOptions::default()).await).await
+            collect_events(service.deploy_all(DeployOptions::default()).await).await
         })
-        .expect("apply must not block on a fifo target");
+        .expect("deploy must not block on a fifo target");
 
         assert!(fs.read(&plain), "control: the plain target is read");
         assert!(!fs.read(&fifo), "the fifo was opened");
@@ -14066,9 +14120,9 @@ mod target_reads_never_follow {
         let counted = runner.clone();
         let service = dirs.service_with_fs(fs.clone(), runner);
         let events = within_deadline(DEADLINE, move || async move {
-            collect_events(service.apply_all(ApplyOptions::default()).await).await
+            collect_events(service.deploy_all(DeployOptions::default()).await).await
         })
-        .expect("apply must not block on a fifo target");
+        .expect("deploy must not block on a fifo target");
 
         assert!(fs.read(&plain), "control: the plain target is read");
         assert!(!fs.read(&fifo), "the fifo was opened");
@@ -14104,14 +14158,14 @@ mod target_reads_never_follow {
 
         let fs = RecordsTargetReads::new();
         let service = dirs.service_with_fs(fs.clone(), FakeCommandRunner::new());
-        let options = ApplyOptions {
+        let options = DeployOptions {
             conflict_resolver: Some(Arc::new(PlantsFifo(target.clone()))),
             ..Default::default()
         };
         let events = within_deadline(DEADLINE, move || async move {
-            collect_events(service.apply_all(options).await).await
+            collect_events(service.deploy_all(options).await).await
         })
-        .expect("apply must not block on a fifo planted during the prompt");
+        .expect("deploy must not block on a fifo planted during the prompt");
 
         assert_eq!(
             fs.reads_of(&target),
@@ -14153,9 +14207,9 @@ mod target_reads_never_follow {
         let service = dirs.service_with_fs(fs.clone(), runner);
         let options = counting_resolver(&asked);
         let events = within_deadline(DEADLINE, move || async move {
-            collect_events(service.apply_all(options).await).await
+            collect_events(service.deploy_all(options).await).await
         })
-        .expect("apply must not block on a fifo behind a link");
+        .expect("deploy must not block on a fifo behind a link");
 
         assert!(fs.read(&target), "control: the read found the link");
         assert_eq!(asked.load(Ordering::SeqCst), 0, "the resolver was asked");
@@ -14204,12 +14258,12 @@ mod dry_run_conflicts {
         );
 
         let asked = Arc::new(AtomicUsize::new(0));
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run: true,
             conflict_resolver: Some(Arc::new(Counting(Arc::clone(&asked)))),
             ..Default::default()
         };
-        let events = collect_events(dirs.service().apply_all(options).await).await;
+        let events = collect_events(dirs.service().deploy_all(options).await).await;
 
         assert_eq!(
             asked.load(Ordering::SeqCst),
@@ -14369,7 +14423,7 @@ async fn list_omits_packages_with_no_dotfiles_and_reports_nothing_skipped() {
     assert!(listed.packages.is_empty());
 }
 
-// A package spec that declares no environment is refused by apply everywhere,
+// A package spec that declares no environment is refused by deploy everywhere,
 // so the listing refuses it as well, entries and all. The same bytes in the
 // dotfiles directory are a standalone spec, which declares none by design and
 // still lists.
@@ -14516,13 +14570,13 @@ async fn an_unlistable_dotfiles_directory_is_refused_whether_or_not_it_is_config
 
     let configured = collect_events(
         dirs.service_with_dotfiles()
-            .apply_all(ApplyOptions::default())
+            .deploy_all(DeployOptions::default())
             .await,
     )
     .await;
     let unconfigured = collect_events(
         dirs.service_with_default_dotfiles()
-            .apply_all(ApplyOptions::default())
+            .deploy_all(DeployOptions::default())
             .await,
     )
     .await;
@@ -14556,13 +14610,13 @@ async fn an_absent_dotfiles_directory_is_reported_only_when_it_was_configured() 
 
     let configured = collect_events(
         dirs.service_with_dotfiles()
-            .apply_all(ApplyOptions::default())
+            .deploy_all(DeployOptions::default())
             .await,
     )
     .await;
     let unconfigured = collect_events(
         dirs.service_with_default_dotfiles()
-            .apply_all(ApplyOptions::default())
+            .deploy_all(DeployOptions::default())
             .await,
     )
     .await;
@@ -14588,15 +14642,15 @@ async fn an_absent_dotfiles_directory_is_reported_only_when_it_was_configured() 
 // deploy, so the run carries a refusal. The package dotfile still deploys, which
 // is what keeps this a refusal rather than a failure.
 #[tokio::test]
-async fn apply_all_counts_an_unlistable_dotfiles_directory_as_a_refusal() {
+async fn deploy_all_counts_an_unlistable_dotfiles_directory_as_a_refusal() {
     let Some((dirs, target)) = dirs_with_an_unlistable_dotfiles_directory() else {
-        eprintln!("SKIP apply_all_counts_an_unlistable_dotfiles_directory_as_a_refusal");
+        eprintln!("SKIP deploy_all_counts_an_unlistable_dotfiles_directory_as_a_refusal");
         return;
     };
 
     let events = collect_events(
         dirs.service_with_dotfiles()
-            .apply_all(ApplyOptions::default())
+            .deploy_all(DeployOptions::default())
             .await,
     )
     .await;
@@ -14609,18 +14663,18 @@ async fn apply_all_counts_an_unlistable_dotfiles_directory_as_a_refusal() {
     );
 }
 
-// A named apply that matches a package outside the directory lost nothing to it,
+// A named deploy that matches a package outside the directory lost nothing to it,
 // so the run is not refused.
 #[tokio::test]
-async fn apply_by_name_is_not_refused_over_an_unlistable_dotfiles_directory() {
+async fn deploy_by_name_is_not_refused_over_an_unlistable_dotfiles_directory() {
     let Some((dirs, target)) = dirs_with_an_unlistable_dotfiles_directory() else {
-        eprintln!("SKIP apply_by_name_is_not_refused_over_an_unlistable_dotfiles_directory");
+        eprintln!("SKIP deploy_by_name_is_not_refused_over_an_unlistable_dotfiles_directory");
         return;
     };
 
     let events = collect_events(
         dirs.service_with_dotfiles()
-            .apply("bat", ApplyOptions::default())
+            .deploy("bat", DeployOptions::default())
             .await,
     )
     .await;
@@ -14630,13 +14684,13 @@ async fn apply_by_name_is_not_refused_over_an_unlistable_dotfiles_directory() {
 }
 
 // A dangling symlink at the configured dotfiles directory. The user-visible half of
-// the same defect: apply reported "does not exist" and offered `mkdir -p`, which
+// the same defect: deploy reported "does not exist" and offered `mkdir -p`, which
 // fails with "No such file or directory" against a path where a link already sits.
 //
 // Asserts the sentence and the hint's absence rather than the warning's presence,
 // because the merge-base binary also warns here and also carries on.
 #[tokio::test]
-async fn apply_all_names_a_dangling_symlink_at_the_dotfiles_directory() {
+async fn deploy_all_names_a_dangling_symlink_at_the_dotfiles_directory() {
     let dirs = TestDirs::new();
     std::fs::write(dirs.package_dir.join("bat.conf"), "theme = dark").unwrap();
     let target = dirs.target_dir.join("bat.conf");
@@ -14650,7 +14704,7 @@ async fn apply_all_names_a_dangling_symlink_at_the_dotfiles_directory() {
     let destination = dirs.dotfiles_dir.parent().unwrap().join("moved-away");
     std::os::unix::fs::symlink(&destination, &dirs.dotfiles_dir).unwrap();
 
-    let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+    let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
     assert_eq!(refused_count(&events), 0, "events: {events:?}");
     let warnings = dotfiles_directory_warnings(&events);
@@ -14681,7 +14735,7 @@ async fn apply_all_names_a_dangling_symlink_at_the_dotfiles_directory() {
 // A plain file at the configured dotfiles directory. `mkdir -p` fails with "File
 // exists" here, so the sentence names what is there instead of offering it.
 #[tokio::test]
-async fn apply_all_names_a_plain_file_at_the_dotfiles_directory() {
+async fn deploy_all_names_a_plain_file_at_the_dotfiles_directory() {
     let dirs = TestDirs::new();
     std::fs::write(dirs.package_dir.join("bat.conf"), "theme = dark").unwrap();
     let target = dirs.target_dir.join("bat.conf");
@@ -14694,7 +14748,7 @@ async fn apply_all_names_a_plain_file_at_the_dotfiles_directory() {
     std::fs::remove_dir_all(&dirs.dotfiles_dir).unwrap();
     std::fs::write(&dirs.dotfiles_dir, "not a directory").unwrap();
 
-    let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+    let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
     assert_eq!(refused_count(&events), 0, "events: {events:?}");
     let warnings = dotfiles_directory_warnings(&events);
@@ -14714,7 +14768,7 @@ async fn apply_all_names_a_plain_file_at_the_dotfiles_directory() {
 // A configured dotfiles directory that is not there is reported and carries on:
 // it holds nothing, so there is nothing to refuse.
 #[tokio::test]
-async fn apply_all_is_not_refused_when_the_dotfiles_directory_is_gone() {
+async fn deploy_all_is_not_refused_when_the_dotfiles_directory_is_gone() {
     let dirs = TestDirs::new();
     std::fs::write(dirs.package_dir.join("bat.conf"), "theme = dark").unwrap();
     let target = dirs.target_dir.join("bat.conf");
@@ -14726,7 +14780,7 @@ async fn apply_all_is_not_refused_when_the_dotfiles_directory_is_gone() {
     let service = dirs.service_with_dotfiles();
     std::fs::remove_dir_all(&dirs.dotfiles_dir).unwrap();
 
-    let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+    let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
     assert_eq!(refused_count(&events), 0, "events: {events:?}");
     let warnings = dotfiles_directory_warnings(&events);
@@ -14767,7 +14821,7 @@ async fn drift_counts_an_unlistable_dotfiles_directory_as_a_refusal() {
 }
 
 // A dotfiles directory that exists and cannot be listed is fatal to a LISTING,
-// because the table would be missing every standalone entry. Apply and drift
+// because the table would be missing every standalone entry. Deploy and drift
 // have the package dotfiles to act on, so they count it as a refusal instead.
 #[tokio::test]
 async fn list_fails_when_a_dotfiles_directory_cannot_be_listed() {
@@ -14843,7 +14897,7 @@ async fn drift_reports_a_configured_dotfiles_directory_that_is_gone_without_refu
 // standalone dotfiles. Saying so on every run would be noise people learn to
 // ignore.
 #[tokio::test]
-async fn apply_all_says_nothing_about_an_unset_default_that_is_not_there() {
+async fn deploy_all_says_nothing_about_an_unset_default_that_is_not_there() {
     let dirs = TestDirs::new();
     std::fs::write(dirs.package_dir.join("bat.conf"), "theme = dark").unwrap();
     let target = dirs.target_dir.join("bat.conf");
@@ -14856,7 +14910,7 @@ async fn apply_all_says_nothing_about_an_unset_default_that_is_not_there() {
 
     let events = collect_events(
         dirs.service_with_default_dotfiles()
-            .apply_all(ApplyOptions::default())
+            .deploy_all(DeployOptions::default())
             .await,
     )
     .await;
@@ -15058,10 +15112,10 @@ async fn list_names_the_dotfiles_directory_for_an_unparsable_standalone_spec() {
     assert_eq!(packages_path, dirs.dotfiles_dir);
 }
 
-// A name in both directories is listed as apply would use it: the packages/
-// copy, with the warning apply gives about the dotfiles/ one it leaves out.
+// A name in both directories is listed as deploy would use it: the packages/
+// copy, with the warning deploy gives about the dotfiles/ one it leaves out.
 #[tokio::test]
-async fn list_shows_what_apply_uses_for_a_name_in_both_directories() {
+async fn list_shows_what_deploy_uses_for_a_name_in_both_directories() {
     let dirs = TestDirs::new();
     write_package_yaml(
         &dirs.package_dir,
@@ -15156,7 +15210,7 @@ environments:
 }
 
 // The listing spans every environment, so a name whose files declare dotfiles
-// only for another environment, which apply here leaves unmentioned, is still
+// only for another environment, which deploy here leaves unmentioned, is still
 // refused rows.
 #[tokio::test]
 async fn list_refuses_an_ambiguous_name_with_dotfiles_only_elsewhere() {
@@ -15211,7 +15265,7 @@ async fn list_refuses_every_file_of_an_ambiguous_name() {
         && row.reason.to_string().contains("bat.yaml, bat.yml")));
 }
 
-// Copies of what a target held before an apply overwrote it.
+// Copies of what a target held before a deploy overwrote it.
 //
 // The invariant: an overwrite of a target whose content differs leaves a
 // recoverable copy under the state directory. Everything else here bounds it —
@@ -15221,8 +15275,8 @@ mod backups_before_overwrite {
     use super::*;
     use std::os::unix::fs::PermissionsExt as _;
 
-    fn accepting() -> ApplyOptions {
-        ApplyOptions {
+    fn accepting() -> DeployOptions {
+        DeployOptions {
             auto_accept: true,
             ..Default::default()
         }
@@ -15296,7 +15350,7 @@ mod backups_before_overwrite {
             Some("key = \"hand-edited\""),
         );
 
-        let events = collect_events(dirs.service().apply_all(accepting()).await).await;
+        let events = collect_events(dirs.service().deploy_all(accepting()).await).await;
 
         let kept = copies(&dirs.state_dir);
         assert_eq!(kept.len(), 1, "one copy per overwritten target: {kept:?}");
@@ -15359,7 +15413,7 @@ mod backups_before_overwrite {
         let target = dirs.target_dir.join("config.toml");
         one_entry(&dirs, "myapp", "new", &target, Some("old"));
 
-        let events = collect_events(dirs.service().apply_all(accepting()).await).await;
+        let events = collect_events(dirs.service().deploy_all(accepting()).await).await;
 
         let kept = copies(&dirs.state_dir);
         assert_eq!(kept.len(), 1, "{kept:?}");
@@ -15383,11 +15437,11 @@ mod backups_before_overwrite {
         one_entry(&dirs, "myapp", "version-one", &target, None);
 
         let service = dirs.service();
-        let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
         std::fs::write(dirs.package_dir.join("myapp/config.toml"), "version-two").unwrap();
 
         // No `auto_accept` and no resolver: this must not be a conflict.
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         let kept = copies(&dirs.state_dir);
         assert_eq!(kept.len(), 1, "{kept:?}");
@@ -15405,7 +15459,7 @@ mod backups_before_overwrite {
         let target = dirs.target_dir.join("config.toml");
         one_entry(&dirs, "myapp", "fresh", &target, None);
 
-        let events = collect_events(dirs.service().apply_all(accepting()).await).await;
+        let events = collect_events(dirs.service().deploy_all(accepting()).await).await;
 
         assert!(
             !dirs.state_dir.join("backups").exists(),
@@ -15425,7 +15479,7 @@ mod backups_before_overwrite {
         let target = dirs.target_dir.join("config.toml");
         one_entry(&dirs, "myapp", "same", &target, Some("same"));
 
-        let events = collect_events(dirs.service().apply_all(accepting()).await).await;
+        let events = collect_events(dirs.service().deploy_all(accepting()).await).await;
 
         assert!(!dirs.state_dir.join("backups").exists());
         assert!(
@@ -15457,12 +15511,12 @@ mod backups_before_overwrite {
                 ConflictResolution::Accept
             }
         }
-        let options = ApplyOptions {
+        let options = DeployOptions {
             conflict_resolver: Some(std::sync::Arc::new(MatchesThenAccepts(target.clone()))),
             ..Default::default()
         };
 
-        let events = collect_events(dirs.service().apply_all(options).await).await;
+        let events = collect_events(dirs.service().deploy_all(options).await).await;
 
         // Control: the write path really ran. Content equality alone cannot show
         // that, because the target would look the same either way.
@@ -15487,14 +15541,14 @@ mod backups_before_overwrite {
         one_entry(&dirs, "myapp", "v1", &target, Some("USER-ORIGINAL"));
 
         let service = dirs.service();
-        let _ = collect_events(service.apply_all(accepting()).await).await;
+        let _ = collect_events(service.deploy_all(accepting()).await).await;
         assert_eq!(
             copies(&dirs.state_dir)
                 .iter()
                 .map(|(_, content)| content.as_str())
                 .collect::<Vec<_>>(),
             vec!["USER-ORIGINAL"],
-            "the first apply must have kept the user's content"
+            "the first deploy must have kept the user's content"
         );
 
         // Both halves, because the two writers fail on different things: writing a
@@ -15504,7 +15558,7 @@ mod backups_before_overwrite {
         std::fs::write(dirs.package_dir.join("myapp/config.toml"), "v2").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o400)).unwrap();
         std::fs::set_permissions(&holder, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let events = collect_events(service.apply_all(accepting()).await).await;
+        let events = collect_events(service.deploy_all(accepting()).await).await;
         std::fs::set_permissions(&holder, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
 
@@ -15556,14 +15610,14 @@ mod backups_before_overwrite {
         let target = dirs.target_dir.join("config.toml");
         one_entry(&dirs, "myapp", "from-repo", &target, Some("at-prompt-time"));
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             conflict_resolver: Some(std::sync::Arc::new(EditsThenAccepts {
                 target: target.clone(),
                 content: "edited-while-prompting",
             })),
             ..Default::default()
         };
-        let events = collect_events(dirs.service().apply_all(options).await).await;
+        let events = collect_events(dirs.service().deploy_all(options).await).await;
 
         // Control: the resolver ran and the write went ahead, so the run really did
         // reach the point where a copy is made.
@@ -15603,11 +15657,11 @@ mod backups_before_overwrite {
             }
         }
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             conflict_resolver: Some(std::sync::Arc::new(ReplacesWithADirectory(target.clone()))),
             ..Default::default()
         };
-        let events = collect_events(dirs.service().apply_all(options).await).await;
+        let events = collect_events(dirs.service().deploy_all(options).await).await;
 
         assert_eq!(refused_count(&events), 1, "{events:?}");
         // Refused at the copy's read of the target, for what is there now.
@@ -15643,16 +15697,16 @@ mod backups_before_overwrite {
 
         // Deploy it for real, so the entry is tracked and the target holds content
         // an overwrite would otherwise copy aside.
-        let _ = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "v1");
 
         std::fs::write(dirs.package_dir.join("myapp").join("config.toml"), "v2").unwrap();
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run: true,
             ..Default::default()
         };
-        let events = collect_events(dirs.service().apply_all(options).await).await;
+        let events = collect_events(dirs.service().deploy_all(options).await).await;
 
         assert!(
             !dirs.state_dir.join("backups").exists(),
@@ -15680,11 +15734,11 @@ mod backups_before_overwrite {
         one_entry(&dirs, "myapp", "version-one", &target, None);
         let service = dirs.service();
 
-        let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
         std::fs::write(dirs.package_dir.join("myapp/config.toml"), "version-two").unwrap();
-        let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
         std::fs::write(dirs.package_dir.join("myapp/config.toml"), "version-three").unwrap();
-        let _ = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         let kept = copies(&dirs.state_dir);
         assert_eq!(
@@ -15719,20 +15773,20 @@ mod backups_before_overwrite {
         let source = dirs.package_dir.join("myapp/config.toml");
         let service = dirs.service();
 
-        collect_events(service.apply_all(accepting()).await).await;
+        collect_events(service.deploy_all(accepting()).await).await;
         assert_eq!(copied(&dirs), ["USER-ORIGINAL"]);
 
         std::fs::write(&source, "repo-2").unwrap();
-        collect_events(service.apply_all(accepting()).await).await;
+        collect_events(service.deploy_all(accepting()).await).await;
         assert_eq!(copied(&dirs), ["USER-ORIGINAL", "repo-1"]);
 
         std::fs::write(&target, "hand-edited").unwrap();
         std::fs::write(&source, "repo-3").unwrap();
-        collect_events(service.apply_all(accepting()).await).await;
+        collect_events(service.deploy_all(accepting()).await).await;
         assert_eq!(copied(&dirs), ["USER-ORIGINAL", "hand-edited"]);
 
         std::fs::write(&source, "repo-4").unwrap();
-        collect_events(service.apply_all(accepting()).await).await;
+        collect_events(service.deploy_all(accepting()).await).await;
         assert_eq!(copied(&dirs), ["USER-ORIGINAL", "repo-3"]);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "repo-4");
     }
@@ -15745,9 +15799,9 @@ mod backups_before_overwrite {
         let target = dirs.target_dir.join("config.toml");
         one_entry(&dirs, "myapp", "repo-1", &target, Some("USER-ORIGINAL"));
         let service = dirs.service();
-        collect_events(service.apply_all(accepting()).await).await;
+        collect_events(service.deploy_all(accepting()).await).await;
         std::fs::write(dirs.package_dir.join("myapp/config.toml"), "repo-2").unwrap();
-        collect_events(service.apply_all(accepting()).await).await;
+        collect_events(service.deploy_all(accepting()).await).await;
 
         let named: Vec<(bool, String)> = copies(&dirs.state_dir)
             .into_iter()
@@ -15779,7 +15833,7 @@ mod backups_before_overwrite {
             std::fs::remove_file(dirs.state_dir.join("deploy-state.yml")).ok();
             std::fs::write(&target, found).unwrap();
 
-            let events = collect_events(dirs.service().apply_all(accepting()).await).await;
+            let events = collect_events(dirs.service().deploy_all(accepting()).await).await;
 
             assert_eq!(copied(&dirs), expected);
             let named = reported(&events);
@@ -15799,7 +15853,7 @@ mod backups_before_overwrite {
         one_entry(&dirs, "myapp", "from-repo", &target, Some("hand-edited"));
         std::fs::write(dirs.state_dir.join("backups"), "not a directory").unwrap();
 
-        let events = collect_events(dirs.service().apply_all(accepting()).await).await;
+        let events = collect_events(dirs.service().deploy_all(accepting()).await).await;
 
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
@@ -15873,7 +15927,7 @@ mod backups_before_overwrite {
                 continue;
             }
 
-            let events = collect_events(dirs.service().apply_all(accepting()).await).await;
+            let events = collect_events(dirs.service().deploy_all(accepting()).await).await;
             let warning = the_backup_failure(&events, &target);
 
             assert!(
@@ -15893,7 +15947,7 @@ mod backups_before_overwrite {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("config.toml");
         one_entry(&dirs, "myapp", "v1", &target, Some("first-hand-edit"));
-        let _ = collect_events(dirs.service().apply_all(accepting()).await).await;
+        let _ = collect_events(dirs.service().deploy_all(accepting()).await).await;
         let per_target: Vec<PathBuf> = std::fs::read_dir(dirs.state_dir.join("backups"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -15901,7 +15955,7 @@ mod backups_before_overwrite {
         assert_eq!(
             per_target.len(),
             1,
-            "the first apply kept one copy: {per_target:?}"
+            "the first deploy kept one copy: {per_target:?}"
         );
         let locked = test_common::LockedDir::create(&per_target[0], 0o500);
         if !locked.refuses_new_files() {
@@ -15910,7 +15964,7 @@ mod backups_before_overwrite {
         }
         std::fs::write(&target, "hand-edited").unwrap();
 
-        let events = collect_events(dirs.service().apply_all(accepting()).await).await;
+        let events = collect_events(dirs.service().deploy_all(accepting()).await).await;
         let warning = the_backup_failure(&events, &target);
 
         assert!(
@@ -15945,7 +15999,7 @@ mod backups_before_overwrite {
             ],
         );
 
-        let _ = collect_events(dirs.service().apply_all(accepting()).await).await;
+        let _ = collect_events(dirs.service().deploy_all(accepting()).await).await;
 
         let kept = copies(&dirs.state_dir);
         assert_eq!(kept.len(), 2, "one copy per target: {kept:?}");
@@ -15972,7 +16026,7 @@ mod backups_before_overwrite {
         one_entry(&dirs, "first", "from-first", &target, Some("hand-edited"));
         one_entry(&dirs, "second", "from-second", &target, None);
 
-        let events = collect_events(dirs.service().apply_all(accepting()).await).await;
+        let events = collect_events(dirs.service().deploy_all(accepting()).await).await;
 
         assert!(reported(&events).is_empty(), "nothing deployed: {events:?}");
         assert_eq!(refused_count(&events), 2, "{events:?}");
@@ -15981,7 +16035,7 @@ mod backups_before_overwrite {
     }
 }
 
-// `selfie dotfiles track` and `selfie package track-dotfile` run one function,
+// `selfie dotfiles track` and `selfie dotfiles track --package` run one function,
 // so neither can refuse an input the other accepts, nor describe the same
 // refusal differently. Each test here drives both entry points over one fixture
 // and compares the rendered failure, which is the only thing that catches a
@@ -16071,7 +16125,7 @@ mod track_entry_points_agree {
     }
 
     // The collision remedy has to name something both entry points can do. A spec name
-    // is a lever only `dotfiles track` has -- `package track-dotfile` takes the name
+    // is a lever only `track --name` has -- `track --package` takes the name
     // from its package argument and the basename from the target -- so advice to choose
     // a different name describes nothing at that call site.
     #[tokio::test]
@@ -16382,10 +16436,10 @@ mod an_unrecorded_track_names_what_it_wrote {
     }
 
     // What the user is told to do, and what they must not do. Re-running track
-    // hits the source-collision guard, and `selfie apply` records an untracked
+    // hits the source-collision guard, and `selfie dotfiles deploy` records an untracked
     // entry whose target already matches through its in-sync skip arm.
     #[tokio::test]
-    async fn the_failure_sends_the_user_to_apply_rather_than_back_to_track() {
+    async fn the_failure_sends_the_user_to_deploy_rather_than_back_to_track() {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("starship.toml");
         std::fs::write(&target, "format = \"$all\"").unwrap();
@@ -16399,7 +16453,7 @@ mod an_unrecorded_track_names_what_it_wrote {
 
         let failure = failure_message(&events);
         assert!(
-            failure.contains("selfie apply"),
+            failure.contains("selfie dotfiles deploy"),
             "the recovery is not named: {failure}"
         );
         // Asserted as absences, both of them remedies that do not work.
@@ -16574,7 +16628,7 @@ mod an_already_tracked_target_selfie_cannot_write {
     }
 }
 
-// Apply, drift and the secret-bearing path ask their checks in one order: the
+// Deploy, drift and the secret-bearing path ask their checks in one order: the
 // target rule, then containment, then what is at the target. An entry failing more
 // than one gets the same first reason whichever command the user ran, so fixing
 // what one command named does not produce a different complaint from the other.
@@ -16590,8 +16644,8 @@ mod one_order_of_checks {
     }
 
     #[tokio::test]
-    async fn an_entry_failing_the_target_rule_and_containment_gets_one_reason_from_apply_and_drift()
-    {
+    async fn an_entry_failing_the_target_rule_and_containment_gets_one_reason_from_deploy_and_drift()
+     {
         let dirs = TestDirs::new();
         std::fs::write(dirs._temp.path().join("outside.toml"), "OUTSIDE").unwrap();
         create_package_with_dotfiles(
@@ -16601,29 +16655,29 @@ mod one_order_of_checks {
         );
         let service = dirs.service();
 
-        let applied = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let deployed = collect_events(service.deploy_all(DeployOptions::default()).await).await;
         let drifted = collect_events(service.check_drift().await).await;
 
-        let from_apply = reason_for(&applied, "~alice/.config/app.toml");
+        let from_deploy = reason_for(&deployed, "~alice/.config/app.toml");
         let from_drift = reason_for(&drifted, "~alice/.config/app.toml");
         assert_eq!(
-            from_apply, from_drift,
-            "apply and drift must name one reason"
+            from_deploy, from_drift,
+            "deploy and drift must name one reason"
         );
         assert!(
-            from_apply.contains("'~user' form"),
-            "the target rule comes first: {from_apply}"
+            from_deploy.contains("'~user' form"),
+            "the target rule comes first: {from_deploy}"
         );
         assert!(
-            !from_apply.contains("escapes"),
-            "containment is not the first reason: {from_apply}"
+            !from_deploy.contains("escapes"),
+            "containment is not the first reason: {from_deploy}"
         );
     }
 
     // A source that cannot be read is refused in one sentence by both commands, so
     // the user does not meet two wordings for one missing file.
     #[tokio::test]
-    async fn an_unreadable_source_is_worded_alike_by_apply_and_drift() {
+    async fn an_unreadable_source_is_worded_alike_by_deploy_and_drift() {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("app.toml");
         create_package_with_dotfiles(
@@ -16633,7 +16687,7 @@ mod one_order_of_checks {
         );
         let service = dirs.service();
 
-        let applied = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let deployed = collect_events(service.deploy_all(DeployOptions::default()).await).await;
         let drifted = collect_events(service.check_drift().await).await;
 
         let reason = |events: &[PackageEvent]| {
@@ -16644,9 +16698,9 @@ mod one_order_of_checks {
         };
         let from_drift = reason(&drifted);
         assert_eq!(
-            reason(&applied),
+            reason(&deployed),
             from_drift,
-            "apply and drift must word it alike"
+            "deploy and drift must word it alike"
         );
         assert!(
             !from_drift.contains("for drift check"),
@@ -16672,7 +16726,7 @@ mod one_order_of_checks {
         let runner = FakeCommandRunner::new().succeeding("op read x", b"value");
         let service = dirs.service_with_runner(runner.clone());
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             runner.call_count(),
@@ -16697,7 +16751,7 @@ mod one_order_of_checks {
 
 // Drift counts an entry once: compared, refused, or unverified. `total_count` holds
 // only the compared ones, since `sync status` renders it as the entries in place,
-// and every refusal apply would also make reaches `refused_count`.
+// and every refusal deploy would also make reaches `refused_count`.
 mod drift_counts_each_entry_once {
     use super::*;
 
@@ -16792,7 +16846,7 @@ dotfiles:
     }
 }
 
-// `stop_on_error` governs every failure an apply counts as refused, and nothing
+// `stop_on_error` governs every failure a deploy counts as refused, and nothing
 // else: a conflict never stops a run. Each test puts a deployable entry after the
 // failure, because a run that stopped and one that carried on are told apart only
 // by whether that later entry deployed.
@@ -16823,12 +16877,13 @@ mod stop_on_error_governs_every_failure {
         let first = dirs.target_dir.join("first.toml");
         let second = two_entries(&dirs, "myapp/missing.toml", &first);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         let message = failure_message(&events);
         assert!(
             message.contains(&format!(
-                "Stopped after failing to apply dotfile '{}'",
+                "Stopped after failing to deploy dotfile '{}'",
                 first.display()
             )),
             "the stop must name the entry: {message}"
@@ -16852,11 +16907,12 @@ mod stop_on_error_governs_every_failure {
             return;
         };
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         let message = failure_message(&events);
         assert!(
-            message.contains("Stopped after failing to apply dotfile"),
+            message.contains("Stopped after failing to deploy dotfile"),
             "a failed write must stop the run: {message}"
         );
         assert!(!first.exists(), "control: the write really failed");
@@ -16885,12 +16941,13 @@ mod stop_on_error_governs_every_failure {
             "name: zzz\nenvironments:\n  test:\n    install: \"echo i\"\nconfigs: []\n",
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         let message = failure_message(&events);
         assert_eq!(
             message,
-            "Stopped before applying anything: package 'zzz' is refused (stop_on_error is enabled)"
+            "Stopped before deploying anything: package 'zzz' is refused (stop_on_error is enabled)"
         );
         assert!(
             !earlier.exists(),
@@ -16927,14 +16984,14 @@ mod stop_on_error_governs_every_failure {
 
         let events = collect_events(
             dirs.service_with_dotfiles()
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
 
         let message = failure_message(&events);
         assert!(
-            message.contains("Stopped before applying anything")
+            message.contains("Stopped before deploying anything")
                 && message.contains("standalone dotfiles directory"),
             "the stop must name the directory: {message}"
         );
@@ -16950,13 +17007,14 @@ mod stop_on_error_governs_every_failure {
         std::fs::write(&first, "HAND EDITED").unwrap();
         let second = two_entries(&dirs, "first.toml", &first);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert!(
             matches!(
                 get_operation_result(&events),
                 Some(OperationResult::Success(
-                    OperationSuccess::DotfilesApplied {
+                    OperationSuccess::DotfilesDeployed {
                         conflict_count: 1,
                         ..
                     }
@@ -16991,7 +17049,8 @@ mod stop_on_error_governs_every_failure {
             ],
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(refused_count(&events), 2, "both failures must be counted");
         assert!(third.exists(), "the run must reach the deployable entry");
@@ -17007,7 +17066,7 @@ mod stop_on_error_governs_every_failure {
     }
 
     // A package whose first entry is `first` (YAML for one list item), followed by
-    // a later `op` provider, a `gh` provider, and a repository file, applied with
+    // a later `op` provider, a `gh` provider, and a repository file, deployed with
     // `runner`. The cutoff should hold back the later `op` command and nothing else.
     async fn cutoff_package(first: &str, runner: FakeCommandRunner) -> AfterFirst {
         let dirs = TestDirs::new();
@@ -17030,7 +17089,7 @@ mod stop_on_error_governs_every_failure {
             .succeeding("gh auth token", b"GH");
         let service = dirs.service_with_runner(runner.clone());
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         let calls: Vec<String> = runner.calls().into_iter().map(|(c, _)| c).collect();
         AfterFirst {
@@ -17124,7 +17183,7 @@ mod stop_on_error_governs_every_failure {
             .succeeding("op read c", b"C");
         let service = dirs.service_with_runner(runner.clone());
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         let calls: Vec<String> = runner.calls().into_iter().map(|(c, _)| c).collect();
         assert_eq!(calls, vec!["op read a".to_string()], "no binding may run");
@@ -17169,16 +17228,16 @@ mod stop_on_error_governs_every_failure {
         std::fs::write(dirs.package_dir.join("creds.yml"), yaml).unwrap();
         let runner = FakeCommandRunner::new();
         let service = dirs.service_with_runner(runner.clone());
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run: true,
             ..Default::default()
         };
 
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         assert_eq!(
             failure_message(&events),
-            "Stopped after failing to apply dotfile 'relative/one' (stop_on_error is enabled)"
+            "Stopped after failing to deploy dotfile 'relative/one' (stop_on_error is enabled)"
         );
         assert!(
             !warning_messages(&events)
@@ -17190,11 +17249,11 @@ mod stop_on_error_governs_every_failure {
     }
 }
 
-// Drift classifies a secret-bearing entry as apply does before calling it
+// Drift classifies a secret-bearing entry as deploy does before calling it
 // unverifiable, so an entry that can never deploy is reported as refused, in
-// apply's words, rather than hidden behind the one status a user learns to
+// deploy's words, rather than hidden behind the one status a user learns to
 // ignore. None of this runs a command: drift has no runner to run one with.
-mod drift_refuses_secret_entries_as_apply_does {
+mod drift_refuses_secret_entries_as_deploy_does {
     use super::*;
 
     fn provider(dirs: &TestDirs, target: &str) {
@@ -17213,13 +17272,13 @@ mod drift_refuses_secret_entries_as_apply_does {
     }
 
     #[tokio::test]
-    async fn a_target_the_rule_rejects_is_refused_in_apply_s_words() {
+    async fn a_target_the_rule_rejects_is_refused_in_deploy_s_words() {
         let dirs = TestDirs::new();
         provider(&dirs, "~alice/.config/creds");
         let service = dirs.service();
 
         let drifted = collect_events(service.check_drift().await).await;
-        let applied = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let deployed = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         let (_, total, refused) = drift_summary(&drifted);
         assert_eq!((total, refused), (0, 1), "{drifted:?}");
@@ -17232,8 +17291,8 @@ mod drift_refuses_secret_entries_as_apply_does {
         let from_drift = warning_messages(&drifted);
         assert_eq!(
             from_drift,
-            warning_messages(&applied),
-            "drift and apply must word the refusal alike"
+            warning_messages(&deployed),
+            "drift and deploy must word the refusal alike"
         );
         assert!(
             from_drift.iter().any(|w| w.contains("'~user' form")),
@@ -17291,7 +17350,7 @@ mod drift_refuses_secret_entries_as_apply_does {
         assert_eq!(drift_summary(&events).2, 1);
     }
 
-    // The control: a link is replaced on apply, so drift has nothing to refuse and
+    // The control: a link is replaced on deploy, so drift has nothing to refuse and
     // the entry stays unverifiable.
     #[tokio::test]
     async fn a_symlink_to_a_regular_file_stays_unverifiable() {
@@ -17309,7 +17368,7 @@ mod drift_refuses_secret_entries_as_apply_does {
         assert_eq!(skipped(&events), 1);
     }
 
-    // Apply refuses a link to a fifo, which it learns by following the link. A check
+    // Deploy refuses a link to a fifo, which it learns by following the link. A check
     // does not follow a link, whose destination may sit on a hung mount, so it
     // reports every linked secret target as unverified.
     #[tokio::test]
@@ -17328,7 +17387,7 @@ mod drift_refuses_secret_entries_as_apply_does {
     }
 
     // Drift writes nothing and runs nothing, so it may not say it would not write a
-    // credential, that it ran no command, or that it failed to resolve. Apply keeps
+    // credential, that it ran no command, or that it failed to resolve. Deploy keeps
     // those words, since it is the command that would have.
     #[tokio::test]
     async fn drift_words_a_secret_refusal_for_a_command_that_writes_nothing() {
@@ -17347,8 +17406,8 @@ mod drift_refuses_secret_entries_as_apply_does {
         let service = dirs.service();
 
         let drifted = warning_messages(&collect_events(service.check_drift().await).await);
-        let applied = warning_messages(
-            &collect_events(service.apply_all(ApplyOptions::default()).await).await,
+        let deployed = warning_messages(
+            &collect_events(service.deploy_all(DeployOptions::default()).await).await,
         );
 
         assert_eq!(drifted.len(), 2, "{drifted:?}");
@@ -17368,15 +17427,15 @@ mod drift_refuses_secret_entries_as_apply_does {
         );
         // Nothing ran for either, so neither says it failed to resolve.
         assert!(
-            applied.iter().any(|w| w.contains("No command was run"))
-                && applied
+            deployed.iter().any(|w| w.contains("No command was run"))
+                && deployed
                     .iter()
                     .any(|w| w.starts_with("Skipping") && w.contains("escapes the package")),
-            "apply keeps its own wording: {applied:?}"
+            "deploy keeps its own wording: {deployed:?}"
         );
         assert!(
-            applied.iter().all(|w| !w.contains("Failed to resolve")),
-            "{applied:?}"
+            deployed.iter().all(|w| !w.contains("Failed to resolve")),
+            "{deployed:?}"
         );
     }
 
@@ -17428,14 +17487,14 @@ mod drift_refuses_secret_entries_as_apply_does {
         let drifted = collect_events(service.check_drift().await).await;
         let previewed = collect_events(
             service
-                .apply_all(ApplyOptions {
+                .deploy_all(DeployOptions {
                     dry_run: true,
                     ..Default::default()
                 })
                 .await,
         )
         .await;
-        let applied = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let deployed = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             (drift_summary(&drifted).2, unverified(&drifted)),
@@ -17447,10 +17506,10 @@ mod drift_refuses_secret_entries_as_apply_does {
             1,
             "a dry run must refuse it: {previewed:?}"
         );
-        assert_eq!(refused_count(&applied), 1, "{applied:?}");
+        assert_eq!(refused_count(&deployed), 1, "{deployed:?}");
         assert_eq!(runner.call_count(), 0, "no binding may run");
         // One condition, named the same by every command.
-        for events in [&drifted, &previewed, &applied] {
+        for events in [&drifted, &previewed, &deployed] {
             assert_eq!(refusals(events), vec![(condition, Location::Template)]);
             assert!(
                 warning_messages(events)
@@ -17533,11 +17592,12 @@ mod folded_names_are_refused {
     }
 
     #[tokio::test]
-    async fn apply_all_deploys_neither_file_and_counts_one_refusal() {
+    async fn deploy_all_deploys_neither_file_and_counts_one_refusal() {
         let dirs = TestDirs::new();
         let (yml, yaml, other) = two_bats(&dirs);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert!(
             !yml.exists() && !yaml.exists(),
@@ -17556,12 +17616,12 @@ mod folded_names_are_refused {
     }
 
     #[tokio::test]
-    async fn a_named_apply_fails_as_ambiguous() {
+    async fn a_named_deploy_fails_as_ambiguous() {
         let dirs = TestDirs::new();
         let (yml, yaml, _) = two_bats(&dirs);
 
         let events =
-            collect_events(dirs.service().apply("bat", ApplyOptions::default()).await).await;
+            collect_events(dirs.service().deploy("bat", DeployOptions::default()).await).await;
 
         assert_no_such_package(
             &events,
@@ -17595,7 +17655,8 @@ mod folded_names_are_refused {
         spec(&dirs.package_dir, "bat.yml", "yml.conf", "YML", &yml);
         std::fs::write(dirs.package_dir.join("bat.yaml"), "name: [unclosed\n").unwrap();
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert!(!yml.exists(), "the parsed file must not deploy: {events:?}");
         assert!(
@@ -17619,7 +17680,7 @@ mod folded_names_are_refused {
 
         let events = collect_events(
             dirs.service_with_dotfiles()
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -17642,7 +17703,7 @@ mod folded_names_are_refused {
 
         let events = collect_events(
             dirs.service_with_dotfiles()
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -17663,11 +17724,12 @@ mod folded_names_are_refused {
         let dirs = TestDirs::new().stopping_on_error(true);
         let (_, _, other) = two_bats(&dirs);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             failure_message(&events),
-            "Stopped before applying anything: several spec files claim the name 'bat' \
+            "Stopped before deploying anything: several spec files claim the name 'bat' \
              (stop_on_error is enabled)"
         );
         assert!(!other.exists(), "nothing may deploy after the stop");
@@ -17686,7 +17748,7 @@ mod folded_names_are_refused {
 
         let events = collect_events(
             dirs.service_with_dotfiles()
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -17707,10 +17769,10 @@ mod folded_names_are_refused {
         );
     }
 
-    // The reason for a named apply names what to fix in packages/, which claims
+    // The reason for a named deploy names what to fix in packages/, which claims
     // the name even when its spec did not parse, not an ambiguity in dotfiles/.
     #[tokio::test]
-    async fn a_named_apply_names_what_to_fix_in_packages() {
+    async fn a_named_deploy_names_what_to_fix_in_packages() {
         let dirs = TestDirs::new();
         std::fs::write(dirs.package_dir.join("bat.yml"), "name: [unclosed\n").unwrap();
         spec(
@@ -17730,7 +17792,7 @@ mod folded_names_are_refused {
 
         let events = collect_events(
             dirs.service_with_dotfiles()
-                .apply("bat", ApplyOptions::default())
+                .deploy("bat", DeployOptions::default())
                 .await,
         )
         .await;
@@ -17765,7 +17827,7 @@ mod folded_names_are_refused {
 
         let events = collect_events(
             dirs.service_with_dotfiles()
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -17779,15 +17841,15 @@ mod folded_names_are_refused {
         );
     }
 
-    // A named apply's failure already names the files, so its warning is not
+    // A named deploy's failure already names the files, so its warning is not
     // sent as well.
     #[tokio::test]
-    async fn a_named_apply_says_the_ambiguity_once() {
+    async fn a_named_deploy_says_the_ambiguity_once() {
         let dirs = TestDirs::new();
         two_bats(&dirs);
 
         let events =
-            collect_events(dirs.service().apply("bat", ApplyOptions::default()).await).await;
+            collect_events(dirs.service().deploy("bat", DeployOptions::default()).await).await;
 
         assert!(
             !warning_messages(&events)
@@ -17798,7 +17860,7 @@ mod folded_names_are_refused {
         assert!(failure_message(&events).contains("Multiple packages found"));
     }
 
-    // Two install-only specs of one name are install's to refuse: apply and drift
+    // Two install-only specs of one name are install's to refuse: deploy and drift
     // would deploy and check nothing from either, so neither refuses the name.
     #[tokio::test]
     async fn install_only_duplicates_are_not_refused() {
@@ -17812,33 +17874,37 @@ mod folded_names_are_refused {
         }
         let service = dirs.service();
 
-        let applied = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let deployed = collect_events(service.deploy_all(DeployOptions::default()).await).await;
         let drifted = collect_events(service.check_drift().await).await;
 
-        assert_eq!(refused_count(&applied), 0, "{applied:?}");
+        assert_eq!(refused_count(&deployed), 0, "{deployed:?}");
         assert_eq!(drift_summary(&drifted).2, 0, "{drifted:?}");
         assert!(
-            !warning_messages(&applied)
+            !warning_messages(&deployed)
                 .iter()
                 .any(|w| w.contains("Multiple packages found")),
-            "{applied:?}"
+            "{deployed:?}"
         );
     }
 
-    // A named apply sends no finding about a name it was not asked for: not
+    // A named deploy sends no finding about a name it was not asked for: not
     // another name's ambiguity, and not another spec that failed to parse. It
     // names each instead as a spec it could not check for a target it deploys,
     // once, and counts none of them.
     #[tokio::test]
-    async fn a_named_apply_names_other_specs_only_as_unchecked() {
+    async fn a_named_deploy_names_other_specs_only_as_unchecked() {
         let dirs = TestDirs::new();
         two_bats(&dirs);
         std::fs::write(dirs.package_dir.join("broken.yml"), "environments: {oops\n").unwrap();
 
-        let events =
-            collect_events(dirs.service().apply("other", ApplyOptions::default()).await).await;
+        let events = collect_events(
+            dirs.service()
+                .deploy("other", DeployOptions::default())
+                .await,
+        )
+        .await;
 
-        let subject = "for an entry deploying to a target this apply deploys";
+        let subject = "for an entry deploying to a target this run deploys";
         assert_eq!(
             warning_messages(&events),
             [
@@ -17864,7 +17930,7 @@ mod folded_names_are_refused {
     // finds it: neither file is used, so the name fails as ambiguous rather than
     // as missing.
     #[tokio::test]
-    async fn a_named_apply_of_an_install_only_pair_fails_as_ambiguous() {
+    async fn a_named_deploy_of_an_install_only_pair_fails_as_ambiguous() {
         let dirs = TestDirs::new();
         for file in ["nv.yml", "nv.yaml"] {
             std::fs::write(
@@ -17875,7 +17941,7 @@ mod folded_names_are_refused {
         }
 
         let events =
-            collect_events(dirs.service().apply("nv", ApplyOptions::default()).await).await;
+            collect_events(dirs.service().deploy("nv", DeployOptions::default()).await).await;
 
         assert_no_such_package(
             &events,
@@ -17890,7 +17956,7 @@ mod folded_names_are_refused {
     }
 
     // A pair whose dotfiles are all for another environment deploys nothing here,
-    // so an apply of everything and drift refuse nothing for it.
+    // so a deploy of everything and drift refuse nothing for it.
     #[tokio::test]
     async fn a_pair_with_dotfiles_only_for_another_environment_is_not_refused() {
         let dirs = TestDirs::new();
@@ -17905,15 +17971,15 @@ mod folded_names_are_refused {
         }
         let service = dirs.service();
 
-        let applied = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let deployed = collect_events(service.deploy_all(DeployOptions::default()).await).await;
         let drifted = collect_events(service.check_drift().await).await;
 
-        assert_eq!(refused_count(&applied), 0, "{applied:?}");
+        assert_eq!(refused_count(&deployed), 0, "{deployed:?}");
         assert_eq!(drift_summary(&drifted).2, 0, "{drifted:?}");
     }
 }
 
-// A spec that could not be loaded is one refusal in an apply of everything, as an
+// A spec that could not be loaded is one refusal in a deploy of everything, as an
 // unreadable dotfiles directory is, and so falls under `stop_on_error`.
 mod an_unloadable_spec_is_a_refusal {
     use super::*;
@@ -17932,24 +17998,25 @@ mod an_unloadable_spec_is_a_refusal {
     }
 
     #[tokio::test]
-    async fn apply_all_counts_it_and_still_deploys_the_rest() {
+    async fn deploy_all_counts_it_and_still_deploys_the_rest() {
         let dirs = TestDirs::new();
         let target = broken_then_good(&dirs);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(refused_count(&events), 1, "{events:?}");
         assert!(target.exists(), "a loadable package still deploys");
     }
 
-    // The control: a named apply is not held to account for an unrelated file.
+    // The control: a named deploy is not held to account for an unrelated file.
     #[tokio::test]
-    async fn a_named_apply_of_another_spec_does_not_count_it() {
+    async fn a_named_deploy_of_another_spec_does_not_count_it() {
         let dirs = TestDirs::new();
         broken_then_good(&dirs);
 
         let events =
-            collect_events(dirs.service().apply("zzz", ApplyOptions::default()).await).await;
+            collect_events(dirs.service().deploy("zzz", DeployOptions::default()).await).await;
 
         assert_eq!(refused_count(&events), 0, "{events:?}");
     }
@@ -17959,12 +18026,13 @@ mod an_unloadable_spec_is_a_refusal {
         let dirs = TestDirs::new().stopping_on_error(true);
         let target = broken_then_good(&dirs);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             failure_message(&events),
             format!(
-                "Stopped before applying anything: spec '{}' could not be loaded (stop_on_error \
+                "Stopped before deploying anything: spec '{}' could not be loaded (stop_on_error \
                  is enabled)",
                 dirs.package_dir.join("aaa.yml").display()
             )
@@ -17987,7 +18055,7 @@ mod an_unloadable_spec_is_a_refusal {
 
         let events = collect_events(
             dirs.service_with_dotfiles()
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -18003,7 +18071,7 @@ mod an_unloadable_spec_is_a_refusal {
 
         let events = collect_events(
             dirs.service_with_dotfiles()
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -18030,7 +18098,7 @@ mod an_unloadable_spec_is_a_refusal {
 
         let events = collect_events(
             dirs.service_with_dotfiles()
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -18040,7 +18108,7 @@ mod an_unloadable_spec_is_a_refusal {
 }
 
 // A named package with dotfiles only for another environment says it has nothing
-// to apply here, rather than completing with every count at zero, and is not a
+// to deploy here, rather than completing with every count at zero, and is not a
 // failure.
 #[tokio::test]
 async fn a_named_package_with_nothing_for_this_environment_says_so() {
@@ -18059,28 +18127,28 @@ async fn a_named_package_with_nothing_for_this_environment_says_so() {
     );
     let service = dirs.service();
 
-    let named = collect_events(service.apply("ripgrep", ApplyOptions::default()).await).await;
-    let all = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+    let named = collect_events(service.deploy("ripgrep", DeployOptions::default()).await).await;
+    let all = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
     assert!(
         warning_messages(&named).contains(
-            &"Package 'ripgrep' has no dotfiles for environment 'test'; nothing to apply"
+            &"Package 'ripgrep' has no dotfiles for environment 'test'; nothing to deploy"
                 .to_string()
         ),
         "{named:?}"
     );
     assert_eq!(refused_count(&named), 0, "not a failure: {named:?}");
     assert!(!target.exists());
-    // Control: an apply of everything names no one package, so says nothing.
+    // Control: a deploy of everything names no one package, so says nothing.
     assert!(
         !warning_messages(&all)
             .iter()
-            .any(|w| w.contains("nothing to apply")),
+            .any(|w| w.contains("nothing to deploy")),
         "{all:?}"
     );
 }
 
-// An entry key named like a real field gets the same advice from apply and drift
+// An entry key named like a real field gets the same advice from deploy and drift
 // as from `selfie spec validate`: why that anchor is refused where others are
 // legal. A plain misspelling gets none, since no anchor is involved.
 #[tokio::test]
@@ -18100,7 +18168,7 @@ async fn an_anchor_named_like_an_entry_field_gets_validate_s_advice() {
     let service = dirs.service();
 
     for events in [
-        collect_events(service.apply_all(ApplyOptions::default()).await).await,
+        collect_events(service.deploy_all(DeployOptions::default()).await).await,
         collect_events(service.check_drift().await).await,
     ] {
         let warnings = warning_messages(&events);
@@ -18133,7 +18201,7 @@ async fn a_shadowing_top_level_or_environment_key_gets_its_level_s_advice() {
         "name: env\nenvironments:\n  test:\n    install: \"echo i\"\n    _check: \"x\"\n",
     );
 
-    let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+    let events = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
     let warnings = warning_messages(&events);
     let find = |package: &str| {
@@ -18161,7 +18229,7 @@ async fn two_shadowing_keys_get_the_advice_once() {
         ),
     );
 
-    let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+    let events = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
     let warnings = warning_messages(&events);
     let warning = warnings
@@ -18204,7 +18272,7 @@ async fn the_advice_follows_the_shadowing_keys_at_every_level() {
          _check: \"y\"\n",
     );
 
-    let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+    let events = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
     let warnings = warning_messages(&events);
     for (shadowing, plain) in [
@@ -18280,24 +18348,24 @@ mod one_directory_configured_as_both {
     }
 
     #[tokio::test]
-    async fn apply_deploys_once_and_warns_about_no_name() {
+    async fn deploy_writes_once_and_warns_about_no_name() {
         let (dirs, target) = shared();
 
         let events = collect_events(
             dirs.service_with_dotfiles()
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
 
         assert!(duplicate_warnings(&events).is_empty(), "{events:?}");
         match get_operation_result(&events) {
-            Some(OperationResult::Success(OperationSuccess::DotfilesApplied {
+            Some(OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 deployed_count,
                 refused_count,
                 ..
             })) => assert_eq!((*deployed_count, *refused_count), (1, 0)),
-            other => panic!("expected an apply completion, got: {other:?}"),
+            other => panic!("expected a deploy completion, got: {other:?}"),
         }
         assert_eq!(std::fs::read_to_string(target).unwrap(), "key = 1");
     }
@@ -18313,7 +18381,7 @@ mod one_directory_configured_as_both {
     }
 
     // A standalone spec written there would be read as a package spec and
-    // refused by apply, so track refuses before writing one, naming both
+    // refused by deploy, so track refuses before writing one, naming both
     // remedies.
     #[tokio::test]
     async fn track_standalone_refuses_before_writing() {
@@ -18330,7 +18398,7 @@ mod one_directory_configured_as_both {
 
         let message = failure_message(&events);
         assert!(message.contains("is the package directory"), "{message}");
-        assert!(message.contains("selfie track"), "{message}");
+        assert!(message.contains("selfie dotfiles track"), "{message}");
         assert!(message.contains("dotfiles_directory"), "{message}");
         assert!(!dirs.package_dir.join("gemrc.yml").exists());
     }
@@ -18412,12 +18480,12 @@ mod duplicate_targets {
 
     fn deploy_state_of(events: &[PackageEvent]) -> (usize, usize) {
         match get_operation_result(events).expect("no Completed event") {
-            OperationResult::Success(OperationSuccess::DotfilesApplied {
+            OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 deployed_count,
                 refused_count,
                 ..
             }) => (*deployed_count, *refused_count),
-            other => panic!("expected DotfilesApplied, got {other:?}"),
+            other => panic!("expected DotfilesDeployed, got {other:?}"),
         }
     }
 
@@ -18472,14 +18540,14 @@ mod duplicate_targets {
     // Default options: `stop_on_error` would end the run at the first refusal,
     // and the second entry and the unrelated one would never be reached.
     #[tokio::test]
-    async fn apply_refuses_both_entries_and_deploys_the_rest() {
+    async fn deploy_refuses_both_entries_and_deploys_the_rest() {
         let dirs = TestDirs::new();
         let home = dirs.target_dir.clone();
         let (target, other) = colliding_package(&dirs, &home);
 
         let events = collect_events(
             dirs.service_with_home(&home)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -18490,14 +18558,14 @@ mod duplicate_targets {
         assert_names_the_pair(
             &warning_messages(&events),
             &target,
-            "none of them is applied",
+            "none of them is deployed",
         );
     }
 
     // Drift classifies through the same function, so it refuses the same two
     // entries and compares only the third.
     #[tokio::test]
-    async fn drift_refuses_the_entries_apply_refuses() {
+    async fn drift_refuses_the_entries_deploy_refuses() {
         let dirs = TestDirs::new();
         let home = dirs.target_dir.clone();
         let (target, _other) = colliding_package(&dirs, &home);
@@ -18509,18 +18577,18 @@ mod duplicate_targets {
         let warnings = warning_messages(&events);
         assert_names_the_pair(&warnings, &target, "so drift cannot compare them");
         assert!(
-            !warnings.iter().any(|w| w.contains("applied")),
-            "drift applies nothing: {warnings:?}"
+            !warnings.iter().any(|w| w.contains("deployed")),
+            "drift deploys nothing: {warnings:?}"
         );
     }
 
     // Two environment entries overriding one shared target, spelled exactly as
-    // it is. Only the first reaches the environment's effective set, so apply
+    // it is. Only the first reaches the environment's effective set, so deploy
     // would deploy it and drop the second unreported. The first is refused
     // instead, naming both; the second never deploys in any case, so it is not
     // counted a second time.
     #[tokio::test]
-    async fn apply_refuses_two_overrides_of_one_shared_target() {
+    async fn deploy_refuses_two_overrides_of_one_shared_target() {
         let dirs = TestDirs::new();
         let home = dirs.target_dir.clone();
         let sources = dirs.package_dir.join("dup");
@@ -18548,7 +18616,7 @@ environments:
 
         let events = collect_events(
             dirs.service_with_home(&home)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -18597,7 +18665,7 @@ environments:
 
         let events = collect_events(
             dirs.service_with_home(&home)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -18608,7 +18676,7 @@ environments:
             .count();
         assert_eq!(deploying, 1, "the override must be deployed once");
         match get_operation_result(&events).expect("no Completed event") {
-            OperationResult::Success(OperationSuccess::DotfilesApplied {
+            OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 deployed_count,
                 up_to_date_count,
                 refused_count,
@@ -18617,7 +18685,7 @@ environments:
                 (*deployed_count, *up_to_date_count, *refused_count),
                 (1, 0, 0)
             ),
-            other => panic!("expected DotfilesApplied, got {other:?}"),
+            other => panic!("expected DotfilesDeployed, got {other:?}"),
         }
         assert_eq!(std::fs::read_to_string(home.join(".x")).unwrap(), "work");
     }
@@ -18654,7 +18722,7 @@ environments:
 
         let events = collect_events(
             dirs.service_with_home(&home)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -18707,7 +18775,7 @@ environments:
 
         let events = collect_events(
             dirs.service_with_home(&home)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -18752,7 +18820,7 @@ environments:
 
         let events = collect_events(
             dirs.service_with_home(&home)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -18782,7 +18850,7 @@ environments:
 
         let events = collect_events(
             dirs.service_with_home(&home)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -18796,7 +18864,7 @@ environments:
         // Listed twice, the override would deploy, then be found in sync and
         // skipped: one deploy, but two passes over one entry.
         match get_operation_result(&events).expect("no Completed event") {
-            OperationResult::Success(OperationSuccess::DotfilesApplied {
+            OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 up_to_date_count,
                 ..
             }) => {
@@ -18805,12 +18873,12 @@ environments:
                     "the override must be reached once: {events:?}"
                 );
             }
-            other => panic!("expected DotfilesApplied, got {other:?}"),
+            other => panic!("expected DotfilesDeployed, got {other:?}"),
         }
         assert_eq!(std::fs::read_to_string(&absolute).unwrap(), "work");
     }
 
-    // Drift checks the override alone, as apply deploys it alone. It was never
+    // Drift checks the override alone, as it is deployed alone. It was never
     // deployed, so it is compared and has not drifted.
     #[tokio::test]
     async fn drift_checks_one_entry_for_a_cross_spelled_override() {
@@ -18877,12 +18945,12 @@ mod cross_spec_collisions {
         package_on(&dirs, "gamma", "~/.other");
 
         let service = dirs.service_with_home(&home);
-        let apply = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let deploy = collect_events(service.deploy_all(DeployOptions::default()).await).await;
         let drift = collect_events(service.check_drift().await).await;
 
         let both = vec![(Condition::Collision, Location::Entry); 2];
-        assert_eq!(refusals(&apply), both, "{:?}", warning_messages(&apply));
-        assert_eq!(refused_count(&apply), 2);
+        assert_eq!(refusals(&deploy), both, "{:?}", warning_messages(&deploy));
+        assert_eq!(refused_count(&deploy), 2);
         assert!(
             !target.exists(),
             "neither entry may write the shared target"
@@ -18892,7 +18960,7 @@ mod cross_spec_collisions {
             "gamma",
             "an unrelated package still deploys"
         );
-        for message in collision_messages(&apply) {
+        for message in collision_messages(&deploy) {
             assert!(
                 message.contains(
                     "package 'alpha' (dotfiles[0]) and package 'beta' (dotfiles[0]) \
@@ -18918,16 +18986,16 @@ mod cross_spec_collisions {
         package_on(&dirs, "alpha", "~/.x");
         standalone_on(&dirs, "loose", &target.display().to_string());
 
-        let apply = collect_events(
+        let deploy = collect_events(
             dirs.service_with_home(&home)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
 
-        assert_eq!(refused_count(&apply), 2, "{:?}", warning_messages(&apply));
+        assert_eq!(refused_count(&deploy), 2, "{:?}", warning_messages(&deploy));
         assert!(!target.exists());
-        let messages = collision_messages(&apply);
+        let messages = collision_messages(&deploy);
         assert_eq!(messages.len(), 2, "{messages:?}");
         assert!(
             messages
@@ -18946,21 +19014,21 @@ mod cross_spec_collisions {
 
     // Deploying the one package a run names would overwrite the other spec's file.
     #[tokio::test]
-    async fn applying_one_package_refuses_its_entry_that_another_spec_deploys() {
+    async fn deploying_one_package_refuses_its_entry_that_another_spec_deploys() {
         let dirs = TestDirs::new();
         let home = dirs.target_dir.clone();
         package_on(&dirs, "alpha", "~/.x");
         package_on(&dirs, "beta", "~/.x");
 
-        let apply = collect_events(
+        let deploy = collect_events(
             dirs.service_with_home(&home)
-                .apply("alpha", ApplyOptions::default())
+                .deploy("alpha", DeployOptions::default())
                 .await,
         )
         .await;
 
         assert_eq!(
-            refusals(&apply),
+            refusals(&deploy),
             vec![(Condition::Collision, Location::Entry)]
         );
         assert!(!home.join(".x").exists());
@@ -18981,17 +19049,17 @@ mod cross_spec_collisions {
              environments:\n  test:\n    install: \"echo installed\"\n",
         );
 
-        let apply = collect_events(
+        let deploy = collect_events(
             dirs.service_with_home(&home)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
 
         assert!(
-            collision_messages(&apply).is_empty(),
+            collision_messages(&deploy).is_empty(),
             "{:?}",
-            warning_messages(&apply)
+            warning_messages(&deploy)
         );
         assert_eq!(std::fs::read_to_string(home.join(".x")).unwrap(), "alpha");
     }
@@ -19006,18 +19074,18 @@ mod cross_spec_collisions {
         std::fs::create_dir_all(dirs.package_dir.join("beta")).unwrap();
         create_package_with_dotfiles(&dirs.package_dir, "beta", &[("beta/missing", "~/.x")]);
 
-        let apply = collect_events(
+        let deploy = collect_events(
             dirs.service_with_home(&home)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
 
         assert_eq!(
-            collision_messages(&apply).len(),
+            collision_messages(&deploy).len(),
             2,
             "{:?}",
-            warning_messages(&apply)
+            warning_messages(&deploy)
         );
         assert!(!home.join(".x").exists());
     }
@@ -19030,21 +19098,21 @@ mod cross_spec_collisions {
         package_on(&dirs, "alpha", "~/.a");
         standalone_on(&dirs, "loose", "~/.b");
 
-        let apply = collect_events(
+        let deploy = collect_events(
             dirs.service_with_home(&home)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
 
-        assert_eq!(refused_count(&apply), 0, "{:?}", warning_messages(&apply));
+        assert_eq!(refused_count(&deploy), 0, "{:?}", warning_messages(&deploy));
         assert_eq!(std::fs::read_to_string(home.join(".a")).unwrap(), "alpha");
         assert_eq!(std::fs::read_to_string(home.join(".b")).unwrap(), "loose");
     }
 }
 
 // A track of a file another spec already deploys would make a second entry for
-// it, which apply then refuses with the first. Track refuses instead, and names
+// it, which deploy then refuses with the first. Track refuses instead, and names
 // the spec that has it.
 mod track_refuses_another_specs_file {
     use super::*;
@@ -19082,7 +19150,7 @@ mod track_refuses_another_specs_file {
         assert!(failure.contains("package 'ruby'"), "{failure}");
         assert!(
             failure.contains(&format!(
-                "selfie package track-dotfile ruby {}",
+                "selfie dotfiles track --package ruby {}",
                 file.display()
             )),
             "{failure}"
@@ -19243,7 +19311,7 @@ mod track_refuses_another_specs_file {
         let failure = failure_message(&events);
         assert!(
             failure.contains(&format!(
-                "selfie package track-dotfile ruby '{}'",
+                "selfie dotfiles track --package ruby '{}'",
                 file.display()
             )),
             "{failure}"
@@ -19359,7 +19427,8 @@ mod collection_findings {
         spec_in(&dirs.dotfiles_dir, "zzz.yml", "zzz", &target);
         spec_in(&dirs.dotfiles_dir, "zzz.yaml", "zzz", &target);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         let refused_name = |name: &str| {
             events.iter().position(|e| {
@@ -19419,7 +19488,7 @@ mod collection_findings {
         }
 
         let carried_on =
-            collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         // Read from the event worded from parts alone, so the warning sent as a
         // String instead is not found.
         let notice = carried_on
@@ -19439,7 +19508,8 @@ mod collection_findings {
         );
 
         let dirs = dirs.stopping_on_error(true);
-        let stopped = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let stopped =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         let failure = failure_message(&stopped);
         assert!(
             failure.contains("the standalone dotfiles directory could not be read"),
@@ -19447,11 +19517,11 @@ mod collection_findings {
         );
     }
 
-    // A named apply still says why the dotfiles directory was not read, though it
+    // A named deploy still says why the dotfiles directory was not read, though it
     // counts no refusal of its own for it.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_named_apply_still_says_the_dotfiles_directory_could_not_be_read() {
+    async fn a_named_deploy_still_says_the_dotfiles_directory_could_not_be_read() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dirs = TestDirs::new();
@@ -19473,7 +19543,7 @@ mod collection_findings {
 
         let events = collect_events(
             dirs.service_with_dotfiles()
-                .apply("app", ApplyOptions::default())
+                .deploy("app", DeployOptions::default())
                 .await,
         )
         .await;
@@ -19489,7 +19559,7 @@ mod collection_findings {
     }
 }
 
-// The package each deploy-state record names, which is what lets `apply <name>`
+// The package each deploy-state record names, which is what lets `deploy <name>`
 // tell its own records from another package's.
 mod recorded_package {
     use super::*;
@@ -19500,10 +19570,10 @@ mod recorded_package {
         selfie::yaml::parse(&written).expect("state file parses")
     }
 
-    // Recorded by the spec's file name with case folded, the name `apply <name>`
+    // Recorded by the spec's file name with case folded, the name `deploy <name>`
     // matches on, and not by the `name:` field.
     #[tokio::test]
-    async fn apply_records_the_folded_spec_name_of_the_package() {
+    async fn deploy_records_the_folded_spec_name_of_the_package() {
         let dirs = TestDirs::new();
         std::fs::create_dir_all(dirs.package_dir.join("app")).unwrap();
         std::fs::write(dirs.package_dir.join("app/rc"), "x").unwrap();
@@ -19517,7 +19587,8 @@ mod recorded_package {
             ),
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         assert_eq!(refused_count(&events), 0, "{events:?}");
 
         let state = state_in(&dirs);
@@ -19528,7 +19599,7 @@ mod recorded_package {
     }
 
     // Track is given the name as typed, which may carry capitals; what it
-    // records must match what apply records for the spec it wrote.
+    // records must match what deploy records for the spec it wrote.
     #[tokio::test]
     async fn track_records_the_folded_spec_name_not_the_name_as_typed() {
         let dirs = TestDirs::new();
@@ -19557,7 +19628,7 @@ mod recorded_package {
     }
 
     // Track knows which directory holds the spec it wrote beside the copy, so its
-    // record names it, as apply's would.
+    // record names it, as deploy's would.
     #[tokio::test]
     async fn track_records_the_directory_its_copy_is_in() {
         use selfie::package::event::BaseKind;
@@ -19681,20 +19752,20 @@ mod orphans {
         std::fs::write(dirs.target_dir.join(file), "the user's copy").unwrap();
     }
 
-    async fn run_apply_all(dirs: &TestDirs) -> Vec<PackageEvent> {
-        collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await
+    async fn run_deploy_all(dirs: &TestDirs) -> Vec<PackageEvent> {
+        collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await
     }
 
-    async fn run_apply(dirs: &TestDirs, name: &str) -> Vec<PackageEvent> {
-        collect_events(dirs.service().apply(name, ApplyOptions::default()).await).await
+    async fn run_deploy(dirs: &TestDirs, name: &str) -> Vec<PackageEvent> {
+        collect_events(dirs.service().deploy(name, DeployOptions::default()).await).await
     }
 
     async fn run_dry_run(dirs: &TestDirs) -> Vec<PackageEvent> {
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run: true,
-            ..ApplyOptions::default()
+            ..DeployOptions::default()
         };
-        collect_events(dirs.service().apply_all(options).await).await
+        collect_events(dirs.service().deploy_all(options).await).await
     }
 
     async fn run_drift(dirs: &TestDirs) -> Vec<PackageEvent> {
@@ -19709,13 +19780,13 @@ mod orphans {
     // and left as it was; the entry's new target, which the run just recorded, is
     // not reported.
     #[tokio::test]
-    async fn a_moved_target_is_reported_by_apply_and_drift_and_kept() {
+    async fn a_moved_target_is_reported_by_deploy_and_drift_and_kept() {
         let dirs = TestDirs::new();
         package(&dirs, "app", &["new"]);
         seed(&dirs, &target(&dirs, "old"), "app/old", Some("app"));
         leave_file(&dirs, "old");
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert_eq!(
             orphans(&events),
             vec![("app/old".to_string(), target(&dirs, "old"))]
@@ -19726,11 +19797,11 @@ mod orphans {
         match get_operation_result(&events).unwrap() {
             OperationResult::Success(success) => {
                 assert!(!success.had_refusals());
-                let OperationSuccess::DotfilesApplied {
+                let OperationSuccess::DotfilesDeployed {
                     steps_completed, ..
                 } = success
                 else {
-                    panic!("expected DotfilesApplied, got {success:?}");
+                    panic!("expected DotfilesDeployed, got {success:?}");
                 };
                 assert_eq!(
                     steps_completed.total, 1,
@@ -19758,7 +19829,7 @@ mod orphans {
     // Once the file is gone, only a run that writes drops its record, and it
     // reports nothing.
     #[tokio::test]
-    async fn a_gone_orphan_is_dropped_by_apply_and_kept_by_drift_and_a_dry_run() {
+    async fn a_gone_orphan_is_dropped_by_deploy_and_kept_by_drift_and_a_dry_run() {
         let dirs = TestDirs::new();
         package(&dirs, "app", &["new"]);
         seed(&dirs, &target(&dirs, "old"), "app/old", Some("app"));
@@ -19771,7 +19842,7 @@ mod orphans {
         assert!(orphans(&events).is_empty(), "{events:?}");
         assert!(recorded(&dirs, &target(&dirs, "old")));
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert!(orphans(&events).is_empty(), "{events:?}");
         assert_eq!(orphan_count(&events), 0);
         assert!(!recorded(&dirs, &target(&dirs, "old")));
@@ -19809,7 +19880,7 @@ mod orphans {
         let old = dirs.target_dir.join("vol/old").display().to_string();
         seed(&dirs, &old, "app/old", Some("app"));
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert_eq!(orphans(&events), vec![("app/old".to_string(), old.clone())]);
         assert!(recorded(&dirs, &old));
     }
@@ -19825,12 +19896,12 @@ mod orphans {
         let old = looped.join("old").display().to_string();
         seed(&dirs, &old, "app/old", Some("app"));
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert_eq!(orphans(&events), vec![("app/old".to_string(), old.clone())]);
         assert!(recorded(&dirs, &old));
     }
 
-    // An entry apply refuses still names its target, so its record is neither
+    // An entry deploy refuses still names its target, so its record is neither
     // reported nor dropped, even with the file gone.
     #[tokio::test]
     async fn a_refused_entry_keeps_its_gone_targets_record() {
@@ -19839,7 +19910,7 @@ mod orphans {
         std::fs::remove_file(dirs.package_dir.join("app/kept")).unwrap();
         seed(&dirs, &target(&dirs, "kept"), "app/kept", Some("app"));
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert_eq!(refused_count(&events), 1, "{events:?}");
         assert!(orphans(&events).is_empty(), "{events:?}");
         assert!(recorded(&dirs, &target(&dirs, "kept")));
@@ -19858,7 +19929,7 @@ mod orphans {
         leave_file(&dirs, "present");
         leave_file(&dirs, "app-old");
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert!(orphans(&events).is_empty(), "{events:?}");
         assert_eq!(skipped_checks(&events), 1, "{events:?}");
         assert!(
@@ -19869,9 +19940,9 @@ mod orphans {
         );
         assert!(recorded(&dirs, &target(&dirs, "gone")));
 
-        // A named apply hides the warning naming the spec, so its own warning is
+        // A named deploy hides the warning naming the spec, so its own warning is
         // the only place the spec is named.
-        let events = run_apply(&dirs, "app").await;
+        let events = run_deploy(&dirs, "app").await;
         assert!(
             warning_messages(&events)
                 .iter()
@@ -19957,7 +20028,7 @@ mod orphans {
         }
         seed(&dirs, &target(&dirs, "old"), "app/old", Some("app"));
         leave_file(&dirs, "old");
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
 
         let events = run_drift(&dirs).await;
         assert_eq!(skipped_checks(&events), 0, "{events:?}");
@@ -20080,7 +20151,7 @@ mod orphans {
 
     // Track records the target expanded, and the survey must build the same key
     // from the `~` form the spec holds, or every tracked file reads as orphaned
-    // on its first apply.
+    // on its first deploy.
     #[tokio::test]
     async fn a_tracked_file_under_home_is_never_an_orphan() {
         let dirs = TestDirs::new();
@@ -20106,7 +20177,7 @@ mod orphans {
             );
         }
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
         assert!(orphans(&events).is_empty(), "{events:?}");
         assert_eq!(skipped_checks(&events), 0, "{events:?}");
         let events = collect_events(service.check_drift().await).await;
@@ -20114,9 +20185,9 @@ mod orphans {
         assert_eq!(state_in(&dirs).entries().len(), 2);
     }
 
-    // `apply <name>` speaks only of its own package's records.
+    // `deploy <name>` speaks only of its own package's records.
     #[tokio::test]
-    async fn a_named_apply_reports_only_its_own_packages_orphans() {
+    async fn a_named_deploy_reports_only_its_own_packages_orphans() {
         let dirs = TestDirs::new();
         package(&dirs, "alpha", &["a"]);
         package(&dirs, "beta", &["b"]);
@@ -20127,16 +20198,16 @@ mod orphans {
             leave_file(&dirs, file);
         }
 
-        let events = run_apply(&dirs, "Alpha").await;
+        let events = run_deploy(&dirs, "Alpha").await;
         assert_eq!(
             orphans(&events),
             vec![("alpha/a-old".to_string(), target(&dirs, "a-old"))]
         );
         assert_eq!(orphan_count(&events), 1);
 
-        // A record naming no package belongs to no named apply; apply-all reports
+        // A record naming no package belongs to no named deploy; deploy-all reports
         // it, naming no package.
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert_eq!(orphans(&events).len(), 3, "{events:?}");
         assert_eq!(
             orphan_packages(&events),
@@ -20147,43 +20218,43 @@ mod orphans {
     // A target two packages deploy to is recorded under whichever wrote it last.
     // When that one drops its entry, the other still deploys there.
     #[tokio::test]
-    async fn a_named_apply_judges_against_every_package() {
+    async fn a_named_deploy_judges_against_every_package() {
         let dirs = TestDirs::new();
         package(&dirs, "alpha", &["shared"]);
         package(&dirs, "beta", &["b"]);
         seed(&dirs, &target(&dirs, "shared"), "beta/shared", Some("beta"));
         leave_file(&dirs, "shared");
 
-        let events = run_apply(&dirs, "beta").await;
+        let events = run_deploy(&dirs, "beta").await;
         assert!(orphans(&events).is_empty(), "{events:?}");
         assert!(recorded(&dirs, &target(&dirs, "shared")));
     }
 
-    // A named apply drops its own gone records and leaves another package's.
+    // A named deploy drops its own gone records and leaves another package's.
     #[tokio::test]
-    async fn a_named_apply_drops_only_its_own_gone_records() {
+    async fn a_named_deploy_drops_only_its_own_gone_records() {
         let dirs = TestDirs::new();
         package(&dirs, "alpha", &["a"]);
         package(&dirs, "beta", &["b"]);
         seed(&dirs, &target(&dirs, "a-old"), "alpha/a-old", Some("alpha"));
         seed(&dirs, &target(&dirs, "b-old"), "beta/b-old", Some("beta"));
 
-        let events = run_apply(&dirs, "alpha").await;
+        let events = run_deploy(&dirs, "alpha").await;
         assert!(orphans(&events).is_empty(), "{events:?}");
         assert!(!recorded(&dirs, &target(&dirs, "a-old")));
         assert!(recorded(&dirs, &target(&dirs, "b-old")));
     }
 
-    // A record written before `package` existed is attributed by the next apply
+    // A record written before `package` existed is attributed by the next deploy
     // that writes, when exactly one package deploys to it, and not by a dry run.
     // A target two packages name is refused for both, and its record is left
     // unattributed rather than guessed.
     #[tokio::test]
-    async fn a_legacy_record_is_attributed_by_an_apply() {
+    async fn a_legacy_record_is_attributed_by_a_deploy() {
         let dirs = TestDirs::new();
         package(&dirs, "alpha", &["a", "shared"]);
         package(&dirs, "beta", &["shared"]);
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
         let mut state = state_in(&dirs);
         let key = target(&dirs, "a");
         let entry = state.get(&key).unwrap().clone();
@@ -20201,7 +20272,7 @@ mod orphans {
             None
         );
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert_eq!(
             refused_count(&events),
             2,
@@ -20220,12 +20291,12 @@ mod orphans {
     }
 
     // A record that names no base, in sync with its source, gains one from the
-    // next apply that writes, and keeps its package.
+    // next deploy that writes, and keeps its package.
     #[tokio::test]
-    async fn an_apply_places_an_in_sync_record_and_keeps_its_package() {
+    async fn a_deploy_places_an_in_sync_record_and_keeps_its_package() {
         let dirs = TestDirs::new();
         package(&dirs, "alpha", &["a"]);
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
         // The record keeps its package, so the orphan check has nothing to
         // attribute and its own save cannot carry the placement.
         let mut state = state_in(&dirs);
@@ -20244,7 +20315,7 @@ mod orphans {
             None
         );
 
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
         let state = state_in(&dirs);
         let a = state.get(&target(&dirs, "a")).unwrap();
         assert_eq!(
@@ -20267,7 +20338,7 @@ mod orphans {
     async fn a_placement_that_cannot_be_saved_only_warns() {
         let dirs = TestDirs::new();
         package(&dirs, "alpha", &["a"]);
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
         let mut state = state_in(&dirs);
         let key = target(&dirs, "a");
         let entry = state.get(&key).unwrap().clone();
@@ -20279,7 +20350,7 @@ mod orphans {
         .unwrap();
         // The save fails after the run's own write check has passed, as on a
         // full disk: permissions that refuse it are refused before the run.
-        let events = apply_refusing_state_writes(&dirs).await;
+        let events = deploy_refusing_state_writes(&dirs).await;
 
         assert!(
             matches!(
@@ -20346,7 +20417,7 @@ mod orphans {
         let dirs = TestDirs::new();
         package(&dirs, "alpha", &["a"]);
         package(&dirs, "beta", &["b"]);
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
         let key = target(&dirs, "a");
         assert_eq!(base_of(&dirs, &key), Some(BaseKind::PackageDirectory));
         let checksum = state_in(&dirs).get(&key).unwrap().checksum().to_string();
@@ -20358,7 +20429,7 @@ mod orphans {
             Some(BaseKind::PackageDirectory),
             "a dry run changes no record"
         );
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert!(
             events.iter().any(|e| matches!(
                 e,
@@ -20374,13 +20445,13 @@ mod orphans {
         assert_eq!(a.checksum(), checksum, "placing keeps the checksum");
 
         move_spec("alpha", &dirs.dotfiles_dir, &dirs.package_dir);
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
         assert_eq!(base_of(&dirs, &key), Some(BaseKind::PackageDirectory));
 
         move_spec("alpha", &dirs.package_dir, &dirs.dotfiles_dir);
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
         std::fs::remove_file(dirs.dotfiles_dir.join("alpha.yml")).unwrap();
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert_eq!(
             orphan_bases(&events),
             vec![Some((
@@ -20391,11 +20462,11 @@ mod orphans {
         );
     }
 
-    // An apply that finds its one target in sync with a record already in place
+    // A deploy that finds its one target in sync with a record already in place
     // attempts no state write: every write is refused, and an attempted one
     // would warn.
-    async fn assert_an_apply_writes_no_state(dirs: &TestDirs) {
-        let events = apply_refusing_state_writes(dirs).await;
+    async fn assert_a_deploy_writes_no_state(dirs: &TestDirs) {
+        let events = deploy_refusing_state_writes(dirs).await;
         assert_eq!(entries_up_to_date_count(&events), 1, "{events:#?}");
         assert!(
             !events.iter().any(|e| matches!(
@@ -20418,7 +20489,7 @@ mod orphans {
         let dirs = TestDirs::new();
         package(&dirs, "alpha", &["a"]);
         package(&dirs, "beta", &["b"]);
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
         let key = target(&dirs, "a");
         std::fs::remove_file(dirs.package_dir.join("alpha.yml")).unwrap();
         let gamma = dirs.dotfiles_dir.join("gamma");
@@ -20426,7 +20497,7 @@ mod orphans {
         std::fs::rename(dirs.package_dir.join("alpha/a"), gamma.join("a")).unwrap();
         create_package_with_dotfiles(&dirs.dotfiles_dir, "gamma", &[("gamma/a", &key)]);
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
 
         assert!(
             events.iter().any(|e| matches!(
@@ -20452,7 +20523,7 @@ mod orphans {
 
         let dirs = TestDirs::new();
         package(&dirs, "alpha", &["a"]);
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
         let key = target(&dirs, "a");
         std::fs::remove_file(dirs.package_dir.join("alpha.yml")).unwrap();
         let gamma = dirs.dotfiles_dir.join("gamma");
@@ -20462,7 +20533,7 @@ mod orphans {
         std::fs::write(dirs.package_dir.join("broken.yml"), "name: [unclosed\n").unwrap();
         seed(&dirs, &target(&dirs, "unjudged"), "broken/unjudged", None);
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
 
         assert_eq!(skipped_checks(&events), 1, "the check stopped: {events:#?}");
         let state = state_in(&dirs);
@@ -20474,22 +20545,22 @@ mod orphans {
 
     // A spec beside one that cannot be loaded, which may name the same target,
     // still deploys. Its record follows it to its new directory once, and the
-    // next apply finds it in place and writes nothing.
+    // next deploy finds it in place and writes nothing.
     #[tokio::test]
     async fn a_record_beside_an_unloadable_spec_is_placed_once() {
         use selfie::package::event::BaseKind;
 
         let dirs = TestDirs::new();
         package(&dirs, "alpha", &["a"]);
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
         let key = target(&dirs, "a");
         move_spec("alpha", &dirs.package_dir, &dirs.dotfiles_dir);
         std::fs::write(dirs.package_dir.join("broken.yml"), "name: [unclosed\n").unwrap();
 
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
         assert_eq!(base_of(&dirs, &key), Some(BaseKind::DotfilesDirectory));
 
-        let events = apply_refusing_state_writes(&dirs).await;
+        let events = deploy_refusing_state_writes(&dirs).await;
         assert!(
             !events.iter().any(|e| matches!(
                 e,
@@ -20509,15 +20580,15 @@ mod orphans {
     async fn an_in_sync_record_already_in_place_is_not_saved_again() {
         let dirs = TestDirs::new();
         package(&dirs, "alpha", &["a"]);
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
 
-        assert_an_apply_writes_no_state(&dirs).await;
+        assert_a_deploy_writes_no_state(&dirs).await;
     }
 
-    // A record track wrote is spelled as apply spells it, so the first apply
+    // A record track wrote is spelled as deploy spells it, so the first deploy
     // after a track finds it in place and writes nothing.
     #[tokio::test]
-    async fn a_tracked_record_is_not_saved_again_by_an_apply() {
+    async fn a_tracked_record_is_not_saved_again_by_a_deploy() {
         let dirs = TestDirs::new();
         let rc = dirs.target_dir.join("starship.toml");
         std::fs::write(&rc, "format").unwrap();
@@ -20529,7 +20600,7 @@ mod orphans {
         .await;
         assert!(recorded(&dirs, &rc.display().to_string()));
 
-        assert_an_apply_writes_no_state(&dirs).await;
+        assert_a_deploy_writes_no_state(&dirs).await;
     }
 
     // Two specs deploying one target are both refused before anything is read,
@@ -20543,7 +20614,7 @@ mod orphans {
 
         let dirs = TestDirs::new();
         package(&dirs, "app", &["rc"]);
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
         let key = target(&dirs, "rc");
         assert_eq!(base_of(&dirs, &key), Some(BaseKind::PackageDirectory));
         let other = dirs.dotfiles_dir.join("other");
@@ -20551,7 +20622,7 @@ mod orphans {
         std::fs::write(other.join("rc"), "app rc").unwrap();
         create_package_with_dotfiles(&dirs.dotfiles_dir, "other", &[("other/rc", &key)]);
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
 
         // The record is asserted before the count, so that a run without the
         // refusal fails on what it did to the record.
@@ -20562,8 +20633,8 @@ mod orphans {
         assert_eq!(refused_count(&events), 2, "{events:#?}");
     }
 
-    // An apply of everything whose every write to the state file fails.
-    async fn apply_refusing_state_writes(dirs: &TestDirs) -> Vec<PackageEvent> {
+    // A deploy of everything whose every write to the state file fails.
+    async fn deploy_refusing_state_writes(dirs: &TestDirs) -> Vec<PackageEvent> {
         let fs = StateWritesFailAfter {
             inner: RealFileSystem,
             state_file: dirs.state_dir.join("deploy-state.yml"),
@@ -20571,19 +20642,19 @@ mod orphans {
         };
         collect_events(
             dirs.service_with_fs(fs, FakeCommandRunner::new())
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await
     }
 
-    // A named apply attributes only its own package's records.
+    // A named deploy attributes only its own package's records.
     #[tokio::test]
-    async fn a_named_apply_attributes_only_its_own_records() {
+    async fn a_named_deploy_attributes_only_its_own_records() {
         let dirs = TestDirs::new();
         package(&dirs, "alpha", &["a"]);
         package(&dirs, "beta", &["b"]);
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
         let mut state = state_in(&dirs);
         for key in [target(&dirs, "a"), target(&dirs, "b")] {
             let entry = state.get(&key).unwrap().clone();
@@ -20595,7 +20666,7 @@ mod orphans {
         )
         .unwrap();
 
-        run_apply(&dirs, "alpha").await;
+        run_deploy(&dirs, "alpha").await;
         let state = state_in(&dirs);
         assert_eq!(
             state.get(&target(&dirs, "a")).unwrap().package(),
@@ -20627,7 +20698,7 @@ mod orphans {
 
         let token = CancellationToken::new();
         let service = dirs.service_canceling_on_read(&source, token.clone());
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
         assert!(orphans(&events).is_empty(), "{events:?}");
         assert!(recorded(&dirs, &target(&dirs, "gone")));
     }
@@ -20639,7 +20710,7 @@ mod orphans {
         std::fs::remove_file(dirs.package_dir.join("app/missing")).unwrap();
         seed(&dirs, &target(&dirs, "gone"), "app/gone", Some("app"));
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert!(
             matches!(
                 get_operation_result(&events),
@@ -20657,10 +20728,10 @@ mod orphans {
         let dirs = TestDirs::new();
         package(&dirs, "app", &["new"]);
         // Deployed, so its record is right and the tidy is the run's only write.
-        run_apply_all(&dirs).await;
+        run_deploy_all(&dirs).await;
         seed(&dirs, &target(&dirs, "gone"), "app/gone", Some("app"));
 
-        let events = apply_refusing_state_writes(&dirs).await;
+        let events = deploy_refusing_state_writes(&dirs).await;
         let tidy = warning_messages(&events)
             .into_iter()
             .filter(|message| message.contains("Could not tidy the deploy state"))
@@ -20689,7 +20760,7 @@ mod orphans {
         seed(&dirs, &target(&dirs, "old"), "app/old", Some("app"));
         leave_file(&dirs, "old");
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert_eq!(
             orphans(&events),
             vec![("app/old".to_string(), target(&dirs, "old"))]
@@ -20721,7 +20792,7 @@ mod orphans {
         std::fs::write(dirs.target_dir.join("Rc"), "rc").unwrap();
         seed(&dirs, &target(&dirs, "Rc"), "app/rc", Some("app"));
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert!(orphans(&events).is_empty(), "{events:?}");
         assert!(recorded(&dirs, &target(&dirs, "Rc")), "the record is kept");
     }
@@ -20740,7 +20811,7 @@ mod orphans {
         seed(&dirs, &target(&dirs, "gone"), "app/gone", Some("app"));
         leave_file(&dirs, "present");
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert!(orphans(&events).is_empty(), "{events:?}");
         assert_eq!(skipped_checks(&events), 1, "{events:?}");
         assert!(
@@ -20787,7 +20858,7 @@ mod orphans {
     }
 
     // A record naming a package that no longer deploys its target is corrected to
-    // the one package that does, by a named apply of that package too.
+    // the one package that does, by a named deploy of that package too.
     #[tokio::test]
     async fn a_record_naming_a_stale_package_is_attributed_to_the_producer() {
         let dirs = TestDirs::new();
@@ -20796,7 +20867,7 @@ mod orphans {
         let a = target(&dirs, "a");
         seed(&dirs, &a, "alpha/a", Some("renamed"));
 
-        run_apply(&dirs, "alpha").await;
+        run_deploy(&dirs, "alpha").await;
         assert_eq!(state_in(&dirs).get(&a).unwrap().package(), Some("alpha"));
     }
 
@@ -20813,8 +20884,8 @@ mod orphans {
         let token = CancellationToken::new();
         let service =
             dirs.service_canceling_on_read(&dirs.target_dir.join("present"), token.clone());
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
-        assert_canceled_without_counts(&events, selfie::package::event::Cancellation::Apply);
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
+        assert_canceled_without_counts(&events, selfie::package::event::Cancellation::Deploy);
         assert!(recorded(&dirs, &target(&dirs, "gone")));
 
         // Drift writes nothing, but a cancel during its check still makes the
@@ -20833,7 +20904,7 @@ mod orphans {
         package(&dirs, "app", &["new"]);
         seed(&dirs, "relative/rc", "app/rc", Some("app"));
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert!(orphans(&events).is_empty(), "{events:?}");
         assert!(recorded(&dirs, "relative/rc"));
     }
@@ -20863,7 +20934,7 @@ mod orphans {
         leave_file(&dirs, "gitconfig");
         seed(&dirs, &target(&dirs, "gone"), "git/gone", Some("git"));
 
-        let events = run_apply_all(&dirs).await;
+        let events = run_deploy_all(&dirs).await;
         assert!(orphans(&events).is_empty(), "{events:?}");
         assert!(
             warning_messages(&events)
@@ -20875,7 +20946,7 @@ mod orphans {
     }
 }
 
-// How apply's events name a dotfile's source: with the base directory it was
+// How deploy's events name a dotfile's source: with the base directory it was
 // read from, so no consumer has to guess which directory a relative path means.
 mod event_sources {
     use super::*;
@@ -20895,7 +20966,7 @@ mod event_sources {
         let service = dirs.service_with_runner(FakeCommandRunner::new());
         collect_events(
             service
-                .apply_all(ApplyOptions {
+                .deploy_all(DeployOptions {
                     dry_run: true,
                     ..Default::default()
                 })
@@ -21104,11 +21175,12 @@ mod refusals_grouped_by_reason {
     }
 
     #[tokio::test]
-    async fn apply_reports_each_reason_once() {
+    async fn deploy_reports_each_reason_once() {
         let dirs = TestDirs::new();
         let target = fixture(&dirs);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_grouped(&events);
         assert!(target.exists(), "the readable package still deploys");
@@ -21123,7 +21195,7 @@ mod refusals_grouped_by_reason {
             .unwrap();
         assert!(last_refusal < first_deploy, "{events:#?}");
         match get_operation_result(&events) {
-            Some(OperationResult::Success(OperationSuccess::DotfilesApplied {
+            Some(OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 refused_count,
                 deployed_count,
                 ..
@@ -21131,7 +21203,7 @@ mod refusals_grouped_by_reason {
                 assert_eq!(*refused_count, 4);
                 assert_eq!(*deployed_count, 1);
             }
-            other => panic!("expected an apply result, got {other:?}"),
+            other => panic!("expected a deploy result, got {other:?}"),
         }
     }
 
@@ -21147,7 +21219,7 @@ mod refusals_grouped_by_reason {
     }
 }
 
-// apply and track ask whether the state directory takes a new file before they
+// deploy and track ask whether the state directory takes a new file before they
 // write anything, so a deploy they could not record never happens.
 #[cfg(unix)]
 mod a_state_directory_that_refuses_new_files {
@@ -21175,13 +21247,13 @@ mod a_state_directory_that_refuses_new_files {
             .any(|e| matches!(e, PackageEvent::DotfileDeployed { .. }))
     }
 
-    async fn apply(dirs: &TestDirs, options: ApplyOptions) -> Vec<PackageEvent> {
-        collect_events(dirs.service().apply_all(options).await).await
+    async fn deploy(dirs: &TestDirs, options: DeployOptions) -> Vec<PackageEvent> {
+        collect_events(dirs.service().deploy_all(options).await).await
     }
 
     // The state directory is not there yet, and its parent will not take it.
     #[tokio::test]
-    async fn apply_refuses_before_writing_when_the_state_directory_cannot_be_created() {
+    async fn deploy_refuses_before_writing_when_the_state_directory_cannot_be_created() {
         let dirs = TestDirs::new();
         let target = one_new_target(&dirs);
         std::fs::remove_dir(&dirs.state_dir).unwrap();
@@ -21191,7 +21263,7 @@ mod a_state_directory_that_refuses_new_files {
             return;
         };
 
-        let events = apply(&dirs, ApplyOptions::default()).await;
+        let events = deploy(&dirs, DeployOptions::default()).await;
 
         let failure = failure_message(&events);
         assert!(
@@ -21210,10 +21282,10 @@ mod a_state_directory_that_refuses_new_files {
 
     // The state directory exists and holds a state, but will not take a new file.
     #[tokio::test]
-    async fn apply_refuses_before_writing_when_the_state_directory_is_read_only() {
+    async fn deploy_refuses_before_writing_when_the_state_directory_is_read_only() {
         let dirs = TestDirs::new();
         let target = one_new_target(&dirs);
-        apply(&dirs, ApplyOptions::default()).await;
+        deploy(&dirs, DeployOptions::default()).await;
         let state_file = dirs.state_dir.join("deploy-state.yml");
         let before = std::fs::read(&state_file).expect("the first run recorded the target");
         std::fs::remove_file(&target).unwrap();
@@ -21222,7 +21294,7 @@ mod a_state_directory_that_refuses_new_files {
             return;
         };
 
-        let events = apply(&dirs, ApplyOptions::default()).await;
+        let events = deploy(&dirs, DeployOptions::default()).await;
 
         let failure = failure_message(&events);
         assert!(
@@ -21242,7 +21314,7 @@ mod a_state_directory_that_refuses_new_files {
         let target = one_new_target(&dirs);
         std::fs::remove_dir(&dirs.state_dir).unwrap();
 
-        let events = apply(&dirs, ApplyOptions::default()).await;
+        let events = deploy(&dirs, DeployOptions::default()).await;
 
         assert!(
             matches!(
@@ -21264,12 +21336,12 @@ mod a_state_directory_that_refuses_new_files {
             eprintln!("SKIP: mode bits ignored");
             return;
         };
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run: true,
-            ..ApplyOptions::default()
+            ..DeployOptions::default()
         };
 
-        let events = apply(&dirs, options).await;
+        let events = deploy(&dirs, options).await;
 
         assert!(
             matches!(
@@ -21282,7 +21354,7 @@ mod a_state_directory_that_refuses_new_files {
             warning_messages(&events)
                 .iter()
                 .any(|w| w.contains("deploy state cannot be written")
-                    && w.contains("A real apply stops before its first write")),
+                    && w.contains("A real deploy stops before its first write")),
             "{events:?}"
         );
         assert!(!target.exists());
@@ -21294,13 +21366,13 @@ mod a_state_directory_that_refuses_new_files {
     async fn a_run_with_nothing_to_record_does_not_need_the_state_written() {
         let dirs = TestDirs::new();
         let target = one_new_target(&dirs);
-        apply(&dirs, ApplyOptions::default()).await;
+        deploy(&dirs, DeployOptions::default()).await;
         let Some(_restore) = made_unwritable(&dirs.state_dir) else {
             eprintln!("SKIP: mode bits ignored");
             return;
         };
 
-        let events = apply(&dirs, ApplyOptions::default()).await;
+        let events = deploy(&dirs, DeployOptions::default()).await;
 
         assert!(
             matches!(
@@ -21326,7 +21398,7 @@ mod a_state_directory_that_refuses_new_files {
 
         let events = collect_events(
             dirs.service_with_fs(fs, FakeCommandRunner::new())
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -21356,7 +21428,7 @@ mod a_state_directory_that_refuses_new_files {
 
         let events = collect_events(
             dirs.service_with_runner(runner)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -21390,7 +21462,7 @@ mod a_state_directory_that_refuses_new_files {
 
         let events = collect_events(
             dirs.service_with_runner(runner)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -21424,7 +21496,7 @@ mod a_state_directory_that_refuses_new_files {
 
         let events = collect_events(
             dirs.service_with_runner(runner)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -21460,7 +21532,7 @@ mod a_state_directory_that_refuses_new_files {
         };
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
-        let events = apply(&dirs, counting_resolver(&asked)).await;
+        let events = deploy(&dirs, counting_resolver(&asked)).await;
 
         assert!(
             failure_message(&events).contains("Stopped with nothing written"),
@@ -21563,7 +21635,7 @@ mod drift_reports_its_type {
                 "bat",
                 &[("bat.conf", target.to_str().unwrap())],
             );
-            collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
             assert!(target.exists(), "control: the target deployed");
             if edit_source {
                 std::fs::write(dirs.package_dir.join("bat.conf"), "two").unwrap();
@@ -21650,7 +21722,7 @@ mod drift_reports_its_type {
     async fn a_deployed_target_that_was_removed_is_not_new() {
         let dirs = TestDirs::new();
         undeployed(&dirs, [("a", None), ("b", None), ("c", None)]);
-        collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         std::fs::remove_file(dirs.target_dir.join("a")).unwrap();
 
         let events = collect_events(dirs.service().check_drift().await).await;
@@ -21678,8 +21750,8 @@ mod drift_reports_its_type {
         assert_eq!(counts(&events), (0, 0, 3, 3), "{events:#?}");
     }
 
-    // An apply cannot record anything in a state directory it may not write or
-    // create, so drift names no entry as one an apply would settle, and says why.
+    // A deploy cannot record anything in a state directory it may not write or
+    // create, so drift names no entry as one a deploy would settle, and says why.
     #[cfg(unix)]
     #[tokio::test]
     async fn every_unrecorded_entry_is_not_tracked_when_the_records_cannot_be_written() {
@@ -21734,8 +21806,8 @@ mod a_conflict_says_whether_it_was_declined {
         }
     }
 
-    fn declining() -> ApplyOptions {
-        ApplyOptions {
+    fn declining() -> DeployOptions {
+        DeployOptions {
             conflict_resolver: Some(std::sync::Arc::new(Declining)),
             ..Default::default()
         }
@@ -21779,7 +21851,7 @@ mod a_conflict_says_whether_it_was_declined {
         let service =
             dirs.service_with_runner(FakeCommandRunner::new().succeeding("op read x", b"from op"));
 
-        let events = collect_events(service.apply_all(declining()).await).await;
+        let events = collect_events(service.deploy_all(declining()).await).await;
 
         assert_eq!(declined_flags(&events), [true, true], "{events:#?}");
     }
@@ -21804,12 +21876,12 @@ mod a_conflict_says_whether_it_was_declined {
         conflicting(&dirs);
         let service =
             dirs.service_with_runner(FakeCommandRunner::new().succeeding("op read x", b"from op"));
-        let options = ApplyOptions {
+        let options = DeployOptions {
             conflict_resolver: Some(std::sync::Arc::new(Panicking)),
             ..Default::default()
         };
 
-        let events = collect_events(service.apply_all(options).await).await;
+        let events = collect_events(service.deploy_all(options).await).await;
 
         assert_eq!(declined_flags(&events), [false, false], "{events:#?}");
     }
@@ -21821,7 +21893,7 @@ mod a_conflict_says_whether_it_was_declined {
         let service =
             dirs.service_with_runner(FakeCommandRunner::new().succeeding("op read x", b"from op"));
 
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(declined_flags(&events), [false, false], "{events:#?}");
     }
@@ -21865,7 +21937,7 @@ mod entry_conditions {
         let service = dirs.service_with_runner(FakeCommandRunner::new());
 
         let events = within_deadline(std::time::Duration::from_secs(20), move || async move {
-            collect_events(service.apply_all(ApplyOptions::default()).await).await
+            collect_events(service.deploy_all(DeployOptions::default()).await).await
         })
         .expect("no fifo may be opened");
 
@@ -21897,7 +21969,7 @@ mod entry_conditions {
         );
 
         for events in [
-            collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await,
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await,
             collect_events(dirs.service().check_drift().await).await,
         ] {
             assert_eq!(
@@ -21924,10 +21996,11 @@ mod entry_conditions {
             &[("myapp/config.toml", target.to_str().unwrap())],
         );
 
-        let applied = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let deployed =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         let drifted = collect_events(dirs.service().check_drift().await).await;
 
-        for events in [&applied, &drifted] {
+        for events in [&deployed, &drifted] {
             assert_eq!(
                 refusals(events),
                 vec![(Condition::Directory, Location::Source)],
@@ -21959,7 +22032,7 @@ mod entry_conditions {
         let service = dirs.service_with_runner(runner.clone());
 
         let events = within_deadline(std::time::Duration::from_secs(20), move || async move {
-            collect_events(service.apply_all(ApplyOptions::default()).await).await
+            collect_events(service.deploy_all(DeployOptions::default()).await).await
         })
         .expect("the fifo must not be opened");
 
@@ -21972,7 +22045,7 @@ mod entry_conditions {
     }
 
     // A symlink whose destination is gone, above a repository-file target, is in the
-    // way as a file there is: nothing can be written below it. Apply refuses the
+    // way as a file there is: nothing can be written below it. Deploy refuses the
     // entry before any write and drift refuses it rather than calling it untracked,
     // as both do for a secret entry, and both name the link.
     #[tokio::test]
@@ -21989,23 +22062,24 @@ mod entry_conditions {
             &[("myapp/config.toml", target.to_str().unwrap())],
         );
 
-        let apply = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let deploy =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         let drift = collect_events(dirs.service().check_drift().await).await;
 
         let below = vec![(Condition::NotADirectory, Location::AboveTarget)];
-        assert_eq!(refusals(&apply), below, "{:?}", warning_messages(&apply));
+        assert_eq!(refusals(&deploy), below, "{:?}", warning_messages(&deploy));
         assert!(
-            !apply
+            !deploy
                 .iter()
                 .any(|e| matches!(e, PackageEvent::DotfileDeploying { .. })),
-            "refused before any write: {apply:?}"
+            "refused before any write: {deploy:?}"
         );
         assert!(
-            warning_messages(&apply)
+            warning_messages(&deploy)
                 .iter()
                 .any(|w| w.contains(&*link.to_string_lossy())),
             "the refusal names the link: {:?}",
-            warning_messages(&apply)
+            warning_messages(&deploy)
         );
         assert_eq!(refusals(&drift), below, "{:?}", warning_messages(&drift));
         assert_eq!(
@@ -22036,7 +22110,7 @@ mod entry_conditions {
         let fs = RecordsTargetReads::new().staged_read(&target, selfie::fs::TargetRead::Absent);
         let events = collect_events(
             dirs.service_with_fs(fs, FakeCommandRunner::new())
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -22080,7 +22154,7 @@ mod entry_conditions {
         let fs = RecordsTargetReads::new().staged_read(&target, selfie::fs::TargetRead::Absent);
         let events = collect_events(
             dirs.service_with_fs(fs, FakeCommandRunner::new())
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -22134,7 +22208,8 @@ mod entry_failures {
             return;
         };
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(failures(&events), vec![EntryOperation::Write]);
         assert!(refusals(&events).is_empty(), "{:?}", refusals(&events));
@@ -22164,7 +22239,7 @@ mod entry_failures {
 
         let events = collect_events(
             dirs.service_with_runner(runner)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -22197,7 +22272,7 @@ mod entry_failures {
 
         let events = collect_events(
             dirs.service_with_runner(runner)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -22218,7 +22293,7 @@ mod entry_failures {
     }
 }
 
-// Something that appears at a target apply last read as absent, between that read
+// Something that appears at a target deploy last read as absent, between that read
 // and the rename, is never replaced: the write leaves it in place, and this run
 // reports what is there without writing over it. The race is made deterministic
 // by planting the thing immediately before the write reaches the real writer.
@@ -22243,15 +22318,15 @@ mod an_appearing_target_is_kept {
         );
     }
 
-    async fn apply(
+    async fn deploy(
         dirs: &TestDirs,
         fs: &PlantsBeforeWrite,
-        options: ApplyOptions,
+        options: DeployOptions,
     ) -> Vec<PackageEvent> {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let events = collect_events(
             dirs.service_with_fs(fs.clone(), runner)
-                .apply_all(options)
+                .deploy_all(options)
                 .await,
         )
         .await;
@@ -22304,7 +22379,7 @@ mod an_appearing_target_is_kept {
         package_targeting(&dirs, "FROM REPO\n", &target);
         let fs = PlantsBeforeWrite::new(&target, Plant::File("WRITTEN BY AN APP\n", 0o644));
 
-        let events = apply(&dirs, &fs, ApplyOptions::default()).await;
+        let events = deploy(&dirs, &fs, DeployOptions::default()).await;
 
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
@@ -22335,12 +22410,12 @@ mod an_appearing_target_is_kept {
         let target = dirs.target_dir.join("config.toml");
         package_targeting(&dirs, "FROM REPO\n", &target);
         let fs = PlantsBeforeWrite::new(&target, Plant::File("WRITTEN BY AN APP\n", 0o644));
-        let options = ApplyOptions {
+        let options = DeployOptions {
             auto_accept: true,
             ..Default::default()
         };
 
-        let events = apply(&dirs, &fs, options).await;
+        let events = deploy(&dirs, &fs, options).await;
 
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
@@ -22356,7 +22431,7 @@ mod an_appearing_target_is_kept {
         package_targeting(&dirs, "FROM REPO\n", &target);
         let fs = PlantsBeforeWrite::new(&target, Plant::File("FROM REPO\n", 0o644));
 
-        let events = apply(&dirs, &fs, ApplyOptions::default()).await;
+        let events = deploy(&dirs, &fs, DeployOptions::default()).await;
 
         assert_eq!(deploy_counts(&events), (0, 1, 0, 0), "{events:?}");
         assert!(
@@ -22393,13 +22468,13 @@ mod an_appearing_target_is_kept {
         // prompts.
         fn options(
             change: impl Fn() + Send + Sync + 'static,
-        ) -> (ApplyOptions, Arc<std::sync::atomic::AtomicUsize>) {
+        ) -> (DeployOptions, Arc<std::sync::atomic::AtomicUsize>) {
             let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let resolver = ChangesThenAccepts {
                 asked: Arc::clone(&asked),
                 change: Box::new(change),
             };
-            let options = ApplyOptions {
+            let options = DeployOptions {
                 conflict_resolver: Some(Arc::new(resolver)),
                 ..Default::default()
             };
@@ -22421,7 +22496,7 @@ mod an_appearing_target_is_kept {
 
     // Options whose resolver removes `target` and accepts, and the count of its
     // prompts.
-    fn removing(target: &Path) -> (ApplyOptions, Arc<std::sync::atomic::AtomicUsize>) {
+    fn removing(target: &Path) -> (DeployOptions, Arc<std::sync::atomic::AtomicUsize>) {
         let path = target.to_path_buf();
         ChangesThenAccepts::options(move || std::fs::remove_file(&path).unwrap())
     }
@@ -22438,7 +22513,7 @@ mod an_appearing_target_is_kept {
 
         let (options, asked) = removing(&target);
 
-        let events = apply(&dirs, &fs, options).await;
+        let events = deploy(&dirs, &fs, options).await;
 
         assert_eq!(asked.load(SeqCst), 1, "control: the conflict was put once");
 
@@ -22456,7 +22531,7 @@ mod an_appearing_target_is_kept {
         package_targeting(&dirs, "FROM REPO\n", &target);
         let fs = PlantsBeforeWrite::new(&target, Plant::Directory);
 
-        let events = apply(&dirs, &fs, ApplyOptions::default()).await;
+        let events = deploy(&dirs, &fs, DeployOptions::default()).await;
 
         assert!(target.is_dir());
         assert_eq!(
@@ -22474,7 +22549,7 @@ mod an_appearing_target_is_kept {
         let fs =
             PlantsBeforeWrite::new(&target, Plant::File("WRITTEN BY AN APP\n", 0o644)).vanishing();
 
-        let events = apply(&dirs, &fs, ApplyOptions::default()).await;
+        let events = deploy(&dirs, &fs, DeployOptions::default()).await;
 
         assert_eq!(failures(&events), vec![EntryOperation::Write], "{events:?}");
         let failure = warning_messages(&events).join("\n");
@@ -22493,7 +22568,7 @@ mod an_appearing_target_is_kept {
         provider_package(&dirs.package_dir, target.to_str().unwrap(), "op read x");
         let fs = PlantsBeforeWrite::new(&target, Plant::File(PLANTED, 0o600));
 
-        let events = apply(&dirs, &fs, ApplyOptions::default()).await;
+        let events = deploy(&dirs, &fs, DeployOptions::default()).await;
 
         assert_eq!(std::fs::read_to_string(&target).unwrap(), PLANTED);
         assert_eq!(deploy_counts(&events), (0, 0, 1, 0), "{events:?}");
@@ -22523,24 +22598,24 @@ mod an_appearing_target_is_kept {
         let fs = PlantsBeforeWrite::new(&target, Plant::File(PLANTED, 0o600));
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
-        let events = apply(&dirs, &fs, counting_resolver(&asked)).await;
+        let events = deploy(&dirs, &fs, counting_resolver(&asked)).await;
 
         assert_eq!(std::fs::read_to_string(&target).unwrap(), PLANTED);
         assert_eq!(asked.load(SeqCst), 0, "the resolver was asked");
         assert_eq!(deploy_counts(&events), (0, 0, 1, 0), "{events:?}");
     }
 
-    // Runs apply over `fs`, checking the rewrite it plants was reached. A secret
+    // Runs deploy over `fs`, checking the rewrite it plants was reached. A secret
     // entry's provider command, `op read x`, answers with `SECRET`.
-    async fn apply_rewritten(
+    async fn deploy_rewritten(
         dirs: &TestDirs,
         fs: &PlantsBeforeWrite,
-        options: ApplyOptions,
+        options: DeployOptions,
     ) -> Vec<PackageEvent> {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let events = collect_events(
             dirs.service_with_fs(fs.clone(), runner)
-                .apply_all(options)
+                .deploy_all(options)
                 .await,
         )
         .await;
@@ -22571,10 +22646,10 @@ mod an_appearing_target_is_kept {
     impl Overwrite {
         const ALL: [Self; 3] = [Self::Refresh, Self::Yes, Self::Prompt];
 
-        fn options(self) -> ApplyOptions {
+        fn options(self) -> DeployOptions {
             match self {
-                Self::Refresh => ApplyOptions::default(),
-                Self::Yes => ApplyOptions {
+                Self::Refresh => DeployOptions::default(),
+                Self::Yes => DeployOptions {
                     auto_accept: true,
                     ..Default::default()
                 },
@@ -22586,14 +22661,14 @@ mod an_appearing_target_is_kept {
     const OLD: &str = "WAS THERE\n";
     const REPO: &str = "FROM REPO\n";
 
-    // A target holding `OLD` whose source holds `REPO`, so that an apply overwrites
+    // A target holding `OLD` whose source holds `REPO`, so that a deploy overwrites
     // it for `overwrite`'s reason.
     async fn overwritten_target(overwrite: Overwrite) -> (TestDirs, PathBuf) {
         let dirs = TestDirs::new();
         let target = dirs.target_dir.join("config.toml");
         package_targeting(&dirs, OLD, &target);
         if matches!(overwrite, Overwrite::Refresh) {
-            collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
             assert!(recorded(&dirs, &target), "control: the target is tracked");
         } else {
             std::fs::write(&target, OLD).unwrap();
@@ -22604,7 +22679,7 @@ mod an_appearing_target_is_kept {
 
     // The copy holds what the target held at the last read, so an edit saved after
     // it is in no copy. The write leaves it, whether the file was replaced or
-    // written in place, and the next apply asks about it and copies it.
+    // written in place, and the next deploy asks about it and copies it.
     #[tokio::test]
     async fn an_edit_saved_during_an_overwrite_is_kept_and_reported_as_a_conflict() {
         for overwrite in Overwrite::ALL {
@@ -22618,7 +22693,7 @@ mod an_appearing_target_is_kept {
                 let before = std::fs::read_to_string(&state).ok();
                 let fs = PlantsBeforeWrite::rewritten_before_write(&target, rewrite);
 
-                let events = apply_rewritten(&dirs, &fs, overwrite.options()).await;
+                let events = deploy_rewritten(&dirs, &fs, overwrite.options()).await;
 
                 assert_eq!(std::fs::read_to_string(&target).unwrap(), edited, "{at}");
                 assert_eq!(deploy_counts(&events), (0, 0, 1, 0), "{at}: {events:?}");
@@ -22647,7 +22722,7 @@ mod an_appearing_target_is_kept {
                 // only where the target was tracked; content selfie had no record of
                 // is kept for good, and here that is both.
                 let events =
-                    collect_events(dirs.service().apply_all(Overwrite::Yes.options()).await).await;
+                    collect_events(dirs.service().deploy_all(Overwrite::Yes.options()).await).await;
                 assert_eq!(deploy_counts(&events), (1, 0, 0, 0), "{at}: {events:?}");
                 assert_eq!(std::fs::read_to_string(&target).unwrap(), REPO, "{at}");
                 if before.is_some() {
@@ -22670,7 +22745,7 @@ mod an_appearing_target_is_kept {
             let (dirs, target) = overwritten_target(overwrite).await;
             let fs = PlantsBeforeWrite::rewritten_before_write(&target, Rewrite::File(REPO));
 
-            let events = apply_rewritten(&dirs, &fs, overwrite.options()).await;
+            let events = deploy_rewritten(&dirs, &fs, overwrite.options()).await;
 
             assert_eq!(deploy_counts(&events), (0, 1, 0, 0), "{overwrite:?}");
             assert_eq!(rewrite_warnings(&events, &target), 0, "{overwrite:?}");
@@ -22679,14 +22754,14 @@ mod an_appearing_target_is_kept {
     }
 
     // A target removed during the write is not brought back: the entry fails and
-    // says so, and the next apply creates it.
+    // says so, and the next deploy creates it.
     #[tokio::test]
     async fn a_target_removed_during_an_overwrite_fails_the_entry() {
         for overwrite in Overwrite::ALL {
             let (dirs, target) = overwritten_target(overwrite).await;
             let fs = PlantsBeforeWrite::rewritten_before_write(&target, Rewrite::Removed);
 
-            let events = apply_rewritten(&dirs, &fs, overwrite.options()).await;
+            let events = deploy_rewritten(&dirs, &fs, overwrite.options()).await;
 
             assert!(!target.exists(), "{overwrite:?}");
             assert_eq!(failures(&events), [EntryOperation::Write], "{overwrite:?}");
@@ -22709,7 +22784,7 @@ mod an_appearing_target_is_kept {
                 let (dirs, target) = overwritten_target(overwrite).await;
                 let fs = PlantsBeforeWrite::rewritten_before_write(&target, rewrite);
 
-                let events = apply_rewritten(&dirs, &fs, overwrite.options()).await;
+                let events = deploy_rewritten(&dirs, &fs, overwrite.options()).await;
 
                 assert_eq!(deploy_counts(&events), (0, 0, 0, 1), "{at}: {events:?}");
                 let kind = std::fs::symlink_metadata(&target).unwrap().file_type();
@@ -22734,7 +22809,7 @@ mod an_appearing_target_is_kept {
         let fs = PlantsBeforeWrite::rewritten_before_write(&target, Rewrite::File(PLANTED));
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
-        let events = apply_rewritten(&dirs, &fs, counting_resolver(&asked)).await;
+        let events = deploy_rewritten(&dirs, &fs, counting_resolver(&asked)).await;
 
         assert_eq!(std::fs::read_to_string(&target).unwrap(), PLANTED);
         assert_eq!(asked.load(SeqCst), 1, "control: the conflict was accepted");
@@ -22755,7 +22830,7 @@ mod an_appearing_target_is_kept {
         provider_package(&dirs.package_dir, target.to_str().unwrap(), "op read x");
         let fs = PlantsBeforeWrite::rewritten_before_write(&target, Rewrite::File(PLANTED));
 
-        let events = apply_rewritten(&dirs, &fs, ApplyOptions::default()).await;
+        let events = deploy_rewritten(&dirs, &fs, DeployOptions::default()).await;
 
         assert_eq!(std::fs::read_to_string(&target).unwrap(), PLANTED);
         assert!(
@@ -22780,7 +22855,7 @@ mod an_appearing_target_is_kept {
         provider_package(&dirs.package_dir, target.to_str().unwrap(), "op read x");
         let fs = PlantsBeforeWrite::new(&target, Plant::DanglingLink);
 
-        let events = apply(&dirs, &fs, ApplyOptions::default()).await;
+        let events = deploy(&dirs, &fs, DeployOptions::default()).await;
 
         let metadata = std::fs::symlink_metadata(&target).unwrap();
         assert!(metadata.is_file(), "the link was not replaced");
@@ -22812,7 +22887,7 @@ mod an_appearing_target_is_kept {
         provider_package(&dirs.package_dir, target.to_str().unwrap(), "op read x");
         let fs = PlantsBeforeWrite::new(&target, Plant::File(SECRET, 0o644));
 
-        let events = apply(&dirs, &fs, ApplyOptions::default()).await;
+        let events = deploy(&dirs, &fs, DeployOptions::default()).await;
 
         let metadata = std::fs::metadata(&target).unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), SECRET);
@@ -22850,7 +22925,7 @@ mod an_appearing_target_is_kept {
         provider_package(&dirs.package_dir, target.to_str().unwrap(), "op read x");
         let fs = PlantsBeforeWrite::new(&target, Plant::File(SECRET, 0o600));
 
-        let events = apply(&dirs, &fs, ApplyOptions::default()).await;
+        let events = deploy(&dirs, &fs, DeployOptions::default()).await;
 
         assert_eq!(deploy_counts(&events), (0, 1, 0, 0), "{events:?}");
         assert!(
@@ -22874,7 +22949,7 @@ mod an_appearing_target_is_kept {
         provider_package(&dirs.package_dir, target.to_str().unwrap(), "op read x");
         let fs = PlantsBeforeWrite::new(&target, Plant::Directory);
 
-        let events = apply(&dirs, &fs, ApplyOptions::default()).await;
+        let events = deploy(&dirs, &fs, DeployOptions::default()).await;
 
         assert!(target.is_dir());
         assert_eq!(
@@ -22894,7 +22969,7 @@ mod an_appearing_target_is_kept {
         package_targeting(&dirs, "FROM REPO\n", &target);
         let fs = PlantsBeforeWrite::new(&target, Plant::DanglingLink);
 
-        let events = apply(&dirs, &fs, ApplyOptions::default()).await;
+        let events = deploy(&dirs, &fs, DeployOptions::default()).await;
 
         assert!(std::fs::symlink_metadata(&target).unwrap().is_symlink());
         assert!(
@@ -23061,7 +23136,7 @@ mod an_appearing_target_is_kept {
                      case, and `.yml` and `.yaml` name the same package, so these files all claim \
                      one name. Rename or remove all but one. {} The \
                      deployment was not recorded. Once one file claims the name, record the \
-                     deployment with: selfie apply {name}",
+                     deployment with: selfie dotfiles deploy {name}",
                     spec.display(),
                     dirs.dotfiles_dir.display(),
                     kept(&copy)
@@ -23072,17 +23147,17 @@ mod an_appearing_target_is_kept {
             assert!(copy.exists(), "{name}: a copy a spec uses is gone");
             assert!(!recorded(&dirs, &target), "a failed track was recorded");
 
-            // The apply it names records the deployment once one file is left.
+            // The deploy it names records the deployment once one file is left.
             std::fs::remove_file(&sibling).unwrap();
             collect_events(
                 dirs.service_with_fs(selfie::fs::RealFileSystem, FakeCommandRunner::new())
-                    .apply_all(ApplyOptions::default())
+                    .deploy_all(DeployOptions::default())
                     .await,
             )
             .await;
             assert!(
                 recorded(&dirs, &target),
-                "{name}: the apply recorded nothing"
+                "{name}: the deploy recorded nothing"
             );
         }
     }
@@ -23135,7 +23210,7 @@ mod an_appearing_target_is_kept {
         provider_package(&dirs.package_dir, target.to_str().unwrap(), "op read x");
         let fs = PlantsBeforeWrite::new(&target, Plant::File(PLANTED, 0o600)).vanishing();
 
-        let events = apply(&dirs, &fs, ApplyOptions::default()).await;
+        let events = deploy(&dirs, &fs, DeployOptions::default()).await;
 
         assert_eq!(failures(&events), vec![EntryOperation::Write], "{events:?}");
         assert!(
@@ -23157,7 +23232,7 @@ mod an_appearing_target_is_kept {
     // A secret entry over `target` seeded with `SEED`, on the real file system, whose
     // conflict prompt makes `change` and then accepts. Asserts the prompt was put
     // once: the control that the run reached the window under test.
-    async fn apply_changing(
+    async fn deploy_changing(
         dirs: &TestDirs,
         target: &Path,
         change: impl Fn() + Send + Sync + 'static,
@@ -23167,7 +23242,7 @@ mod an_appearing_target_is_kept {
         let (options, asked) = ChangesThenAccepts::options(change);
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let events =
-            collect_events(dirs.service_with_runner(runner).apply_all(options).await).await;
+            collect_events(dirs.service_with_runner(runner).deploy_all(options).await).await;
         assert_eq!(asked.load(SeqCst), 1, "control: the conflict was put once");
         events
     }
@@ -23196,7 +23271,7 @@ mod an_appearing_target_is_kept {
 
         let (options, asked) = removing(&target);
 
-        let events = apply(&dirs, &fs, options).await;
+        let events = deploy(&dirs, &fs, options).await;
 
         assert_eq!(asked.load(SeqCst), 1, "control: the conflict was put once");
 
@@ -23230,7 +23305,7 @@ mod an_appearing_target_is_kept {
         let target = dirs.target_dir.join("credentials");
         let path = target.clone();
 
-        let events = apply_changing(&dirs, &target, move || {
+        let events = deploy_changing(&dirs, &target, move || {
             std::fs::write(&path, PLANTED).unwrap();
         })
         .await;
@@ -23266,7 +23341,7 @@ mod an_appearing_target_is_kept {
         let target = dirs.target_dir.join("credentials");
         let path = target.clone();
 
-        let events = apply_changing(&dirs, &target, move || {
+        let events = deploy_changing(&dirs, &target, move || {
             std::fs::write(&path, SECRET).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         })
@@ -23297,7 +23372,7 @@ mod an_appearing_target_is_kept {
     // conflict prompt makes `change` and then accepts. Runs on a thread of its own
     // under a deadline, since a fifo the run opened would block it. Asserts the
     // prompt was put once.
-    fn apply_recorded(
+    fn deploy_recorded(
         dirs: &TestDirs,
         target: &Path,
         fs: RecordsTargetReads,
@@ -23309,9 +23384,9 @@ mod an_appearing_target_is_kept {
         let runner = FakeCommandRunner::new().succeeding("op read x", SECRET.as_bytes());
         let service = dirs.service_with_fs(fs.clone(), runner);
         let events = within_deadline(std::time::Duration::from_secs(10), move || async move {
-            collect_events(service.apply_all(options).await).await
+            collect_events(service.deploy_all(options).await).await
         })
-        .expect("apply must not block on what was planted during the prompt");
+        .expect("deploy must not block on what was planted during the prompt");
         assert_eq!(asked.load(SeqCst), 1, "control: the conflict was put once");
         (events, fs)
     }
@@ -23327,7 +23402,7 @@ mod an_appearing_target_is_kept {
         let target = dirs.target_dir.join("credentials");
         let path = target.clone();
 
-        let (events, fs) = apply_recorded(&dirs, &target, RecordsTargetReads::new(), move || {
+        let (events, fs) = deploy_recorded(&dirs, &target, RecordsTargetReads::new(), move || {
             std::fs::remove_file(&path).unwrap();
             nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).unwrap();
         });
@@ -23365,7 +23440,7 @@ mod an_appearing_target_is_kept {
         let target = dirs.target_dir.join("credentials");
         let path = target.clone();
 
-        let (events, fs) = apply_recorded(&dirs, &target, RecordsTargetReads::new(), move || {
+        let (events, fs) = deploy_recorded(&dirs, &target, RecordsTargetReads::new(), move || {
             std::fs::remove_file(&path).unwrap();
             std::fs::create_dir(&path).unwrap();
         });
@@ -23394,7 +23469,7 @@ mod an_appearing_target_is_kept {
         let changed_inode = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let recorded = Arc::clone(&changed_inode);
 
-        let events = apply_changing(&dirs, &target, move || {
+        let events = deploy_changing(&dirs, &target, move || {
             std::fs::write(&path, SECRET).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
             recorded.store(std::fs::metadata(&path).unwrap().ino(), SeqCst);
@@ -23434,7 +23509,7 @@ mod an_appearing_target_is_kept {
         let fs = RecordsTargetReads::new().link_before_mode_check(&target, &destination);
         let path = target.clone();
 
-        let (events, _) = apply_recorded(&dirs, &target, fs, move || {
+        let (events, _) = deploy_recorded(&dirs, &target, fs, move || {
             std::fs::write(&path, SECRET).unwrap();
         });
 
@@ -23464,7 +23539,7 @@ mod an_appearing_target_is_kept {
         let target = dirs.target_dir.join("credentials");
         let path = target.clone();
 
-        let events = apply_changing(&dirs, &target, move || {
+        let events = deploy_changing(&dirs, &target, move || {
             std::fs::remove_file(&path).unwrap();
             std::os::unix::fs::symlink(path.with_extension("nowhere"), &path).unwrap();
         })
@@ -23509,7 +23584,7 @@ mod an_appearing_target_is_kept {
         let _restore = RestoreMode(target.clone(), 0o600);
         let path = target.clone();
 
-        let events = apply_changing(&dirs, &target, move || {
+        let events = deploy_changing(&dirs, &target, move || {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         })
         .await;
@@ -23533,13 +23608,13 @@ mod an_appearing_target_is_kept {
     }
 }
 
-// Apply and drift carry on past a spec they could not read, and say that no
+// Deploy and drift carry on past a spec they could not read, and say that no
 // target was compared with it.
 mod collisions_with_unreadable_specs {
     use super::*;
     use selfie::package::event::{BaseKind, UncheckedSource};
 
-    const APPLY: &str = "for an entry deploying to a target this apply deploys";
+    const DEPLOY: &str = "for an entry deploying to a target this run deploys";
 
     // A package `bat` deploying `bat.conf`, beside the files to make unreadable.
     fn bat(dirs: &TestDirs) -> PathBuf {
@@ -23599,21 +23674,21 @@ mod collisions_with_unreadable_specs {
             .count()
     }
 
-    // A named apply names the spec it could not read, by its directory, before
+    // A named deploy names the spec it could not read, by its directory, before
     // anything it deploys, and still deploys.
     #[tokio::test]
-    async fn a_named_apply_names_an_unreadable_package_spec() {
+    async fn a_named_deploy_names_an_unreadable_package_spec() {
         let dirs = TestDirs::new();
         let target = bat(&dirs);
         broken(&dirs.package_dir, "broken.yml");
 
         let events =
-            collect_events(dirs.service().apply("bat", ApplyOptions::default()).await).await;
+            collect_events(dirs.service().deploy("bat", DeployOptions::default()).await).await;
 
         assert_eq!(
             unchecked_warnings(&events),
             [format!(
-                "Could not check packages/broken.yml {APPLY}: it could not be loaded"
+                "Could not check packages/broken.yml {DEPLOY}: it could not be loaded"
             )],
             "{events:?}"
         );
@@ -23638,25 +23713,25 @@ mod collisions_with_unreadable_specs {
     }
 
     #[tokio::test]
-    async fn a_named_apply_names_an_unreadable_dotfiles_spec() {
+    async fn a_named_deploy_names_an_unreadable_dotfiles_spec() {
         let dirs = TestDirs::new();
         bat(&dirs);
         broken(&dirs.dotfiles_dir, "broken.yml");
 
         let events =
-            collect_events(dirs.service().apply("bat", ApplyOptions::default()).await).await;
+            collect_events(dirs.service().deploy("bat", DeployOptions::default()).await).await;
 
         assert_eq!(
             unchecked_warnings(&events),
             [format!(
-                "Could not check dotfiles/broken.yml {APPLY}: it could not be loaded"
+                "Could not check dotfiles/broken.yml {DEPLOY}: it could not be loaded"
             )],
             "{events:?}"
         );
     }
 
     // One directory configured as both is read as the package directory, so a
-    // file in it that does not parse is named as a packages/ file, by apply and
+    // file in it that does not parse is named as a packages/ file, by deploy and
     // by the line over everything alike.
     #[tokio::test]
     async fn one_directory_configured_as_both_names_its_files_as_packages() {
@@ -23666,13 +23741,13 @@ mod collisions_with_unreadable_specs {
         broken(&dirs.package_dir, "broken.yml");
 
         let named =
-            collect_events(dirs.service().apply("bat", ApplyOptions::default()).await).await;
-        let all = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+            collect_events(dirs.service().deploy("bat", DeployOptions::default()).await).await;
+        let all = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             unchecked_warnings(&named),
             [format!(
-                "Could not check packages/broken.yml {APPLY}: it could not be loaded"
+                "Could not check packages/broken.yml {DEPLOY}: it could not be loaded"
             )],
             "{named:?}"
         );
@@ -23684,10 +23759,10 @@ mod collisions_with_unreadable_specs {
     }
 
     // A file that fails to parse under a name another file claims is refused both
-    // as unloadable and as ambiguous. A named apply names it once, for the first
+    // as unloadable and as ambiguous. A named deploy names it once, for the first
     // reason, as the line over everything does.
     #[tokio::test]
-    async fn a_named_apply_names_a_file_refused_twice_once() {
+    async fn a_named_deploy_names_a_file_refused_twice_once() {
         let dirs = TestDirs::new();
         bat(&dirs);
         std::fs::write(dirs.package_dir.join("nv.conf"), "NV").unwrap();
@@ -23705,22 +23780,22 @@ mod collisions_with_unreadable_specs {
         broken(&dirs.package_dir, "nv.yml");
 
         let events =
-            collect_events(dirs.service().apply("bat", ApplyOptions::default()).await).await;
+            collect_events(dirs.service().deploy("bat", DeployOptions::default()).await).await;
 
         assert_eq!(
             unchecked_warnings(&events),
             [format!(
-                "Could not check packages/nv.yaml and packages/nv.yml {APPLY}: they all claim the \
+                "Could not check packages/nv.yaml and packages/nv.yml {DEPLOY}: they all claim the \
                  name 'nv', so none of them is used"
             )],
             "{events:?}"
         );
     }
 
-    // A named apply canceled before it deploys anything says nothing about what
+    // A named deploy canceled before it deploys anything says nothing about what
     // it could not check.
     #[tokio::test]
-    async fn a_canceled_named_apply_names_nothing_unchecked() {
+    async fn a_canceled_named_deploy_names_nothing_unchecked() {
         let dirs = TestDirs::new();
         bat(&dirs);
         broken(&dirs.package_dir, "broken.yml");
@@ -23729,7 +23804,7 @@ mod collisions_with_unreadable_specs {
 
         let events = collect_events(
             dirs.service_with_runner_and_token(FakeCommandRunner::new(), token)
-                .apply("bat", ApplyOptions::default())
+                .deploy("bat", DeployOptions::default())
                 .await,
         )
         .await;
@@ -23745,13 +23820,13 @@ mod collisions_with_unreadable_specs {
 
     // Nothing deployed here can collide, so there is nothing to warn about.
     #[tokio::test]
-    async fn a_named_apply_deploying_nothing_names_nothing() {
+    async fn a_named_deploy_deploying_nothing_names_nothing() {
         let dirs = TestDirs::new();
         bat_without_dotfiles(&dirs);
         broken(&dirs.package_dir, "broken.yml");
 
         let events =
-            collect_events(dirs.service().apply("bat", ApplyOptions::default()).await).await;
+            collect_events(dirs.service().deploy("bat", DeployOptions::default()).await).await;
 
         assert!(unchecked_warnings(&events).is_empty(), "{events:?}");
     }
@@ -23759,22 +23834,22 @@ mod collisions_with_unreadable_specs {
     // A dotfiles copy of the named package that does not parse is set aside:
     // nothing would have deployed it, so nothing was left unchecked.
     #[tokio::test]
-    async fn a_named_apply_says_nothing_of_a_shadowed_copy() {
+    async fn a_named_deploy_says_nothing_of_a_shadowed_copy() {
         let dirs = TestDirs::new();
         bat(&dirs);
         broken(&dirs.dotfiles_dir, "bat.yml");
 
         let events =
-            collect_events(dirs.service().apply("bat", ApplyOptions::default()).await).await;
+            collect_events(dirs.service().deploy("bat", DeployOptions::default()).await).await;
 
         assert!(unchecked_warnings(&events).is_empty(), "{events:?}");
     }
 
-    // A named apply that could not list the dotfiles directory says so, then
+    // A named deploy that could not list the dotfiles directory says so, then
     // that it could not check it for a shared target.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_named_apply_names_an_unlistable_dotfiles_directory_twice() {
+    async fn a_named_deploy_names_an_unlistable_dotfiles_directory_twice() {
         use std::os::unix::fs::PermissionsExt;
 
         let dirs = TestDirs::new();
@@ -23784,12 +23859,12 @@ mod collisions_with_unreadable_specs {
         if std::fs::read_dir(&dirs.dotfiles_dir).is_ok() {
             std::fs::set_permissions(&dirs.dotfiles_dir, std::fs::Permissions::from_mode(0o755))
                 .unwrap();
-            eprintln!("SKIP a_named_apply_names_an_unlistable_dotfiles_directory_twice");
+            eprintln!("SKIP a_named_deploy_names_an_unlistable_dotfiles_directory_twice");
             return;
         }
 
         let events =
-            collect_events(dirs.service().apply("bat", ApplyOptions::default()).await).await;
+            collect_events(dirs.service().deploy("bat", DeployOptions::default()).await).await;
         std::fs::set_permissions(&dirs.dotfiles_dir, std::fs::Permissions::from_mode(0o755))
             .unwrap();
 
@@ -23804,22 +23879,23 @@ mod collisions_with_unreadable_specs {
         );
         assert!(
             about[1].starts_with(&format!(
-                "Could not check the standalone dotfiles {APPLY}: "
+                "Could not check the standalone dotfiles {DEPLOY}: "
             )),
             "{about:?}"
         );
     }
 
-    // Applying everything names every spec it could not read in one line, after
+    // Deploying everything names every spec it could not read in one line, after
     // their own warnings, each by its directory.
     #[tokio::test]
-    async fn applying_everything_names_every_unreadable_spec_in_one_line() {
+    async fn deploying_everything_names_every_unreadable_spec_in_one_line() {
         let dirs = TestDirs::new();
         bat(&dirs);
         broken(&dirs.package_dir, "broken.yml");
         broken(&dirs.dotfiles_dir, "loose.yml");
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(
             unchecked_lines(&events),
@@ -23842,12 +23918,13 @@ mod collisions_with_unreadable_specs {
     }
 
     #[tokio::test]
-    async fn applying_everything_deploying_nothing_names_nothing() {
+    async fn deploying_everything_deploying_nothing_names_nothing() {
         let dirs = TestDirs::new();
         bat_without_dotfiles(&dirs);
         broken(&dirs.package_dir, "broken.yml");
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert!(unchecked_lines(&events).is_empty(), "{events:?}");
     }
@@ -23860,10 +23937,11 @@ mod collisions_with_unreadable_specs {
         let target = bat(&dirs);
         broken(&dirs.package_dir, "broken.yml");
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert!(
-            failure_message(&events).starts_with("Stopped before applying anything"),
+            failure_message(&events).starts_with("Stopped before deploying anything"),
             "{events:?}"
         );
         assert!(!target.exists(), "{events:?}");
@@ -23902,7 +23980,7 @@ mod collisions_with_unreadable_specs {
     }
 
     // A package refused whole deploys nothing, so a run whose only entries are
-    // its own has no target to compare, whether it applies everything or that
+    // its own has no target to compare, whether it deploys everything or that
     // package by name, and whether it stops on the refusal or not.
     #[tokio::test]
     async fn a_package_refused_whole_names_nothing_unchecked() {
@@ -23921,8 +23999,9 @@ mod collisions_with_unreadable_specs {
             broken(&dirs.package_dir, "broken.yml");
 
             let named =
-                collect_events(dirs.service().apply("bat", ApplyOptions::default()).await).await;
-            let all = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+                collect_events(dirs.service().deploy("bat", DeployOptions::default()).await).await;
+            let all =
+                collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
             let drift = collect_events(dirs.service().check_drift().await).await;
 
             assert!(
@@ -23937,10 +24016,10 @@ mod collisions_with_unreadable_specs {
         }
     }
 
-    // A named apply that refuses to start over a deploy state it cannot read
+    // A named deploy that refuses to start over a deploy state it cannot read
     // deploys nothing, so it names nothing it could not check.
     #[tokio::test]
-    async fn a_named_apply_refusing_an_unreadable_state_names_nothing() {
+    async fn a_named_deploy_refusing_an_unreadable_state_names_nothing() {
         let dirs = TestDirs::new();
         let target = bat(&dirs);
         broken(&dirs.package_dir, "broken.yml");
@@ -23951,7 +24030,7 @@ mod collisions_with_unreadable_specs {
         .unwrap();
 
         let events =
-            collect_events(dirs.service().apply("bat", ApplyOptions::default()).await).await;
+            collect_events(dirs.service().deploy("bat", DeployOptions::default()).await).await;
 
         assert!(
             failure_message(&events).contains("Cannot parse deploy state"),
@@ -24085,11 +24164,12 @@ mod entries_planned {
     }
 
     #[tokio::test]
-    async fn apply_announces_the_entries_it_walks_before_the_first() {
+    async fn deploy_announces_the_entries_it_walks_before_the_first() {
         let dirs = TestDirs::new();
         two_packages(&dirs);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         let announced = planned(&events);
         assert_eq!(announced.len(), 1, "announced once: {events:?}");
@@ -24102,7 +24182,7 @@ mod entries_planned {
     async fn drift_announces_the_entries_it_walks_before_the_first() {
         let dirs = TestDirs::new();
         two_packages(&dirs);
-        let _ = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let _ = collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         std::fs::write(dirs.target_dir.join("aaa-one.conf"), "edited").unwrap();
         std::fs::write(dirs.target_dir.join("bbb-two.conf"), "edited").unwrap();
 
@@ -24144,7 +24224,8 @@ mod entries_planned {
             ],
         );
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         let announced = planned(&events);
         assert_eq!(announced.len(), 1, "{events:?}");
@@ -24170,7 +24251,7 @@ mod entries_planned {
 
         let events = collect_events(
             dirs.service_with_home(&home)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -24195,9 +24276,10 @@ mod entries_planned {
         let dirs = TestDirs::new().stopping_on_error(true);
         two_packages(&dirs);
         std::fs::write(dirs.package_dir.join("aab.yml"), "environments: {oops\n").unwrap();
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         assert!(
-            failure_message(&events).starts_with("Stopped before applying anything"),
+            failure_message(&events).starts_with("Stopped before deploying anything"),
             "control: {events:?}"
         );
         assert!(
@@ -24213,9 +24295,10 @@ mod entries_planned {
             "zzz",
             "name: zzz\nenvironments:\n  test:\n    install: \"echo i\"\nconfigs: []\n",
         );
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         assert!(
-            failure_message(&events).starts_with("Stopped before applying anything"),
+            failure_message(&events).starts_with("Stopped before deploying anything"),
             "control: {events:?}"
         );
         assert!(planned(&events).is_empty(), "package refused: {events:?}");
@@ -24227,7 +24310,7 @@ mod entries_planned {
         token.cancel();
         let events = collect_events(
             dirs.service_with_runner_and_token(FakeCommandRunner::new(), token)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -24261,12 +24344,12 @@ mod entries_planned {
         // Content selfie did not write, so the first entry is a conflict.
         std::fs::write(dirs.target_dir.join("aaa-one.conf"), "mine").unwrap();
         let recording = Arc::new(Recording(Mutex::new(Vec::new())));
-        let options = ApplyOptions {
+        let options = DeployOptions {
             conflict_resolver: Some(recording.clone()),
-            ..ApplyOptions::default()
+            ..DeployOptions::default()
         };
 
-        let _ = collect_events(dirs.service().apply_all(options).await).await;
+        let _ = collect_events(dirs.service().deploy_all(options).await).await;
 
         assert_eq!(
             *recording.0.lock().unwrap(),
@@ -24309,16 +24392,16 @@ mod accepted_secret_prompt {
             "op read x",
         );
         let runner = FakeCommandRunner::new().succeeding("op read x", b"new");
-        let options = ApplyOptions {
+        let options = DeployOptions {
             conflict_resolver: Some(Arc::new(AcceptAfterPlantingLink(
                 target.clone(),
                 elsewhere.clone(),
             ))),
-            ..ApplyOptions::default()
+            ..DeployOptions::default()
         };
 
         let events =
-            collect_events(dirs.service_with_runner(runner).apply_all(options).await).await;
+            collect_events(dirs.service_with_runner(runner).deploy_all(options).await).await;
 
         assert!(
             !std::fs::symlink_metadata(&target).unwrap().is_symlink(),
@@ -24402,15 +24485,15 @@ mod a_spec_changed_after_it_was_loaded {
     }
 }
 
-// The whole sentence of every entry refusal and failure an apply can reach, so a
+// The whole sentence of every entry refusal and failure a deploy can reach, so a
 // change to how one is built cannot change a word of it unnoticed.
 mod entry_sentences {
     use super::*;
 
-    // The events of an apply over `dirs` whose commands `runner` answers.
-    async fn applied(dirs: &TestDirs, runner: FakeCommandRunner) -> Vec<PackageEvent> {
+    // The events of a deploy over `dirs` whose commands `runner` answers.
+    async fn deployed(dirs: &TestDirs, runner: FakeCommandRunner) -> Vec<PackageEvent> {
         let service = dirs.service_with_runner(runner);
-        collect_events(service.apply_all(ApplyOptions::default()).await).await
+        collect_events(service.deploy_all(DeployOptions::default()).await).await
     }
 
     // Each refused entry's sentence, in the order refused.
@@ -24455,10 +24538,10 @@ mod entry_sentences {
         let target = target.display();
         let sentence = format!(
             "Skipping '{target}' in package 'dup': dotfiles[0] and dotfiles[1] both deploy to \
-             '{target}', so none of them is applied. Keep one entry per target."
+             '{target}', so none of them is deployed. Keep one entry per target."
         );
         assert_eq!(
-            refused_sentences(&applied(&dirs, FakeCommandRunner::new()).await),
+            refused_sentences(&deployed(&dirs, FakeCommandRunner::new()).await),
             [sentence.clone(), sentence]
         );
     }
@@ -24475,10 +24558,10 @@ mod entry_sentences {
         let target = target.display();
         let clause = format!(
             "package 'alpha' (dotfiles[0]) and package 'beta' (dotfiles[0]) both deploy to \
-             '{target}', so none of them is applied. Keep one entry for this target, in one spec."
+             '{target}', so none of them is deployed. Keep one entry for this target, in one spec."
         );
         assert_eq!(
-            refused_sentences(&applied(&dirs, FakeCommandRunner::new()).await),
+            refused_sentences(&deployed(&dirs, FakeCommandRunner::new()).await),
             [
                 format!("Skipping '{target}' in package 'alpha': {clause}"),
                 format!("Skipping '{target}' in package 'beta': {clause}"),
@@ -24504,7 +24587,7 @@ mod entry_sentences {
         );
 
         assert_eq!(
-            refused_sentences(&applied(&dirs, FakeCommandRunner::new()).await),
+            refused_sentences(&deployed(&dirs, FakeCommandRunner::new()).await),
             [
                 "Skipping '../out side': source path escapes YAML base directory".to_string(),
                 format!(
@@ -24540,7 +24623,7 @@ mod entry_sentences {
         );
 
         assert_eq!(
-            refused_sentences(&applied(&dirs, FakeCommandRunner::new()).await),
+            refused_sentences(&deployed(&dirs, FakeCommandRunner::new()).await),
             [
                 "Skipping 'my pipe': the repository file is a named pipe (fifo) and selfie will \
                  not read it. Replace it with a regular file."
@@ -24566,7 +24649,7 @@ mod entry_sentences {
         );
 
         assert_eq!(
-            refused_sentences(&applied(&dirs, FakeCommandRunner::new()).await),
+            refused_sentences(&deployed(&dirs, FakeCommandRunner::new()).await),
             [format!(
                 "Skipping '{}': dotfile template 'no tpl' cannot be read: IO error: No such file \
                  or directory (os error 2)",
@@ -24593,7 +24676,7 @@ mod entry_sentences {
         );
         let runner = FakeCommandRunner::new().failing("op read a", b"vault is locked\n");
 
-        let events = applied(&dirs, runner).await;
+        let events = deployed(&dirs, runner).await;
 
         let error = "dotfile command 'op read a' failed: vault is locked\n";
         assert_eq!(
@@ -24634,7 +24717,7 @@ mod entry_sentences {
             return;
         };
 
-        let sentences = failed_sentences(&applied(&dirs, FakeCommandRunner::new()).await);
+        let sentences = failed_sentences(&deployed(&dirs, FakeCommandRunner::new()).await);
 
         // The target and the directory that refused the temporary file, and
         // nothing else: the temporary file is not a path the user chose, so no
@@ -24665,7 +24748,7 @@ mod entry_sentences {
             .collect()
     }
 
-    // Every path and name an apply's refusal names is a part of its own kind:
+    // Every path and name a deploy's refusal names is a part of its own kind:
     // the entry's target, source and template, the package's name, and the
     // labels and target of a collision.
     #[tokio::test]
@@ -24716,7 +24799,7 @@ mod entry_sentences {
         );
 
         let service = dirs.service();
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
         let mut values = refusal_values(&events);
         values.sort();
 
@@ -24760,7 +24843,7 @@ mod entry_sentences {
         );
         let runner = FakeCommandRunner::new().failing("o\u{200B}p read a", b"locked");
 
-        let events = applied(&dirs, runner).await;
+        let events = deployed(&dirs, runner).await;
 
         assert_eq!(
             refusal_values(&events),
@@ -24797,7 +24880,7 @@ mod entry_sentences {
         let runner = FakeCommandRunner::new().failing("op read a", b"locked\n");
 
         let service = dirs.service_with_runner(runner);
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
         let values: Vec<(Vec<String>, Vec<String>)> = failed(&events)
             .into_iter()
             .map(|failure| {
@@ -24918,8 +25001,8 @@ mod track_sentences {
             once,
             format!(
                 "Cannot track '{t}': package 'bat' ({}) already deploys it, and two specs \
-                 deploying one file are both refused by apply. Remove that entry first, or \
-                 track it there with: selfie package track-dotfile bat '{t}'",
+                 deploying one file are both refused by a deploy. Remove that entry first, or \
+                 track it there with: selfie dotfiles track --package bat '{t}'",
                 bat.display()
             )
         );
@@ -24928,7 +25011,7 @@ mod track_sentences {
             format!(
                 "Cannot track '{t}': package 'bat' ({}) and standalone dotfile 'gem' ({}) \
                  already deploys it, and two specs deploying one file are both refused by \
-                 apply. Remove the entry from the spec that should not deploy it first.",
+                 a deploy. Remove the entry from the spec that should not deploy it first.",
                 bat.display(),
                 dirs.dotfiles_dir.join("gem.yml").display()
             )
@@ -25035,10 +25118,10 @@ mod warning_sentences {
 
     const ALL: &str = "environments:\n  test:\n    install: \"echo i\"\n";
 
-    async fn applied(dirs: &TestDirs, runner: FakeCommandRunner) -> Vec<PackageEvent> {
+    async fn deployed(dirs: &TestDirs, runner: FakeCommandRunner) -> Vec<PackageEvent> {
         collect_events(
             dirs.service_with_runner(runner)
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await
@@ -25055,8 +25138,8 @@ mod warning_sentences {
         write_package_yaml(&broken.package_dir, "bat", "name: [unterminated\n");
         write_package_yaml(&broken.dotfiles_dir, "bat", "name: bat\n");
 
-        let loaded_events = applied(&loaded, FakeCommandRunner::new()).await;
-        let broken_events = applied(&broken, FakeCommandRunner::new()).await;
+        let loaded_events = deployed(&loaded, FakeCommandRunner::new()).await;
+        let broken_events = deployed(&broken, FakeCommandRunner::new()).await;
         // The name is a name part of the warning that says it.
         for events in [&loaded_events, &broken_events] {
             let named: Vec<Vec<String>> = events
@@ -25114,7 +25197,7 @@ mod warning_sentences {
         );
         let runner = FakeCommandRunner::new().succeeding("op read x", b"secret-value");
 
-        let warnings = warning_messages(&applied(&dirs, runner).await);
+        let warnings = warning_messages(&deployed(&dirs, runner).await);
 
         assert!(
             warnings.contains(&format!(
@@ -25144,14 +25227,14 @@ mod warning_sentences {
                 target.display()
             ),
         );
-        let accept = || ApplyOptions {
+        let accept = || DeployOptions {
             auto_accept: true,
             ..Default::default()
         };
         std::fs::write(&target, "edited\n").unwrap();
-        // The directory the first overwrite kept its copy in, as the apply reports
+        // The directory the first overwrite kept its copy in, as the deploy reports
         // it, so the planted directory sits beside the copies of this target.
-        let first = collect_events(dirs.service().apply_all(accept()).await).await;
+        let first = collect_events(dirs.service().deploy_all(accept()).await).await;
         let copy = first
             .iter()
             .find_map(|event| match event {
@@ -25167,7 +25250,7 @@ mod warning_sentences {
         std::fs::create_dir(&planted).unwrap();
         std::fs::write(&target, "edited again\n").unwrap();
 
-        let events = collect_events(dirs.service().apply_all(accept()).await).await;
+        let events = collect_events(dirs.service().deploy_all(accept()).await).await;
 
         let pruned: Vec<Vec<String>> = events
             .iter()
@@ -25214,7 +25297,7 @@ fn created_at(mode: u32) -> u32 {
     mode_of(&control)
 }
 
-// A deployed target takes its execute bits from the source when apply creates
+// A deployed target takes its execute bits from the source when deploy creates
 // it, and a tracked copy takes them from the target. An existing target keeps
 // whatever mode it already has.
 #[cfg(unix)]
@@ -25235,13 +25318,14 @@ mod execute_bits_follow_the_file {
     }
 
     #[tokio::test]
-    async fn apply_creates_an_executable_source_as_executable() {
+    async fn deploy_creates_an_executable_source_as_executable() {
         let dirs = TestDirs::new();
         let (source, target) = script_package(&dirs);
         // The setuid bit is set as well, to show it never reaches the target.
         chmod(&source, 0o4755);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(refused_count(&events), 0, "{:?}", warning_messages(&events));
         let expected = created_at(0o777);
@@ -25256,7 +25340,7 @@ mod execute_bits_follow_the_file {
     // A repository source kept as a link deploys with the mode of the file its
     // content is read from.
     #[tokio::test]
-    async fn apply_takes_the_execute_bits_of_a_linked_sources_file() {
+    async fn deploy_takes_the_execute_bits_of_a_linked_sources_file() {
         let dirs = TestDirs::new();
         let (source, target) = script_package(&dirs);
         let real = dirs.package_dir.join("tools").join("real-hello.sh");
@@ -25264,7 +25348,8 @@ mod execute_bits_follow_the_file {
         chmod(&real, 0o755);
         std::os::unix::fs::symlink("real-hello.sh", &source).unwrap();
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(refused_count(&events), 0, "{:?}", warning_messages(&events));
         assert_eq!(
@@ -25275,34 +25360,36 @@ mod execute_bits_follow_the_file {
     }
 
     #[tokio::test]
-    async fn apply_creates_an_ordinary_source_without_execute_bits() {
+    async fn deploy_creates_an_ordinary_source_without_execute_bits() {
         let dirs = TestDirs::new();
         let (source, target) = script_package(&dirs);
         chmod(&source, 0o644);
 
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(refused_count(&events), 0, "{:?}", warning_messages(&events));
         assert_eq!(mode_of(&target), created_at(0o666));
     }
 
     #[tokio::test]
-    async fn apply_leaves_an_existing_targets_mode_alone() {
+    async fn deploy_leaves_an_existing_targets_mode_alone() {
         let dirs = TestDirs::new();
         let (source, target) = script_package(&dirs);
         chmod(&source, 0o644);
-        collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
         chmod(&target, 0o640);
 
         std::fs::write(&source, "#!/bin/sh\necho changed\n").unwrap();
         chmod(&source, 0o755);
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(refused_count(&events), 0, "{:?}", warning_messages(&events));
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
             "#!/bin/sh\necho changed\n",
-            "the second apply must have rewritten the target: {events:?}"
+            "the second deploy must have rewritten the target: {events:?}"
         );
         assert_eq!(mode_of(&target), 0o640);
     }
@@ -25615,14 +25702,14 @@ mod secrets_in_the_repository {
             let dirs = stowed(entry);
             for (dry_run, auto_accept) in [(false, false), (false, true), (true, false)] {
                 let runner = runner();
-                let options = ApplyOptions {
+                let options = DeployOptions {
                     dry_run,
                     auto_accept,
                     ..Default::default()
                 };
                 let events = collect_events(
                     dirs.service_with_runner(runner.clone())
-                        .apply_all(options)
+                        .deploy_all(options)
                         .await,
                 )
                 .await;
@@ -25655,7 +25742,7 @@ mod secrets_in_the_repository {
         let dirs = stowed("command: \"fetch token\"\n    target: \"TARGET/foo/token\"");
         let events = collect_events(
             dirs.service_with_runner(runner())
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -25682,7 +25769,7 @@ mod secrets_in_the_repository {
         let runner = runner();
         let events = collect_events(
             dirs.service_with_runner(runner.clone())
-                .apply_all(ApplyOptions::default())
+                .deploy_all(DeployOptions::default())
                 .await,
         )
         .await;
@@ -25720,21 +25807,21 @@ mod secrets_in_the_repository {
         (dirs, home)
     }
 
-    async fn apply_at(
+    async fn deploy_at(
         dirs: &TestDirs,
         home: &Path,
         runner: &FakeCommandRunner,
     ) -> Vec<PackageEvent> {
         let fs = HomeAt(RealFileSystem, home.to_path_buf());
         let service = dirs.service_over(fs.clone(), fs, runner.clone(), CancellationToken::new());
-        collect_events(service.apply_all(ApplyOptions::default()).await).await
+        collect_events(service.deploy_all(DeployOptions::default()).await).await
     }
 
     // The remedy the refusal below gives, followed.
     #[tokio::test]
     async fn packages_moved_into_their_own_repository_have_their_secrets_deployed() {
         let (dirs, home) = in_a_home_repository("selfie-packages");
-        let events = apply_at(&dirs, &home, &runner()).await;
+        let events = deploy_at(&dirs, &home, &runner()).await;
         assert_eq!(
             refusals(&events),
             [(Condition::InRepository, Location::Target)],
@@ -25742,7 +25829,7 @@ mod secrets_in_the_repository {
         );
 
         git_init(&dirs.package_dir);
-        let events = apply_at(&dirs, &home, &runner()).await;
+        let events = deploy_at(&dirs, &home, &runner()).await;
         assert_eq!(deploy_counts(&events), (1, 0, 0, 0), "{events:?}");
         assert_eq!(
             std::fs::read_to_string(home.join(".config/foo/token")).unwrap(),
@@ -25758,7 +25845,7 @@ mod secrets_in_the_repository {
         let (dirs, home) = in_a_home_repository(".config/selfie/packages");
 
         let runner = runner();
-        let events = apply_at(&dirs, &home, &runner).await;
+        let events = deploy_at(&dirs, &home, &runner).await;
 
         assert_eq!(
             warning_messages(&events),
@@ -25781,7 +25868,8 @@ mod secrets_in_the_repository {
     #[tokio::test]
     async fn a_repository_file_below_the_link_still_deploys() {
         let dirs = stowed("source: foo/conf\n    target: \"TARGET/foo/copy\"");
-        let events = collect_events(dirs.service().apply_all(ApplyOptions::default()).await).await;
+        let events =
+            collect_events(dirs.service().deploy_all(DeployOptions::default()).await).await;
 
         assert_eq!(deploy_counts(&events), (1, 0, 0, 0), "{events:?}");
         assert_eq!(
@@ -25790,7 +25878,7 @@ mod secrets_in_the_repository {
         );
     }
 
-    // Apply for real, with a command that makes the symlink `late`, and check that the
+    // Deploy for real, with a command that makes the symlink `late`, and check that the
     // entry was refused all the same, before its target `late/token` was read.
     async fn refused_after_the_command(dirs: &TestDirs, late: &Path) -> Vec<PackageEvent> {
         let fs = RecordsTargetReads::new();
@@ -25798,7 +25886,7 @@ mod secrets_in_the_repository {
             fs.clone(),
             ShellCommandRunner::new("/bin/sh", std::time::Duration::from_secs(30)),
         );
-        let events = collect_events(service.apply_all(ApplyOptions::default()).await).await;
+        let events = collect_events(service.deploy_all(DeployOptions::default()).await).await;
 
         assert!(late.is_symlink(), "the command must have run");
         // A target that is read can be put to a conflict prompt.
@@ -25887,7 +25975,7 @@ mod secrets_in_the_repository {
             );
             let events = collect_events(
                 dirs.service_with_fs(fs, runner())
-                    .apply_all(accepting())
+                    .deploy_all(accepting())
                     .await,
             )
             .await;

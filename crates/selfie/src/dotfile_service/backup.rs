@@ -1,4 +1,4 @@
-//! Copies of the content a target held before an apply overwrote it.
+//! Copies of the content a target held before a deploy overwrote it.
 //!
 //! Copies go under `backups/` in the state directory. The copy of a target the
 //! deploy state had no record of is kept for good. Of any other, a target has one,
@@ -58,7 +58,7 @@ impl Kept {
         // not depend on enumeration order -- `readdir` is sorted-ish on APFS and
         // hash-ordered on ext4.
         //
-        // Two applies running at once are unsupported, and this is one of the
+        // Two deploys running at once are unsupported, and this is one of the
         // places that shows: the other run's fresh copy is not this one, so it goes.
         let entries = match filesystem.list_directory(&self.directory) {
             Ok(entries) => entries,
@@ -145,7 +145,7 @@ fn keep_at<F: FileSystem>(
     let end = match former {
         Former::Tracked => "",
         Former::Untracked => {
-            // Nothing prunes these, so a target whose overwrite fails on every apply
+            // Nothing prunes these, so a target whose overwrite fails on every deploy
             // would otherwise gain one each time.
             if let Some(path) = original_holding(filesystem, &per_target, current) {
                 return Ok(Kept {
@@ -156,7 +156,7 @@ fn keep_at<F: FileSystem>(
             ORIGINAL_END
         }
     };
-    // The timestamp alone is not a name. Two applies inside one millisecond would
+    // The timestamp alone is not a name. Two deploys inside one millisecond would
     // produce the same one, and the second `write_file_private` would replace the
     // first's copy -- before the second's target write had landed, so a failure
     // there would leave neither the older content nor a copy of it.
@@ -219,7 +219,7 @@ fn failure<F: FileSystem>(
             .append(remedy.parts())
             .text(
                 " To keep copies elsewhere instead, point state_directory at a writable \
-                 directory. Then run apply again.",
+                 directory. Then deploy again.",
             ),
     )
 }
@@ -799,7 +799,7 @@ mod tests {
                 format!(
                     "'bat' dotfile '{KEY}': Failed to keep a copy of it before overwriting \
                      it: {error}. The target is unchanged. {remedy} To keep copies elsewhere instead, point \
-                     state_directory at a writable directory. Then run apply again."
+                     state_directory at a writable directory. Then deploy again."
                 ),
             );
         }

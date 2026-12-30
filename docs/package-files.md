@@ -80,12 +80,12 @@ Names are compared ignoring case, so `neovim` and `Neovim` are one package: a sp
 package from another — `Neovim.YML`, `neovim.yml` and `neovim.yaml` all name the package `neovim`.
 
 A directory holding two of them is reported as ambiguous rather than resolved silently, and
-`selfie sync push` refuses to carry it. No command uses either file: `apply` and `dotfiles drift`
-refuse the name when one of its files fails to parse or declares dotfiles for the environment in
-use, `package installed-by --all` refuses it once and exits 1 when one of its files fails to parse,
-is refused or declares the environment in use, every command naming it fails, `package list`,
-`spec list` and `spec search` show each file as a refused row (`package list` exits 3 until one is
-removed), and the interactive pickers do not offer it.
+`selfie sync push` refuses to carry it. No command uses either file: `dotfiles deploy` and
+`dotfiles drift` refuse the name when one of its files fails to parse or declares dotfiles for the
+environment in use, `package installed-by --all` refuses it once and exits 1 when one of its files
+fails to parse, is refused or declares the environment in use, every command naming it fails,
+`package list`, `spec list` and `spec search` show each file as a refused row (`package list` exits
+3 until one is removed), and the interactive pickers do not offer it.
 
 Two capitalizations of one name are worse than two extensions, and the refusals say so. `neovim.yml`
 and `neovim.yaml` both survive any checkout, and the package is merely unresolvable until one of
@@ -96,9 +96,9 @@ That makes the capitalization half a portability requirement rather than a style
 ### `environments`
 
 A map of environment names to their installation configurations. At least one environment must be
-defined, and `spec validate`, `apply`, `package install`, `package check` and `package installed-by`
-all refuse a package-directory spec that declares none. A standalone dotfile spec in the dotfiles
-directory declares none by design — see
+defined, and `spec validate`, `dotfiles deploy`, `package install`, `package check` and
+`package installed-by` all refuse a package-directory spec that declares none. A standalone dotfile
+spec in the dotfiles directory declares none by design — see
 [And a package spec has to declare an environment at all](#and-a-package-spec-has-to-declare-an-environment-at-all).
 
 ```yaml
@@ -140,20 +140,19 @@ Prefer `~/` for anything under your home directory. `~/.gemrc` names the same fi
 same everywhere, such as `/etc/nginx.conf`. selfie deploys as whoever runs it and never elevates, so
 a target like that one needs write access you may not have.
 
-**`sudo selfie apply` is not the answer, and selfie refuses it.** There is no per-entry privilege
-scope, so the whole run would be written by whoever sudo switched to — including every `~/` entry,
-leaving files you no longer own in your own home directory. Worse, `~` may not even mean your home
-directory: expansion reads `$HOME`, and on a machine whose sudoers policy resets it, the dotfiles
-land in `/root` and the run reports success. A target you cannot write stays one failed entry, which
-is the smaller problem. The same refusal covers `selfie track`, `selfie dotfiles track` and
-`selfie package track-dotfile`. `--allow-sudo` overrides it, for the case where you do mean every
-target to be written by that user. `sudo -u alice` is refused on the same grounds, and for the same
-reason.
+**`sudo selfie dotfiles deploy` is not the answer, and selfie refuses it.** There is no per-entry
+privilege scope, so the whole run would be written by whoever sudo switched to — including every
+`~/` entry, leaving files you no longer own in your own home directory. Worse, `~` may not even mean
+your home directory: expansion reads `$HOME`, and on a machine whose sudoers policy resets it, the
+dotfiles land in `/root` and the run reports success. A target you cannot write stays one failed
+entry, which is the smaller problem. The same refusal covers `selfie dotfiles track`. `--allow-sudo`
+overrides it, for the case where you do mean every target to be written by that user.
+`sudo -u alice` is refused on the same grounds, and for the same reason.
 
 The `~user/…` form — another user's home directory — is **not** supported. selfie expands `~/` for
 whoever is running it and nothing else. `selfie spec validate` reports a `~alice/.gemrc` target as
-an error, and `selfie apply` refuses it rather than deploying it somewhere. Extra slashes after the
-`~` change nothing, as in a shell: `~//.gemrc` is `~/.gemrc`.
+an error, and `selfie dotfiles deploy` refuses it rather than deploying it somewhere. Extra slashes
+after the `~` change nothing, as in a shell: `~//.gemrc` is `~/.gemrc`.
 
 ```yaml
 dotfiles:
@@ -178,7 +177,7 @@ dotfiles:
 - `command` — A command whose stdout becomes the whole file
 - `vars` — A map of names to commands, rendering `source` as a template
 - `mode` — Optional. The target's permissions, as a quoted string of three or four octal digits,
-  such as `"0600"`, which [every apply sets](#the-mode-of-a-target)
+  such as `"0600"`, which [every deploy sets](#the-mode-of-a-target)
 
 Set **exactly one** of `source` or `command`. `vars` goes only with `source`: with `command` there
 is no template to render, and that combination is rejected rather than ignored.
@@ -196,8 +195,9 @@ deployed. Only `target` is required, so a misspelling would otherwise be dropped
 _unrendered_, placeholders and all, over the file it was meant to fill in. See
 [Unrecognized keys](#unrecognized-keys).
 
-Dotfiles are deployed with `selfie apply`, not during `selfie package install`. This separation
-keeps installation fast and gives you explicit control over when dotfiles are written to disk.
+Dotfiles are deployed with `selfie dotfiles deploy`, not during `selfie package install`. This
+separation keeps installation fast and gives you explicit control over when dotfiles are written to
+disk.
 
 See [Dotfile Deployment](#dotfile-deployment) below for the full workflow, and
 [Provider-sourced and templated dotfiles](#provider-sourced-and-templated-dotfiles) for entries
@@ -233,24 +233,24 @@ An environment entry overrides a shared entry when the two targets name the same
 expanded and `.` and `..` are resolved, however each is spelled: `~/.x`, `~/./.x` and `/home/you/.x`
 (when your home is `/home/you`) are one target. Any other pair of entries that deploy to the same
 file in one environment is an error: two shared entries, or two entries in one environment.
-Deploying either would leave the other reported as drifted on every run, so `selfie apply` refuses
-every entry in the group, writes none of them, counts each one it would have deployed as a refusal
-and exits non-zero; `selfie dotfiles drift` refuses the same entries. `selfie spec validate` reports
-the group as an error naming each entry. Validation compares targets without knowing your home
-directory, so two shared entries `~/.x` and `/home/you/.x` pass it, while `apply` and `drift` still
-refuse the pair.
+Deploying either would leave the other reported as drifted on every run, so `selfie dotfiles deploy`
+refuses every entry in the group, writes none of them, counts each one it would have deployed as a
+refusal and exits non-zero; `selfie dotfiles drift` refuses the same entries. `selfie spec validate`
+reports the group as an error naming each entry. Validation compares targets without knowing your
+home directory, so two shared entries `~/.x` and `/home/you/.x` pass it, while `dotfiles deploy` and
+`drift` still refuse the pair.
 
 The same holds across specs. When two specs, packages or standalone dotfiles, each deploy to one
-file in the environment in use, `selfie apply` deploys neither: it refuses every such entry, names
-every spec and entry deploying there, and exits non-zero, and `selfie dotfiles drift` refuses the
-same entries. Applying one package by name refuses its entry too, since writing it would overwrite
-the other spec's file. Neither spec takes precedence; remove one of the entries. A package selfie
-refuses whole takes no part, since nothing of it deploys. A spec selfie could not read, or one of
-several files claiming one name, takes no part either, because its targets are unknown: `apply` and
-`drift` still deploy and check the rest, and say which specs no target was compared with.
-`selfie spec validate --all` reports such a pair as an error on each spec, for every environment
-where they meet, comparing targets without your home directory as validation always does, so a
-shared entry that an environment entry may override on some home takes no part.
+file in the environment in use, `selfie dotfiles deploy` deploys neither: it refuses every such
+entry, names every spec and entry deploying there, and exits non-zero, and `selfie dotfiles drift`
+refuses the same entries. Deploying one package by name refuses its entry too, since writing it
+would overwrite the other spec's file. Neither spec takes precedence; remove one of the entries. A
+package selfie refuses whole takes no part, since nothing of it deploys. A spec selfie could not
+read, or one of several files claiming one name, takes no part either, because its targets are
+unknown: `dotfiles deploy` and `drift` still deploy and check the rest, and say which specs no
+target was compared with. `selfie spec validate --all` reports such a pair as an error on each spec,
+for every environment where they meet, comparing targets without your home directory as validation
+always does, so a shared entry that an environment entry may override on some home takes no part.
 `selfie spec validate <name>` checks the spec against the others the same way and reports its own
 entries only, so a pair is an error on the spec you named. A spec selfie could not read takes no
 part there either. When the spec you named has a dotfile entry in any environment it declares, the
@@ -263,9 +263,9 @@ and lets through one that changes neither.
 or `selfie sync push`. A shared and an environment entry that are one file only for a particular
 home, such as `~/.x` and `/home/you/.x`, get a note naming that home, when that home is `/root` or a
 directory directly in `/Users`, `/home` or `/var/home`. A pair implying any other home, such as
-`/usr/local/bin/tool` and `~/bin/tool`, gets no note; `apply` still overrides correctly on a machine
-where the two are one file. One that meets only after a `..` climbs out of home and back in, such as
-`~/../you/.x`, is not reported.
+`/usr/local/bin/tool` and `~/bin/tool`, gets no note; `dotfiles deploy` still overrides correctly on
+a machine where the two are one file. One that meets only after a `..` climbs out of home and back
+in, such as `~/../you/.x`, is not reported.
 
 There is intentionally no way to _exclude_ a shared entry from a single environment: a config that
 is not universal belongs in the relevant `environments.<name>.dotfiles` lists rather than the shared
@@ -296,21 +296,21 @@ An environment accepts only `install`, `check`, `installed_by`, `dependencies`, 
 `dotfiles`. `selfie spec validate` reports any other key and names the environment it is in, so a
 misspelled optional key such as `audt:` is caught rather than ignored.
 
-`selfie apply` refuses a package whose _applied_ environment carries such a key, rather than
-deploying from it. An `_dotfiles:` there would otherwise leave that environment's list empty, so the
-shared entry would deploy over the file the environment meant to override. A key in an environment
-the run does not apply is left alone. The commands that rewrite a package file —
-`selfie package track-dotfile`, `selfie track` when it adds the file to an existing package, and the
-MCP `selfie_spec_update`, `selfie_spec_update_batch` and `selfie_package_track_dotfile` tools —
-refuse for the same reason: the key is not modeled, so rewriting from the struct would delete it
-silently. The same refusal covers a key at the file's top level, where a rewrite would take every
-entry under it.
+`selfie dotfiles deploy` refuses a package with such a key in the environment being deployed, rather
+than deploying from it. An `_dotfiles:` there would otherwise leave that environment's list empty,
+so the shared entry would deploy over the file the environment meant to override. A key in an
+environment the run does not deploy is left alone. The commands that rewrite a package file —
+`selfie dotfiles track` when it adds the file to an existing package, and the MCP
+`selfie_spec_update`, `selfie_spec_update_batch` and `selfie_dotfiles_track` tools — refuse for the
+same reason: the key is not modeled, so rewriting from the struct would delete it silently. The same
+refusal covers a key at the file's top level, where a rewrite would take every entry under it.
 
 The commands that only read a package say what selfie would refuse instead of reading the file
-anyway. A command about the current environment asks what `selfie apply` asks here: an unrecognized
-key at the top level or in this environment, or a package spec that declares no environment at all.
-A command that shows every environment refuses a file with an unrecognized key in any of them, or a
-package spec that declares no environment at all, since apply refuses that one in every environment.
+anyway. A command about the current environment asks what `selfie dotfiles deploy` asks here: an
+unrecognized key at the top level or in this environment, or a package spec that declares no
+environment at all. A command that shows every environment refuses a file with an unrecognized key
+in any of them, or a package spec that declares no environment at all, since a deploy refuses that
+one in every environment.
 
 - `selfie package list` lists such a package as refused, with the reason, and exits `3`
   ([ADR 0010](adr/0010-a-package-selfie-could-not-answer-for-makes-the-run-found.md));
@@ -323,11 +323,11 @@ package spec that declares no environment at all, since apply refuses that one i
   `selfie package list`, as it does for a file that does not parse, while still listing every entry
   it could read. An invalid entry inside a spec it can read is shown as a row and leaves the exit at
   `0`. A standalone dotfile spec declares no environment by design and is listed.
-- `selfie package status` fails on a package apply would refuse and exits `1`. It reports a
-  dependency apply would refuse as unknown, with the reason, and exits `3`
+- `selfie package status` fails on a package a deploy would refuse and exits `1`. It reports a
+  dependency a deploy would refuse as unknown, with the reason, and exits `3`
   ([ADR 0010](adr/0010-a-package-selfie-could-not-answer-for-makes-the-run-found.md)).
-- `selfie spec info` describes a package apply would refuse but shows the reason in place of its
-  environments and dotfiles, and exits `0`. When apply would refuse the package only in another
+- `selfie spec info` describes a package a deploy would refuse but shows the reason in place of its
+  environments and dotfiles, and exits `0`. When a deploy would refuse the package only in another
   environment, it shows everything, marks that environment's dotfile entries as refused, and adds a
   line naming the reason.
 - `selfie spec remove` reports a package it will not read as one that may depend on the package
@@ -360,29 +360,29 @@ the same way. An error on a field the update wrote writes nothing and returns ev
 key in the file. An error on any other field was already in the spec and does not stop the update.
 The updated spec is compared with the other specs as `selfie spec validate` compares it. An update
 that brings in a shared target is refused, even though it wrote no dotfile entry: giving a spec with
-no environment its first one, or removing the environment where an unknown key had `selfie apply`
-refuse the spec, puts the spec's shared entries back in play. A shared target the spec already had
-is reported and does not stop the update. When the spec has a dotfile entry, each spec the
-comparison could not read comes back as a warning. Every other issue, warnings, notices, and such an
-error, comes back as a `validation_result` entry in the result's `data`, sent before the spec is
-saved. `selfie_spec_update_batch` puts that entry under `validation_result` in the matching
-`results` entry, which has no such key when there is nothing to report. It puts the update's
-warnings, such as a spec the comparison could not read, under `warnings`, as the same `warning` and
-`spec_skipped` rows `selfie_spec_update` returns, and an entry with none has no such key. The
-entry's `outcome` is the spec's own, as `selfie_spec_validate` scores it; the result's `outcome`
-says how the update went.
+no environment its first one, or removing the environment where an unknown key had
+`selfie dotfiles deploy` refuse the spec, puts the spec's shared entries back in play. A shared
+target the spec already had is reported and does not stop the update. When the spec has a dotfile
+entry, each spec the comparison could not read comes back as a warning. Every other issue, warnings,
+notices, and such an error, comes back as a `validation_result` entry in the result's `data`, sent
+before the spec is saved. `selfie_spec_update_batch` puts that entry under `validation_result` in
+the matching `results` entry, which has no such key when there is nothing to report. It puts the
+update's warnings, such as a spec the comparison could not read, under `warnings`, as the same
+`warning` and `spec_skipped` rows `selfie_spec_update` returns, and an entry with none has no such
+key. The entry's `outcome` is the spec's own, as `selfie_spec_validate` scores it; the result's
+`outcome` says how the update went.
 
 A package directory that does not exist yet holds no names, so it does not stop
-`selfie spec create`, `selfie dotfiles track` or the MCP tools that check a new name: the first spec
-saved there creates it. Something other than a directory at that path, such as a regular file or a
-symlink to nothing, is refused, because the directory cannot be created through it.
+`selfie spec create`, `selfie dotfiles track --name` or the MCP tools that check a new name: the
+first spec saved there creates it. Something other than a directory at that path, such as a regular
+file or a symlink to nothing, is refused, because the directory cannot be created through it.
 
 Creating a package refuses too when a file is already at that path and selfie cannot read it. Only a
 name with no file behind it is a create; anything else — a file that will not parse, one selfie
 refused to open, two files claiming the same name — is left as it is, and no second file is created
 beside it to claim the same name. When the one file claiming a name could not be loaded, the refusal
-names it and says to fix or remove it, or to choose a different name. `selfie dotfiles track` and
-the MCP tools that check a new name say the same, for a file in `packages/` or `dotfiles/`.
+names it and says to fix or remove it, or to choose a different name. `selfie dotfiles track --name`
+and the MCP tools that check a new name say the same, for a file in `packages/` or `dotfiles/`.
 
 `selfie spec create` and `selfie spec edit` also refuse when the path is already taken, which is not
 the same question as whether the name is. Names are compared ignoring case and extension, so an
@@ -400,13 +400,13 @@ a `git pull` brings in beside the `tool.yml` being created. Once the spec is wri
 once more in the same directory. When another file claims the name, the command fails, says which
 file it wrote, and names every file that claims the name. It removes none of them, so rename or
 remove all but one. `selfie spec edit`, when it creates the spec, then opens no editor.
-`selfie dotfiles track` does the same and keeps its copy too, because either spec may use it.
+`selfie dotfiles track --name` does the same and keeps its copy too, because either spec may use it.
 
 The rewriting commands also refuse a file selfie could not read back, even though no key is known to
-be wrong with it, and so does apply — a rewrite would delete whatever the file carries that selfie
-does not model, and a deploy would write content the unread key may have changed. What differs is
-the cost of the refusal: a declined write costs a retry, while a declined deploy leaves the machine
-without the file until the spec is corrected.
+be wrong with it, and so does a deploy — a rewrite would delete whatever the file carries that
+selfie does not model, and a deploy would write content the unread key may have changed. What
+differs is the cost of the refusal: a declined write costs a retry, while a declined deploy leaves
+the machine without the file until the spec is corrected.
 
 They also refuse to save a file that changed after selfie read it, such as one an editor saved, a
 `git pull` updated, or another selfie run rewrote while the command was running, and a file that was
@@ -1021,7 +1021,7 @@ package directory.
 
 1. **Define** dotfile mappings in your package YAML (the `dotfiles` field)
 2. **Store** source files alongside the YAML definition (in a subdirectory named after the package)
-3. **Deploy** with `selfie apply`
+3. **Deploy** with `selfie dotfiles deploy`
 
 ### Directory Structure
 
@@ -1070,25 +1070,25 @@ environments:
 
 ```bash
 # Deploy all dotfiles from all packages
-selfie apply
+selfie dotfiles deploy
 
 # Deploy dotfiles for a specific package only. The name is matched against package
 # file names, ignoring case; a name matching no package is an error.
-selfie apply starship
+selfie dotfiles deploy starship
 
 # Preview what would change without writing files
-selfie apply --dry-run
+selfie dotfiles deploy --dry-run
 
 # Overwrite even if target was modified locally
-selfie apply --yes
+selfie dotfiles deploy --yes
 ```
 
-Each file `selfie apply` writes gets a `deployed` row naming its source and target, followed by the
-summary count. When the write replaced content, the row is followed by a line naming the copy kept
-(see [What an overwrite keeps](#what-an-overwrite-keeps)). A conflict you accept at the prompt
-prints its `conflict` row and then the `deployed` row.
+Each file `selfie dotfiles deploy` writes gets a `deployed` row naming its source and target,
+followed by the summary count. When the write replaced content, the row is followed by a line naming
+the copy kept (see [What an overwrite keeps](#what-an-overwrite-keeps)). A conflict you accept at
+the prompt prints its `conflict` row and then the `deployed` row.
 
-A file that is already up to date is only counted. `selfie -v apply` lists each one in an
+A file that is already up to date is only counted. `selfie -v dotfiles deploy` lists each one in an
 `up to date` row on stderr. The exception is a file whose content was up to date and whose
 permissions selfie changed: its row shows at every verbosity.
 
@@ -1102,7 +1102,7 @@ Selfie tracks checksums of deployed files. If you modify a deployed file locally
 file changes, selfie detects this as a conflict and shows the difference, with the target on the `-`
 side and the repository file on the `+` side. When both changed to the same content, as after you
 copy an edit into the repository by hand, there is nothing to resolve: the file is up to date, and
-apply records what it now holds. A conflict looks like this:
+the deploy records what it now holds. A conflict looks like this:
 
 ```
 ℹ Packages: ~/.selfie/packages
@@ -1140,16 +1140,16 @@ conflict      npm/npmrc → ~/.npmrc
   pass --show-private-diffs to show the diff
 ```
 
-`selfie apply --show-private-diffs`, with or without `--dry-run`, shows such a diff like any other.
-At a prompt you can also pick "Show the hidden diff, then choose", which asks once more before
-printing it, and is offered only when stdout is a terminal too. Either way the content stays in your
-scrollback and in any recording of the session.
+`selfie dotfiles deploy --show-private-diffs`, with or without `--dry-run`, shows such a diff like
+any other. At a prompt you can also pick "Show the hidden diff, then choose", which asks once more
+before printing it, and is offered only when stdout is a terminal too. Either way the content stays
+in your scrollback and in any recording of the session.
 
-The MCP server's `selfie_apply_dotfiles` returns the same line counts and the reason for such a
+The MCP server's `selfie_dotfiles_deploy` returns the same line counts and the reason for such a
 conflict, and has no parameter that returns the diff. Its `auto_accept`, like `--yes`, leaves such a
-conflict alone; to accept it, run `selfie apply` in a terminal. For any other conflict it returns
-the diff, with [whatever stands before an `@`](#credentials-in-command-output) in a URL or an
-address shown as `***`, control characters shown as escapes such as `\u{1b}`, and the middle of a
+conflict alone; to accept it, run `selfie dotfiles deploy` in a terminal. For any other conflict it
+returns the diff, with [whatever stands before an `@`](#credentials-in-command-output) in a URL or
+an address shown as `***`, control characters shown as escapes such as `\u{1b}`, and the middle of a
 long diff cut out.
 
 A repository-file target that selfie cannot read is not a conflict, and it is not empty. That
@@ -1160,24 +1160,26 @@ lift that, and `selfie dotfiles drift` reports the same warning, counts the entr
 exits `1` rather than calling the target changed. A target below a regular file, where nothing can
 be written, is refused the same way, before anything is written, with a warning naming the file in
 the way; drift refuses it too rather than calling it untracked. Make the target readable, or point
-the entry elsewhere, and run apply again. A secret-bearing entry refuses an unreadable target the
-same way, [before running its commands](#deploy-behavior-and-permissions).
+the entry elsewhere, and deploy again. A secret-bearing entry refuses an unreadable target the same
+way, [before running its commands](#deploy-behavior-and-permissions).
 
 ### Orphaned targets
 
 When you change an entry's `target`, remove an entry, or remove a package, the file selfie last
 deployed there stays on disk and nothing manages it any more. selfie calls such a file _orphaned_.
-It never deletes or changes one: the file may still be something you want. `selfie apply`,
-`selfie apply <name>` and `selfie dotfiles drift` report each orphaned file that is still there:
+It never deletes or changes one: the file may still be something you want. `selfie dotfiles deploy`,
+`selfie dotfiles deploy <name>` and `selfie dotfiles drift` report each orphaned file that is still
+there:
 
 ```
 ⚠   Orphaned ~/.config/old.toml: deployed from myapp/config.toml by package 'myapp', and no entry deploys to it now. selfie leaves it in place; check whether you still need it
 ```
 
-The summary counts them as `N orphaned`. An orphan is neither drift nor a refusal. `selfie apply`
-still exits `0` over one, since it was asked to deploy, and `selfie dotfiles drift` exits `3`, since
-finding one is what it was asked to do (see [Exit codes](../README.md#exit-codes)). The warning
-repeats on every run until you delete the file or point an entry at it again.
+The summary counts them as `N orphaned`. An orphan is neither drift nor a refusal.
+`selfie dotfiles deploy` still exits `0` over one, since it was asked to deploy, and
+`selfie dotfiles drift` exits `3`, since finding one is what it was asked to do (see
+[Exit codes](../README.md#exit-codes)). The warning repeats on every run until you delete the file
+or point an entry at it again.
 
 A target counts as orphaned when no entry of any package deploys to it in the current environment,
 whether or not that entry could deploy this time. A target only another environment deploys to is
@@ -1185,27 +1187,27 @@ therefore reported after you switch environments. A target that another package 
 not an orphan, and neither is the same file reached under another spelling: through a symlinked
 directory, or by a change of case alone on a case-insensitive volume.
 
-`selfie apply <name>` reports only the targets its own package last deployed. A record naming no
-package, as a state file from an earlier version of selfie holds, is reported by `selfie apply` and
-`selfie dotfiles drift` but never by `selfie apply <name>`. An apply names the package on a record
-whose target exactly one package deploys to, which an orphan's never is: it fills in a missing name
-and replaces the name of a package that no longer deploys there. `selfie apply <name>` does this
-only for its own package's targets. An older version of selfie that rewrites the state file drops
-every record's package; the next apply names it again only where exactly one package deploys to the
-target. The warning names the source, directory and package the target was last deployed or found in
-sync from. An apply that finds the target in sync after its spec moves between the package and
-dotfiles directories, or is renamed, updates all three, while a dry run and `selfie dotfiles drift`
-leave them as they were.
+`selfie dotfiles deploy <name>` reports only the targets its own package last deployed. A record
+naming no package, as a state file from an earlier version of selfie holds, is reported by
+`selfie dotfiles deploy` and `selfie dotfiles drift` but never by `selfie dotfiles deploy <name>`. A
+deploy names the package on a record whose target exactly one package deploys to, which an orphan's
+never is: it fills in a missing name and replaces the name of a package that no longer deploys
+there. `selfie dotfiles deploy <name>` does this only for its own package's targets. An older
+version of selfie that rewrites the state file drops every record's package; the next deploy names
+it again only where exactly one package deploys to the target. The warning names the source,
+directory and package the target was last deployed or found in sync from. A deploy that finds the
+target in sync after its spec moves between the package and dotfiles directories, or is renamed,
+updates all three, while a dry run and `selfie dotfiles drift` leave them as they were.
 
-Once the file is gone, `selfie apply` drops selfie's record of it and says nothing. A dry run and
-`selfie dotfiles drift` change nothing, and a run that stops part way drops nothing. A target selfie
-cannot check, or one below a symlink whose destination is missing, as when the link points into a
-volume that is not mounted, counts as still there. So does a target below a regular file, where
-nothing can be: its warning repeats until the file in the way is gone. A target on a volume reached
-by its own path, such as `/Volumes/Backup/app.conf`, looks gone while the volume is unmounted, so an
-apply run then drops its record and the file is not reported once the volume is back. Dropping a
-record by mistake would cost little anyway: without one, a target whose content differs from its
-source is a conflict, never overwritten.
+Once the file is gone, `selfie dotfiles deploy` drops selfie's record of it and says nothing. A dry
+run and `selfie dotfiles drift` change nothing, and a run that stops part way drops nothing. A
+target selfie cannot check, or one below a symlink whose destination is missing, as when the link
+points into a volume that is not mounted, counts as still there. So does a target below a regular
+file, where nothing can be: its warning repeats until the file in the way is gone. A target on a
+volume reached by its own path, such as `/Volumes/Backup/app.conf`, looks gone while the volume is
+unmounted, so a deploy run then drops its record and the file is not reported once the volume is
+back. Dropping a record by mistake would cost little anyway: without one, a target whose content
+differs from its source is a conflict, never overwritten.
 
 selfie does not judge orphans at all when it cannot see every entry, and says so once, naming the
 reason, whenever some record is in question. That happens when a spec could not be loaded, several
@@ -1221,17 +1223,17 @@ there was nothing to judge, and it exits `0`.
 
 Every target, repository-file or secret, is written to a temporary file beside it and renamed into
 place, so a reader sees either the old file or the complete new one, and an interrupted
-`selfie apply` leaves the old file intact. What an interruption can leave behind is the temporary
-file itself, a `.selfie-*` name beside the target holding whatever had been written so far (readable
-only by you when it holds a secret); nothing sweeps those up.
+`selfie dotfiles deploy` leaves the old file intact. What an interruption can leave behind is the
+temporary file itself, a `.selfie-*` name beside the target holding whatever had been written so far
+(readable only by you when it holds a secret); nothing sweeps those up.
 
 A target whose entry has a [`mode`](#the-mode-of-a-target) gets that mode. Without one, a
 repository-file target keeps its permission bits across the rewrite. A new one is created the way an
 ordinary write would create it, plus the source file's execute bits, so an executable script in the
 repository deploys as an executable; your umask applies to both. Only a newly created target takes
 them: an existing target keeps its own mode; to make one executable, `chmod` it in place or name a
-`mode`. The track commands carry the target's execute bits into a new copy in the same way, except
-that the copy for a private entry is [owner-only](#the-mode-a-track-writes).
+`mode`. A track carries the target's execute bits into a new copy in the same way, except that the
+copy for a private entry is [owner-only](#the-mode-a-track-writes).
 
 The directory, not the file, decides whether a name can be replaced: a read-only target (mode
 `0444`) is replaced like any other once selfie decides to write it, and a write to a target inside a
@@ -1242,7 +1244,7 @@ else fails the same way, because replacing a name there requires owning the file
 Because the target is replaced rather than rewritten, any other hard link to it keeps the old
 content, and the new file does not carry over the old one's extended attributes, ACLs, or ownership:
 a target owned by another user, or given another group, comes back owned by you. A dotfile kept as a
-hard link into another directory stops being one on the first apply that writes it.
+hard link into another directory stops being one on the first deploy that writes it.
 
 A target that was not there when selfie looked is created without replacing anything. If a file
 appears there before selfie's write lands, an app writing its first config for example, selfie
@@ -1251,14 +1253,15 @@ reported as a conflict, with a warning, even under `--yes` or a resolver that ac
 already matches is in sync, except that a secret-bearing one that is not owner-only, and whose entry
 has no `mode`, is left with a warning, for the next run to tighten; a symlink at a secret-bearing
 target is replaced as any is, unless a fifo, socket or device node is behind it, which is refused.
-The next `selfie apply` treats it as any other existing target. On a volume that supports neither an
-exclusive rename nor, on Linux, hard links, or in a sandbox that refuses the exclusive rename,
-selfie looks once more just before an ordinary rename, which narrows the window rather than closing
-it.
+The next `selfie dotfiles deploy` treats it as any other existing target. On a volume that supports
+neither an exclusive rename nor, on Linux, hard links, or in a sandbox that refuses the exclusive
+rename, selfie looks once more just before an ordinary rename, which narrows the window rather than
+closing it.
 
 ### The mode of a target
 
-Give an entry a `mode` and `selfie apply` sets it on the target on **every** run, past your umask:
+Give an entry a `mode` and `selfie dotfiles deploy` sets it on the target on **every** run, past
+your umask:
 
 ```yaml
 dotfiles:
@@ -1267,8 +1270,8 @@ dotfiles:
     mode: "0600"
 ```
 
-A target that is already in sync gets its mode too. When apply had to change the mode, a line under
-the entry's row says so:
+A target that is already in sync gets its mode too. When a deploy had to change the mode, a line
+under the entry's row says so:
 
 ```
 up to date    ssh/config → ~/.ssh/config
@@ -1277,12 +1280,12 @@ up to date    ssh/config → ~/.ssh/config
 
 A dry run says `would change mode of …` and changes nothing.
 
-A target left in place as a [conflict](#conflict-detection) may hold something you locked down, so
-apply takes permissions away from it but gives it none:
+A target left in place as a [conflict](#conflict-detection) may hold something you locked down, so a
+deploy takes permissions away from it but gives it none:
 
 - the permissions the entry's `mode` does not give are removed at once, under `--yes` and through
   the MCP server as well, so `"0600"` on a target at `0644` is set in full;
-- the ones it would add wait. Apply says so, and drift goes on reporting the difference.
+- the ones it would add wait. A deploy says so, and drift goes on reporting the difference.
 
 With `"0700"` on a target at `0644`, both happen:
 
@@ -1310,16 +1313,17 @@ drifted       ssh/config → ~/.ssh/config  mode is 0644, not 0600
 For an entry with `command` or `vars`, whose content drift does not compare, that row is about the
 mode alone.
 
-Apply reads a target before it sets its mode, so a mode that takes your own read access away, such
-as `0200`, makes the next apply refuse the target as unreadable. `selfie spec validate` warns about
-such a mode, or gives a note for an entry this environment does not deploy, because only another
-environment has it or an entry of this one overrides it. A mode apply may not change, as for a file
-another user owns, counts the entry as failed.
+A deploy reads a target before it sets its mode, so a mode that takes your own read access away,
+such as `0200`, makes the next deploy refuse the target as unreadable. `selfie spec validate` warns
+about such a mode, or gives a note for an entry this environment does not deploy, because only
+another environment has it or an entry of this one overrides it. A mode a deploy may not change, as
+for a file another user owns, counts the entry as failed.
 
 The `mode` also decides whether the target is executable, whatever the repository file's own execute
 bit, which Git does record, says. While the two disagree, `selfie spec validate` and every
-`selfie apply` warn, since one of them is probably a mistake. For an entry this environment does not
-deploy, `spec validate` gives a note instead and `selfie apply` says nothing:
+`selfie dotfiles deploy` warn, since one of them is probably a mistake. For an entry this
+environment does not deploy, `spec validate` gives a note instead and `selfie dotfiles deploy` says
+nothing:
 
 ```
 The repository file 'bin/backup' is executable, but its entry's mode 0600 makes the target not executable. The mode is used.
@@ -1329,17 +1333,17 @@ selfie reads the bit from the file in your working copy. To settle it, change th
 the repository file.
 
 An entry without a `mode` whose repository file only you can access gets a warning from
-`selfie spec validate`, since selfie does not carry that protection to the target. `selfie apply`
-gives it too, except when the target is owner-only itself, or when your umask closes a new one to
-others. `spec validate` gives a note instead when your umask does that, and for an entry this
-environment does not deploy:
+`selfie spec validate`, since selfie does not carry that protection to the target.
+`selfie dotfiles deploy` gives it too, except when the target is owner-only itself, or when your
+umask closes a new one to others. `spec validate` gives a note instead when your umask does that,
+and for an entry this environment does not deploy:
 
 ```
 Only you can access the repository file 'netrc/netrc', but its entry has no mode, so your umask decides whether others can access a new target. To keep others out of the target, give the entry mode: "0600".
 ```
 
-An entry without a `mode` is written as described [above](#how-targets-are-written): apply does not
-look after its mode, and drift compares its content only.
+An entry without a `mode` is written as described [above](#how-targets-are-written): a deploy does
+not look after its mode, and drift compares its content only.
 
 ### Private entries
 
@@ -1356,8 +1360,9 @@ the files on disk are. For a private entry:
 - `--yes`, and the MCP server's `auto_accept`, leave its conflict alone, so that only you, in a
   terminal, can accept one;
 - `selfie sync status` and `selfie sync push` warn when its repository file is about to be pushed,
-  and say what makes it private. They also take the file of an entry `selfie apply` refuses for
-  private, whether for an invalid `mode`, a misspelled key or any other fault in the entry.
+  and say what makes it private. They also take the file of an entry `selfie dotfiles deploy`
+  refuses for private, whether for an invalid `mode`, a misspelled key or any other fault in the
+  entry.
 
 An entry with `command` or `vars` is always private, and stricter still: see
 [What is shown, and what is not](#what-is-shown-and-what-is-not).
@@ -1386,7 +1391,7 @@ a secret out of the repository, [take it from a command](#provider-sourced-and-t
 
 [Writing a target](#how-targets-are-written) replaces it, so what it held is gone once the write
 lands. Before selfie overwrites a target whose content differs from what it is about to write, it
-copies that content to `<state_directory>/backups/`, and the apply names the copy:
+copies that content to `<state_directory>/backups/`, and the deploy names the copy:
 
 ```
 deployed      starship/starship.toml → ~/.config/starship.toml
@@ -1409,9 +1414,9 @@ selfie refreshes it with no prompt at all, and the copy is the only record of wh
 An edit saved after that read, while selfie is writing, is in no copy, so selfie does not overwrite
 it, not even with `--yes`. The write swaps its file in, compares what it swapped out, and puts that
 back if it differs. The target keeps the edit, the entry is reported as a conflict with a warning
-that the target changed while selfie was writing it, and the next apply asks about it. The copy
+that the target changed while selfie was writing it, and the next deploy asks about it. The copy
 already made stays as well, and holds what the target held before the edit. A target that was
-removed in that moment is not created again: the entry counts as failed, and the next apply creates
+removed in that moment is not created again: the entry counts as failed, and the next deploy creates
 it. A program that already had the old file open and writes into it after the swap is not seen, and
 on a volume that cannot swap files selfie only looks once more just before an ordinary rename.
 
@@ -1426,7 +1431,7 @@ than the checksum it already declines to store.
 **The copy of a file selfie did not have on record is kept for good.** The first time an entry
 overwrites a file you already had, the copy's name ends in `.original`, and no later overwrite
 removes it. The same goes for any later overwrite of a target the deploy state has no entry for, as
-after that state is lost. Content that already has such a copy is not copied again, and the apply
+after that state is lost. Content that already has such a copy is not copied again, and the deploy
 names the one it has.
 
 **One other copy survives per target.** An overwrite keeps its copy first and removes the previous
@@ -1447,7 +1452,7 @@ it. The target is left exactly as it was, the entry counts as failed ("Failed to
 and the run exits `1`. The message names the path to fix and says how: give your user write and
 search access to a directory, remount a read-only file system, move something out of the way, or
 free space. To keep copies elsewhere instead, point `state_directory` (or `--state-directory`) at a
-writable directory. Then run apply again.
+writable directory. Then deploy again.
 
 Recovering is a `cp` — nothing reads these files and no command manages them:
 
@@ -1458,7 +1463,7 @@ cp "$dir/$(ls -t "$dir" | head -1)" ~/.config/starship.toml
 ```
 
 `ls -t | head -1` takes the newest, which is what the target held when the last overwrite began,
-unless that content already had an `.original` copy; the apply names the right one either way. For
+unless that content already had an `.original` copy; the deploy names the right one either way. For
 the file you had before selfie, take the one ending in `.original` instead.
 
 Deleting a copy by hand is safe, and there is no retention setting: beyond replacing the most recent
@@ -1474,10 +1479,10 @@ a link selfie sees at either of its two checks is not read through. See
 [Deploy behavior and permissions](#deploy-behavior-and-permissions).
 
 selfie deploys by copying, so a symlink at a target is not a supported setup. When one is there,
-`selfie apply` **refuses and skips that entry** with a warning naming the target and where the link
-points. The link and the file it points at are both left exactly as they were, and a dangling link's
-destination is not created. `selfie apply --dry-run` reports the same refusal rather than previewing
-a deploy that would not happen.
+`selfie dotfiles deploy` **refuses and skips that entry** with a warning naming the target and where
+the link points. The link and the file it points at are both left exactly as they were, and a
+dangling link's destination is not created. `selfie dotfiles deploy --dry-run` reports the same
+refusal rather than previewing a deploy that would not happen.
 
 ```
 ⚠ Skipping 'git/gitconfig': /home/you/.gitconfig: target is a symlink to '/home/you/Sync/gitconfig' and selfie will not write through it
@@ -1485,7 +1490,7 @@ a deploy that would not happen.
 
 Writing through the link would send the content somewhere other than the path you configured —
 possibly somewhere chosen by whoever created the link. Replacing the link instead would discard it
-on the first apply after any edit to the repository file, which is not selfie's to decide.
+on the first deploy after any edit to the repository file, which is not selfie's to decide.
 
 The refusal applies to every symlinked target, **including one whose contents already match** and
 one selfie deployed before you replaced it with a link. selfie does not read the target to find out:
@@ -1500,8 +1505,8 @@ deploy keeps its record, since removing it would claim selfie never deployed the
 Either way the entry stays refused until the link is dealt with.
 
 To put a target under selfie's management, replace the symlink with a regular file
-(`rm ~/.gitconfig` before the next `selfie apply`, which then writes it), or point the entry's
-`target` at the path the link points to.
+(`rm ~/.gitconfig` before the next `selfie dotfiles deploy`, which then writes it), or point the
+entry's `target` at the path the link points to.
 
 A symlinked **parent directory** is still followed for these entries. Only the final component is
 checked. A secret-bearing entry is refused when following one leads
@@ -1510,7 +1515,7 @@ checked. A secret-bearing entry is refused when following one leads
 ### Fifo, socket and device targets
 
 A target that is a named pipe (fifo), a socket, or a device node is refused rather than written to,
-by `selfie apply`, `selfie dotfiles drift` and `selfie dotfiles track` alike:
+by `selfie dotfiles deploy`, `selfie dotfiles drift` and `selfie dotfiles track` alike:
 
 ```
 ⚠ Skipping 'myapp/config.toml': /home/you/.config/myapp/config.toml: target resolves to a named pipe (fifo) and selfie will not write to it
@@ -1522,11 +1527,11 @@ entry, whose link is otherwise replaced, it is refused as what the link resolves
 says _resolves to_ for that reason. `selfie dotfiles drift` counts every such target as refused,
 because it did not compare it, so a drift check that meets one exits non-zero. A **directory** at
 the target is not in this group, and is refused as what it is — "a directory is at the target
-'<path>', and a file cannot replace a directory" — by `selfie apply`, `selfie dotfiles drift` and
-`selfie dotfiles track`. For a secret-bearing entry it is refused before any command runs, since
-nothing should be fetched for a target that cannot receive it. Provider-sourced and templated
-entries refuse these targets too, and so does the deploy-state file: selfie renames nothing over a
-pipe, socket or device that is there when it checks.
+'<path>', and a file cannot replace a directory" — by `selfie dotfiles deploy`,
+`selfie dotfiles drift` and `selfie dotfiles track`. For a secret-bearing entry it is refused before
+any command runs, since nothing should be fetched for a target that cannot receive it.
+Provider-sourced and templated entries refuse these targets too, and so does the deploy-state file:
+selfie renames nothing over a pipe, socket or device that is there when it checks.
 
 #### `selfie dotfiles track` refuses a symlinked target
 
@@ -1537,8 +1542,9 @@ Tracking a symlinked target **fails** rather than recording it:
 ```
 
 The refusal is deliberate, and it is stricter than a warning would be, because there is no
-configuration in which tracking a symlinked target does what you asked. `selfie apply` will refuse
-to write through it, so the entry would be either permanently inert or permanently broken.
+configuration in which tracking a symlinked target does what you asked. `selfie dotfiles deploy`
+will refuse to write through it, so the entry would be either permanently inert or permanently
+broken.
 
 Tracking reads the target to copy it into your dotfiles repository, and reading a symlink follows
 it. Accepting one would therefore copy the contents of **the file the link points at** — which you
@@ -1549,8 +1555,8 @@ A dangling link is refused the same way, and is reported as a symlink rather tha
 
 #### `selfie dotfiles drift` reports the symlink refusal
 
-`drift` refuses a symlinked target exactly where `apply` does, which is everywhere, using the same
-wording:
+`drift` refuses a symlinked target exactly where `dotfiles deploy` does, which is everywhere, using
+the same wording:
 
 ```
 ⚠ Skipping 'myapp/config.toml': /home/you/.gitconfig: target is a symlink to '/home/you/Sync/gitconfig' and selfie will not write through it
@@ -1570,8 +1576,8 @@ a refusal that left dotfiles unchecked.
 The same two hazards exist on the other side of the copy, in the repository selfie reads from.
 
 A source that is a named pipe (fifo), a socket, or a device node is refused wherever selfie would
-read it — `selfie apply`, `selfie dotfiles drift`, `selfie spec validate`, and the template behind a
-[`vars:` entry](#provider-sourced-and-templated-dotfiles):
+read it — `selfie dotfiles deploy`, `selfie dotfiles drift`, `selfie spec validate`, and the
+template behind a [`vars:` entry](#provider-sourced-and-templated-dotfiles):
 
 ```
 ⚠ Skipping 'myapp/config.toml': the repository file is a named pipe (fifo) and selfie will not read it. Replace it with a regular file.
@@ -1593,8 +1599,8 @@ separate tools and are not covered.
 
 selfie reads a `source` file as UTF-8 text, and the template behind a
 [`vars:` entry](#provider-sourced-and-templated-dotfiles) the same way. A font, an image or any
-other binary file is refused by `selfie apply` and `selfie dotfiles drift`, which both exit non-zero
-and count the entry as refused:
+other binary file is refused by `selfie dotfiles deploy` and `selfie dotfiles drift`, which both
+exit non-zero and count the entry as refused:
 
 ```
 ⚠ Cannot read source '/home/you/.selfie/packages/myfont/MyFont.otf': IO error: stream did not contain valid UTF-8
@@ -1602,8 +1608,8 @@ and count the entry as refused:
 
 `selfie spec validate` does not check a source's encoding, so it reports such a spec as valid.
 
-The track commands refuse a target that is not UTF-8 text, because `selfie apply` could not read the
-copy back. Nothing is copied and no spec is written:
+`selfie dotfiles track` refuses a target that is not UTF-8 text, because `selfie dotfiles deploy`
+could not read the copy back. Nothing is copied and no spec is written:
 
 ```
 ✗ Cannot read target file: it is not UTF-8 text (invalid utf-8 sequence of 1 bytes from index 7)
@@ -1644,7 +1650,7 @@ the terminal is yours, and you are being sent to open it. **The same failure rep
 server carries the reason, the line and the column and none of the file's text**, because a tool
 answer travels further than your terminal does.
 
-`selfie_spec_validate_all`, `selfie_apply_dotfiles`, `selfie_dotfiles_list`,
+`selfie_spec_validate_all`, `selfie_dotfiles_deploy`, `selfie_dotfiles_list`,
 `selfie_dotfiles_drift`, `selfie_package_installed_by_all` and `selfie_spec_remove` report each spec
 file they could not load as a `spec_skipped` row, whose `level` is `error` for a file selfie would
 use and `warning` for a dotfiles spec whose name a package spec claims. `selfie_spec_list` and
@@ -1672,10 +1678,10 @@ Commands that enumerate specs continue with the rest and name the file they skip
 - `selfie spec validate --all`
 - `selfie package installed-by --all`
 - `selfie dotfiles list`
-- `selfie apply`
+- `selfie dotfiles deploy`
 - `selfie dotfiles drift`
 - `selfie sync status`
-- `selfie track`
+- `selfie dotfiles track`
 - `selfie spec create --interactive`, when it offers the dependency picker
 
 A command that names that one spec fails instead, because the file it was asked about is the file it
@@ -1725,9 +1731,9 @@ something else on another.
 - `{{ name }}` is replaced only when `name` is declared in `vars`. Whitespace inside the braces is
   optional.
 - Names match `[A-Za-z_][A-Za-z0-9_]*`. A name that does not — `not-a-name`, say — makes the whole
-  entry undeployable, because its placeholder could only ever be copied out verbatim. `selfie apply`
-  skips the entry **before running any of its commands**, so no credential is fetched for a value
-  that could not be used.
+  entry undeployable, because its placeholder could only ever be copied out verbatim.
+  `selfie dotfiles deploy` skips the entry **before running any of its commands**, so no credential
+  is fetched for a value that could not be used.
 - Any other placeholder-like text is left exactly as written, so a file that legitimately contains
   brace syntax passes through unchanged and no escape mechanism is needed.
 - Every declared name must appear at least once in the template; an unused name is a validation
@@ -1786,7 +1792,7 @@ Three cases remain, and they are not covered:
   and warns that it could not establish where the output ended.
 - **A startup file that redirects file descriptor 8 receives your content.** That is the descriptor
   the content travels on. If your `.zprofile` or `.bashrc` does `exec 8>somewhere`, that file gets
-  the credential and selfie's own capture comes up empty, so the apply fails and nothing is
+  the credential and selfie's own capture comes up empty, so the deploy fails and nothing is
   deployed. 8 is chosen to be one nothing much wants — not 3 or 4, the conventional first free
   descriptors, and not 9, which `flock` uses — but if you have taken it, take it back. This is a
   known limit, not a defended boundary: a startup file you did not write can read the deployed
@@ -1814,7 +1820,7 @@ directory, and a shell startup file that `cd`s (a login profile, fish's `config.
 `.zshenv`, or a file named by `BASH_ENV`) moves them before they run.
 
 Content is written byte for byte, including any trailing newline. `op read` commonly appends one; if
-your existing target lacks it you will get a conflict on first apply. Strip it in your own command
+your existing target lacks it you will get a conflict on first deploy. Strip it in your own command
 if you do not want it.
 
 Zero-length output is an error, for both a whole-file command and an individual binding, regardless
@@ -1837,15 +1843,15 @@ output is buffered before the check can run — as it already is for every insta
 so this is not a memory bound against a genuinely unbounded provider.
 
 A failing command counts as a failed entry. `stop_on_error`, which defaults to false, decides
-whether it also ends the apply; if it does, no later entry is reached. If it does not, every later
+whether it also ends the deploy; if it does, no later entry is reached. If it does not, every later
 entry whose command or template binding runs the same program is refused with "an earlier `op`
 command failed; no command was run", naming the program, and none of its commands runs: the cause of
 one failure, such as a locked vault, usually fails that program's other commands too. Entries
 running another program, and repository files, still deploy. When a binding fails, the error names
 that binding and the remaining bindings for that entry are not run.
 
-Ctrl+C during `selfie apply` cancels a provider command that is still running, as it does during
-`install` and `check` — so a command waiting on a biometric or password prompt can be escaped
+Ctrl+C during `selfie dotfiles deploy` cancels a provider command that is still running, as it does
+during `install` and `check` — so a command waiting on a biometric or password prompt can be escaped
 without waiting out `command_timeout`. The run stops there and reports itself as canceled; whatever
 had already been deployed stays deployed and stays recorded.
 
@@ -1861,7 +1867,7 @@ changed repository file from a target you edited. Secret-bearing entries record 
 stored checksum of a credential is a confirmation oracle — anyone able to read the state file could
 test guesses against it offline.
 
-Instead the content is resolved into memory at apply time and compared with the target directly.
+Instead the content is resolved into memory at deploy time and compared with the target directly.
 Identical content is skipped, an absent target is written, and any difference is a conflict.
 
 Consequences worth knowing before you adopt this:
@@ -1869,18 +1875,18 @@ Consequences worth knowing before you adopt this:
 - A rotated secret produces a conflict rather than refreshing silently.
 - Editing a template also produces a conflict, for the same reason.
 - selfie cannot tell those two apart from a target you hand-edited, and deliberately does not guess.
-- Every apply runs the commands, which may prompt for authentication. Results are never cached: a
+- Every deploy runs the commands, which may prompt for authentication. Results are never cached: a
   cache would be a secret at rest.
 - `selfie dotfiles drift` reports these entries as provider-sourced and unverifiable rather than
   checking them, unless the target's mode is not the one the entry's `mode` names, which is drift.
   Checking would mean resolving, which would run your commands from a read-only command. They are
   counted as not verifiable, apart from the entries drift compared, and are not refusals, so they do
-  not make the check exit non-zero. An entry `selfie apply` would refuse without running anything —
-  a target it will not write to, a template escaping the package directory or missing, unreadable or
-  a fifo, a directory or a fifo at the target, a target it cannot read, a target below a regular
-  file or a dangling symlink — is reported by drift as that same refusal, worded for a check that
-  writes and runs nothing, and does make it exit `1`. A symlink at the target is reported as
-  unverifiable whatever it points at: drift does not follow it.
+  not make the check exit non-zero. An entry `selfie dotfiles deploy` would refuse without running
+  anything — a target it will not write to, a template escaping the package directory or missing,
+  unreadable or a fifo, a directory or a fifo at the target, a target it cannot read, a target below
+  a regular file or a dangling symlink — is reported by drift as that same refusal, worded for a
+  check that writes and runs nothing, and does make it exit `1`. A symlink at the target is reported
+  as unverifiable whatever it points at: drift does not follow it.
 - Overwriting one keeps **no copy** of what was there, unlike
   [every other overwrite](#what-an-overwrite-keeps). The content a secret target already held is
   itself a credential, and a plaintext copy of it on disk is worse than the checksum this section
@@ -1893,7 +1899,7 @@ Consequences worth knowing before you adopt this:
   just before an ordinary rename. Tightening an in-sync target's permissions rewrites it the same
   way. A target that now holds the resolved content is in sync, and is tightened to owner-only as
   any in-sync target is. Other changed content is left in place and reported as a conflict, which
-  the next apply asks about. A target that was removed is created, and anything that appears there
+  the next deploy asks about. A target that was removed is created, and anything that appears there
   first is kept. One that became a symlink is replaced, as below. Anything listed below as refused
   before a command runs is refused here too, such as a directory, a fifo, or a target selfie cannot
   read.
@@ -1913,8 +1919,8 @@ no template, so its target never gets an execute bit. Every write takes the temp
 it creates the target, rewrites it, or tightens its permissions, so a rewrite of a target you made
 executable by hand drops the bit when the template does not have it. A target that is already
 owner-only and holds the resolved content is in sync and is not written, so it keeps its mode:
-`selfie apply` decides that by content alone. To make one already deployed executable, `chmod u+x`
-it.
+`selfie dotfiles deploy` decides that by content alone. To make one already deployed executable,
+`chmod u+x` it.
 
 A symlink **at the target** is replaced rather than written through: writing through the link would
 send the credential wherever the link points. A symlinked **parent directory** is still followed,
@@ -1992,13 +1998,13 @@ git ignores it, because selfie reads what is there back as specs and sources. Ig
 up to you to keep: a rule removed later, or a `git add --force`, lets the next push publish the
 credential.
 
-`selfie apply`, `selfie apply --dry-run` and `selfie dotfiles drift` all refuse such an entry, and
-`selfie spec validate` reports it as an error. `--yes` does not lift the refusal. When selfie cannot
-find out where the target would land, cannot resolve one of those directories or read the git
-repository, or cannot tell two directories apart because the volume gives both one inode number,
-`apply` and `drift` refuse the entry and validation reports a warning. Validation looks at the
-entries this machine's environment uses, since where a target lands depends on the machine.
-`selfie sync push` does not make this check on the specs it pushes.
+`selfie dotfiles deploy`, `selfie dotfiles deploy --dry-run` and `selfie dotfiles drift` all refuse
+such an entry, and `selfie spec validate` reports it as an error. `--yes` does not lift the refusal.
+When selfie cannot find out where the target would land, cannot resolve one of those directories or
+read the git repository, or cannot tell two directories apart because the volume gives both one
+inode number, `dotfiles deploy` and `drift` refuse the entry and validation reports a warning.
+Validation looks at the entries this machine's environment uses, since where a target lands depends
+on the machine. `selfie sync push` does not make this check on the specs it pushes.
 
 If your home directory is itself the git repository that holds your packages, every target under it
 is in the repository, so a secret-bearing entry there is refused until git ignores its target. Add
@@ -2030,13 +2036,13 @@ line, except that a last line with no newline still counts: `token` and `token` 
 newline are both 1 line, and an empty file is 0 lines. Command strings and var names **are** shown:
 they come from the package file and are references, not credentials.
 
-At an interactive prompt `selfie apply` offers to reveal the two values, behind its own warning and
-its own keypress. It is never the default and is never reachable by accepting one. The MCP server
-provides no interactive resolver at all, so it cannot reach that path.
+At an interactive prompt `selfie dotfiles deploy` offers to reveal the two values, behind its own
+warning and its own keypress. It is never the default and is never reachable by accepting one. The
+MCP server provides no interactive resolver at all, so it cannot reach that path.
 
 `--yes` / `auto_accept` does **not** apply to these entries. For an ordinary dotfile it forces the
-overwrite of a conflicting target, never of a target that is a symlink, which apply refuses, or of a
-[private entry](#private-entries); for a secret-bearing one the conflict is always reported and
+overwrite of a conflicting target, never of a target that is a symlink, which a deploy refuses, or
+of a [private entry](#private-entries); for a secret-bearing one the conflict is always reported and
 skipped, and only an interactive answer can overwrite. The reason is asymmetric risk: an ordinary
 target that gets overwritten wrongly can be recovered from the repository, whereas a credential can
 not, because selfie recorded nothing about it. This matters most for non-interactive callers such as
@@ -2056,9 +2062,9 @@ wrote nothing. An entry whose outcome needs the content is counted as not verifi
 
 A dry run does still apply every check that can be made without running anything — a target selfie
 will not deploy to, whether it is not absolute or names another user's home with `~user/`; a
-template escaping the package directory — and reports the same refusal a real apply would. A dry run
-stops where a real run would: by default it carries on and lists every refusal, and with
-`stop_on_error` set it ends at the first one, as the apply you are about to perform would.
+template escaping the package directory — and reports the same refusal a real deploy would. A dry
+run stops where a real run would: by default it carries on and lists every refusal, and with
+`stop_on_error` set it ends at the first one, as the deploy you are about to perform would.
 
 #### Diagnostics do not carry line numbers
 
@@ -2076,11 +2082,11 @@ a known gap rather than an intentional design.
   file and exposes it in process listings. A binding should retrieve a value, never contain one.
 - **Resolved values are not reliably erasable from process memory.** String and buffer reallocation
   can leave copies behind; selfie makes no scrubbing guarantee.
-- **`selfie apply` executes commands from package files**, rather than only copying data out of
-  them. `selfie spec validate` reports how many commands a package will run, and `selfie spec info`
-  lists each dotfile's content source (a repository file, a template and its var names, or a
-  command) and warns how many commands `selfie apply` would run in the current environment. Treat a
-  package directory you did not write as code, not as data.
+- **`selfie dotfiles deploy` executes commands from package files**, rather than only copying data
+  out of them. `selfie spec validate` reports how many commands a package will run, and
+  `selfie spec info` lists each dotfile's content source (a repository file, a template and its var
+  names, or a command) and warns how many commands `selfie dotfiles deploy` would run in the current
+  environment. Treat a package directory you did not write as code, not as data.
 
 ### Drift Detection
 
@@ -2090,8 +2096,8 @@ Check whether deployed dotfiles have been modified since they were last deployed
 # Dedicated drift check (shows per-file status)
 selfie dotfiles drift
 
-# Or use apply --dry-run for a preview of what would change
-selfie apply --dry-run
+# Or use --dry-run for a preview of what would change
+selfie dotfiles deploy --dry-run
 ```
 
 ### Listing Tracked Dotfiles
@@ -2102,9 +2108,9 @@ See all dotfile mappings across packages and standalone dotfiles:
 selfie dotfiles list
 ```
 
-The list shows what `selfie apply` would use, and says what apply says about the rest: a standalone
-spec whose name a package spec also has is left out with apply's warning, and every file of a name
-several files claim is a refused row.
+The list shows what `selfie dotfiles deploy` would use, and says what a deploy says about the rest:
+a standalone spec whose name a package spec also has is left out with a deploy's warning, and every
+file of a name several files claim is a refused row.
 
 The `Mode` column holds the entry's [`mode`](#the-mode-of-a-target), and is empty for an entry
 without one. An entry is [private](#private-entries) when that mode is owner-only, or when its
@@ -2116,18 +2122,18 @@ owner-only, which this table does not show.
 Start tracking an existing config file so it can be deployed to other machines:
 
 ```bash
-# Interactive — prompts where to track the file
-selfie track ~/.config/starship.toml
+# Interactive — prompts where to track the file, so it needs a terminal
+selfie dotfiles track ~/.config/starship.toml
 
 # Track as a standalone dotfile (in dotfiles/ directory)
-selfie dotfiles track starship ~/.config/starship.toml
+selfie dotfiles track ~/.config/starship.toml --name starship
 
 # Add to an existing package (in packages/ directory)
-selfie package track-dotfile starship ~/.config/starship.toml
+selfie dotfiles track ~/.config/starship.toml --package starship
 ```
 
-The track commands copy the file into the repo, create or update the YAML spec with the
-source→target mapping, and record initial deploy state for drift detection.
+Each form copies the file into the repo, creates or updates the YAML spec with the source→target
+mapping, and records initial deploy state for drift detection.
 
 #### The mode a track writes
 
@@ -2137,20 +2143,20 @@ A track gives the new entry a [`mode`](#the-mode-of-a-target), and says so, in t
 - a new file would not get the file's mode from your umask. Under the usual umask `022` a new file
   is `0644`, or `0755` when it is executable, so a file at `0640` gets `mode: "0640"`.
 
-Otherwise the entry has no `mode`. Two flags decide it for you, on all three commands:
+Otherwise the entry has no `mode`. Two flags decide it for you:
 
 ```bash
 # The entry gets this mode, whatever the file's is
-selfie dotfiles track netrc ~/.netrc --mode 0600
+selfie dotfiles track ~/.netrc --name netrc --mode 0600
 
 # The entry gets no mode, so it is private only while the file is owner-only
-selfie dotfiles track starship ~/.config/starship.toml --no-mode
+selfie dotfiles track ~/.config/starship.toml --name starship --no-mode
 ```
 
-The MCP server's `selfie_dotfiles_track` and `selfie_package_track_dotfile` take the same two as
-`mode` and `no_mode`. A track changes only the repository, so when `--mode` names a mode the file
-does not have, the next `selfie apply` sets it. For a file that is already tracked, a flag asking
-for something other than what its entry has fails: edit the entry instead.
+The MCP server's `selfie_dotfiles_track` takes the same two as `mode` and `no_mode`. A track changes
+only the repository, so when `--mode` names a mode the file does not have, the next
+`selfie dotfiles deploy` sets it. For a file that is already tracked, a flag asking for something
+other than what its entry has fails: edit the entry instead.
 
 When the entry is [private](#private-entries), by its mode or because only you can access the file,
 the copy is created owner-only as well, with your execute bit if the entry has it, and a warning
@@ -2165,11 +2171,11 @@ the refusal and how to deploy a binary file instead.
 A few file names are instructions to the tools that walk a repository, about the files beside them:
 `.git`, `.gitignore` and `.gitattributes` for git, and `.ignore`, `.rgignore` and `.fdignore` for
 search tools, in any case. A copy under one of those names would stop being data: a copied
-`.gitignore` makes `git add` silently skip the sources it names, so a fresh clone is missing them.
-The track commands store such a copy without its leading dot, so `~/.config/fish/.gitignore` is
-copied as `fish/gitignore`, and the spec's `source` names that file while its `target` keeps the
-real name. `selfie spec validate` warns about any source under one of those names, so a spec written
-by hand that names one is flagged too.
+`.gitignore` makes `git add` silently skip the sources it names, so a fresh clone is missing them. A
+track stores such a copy without its leading dot, so `~/.config/fish/.gitignore` is copied as
+`fish/gitignore`, and the spec's `source` names that file while its `target` keeps the real name.
+`selfie spec validate` warns about any source under one of those names, so a spec written by hand
+that names one is flagged too.
 
 A file the package already deploys in the current environment is reported as already tracked, and
 nothing is copied or added. An entry under `environments.<name>.dotfiles` counts when `<name>` is
@@ -2177,11 +2183,12 @@ the current environment; one scoped to another environment does not, so the trac
 entry, which that environment's entry overrides. The entry's target counts however it is spelled, so
 `~/.gemrc` and the absolute path to the same file are one target.
 
-A file another spec already deploys, in any environment, is refused instead: `selfie apply` refuses
-two specs deploying one file, so a second entry for it would deploy neither. The refusal names the
-spec that has it and, for a package, the `selfie package track-dotfile` command that tracks into it.
-A spec selfie could not read, or one of several files claiming one name, may track the file as well;
-the track names each one it could not check and goes on.
+A file another spec already deploys, in any environment, is refused instead:
+`selfie dotfiles deploy` refuses two specs deploying one file, so a second entry for it would deploy
+neither. The refusal names the spec that has it and, for a package, the
+`selfie dotfiles track --package` command that tracks into it. A spec selfie could not read, or one
+of several files claiming one name, may track the file as well; the track names each one it could
+not check and goes on.
 
 Those three steps are ordered so a failure leaves little behind. A spec that cannot be saved takes
 the copy with it: selfie removes the file it had just written, so a retry after fixing the cause
@@ -2194,15 +2201,15 @@ refused, no spec is written, so no entry ever names a file that is not there.
 The copy stays when another spec takes the new spec's name while selfie is writing it, whether at
 the same path or under another spelling. That spec may use the copy, so selfie says where the copy
 is and leaves it to you. When the new spec was written as well, the deployment is not recorded. Run
-`selfie apply` once one file claims the name, and it records the deployment.
+`selfie dotfiles deploy` once one file claims the name, and it records the deployment.
 
 The deploy state is recorded last, and a failure there leaves work in place too: the copy and the
 spec entry are both correct and only the record is missing. Selfie says so and names both files. Run
-`selfie apply` once the state file can be written: the target already matches the copy, so it
-records the deployment without asking. Running the track command again does not finish the job.
-`selfie package track-dotfile` and `selfie track` report the entry as already tracked and record
-nothing; `selfie dotfiles track` refuses, because the spec it would create is now there. The
-exception at both is a target selfie could never deploy to — a relative path, or one naming another
+`selfie dotfiles deploy` once the state file can be written: the target already matches the copy, so
+it records the deployment without asking. Running the track again does not finish the job. With
+`--package` or with neither flag, `selfie dotfiles track` reports the entry as already tracked and
+records nothing; with `--name` it refuses, because the spec it would create is now there. The
+exception to both is a target selfie could never deploy to — a relative path, or one naming another
 user's home — which is refused before either answer is reached.
 
 The recorded `target` is `~/…` whenever the file lives under your home directory, whichever form you
@@ -2210,8 +2217,8 @@ passed on the command line — so a spec tracked on one machine works on the nex
 recorded absolute. The path is also normalized, so `~/.config/../.gemrc` is recorded as `~/.gemrc`.
 
 A target selfie could not deploy to is never recorded: a relative path, or one naming another user's
-home with `~user/`, fails with the reason instead of becoming an entry every later `selfie apply`
-refuses.
+home with `~user/`, fails with the reason instead of becoming an entry every later
+`selfie dotfiles deploy` refuses.
 
 ### Validation Rules for Dotfiles
 
@@ -2246,16 +2253,16 @@ anchor inside the entry whose name matches one of the entry's fields, such as `_
 
 - `selfie spec validate` reports an error naming the entry and the key, such as `dotfiles[0].var` or
   `environments.macos.dotfiles[1].var`.
-- `selfie apply` **refuses that entry** with a warning naming its target, and continues with the
-  rest of the package. Only the offending entry is refused; the package's other dotfiles and its
-  install and check commands are unaffected. A refused entry makes the run
+- `selfie dotfiles deploy` **refuses that entry** with a warning naming its target, and continues
+  with the rest of the package. Only the offending entry is refused; the package's other dotfiles
+  and its install and check commands are unaffected. A refused entry makes the run
   [exit non-zero](../README.md#a-refusal-is-not-a-success), so a script cannot mistake it for a
   clean deploy.
 - Commands that rewrite the file **refuse to save** it, naming the key:
-  `selfie package track-dotfile` and the `selfie_spec_update` MCP tool. A rewrite is produced from
-  the fields selfie understands, so saving would delete the unrecognized key and quietly turn an
-  entry that was being skipped into one that deploys. They refuse in the same way over a `mode` that
-  is not a file mode, which saving would delete.
+  `selfie dotfiles track --package` and the `selfie_spec_update` MCP tool. A rewrite is produced
+  from the fields selfie understands, so saving would delete the unrecognized key and quietly turn
+  an entry that was being skipped into one that deploys. They refuse in the same way over a `mode`
+  that is not a file mode, which saving would delete.
 
   Correct the key in your editor. `selfie spec edit` opens an existing package file exactly as it is
   written, without saving it first, so it opens an affected file too. `selfie spec remove` is
@@ -2287,7 +2294,7 @@ dotfiles:
 
 Any other unrecognized key is an error — see [Unrecognized keys](#unrecognized-keys). Anchors are a
 convenience for writing the file; they are resolved when it is read, and are not preserved if selfie
-rewrites the file (for example via `selfie package track-dotfile`).
+rewrites the file (for example via `selfie dotfiles track --package`).
 
 ### An anchor inside an entry may not be named after one of that entry's fields
 
@@ -2307,8 +2314,8 @@ Nothing in the file can tell those two readings apart, and they have opposite co
 an anchor, the entry has no `vars` at all, so it is an ordinary repository file — and selfie deploys
 the template **unrendered**, with a literal `{{ api_key }}` where the credential belongs, over your
 credentials file. That is the same hazard as writing `var:` for `vars:`, which is why it gets the
-same treatment: `selfie spec validate` reports it, `selfie apply` skips the entry, and commands that
-rewrite the file refuse to save it. See [Unrecognized keys](#unrecognized-keys).
+same treatment: `selfie spec validate` reports it, `selfie dotfiles deploy` skips the entry, and
+commands that rewrite the file refuse to save it. See [Unrecognized keys](#unrecognized-keys).
 
 The fix depends on which you meant, and selfie says so rather than guessing:
 
@@ -2344,21 +2351,22 @@ configs:
     target: ~/.config/myapp/other.toml
 ```
 
-Both cases bite the same way. The keys selfie reads are not the ones you wrote, so `selfie apply`
-has less to deploy than the file appears to describe — and with `_dotfiles:` as the only dotfiles
-key, **nothing at all** to deploy, a run that looks completely successful and did nothing.
+Both cases bite the same way. The keys selfie reads are not the ones you wrote, so
+`selfie dotfiles deploy` has less to deploy than the file appears to describe — and with
+`_dotfiles:` as the only dotfiles key, **nothing at all** to deploy, a run that looks completely
+successful and did nothing.
 
-`selfie apply` therefore **refuses the whole package** and names every such key:
+`selfie dotfiles deploy` therefore **refuses the whole package** and names every such key:
 
 ```
 ⚠ Skipping package 'myapp': '_dotfiles' cannot be told apart from a misspelling of the 'dotfiles' field; rename it, or correct it to 'dotfiles'. Anchors are legal here; only a name matching a top-level field is refused. Unknown field 'configs'; expected one of: name, homepage, description, dotfiles, post_install_note, environments
 ```
 
-When several packages are refused for the same reason, `selfie apply`, `selfie dotfiles drift`,
-`selfie package installed-by --all` and `selfie sync status` print one line naming them all, such as
-`⚠ Skipping 3 packages (a, b, c): unknown field 'version'; …`, so the finding you ran the command
-for is not buried under copies of one sentence. With `--verbose` each package gets its own line.
-Every package refused whole is reported before anything is deployed.
+When several packages are refused for the same reason, `selfie dotfiles deploy`,
+`selfie dotfiles drift`, `selfie package installed-by --all` and `selfie sync status` print one line
+naming them all, such as `⚠ Skipping 3 packages (a, b, c): unknown field 'version'; …`, so the
+finding you ran the command for is not buried under copies of one sentence. With `--verbose` each
+package gets its own line. Every package refused whole is reported before anything is deployed.
 
 The refusal covers the package rather than a single entry, because the problem is in the file's top
 level: there is no entry to attach it to, and the entries the file does have may not be the ones you
@@ -2424,29 +2432,29 @@ Read as an anchor, that environment has **no dotfiles of its own**, so the share
 the work machine instead of the one written for it — the same silence as the top-level case, with
 the wrong file in place rather than no file.
 
-`selfie spec validate` reports it as `environments.work._dotfiles`. `selfie apply` refuses the
-package too, but only when the environment carrying the key is the one being applied — a key in an
-environment this machine does not use cannot affect what it deploys. Run `selfie spec validate`
-after editing an environment to catch the ones apply leaves alone.
+`selfie spec validate` reports it as `environments.work._dotfiles`. `selfie dotfiles deploy` refuses
+the package too, but only when the environment carrying the key is the one being deployed — a key in
+an environment this machine does not use cannot affect what it deploys. Run `selfie spec validate`
+after editing an environment to catch the ones a deploy leaves alone.
 
 `_target: &target …` inside an environment is an ordinary anchor, as at the top level: `target` is
 not a field of an environment either.
 
 ### And a package spec has to declare an environment at all
 
-`selfie apply` refuses a spec in the **package directory** whose `environments:` block is absent,
-empty or null, whatever dotfiles it lists:
+`selfie dotfiles deploy` refuses a spec in the **package directory** whose `environments:` block is
+absent, empty or null, whatever dotfiles it lists:
 
 ```
 ⚠ Skipping package 'myapp': At least one environment must be defined. Add an 'environments' section with at least one environment.
 ```
 
-`selfie spec validate` already errors on that file, so this is apply agreeing with it rather than a
-rule of its own. A package with nowhere to install itself is a spec half-written, and deploying its
-dotfiles while the install half is unusable reports a run as complete that is not.
+`selfie spec validate` already errors on that file, so this is a deploy agreeing with it rather than
+a rule of its own. A package with nowhere to install itself is a spec half-written, and deploying
+its dotfiles while the install half is unusable reports a run as complete that is not.
 
-A spec in the **dotfiles directory** is exempt, because `selfie dotfiles track` writes it with no
-environments on purpose: it deploys from the shared `dotfiles` list on every machine, so an
+A spec in the **dotfiles directory** is exempt, because `selfie dotfiles track --name` writes it
+with no environments on purpose: it deploys from the shared `dotfiles` list on every machine, so an
 environment would have nothing to say about it. If you want a dotfile deployed without an install
 command, that is where it belongs.
 
@@ -2454,15 +2462,15 @@ command, that is where it belongs.
 package spec with no entry for the current environment draws a notice. It checks the dotfiles
 directory's specs as well, with every rule except the two about environments, and
 `selfie spec validate <name>` finds one when the package directory has no spec by that name. It
-reads the two directories as `selfie apply` does. A dotfiles spec whose name a package spec also
-claims is not used, so it is reported with a warning and not validated, and it does not fail the run
-even when it cannot be parsed. When the package spec could not be loaded, the dotfiles spec is still
-not used, but both commands check it, so that one run finds what is wrong with both files. Its
-result shows its file beside the name the two share, and counts toward the run. When it cannot be
-parsed either, it has no result, and a warning names the file and says why. A dotfiles directory
-that cannot be listed may hold such a spec, so both commands say so. A name that several files in
-one directory claim fails the run and neither file is validated. A dotfiles directory that cannot be
-listed fails the run, since it may hold specs that were never checked.
+reads the two directories as `selfie dotfiles deploy` does. A dotfiles spec whose name a package
+spec also claims is not used, so it is reported with a warning and not validated, and it does not
+fail the run even when it cannot be parsed. When the package spec could not be loaded, the dotfiles
+spec is still not used, but both commands check it, so that one run finds what is wrong with both
+files. Its result shows its file beside the name the two share, and counts toward the run. When it
+cannot be parsed either, it has no result, and a warning names the file and says why. A dotfiles
+directory that cannot be listed may hold such a spec, so both commands say so. A name that several
+files in one directory claim fails the run and neither file is validated. A dotfiles directory that
+cannot be listed fails the run, since it may hold specs that were never checked.
 
 ## Common Patterns
 

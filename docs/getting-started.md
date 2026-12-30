@@ -260,16 +260,16 @@ selfie spec remove my-tool
 
 ```bash
 # Track a dotfile; selfie asks whether it belongs to a package or stands alone
-selfie track ~/.gitconfig
+selfie dotfiles track ~/.gitconfig
 
 # Track a dotfile beside an existing package's spec
-selfie package track-dotfile ripgrep ~/.config/ripgrep/config
+selfie dotfiles track ~/.config/ripgrep/config --package ripgrep
 
 # Track a dotfile with no package to install, as a standalone spec
-selfie dotfiles track aliases ~/.config/fish/conf.d/aliases.fish
+selfie dotfiles track ~/.config/fish/conf.d/aliases.fish --name aliases
 
 # Deploy every dotfile for the current environment
-selfie apply
+selfie dotfiles deploy
 ```
 
 A standalone spec goes in the dotfiles directory, `dotfiles` beside your package directory unless

@@ -137,7 +137,7 @@ impl<F: FileSystem> YamlPackageRepository<F> {
     /// hash order on ext4 — so without it every consumer of package enumeration
     /// inherits that non-determinism.
     ///
-    /// It matters most to `selfie apply` under `stop_on_error`: which packages
+    /// It matters most to `selfie dotfiles deploy` under `stop_on_error`: which packages
     /// get deployed before the abort would otherwise depend on inode hashing, so
     /// the same package directory failing the same way could leave two machines
     /// in different states. For a tool whose purpose is making machines
@@ -303,7 +303,7 @@ impl<F: FileSystem> YamlPackageRepository<F> {
         // A write serializes the file from the struct, dropping every key it does not
         // model. In a dotfile entry that key is what refuses the entry, so writing
         // would launder a refused entry into a deployable one: `var:` for `vars:`
-        // vanishes and the next apply writes the unrendered template over the
+        // vanishes and the next deploy writes the unrendered template over the
         // target. The guard sits here because this is where the key is destroyed,
         // so a new caller cannot forget it (selfie-6lz4).
         //
@@ -341,7 +341,7 @@ impl<F: FileSystem> YamlPackageRepository<F> {
         // it, `surces:` takes the user's command text, and a top level selfie could
         // not read back may hide either (selfie-ebvx).
         //
-        // Asked of `untrusted_keys_refusal`, so a writer and apply cannot reach
+        // Asked of `untrusted_keys_refusal`, so a writer and deploy cannot reach
         // different conclusions about one key, and every level is reported in one
         // error in the order it gives. Field names rather than the rendered
         // sentence, because this error names the file and the caller needs the
@@ -536,7 +536,7 @@ impl<F: FileSystem> PackageRepository for YamlPackageRepository<F> {
 
         // `spec validate` reads templates through here, and reading a fifo blocks
         // until a writer arrives — so a fifo template wedged `selfie spec validate`
-        // with no timeout, the same hang apply and drift have. Same guard, same
+        // with no timeout, the same hang deploy and drift have. Same guard, same
         // position: after containment, immediately before the read.
         if let Some(refusal) = self
             .fs
@@ -3404,7 +3404,7 @@ environments:
     #[test]
     fn save_package_refuses_an_entry_carrying_an_unrecognized_key() {
         // Saving rewrites the file from the struct, which drops `var:` entirely.
-        // The entry would stop being refused and the next apply would write the
+        // The entry would stop being refused and the next deploy would write the
         // unrendered template over the credentials target — so the write must not
         // happen at all. `times(0)` is the assertion that matters: refusing after
         // writing would already have destroyed the key.
@@ -3433,7 +3433,7 @@ environments:
     #[test]
     fn save_package_refuses_an_entry_carrying_an_anchor_that_collides_with_a_field() {
         // Same hazard as `var:`, reached a different way: a rewrite drops `_vars`
-        // and the entry stops being refused, so the next apply writes the
+        // and the entry stops being refused, so the next deploy writes the
         // unrendered template over the credentials target. The refusal has to
         // cover it, or the fix for selfie-kj5y is undone by the first `selfie
         // spec edit`.

@@ -868,7 +868,7 @@ where
                     if has_dotfile_changes(&changed_files, &owners, &packages_removed) {
                         sender
                             .send_warning(
-                                "Dotfile sources changed — run 'selfie apply' to deploy updates",
+                                "Dotfile sources changed — run 'selfie dotfiles deploy' to deploy updates",
                             )
                             .await;
                     }
@@ -966,7 +966,7 @@ fn validate_changes_against<F: crate::fs::FileSystem + ?Sized>(
     // Only a spec by its place is parsed as one. Anything else ending in `.yml`
     // belongs to someone else -- a CI workflow, a linter config, a Compose file --
     // and parsing it as a package refuses the push over fields it was never going to
-    // have. A dotfiles spec whose name a package spec claims is one apply does not
+    // have. A dotfiles spec whose name a package spec claims is one deploy does not
     // use, so it is not checked, as validate skips it.
     let owners = specs.owners([]);
     let spec_origin = |path: &Path| match owners.of(path) {
@@ -1070,14 +1070,14 @@ fn validate_changes_against<F: crate::fs::FileSystem + ?Sized>(
             .filter_map(push_issue)
             .collect();
 
-        // The same question apply asks, so a push cannot ship a file the machine
+        // The same question deploy asks, so a push cannot ship a file the machine
         // receiving it will refuse. Asked here rather than read off a severity: a
         // level says how bad a file is, and what push needs to know is whether it
-        // will apply.
+        // will deploy.
         //
         let mut issues = issues;
         if let Some(refusal) = package.spec_refusal(environment) {
-            issues.extend(apply_refusal_issue(&refusal, &issues));
+            issues.extend(deploy_refusal_issue(&refusal, &issues));
         }
         // A changed spec deploying a file another spec deploys would be refused
         // with it on the machine that pulls. Only a changed spec is refused here: a
@@ -1119,15 +1119,15 @@ fn validate_changes_against<F: crate::fs::FileSystem + ?Sized>(
     }
 }
 
-// Apply's refusal as a push issue, unless the validator already reported every
+// Deploy's refusal as a push issue, unless the validator already reported every
 // problem in it. Rules that reach push as validation errors arrive twice
-// otherwise, once in the validator's words and once in apply's, and a reader
+// otherwise, once in the validator's words and once in deploy's, and a reader
 // cannot tell that both name one problem.
 //
 // Matched on the field each problem sits at, not on wording: the two describe
 // one key differently (the validator gives the anchor advice as a suggestion),
 // and a refusal covering several keys has no single validator message to match.
-fn apply_refusal_issue(
+fn deploy_refusal_issue(
     refusal: &crate::package::SpecRefusal,
     issues: &[super::port::PackageValidationIssue],
 ) -> Option<super::port::PackageValidationIssue> {
@@ -1141,11 +1141,11 @@ fn apply_refusal_issue(
     let unreported = refusal.retain(|reason| !reason.fields().iter().all(reported))?;
     Some(super::port::PackageValidationIssue {
         level: crate::validation::ValidationLevel::Error,
-        category: super::port::PushIssueCategory::ApplyRefusal,
+        category: super::port::PushIssueCategory::DeployRefusal,
         field: "-".to_string(),
         message: crate::parts::Message::from(
             crate::parts::Parts::new()
-                .text("'selfie apply' would refuse this package: ")
+                .text("'selfie dotfiles deploy' would refuse this package: ")
                 .append(crate::parts::Composed::parts(&unreported)),
         )
         .into(),
@@ -1427,7 +1427,7 @@ fn generate_batch_message(entries: &[PathChange]) -> String {
     format!("chore: update {count} {label}")
 }
 
-/// The collisions across specs among every spec `specs` lists that apply would
+/// The collisions across specs among every spec `specs` lists that deploy would
 /// use, keyed by the listed file each is an error on. A spec that does not load
 /// takes no part.
 fn collisions_across<F: crate::fs::FileSystem + ?Sized>(
@@ -1541,7 +1541,7 @@ impl SpecListing {
         let SpecDirectories { repo_root, .. } = &self.directories;
         let mut private = std::collections::HashMap::new();
         let mut unread = Vec::new();
-        // Every file, not only those apply uses: which of several files claiming one
+        // Every file, not only those deploy uses: which of several files claiming one
         // name is meant is unknown.
         for name in self.table.names() {
             for origin in [SpecOrigin::PackageDirectory, SpecOrigin::DotfilesDirectory] {
@@ -1621,7 +1621,7 @@ impl SpecListing {
                 None => {}
             }
         }
-        // Apply refuses a source that resolves outside its spec's directory, so a spec
+        // Deploy refuses a source that resolves outside its spec's directory, so a spec
         // not read in full matters only to a changed file below it.
         unread.retain(|spec| {
             spec.parent()
@@ -2275,7 +2275,7 @@ mod tests {
     }
 
     // A change to a nested source is announced on a pull, and one to a package the
-    // pull removed is not: there is nothing of it to apply.
+    // pull removed is not: there is nothing of it to deploy.
     #[test]
     fn a_nested_dotfile_change_is_announced_unless_its_package_is_removed() {
         let (_temp, root) = repo_with_specs(&["nvim.yml"]);
@@ -3346,16 +3346,16 @@ mod tests {
             unreachable!("status() does not list dotfiles")
         }
 
-        async fn apply_all(&self, _: crate::dotfile_service::port::ApplyOptions) -> EventStream {
-            unreachable!("status() does not apply dotfiles")
+        async fn deploy_all(&self, _: crate::dotfile_service::port::DeployOptions) -> EventStream {
+            unreachable!("status() does not deploy dotfiles")
         }
 
-        async fn apply(
+        async fn deploy(
             &self,
             _: &str,
-            _: crate::dotfile_service::port::ApplyOptions,
+            _: crate::dotfile_service::port::DeployOptions,
         ) -> EventStream {
-            unreachable!("status() does not apply dotfiles")
+            unreachable!("status() does not deploy dotfiles")
         }
 
         async fn check_drift(&self) -> EventStream {
@@ -3394,16 +3394,16 @@ mod tests {
             unreachable!("status() does not list dotfiles")
         }
 
-        async fn apply_all(&self, _: crate::dotfile_service::port::ApplyOptions) -> EventStream {
-            unreachable!("status() does not apply dotfiles")
+        async fn deploy_all(&self, _: crate::dotfile_service::port::DeployOptions) -> EventStream {
+            unreachable!("status() does not deploy dotfiles")
         }
 
-        async fn apply(
+        async fn deploy(
             &self,
             _: &str,
-            _: crate::dotfile_service::port::ApplyOptions,
+            _: crate::dotfile_service::port::DeployOptions,
         ) -> EventStream {
-            unreachable!("status() does not apply dotfiles")
+            unreachable!("status() does not deploy dotfiles")
         }
 
         async fn check_drift(&self) -> EventStream {
@@ -3650,16 +3650,16 @@ mod tests {
             unreachable!("status() does not list dotfiles")
         }
 
-        async fn apply_all(&self, _: crate::dotfile_service::port::ApplyOptions) -> EventStream {
-            unreachable!("status() does not apply dotfiles")
+        async fn deploy_all(&self, _: crate::dotfile_service::port::DeployOptions) -> EventStream {
+            unreachable!("status() does not deploy dotfiles")
         }
 
-        async fn apply(
+        async fn deploy(
             &self,
             _: &str,
-            _: crate::dotfile_service::port::ApplyOptions,
+            _: crate::dotfile_service::port::DeployOptions,
         ) -> EventStream {
-            unreachable!("status() does not apply dotfiles")
+            unreachable!("status() does not deploy dotfiles")
         }
 
         async fn check_drift(&self) -> EventStream {
@@ -3775,16 +3775,16 @@ mod tests {
             unreachable!("status() does not list dotfiles")
         }
 
-        async fn apply_all(&self, _: crate::dotfile_service::port::ApplyOptions) -> EventStream {
-            unreachable!("status() does not apply dotfiles")
+        async fn deploy_all(&self, _: crate::dotfile_service::port::DeployOptions) -> EventStream {
+            unreachable!("status() does not deploy dotfiles")
         }
 
-        async fn apply(
+        async fn deploy(
             &self,
             _: &str,
-            _: crate::dotfile_service::port::ApplyOptions,
+            _: crate::dotfile_service::port::DeployOptions,
         ) -> EventStream {
-            unreachable!("status() does not apply dotfiles")
+            unreachable!("status() does not deploy dotfiles")
         }
 
         async fn check_drift(&self) -> EventStream {
@@ -3852,16 +3852,16 @@ mod tests {
             unreachable!("status() does not list dotfiles")
         }
 
-        async fn apply_all(&self, _: crate::dotfile_service::port::ApplyOptions) -> EventStream {
-            unreachable!("status() does not apply dotfiles")
+        async fn deploy_all(&self, _: crate::dotfile_service::port::DeployOptions) -> EventStream {
+            unreachable!("status() does not deploy dotfiles")
         }
 
-        async fn apply(
+        async fn deploy(
             &self,
             _: &str,
-            _: crate::dotfile_service::port::ApplyOptions,
+            _: crate::dotfile_service::port::DeployOptions,
         ) -> EventStream {
-            unreachable!("status() does not apply dotfiles")
+            unreachable!("status() does not deploy dotfiles")
         }
 
         async fn check_drift(&self) -> EventStream {
@@ -4017,16 +4017,16 @@ mod tests {
             unreachable!("status() does not list dotfiles")
         }
 
-        async fn apply_all(&self, _: crate::dotfile_service::port::ApplyOptions) -> EventStream {
-            unreachable!("status() does not apply dotfiles")
+        async fn deploy_all(&self, _: crate::dotfile_service::port::DeployOptions) -> EventStream {
+            unreachable!("status() does not deploy dotfiles")
         }
 
-        async fn apply(
+        async fn deploy(
             &self,
             _: &str,
-            _: crate::dotfile_service::port::ApplyOptions,
+            _: crate::dotfile_service::port::DeployOptions,
         ) -> EventStream {
-            unreachable!("status() does not apply dotfiles")
+            unreachable!("status() does not deploy dotfiles")
         }
 
         async fn check_drift(&self) -> EventStream {
@@ -4645,14 +4645,14 @@ mod credential_egress_tests {
             unreachable!("the push paths do not list dotfiles")
         }
 
-        async fn apply_all(&self, _: crate::dotfile_service::port::ApplyOptions) -> EventStream {
+        async fn deploy_all(&self, _: crate::dotfile_service::port::DeployOptions) -> EventStream {
             unreachable!("the push paths do not deploy dotfiles")
         }
 
-        async fn apply(
+        async fn deploy(
             &self,
             _: &str,
-            _: crate::dotfile_service::port::ApplyOptions,
+            _: crate::dotfile_service::port::DeployOptions,
         ) -> EventStream {
             unreachable!("the push paths do not deploy dotfiles")
         }
@@ -5607,8 +5607,8 @@ mod name_collision_tests {
         .collect()
     }
 
-    // A push ships specs to a machine that will run `apply` on them. Sending one
-    // apply refuses means the receiving machine finds out, which is the failure
+    // A push ships specs to a machine that will run `deploy` on them. Sending one
+    // deploy refuses means the receiving machine finds out, which is the failure
     // this guard moves earlier.
     //
     // The rule worth testing is the one validation does not already cover. A
@@ -5657,8 +5657,8 @@ environments:
         assert!(push_result(spec).is_ok(), "{:?}", push_result(spec));
     }
 
-    // Push asks apply's question, so it cannot ship a file the receiving machine
-    // will refuse. Every rule apply refuses on is also a validation error today,
+    // Push asks deploy's question, so it cannot ship a file the receiving machine
+    // will refuse. Every rule deploy refuses on is also a validation error today,
     // so no file makes the consult observable; this asks the helper directly, with
     // nothing reported, whether it would append the refusal.
     #[test]
@@ -5674,10 +5674,10 @@ environments:
             .spec_refusal("test-env")
             .expect("configs is refused");
 
-        let issue = super::apply_refusal_issue(&refusal, &[]).expect("nothing reported it yet");
+        let issue = super::deploy_refusal_issue(&refusal, &[]).expect("nothing reported it yet");
         assert_eq!(
             issue.category,
-            crate::sync_service::PushIssueCategory::ApplyRefusal
+            crate::sync_service::PushIssueCategory::DeployRefusal
         );
     }
 
@@ -5697,14 +5697,14 @@ environments:
             .spec_refusal("test-env")
             .expect("the unknown key is refused");
 
-        let issue = super::apply_refusal_issue(&refusal, &[]).expect("nothing reported it yet");
+        let issue = super::deploy_refusal_issue(&refusal, &[]).expect("nothing reported it yet");
         let crate::validation::IssueMessage::Message(message) = &issue.message else {
             panic!("expected parts, got {:?}", issue.message);
         };
         assert!(
             message
                 .to_string()
-                .starts_with("'selfie apply' would refuse this package: "),
+                .starts_with("'selfie dotfiles deploy' would refuse this package: "),
             "{message}"
         );
         assert!(
@@ -5739,7 +5739,7 @@ environments:
             suggestion: None,
         };
 
-        let issue = super::apply_refusal_issue(&refusal, &[reported])
+        let issue = super::deploy_refusal_issue(&refusal, &[reported])
             .expect("the environment's key was not reported");
         assert!(
             issue.message.to_string().contains("unknown field 'audt'"),
@@ -5769,7 +5769,7 @@ environments:
             .spec_refusal("test-env")
             .expect("configs and audt are refused");
 
-        let issue = super::apply_refusal_issue(&refusal, &[]).expect("nothing reported either");
+        let issue = super::deploy_refusal_issue(&refusal, &[]).expect("nothing reported either");
         assert!(
             issue
                 .message
@@ -5812,7 +5812,7 @@ environments:
         };
 
         assert!(
-            super::apply_refusal_issue(
+            super::deploy_refusal_issue(
                 &refusal,
                 &[at(crate::validation::ValidationLevel::Warning)]
             )
@@ -5820,7 +5820,7 @@ environments:
             "a warning does not report the refusal"
         );
         assert!(
-            super::apply_refusal_issue(&refusal, &[at(crate::validation::ValidationLevel::Error)])
+            super::deploy_refusal_issue(&refusal, &[at(crate::validation::ValidationLevel::Error)])
                 .is_none(),
             "control: an error at the field does"
         );
@@ -5855,7 +5855,7 @@ environments:
     }
 
     // A top level selfie could not read back is reported once, not twice.
-    // Validation and apply word this one rule identically, so the deduplication
+    // Validation and deploy word this one rule identically, so the deduplication
     // below keeps a single entry; two wordings would arrive as two problems and a
     // reader could not tell that one fix clears both.
     //
@@ -5868,7 +5868,7 @@ environments:
         );
 
         let Err(super::SyncError::ValidationFailed { failures }) = push_result(&spec) else {
-            panic!("a push carrying a spec apply would refuse must be refused");
+            panic!("a push carrying a spec deploy would refuse must be refused");
         };
         let issues: Vec<_> = failures.iter().flat_map(|f| &f.issues).collect();
         assert_eq!(
@@ -5886,7 +5886,7 @@ environments:
     }
 
     // A rule that reaches push as a validation error must not also arrive in
-    // apply's words. Two entries naming one problem read as two problems, and a
+    // deploy's words. Two entries naming one problem read as two problems, and a
     // reader cannot tell that fixing the key clears both.
     #[test]
     fn a_push_reports_a_shadowing_key_once() {
@@ -5907,7 +5907,7 @@ environments:
     #[test]
     fn a_push_carrying_a_clean_spec_is_allowed() {
         let spec = "name: myapp\nenvironments:\n  test-env:\n    install: \"true\"\n";
-        assert!(push_result(spec).is_ok(), "a spec apply accepts must push");
+        assert!(push_result(spec).is_ok(), "a spec deploy accepts must push");
     }
 
     #[test]
@@ -6426,7 +6426,7 @@ mod standalone_specs {
         (root, packages, dotfiles)
     }
 
-    // As `dotfiles track` writes one: no environments.
+    // As `dotfiles track --name` writes one: no environments.
     const STANDALONE: &str = "name: gemrc\ndotfiles:\n  - source: gemrc/rc\n    target: ~/.gemrc\n";
 
     fn push(root: &Path, packages: &Path, dotfiles: &Path, changed: &str) -> String {
@@ -6556,7 +6556,7 @@ mod standalone_specs {
 
     // The errors a failed push reported, one per refused entry.
     fn collision_errors(error: &str) -> usize {
-        error.matches("so apply deploys none of them there").count()
+        error.matches("so none of them is deployed there").count()
     }
 
     // Two package specs meet as a package and a standalone spec do.
@@ -6666,7 +6666,7 @@ mod standalone_specs {
         assert!(error.contains("extra"), "{error}");
     }
 
-    // A directory configured as both holds package specs, as apply reads it, so a
+    // A directory configured as both holds package specs, as deploy reads it, so a
     // spec there declaring no environment fails as a package spec would.
     #[test]
     fn a_shared_directory_holds_package_specs() {
@@ -6690,7 +6690,7 @@ mod standalone_specs {
         assert!(error.contains("dotfiles/gemrc"), "{error}");
     }
 
-    // Apply does not use a dotfiles name the package directory claims, so two
+    // Deploy does not use a dotfiles name the package directory claims, so two
     // dotfiles files claiming it do not stop the push either.
     #[test]
     fn two_files_claiming_a_name_the_package_directory_holds_do_not_fail_the_push() {
@@ -6733,7 +6733,7 @@ mod standalone_specs {
         }
     }
 
-    // Apply does not use a dotfiles spec whose name a package spec claims, so
+    // Deploy does not use a dotfiles spec whose name a package spec claims, so
     // push does not check it either, as `spec validate --all` does not.
     #[test]
     fn a_standalone_spec_a_package_spec_shadows_is_not_checked() {

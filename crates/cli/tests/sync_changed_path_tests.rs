@@ -440,7 +440,7 @@ fn a_push_names_the_files_of_private_entries() {
 
 // A checkout leaves the repository's copy at the umask's mode, so the target on this
 // machine says that the file is locked down. The target of an entry this environment does
-// not deploy says nothing about it. Of two entries of its own for one target, which apply
+// not deploy says nothing about it. Of two entries of its own for one target, which deploy
 // refuses, each counts.
 #[test]
 fn an_owner_only_target_makes_the_file_it_is_deployed_from_private() {
@@ -506,7 +506,7 @@ fn an_owner_only_target_makes_the_file_it_is_deployed_from_private() {
     }
 }
 
-// Apply does not use a standalone dotfile spec whose name a package spec has, so what is at
+// Deploy does not use a standalone dotfile spec whose name a package spec has, so what is at
 // its target says nothing about its file.
 #[test]
 fn the_target_of_a_spec_a_package_sets_aside_makes_no_file_private() {

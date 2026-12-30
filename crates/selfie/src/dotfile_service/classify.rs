@@ -1,5 +1,5 @@
 //! Whether an entry may go on to be deployed or compared, asked the same way by
-//! apply and drift.
+//! deploy and drift.
 //!
 //! One order of checks serves every command, so an entry that fails more than one
 //! gets the same first reason from each: what the entry is, the target rule,
@@ -194,7 +194,7 @@ pub(super) fn plan_entry<'e, H: HomeDir + ?Sized>(
     // deploy state to flip between: which entry would win depends only on list
     // order, which is not something the user chose.
     let consequence = match purpose {
-        Purpose::Deploy => "so none of them is applied",
+        Purpose::Deploy => "so none of them is deployed",
         Purpose::Check => "so drift cannot compare them",
     };
     if let Some(collision) = collisions.groups.iter().find(|c| c.contains(&scoped)) {
@@ -521,7 +521,7 @@ fn checkable_secret_target<F: FileSystem>(
         Ok(Some(link)) => return Ok(Some(link)),
         Ok(None) => {}
     }
-    // A plain target on a hung mount still blocks here, as apply's stat of it does.
+    // A plain target on a hung mount still blocks here, as deploy's stat of it does.
     if let Some(refusal) = filesystem.irregular_target_refusal(target) {
         return Err(refusal_for(source, &refusal));
     }
@@ -594,14 +594,14 @@ fn pre_command_refusal<F: FileSystem>(
 pub(super) struct RepoRead {
     /// The source file's content.
     pub(super) source_content: String,
-    /// The source file's execute bits. A target that apply creates gets them.
+    /// The source file's execute bits. A target that deploy creates gets them.
     pub(super) source_execute: crate::fs::ExecuteBits,
     /// The target's content, or `None` for nothing there.
     pub(super) current: Option<TargetContent>,
 }
 
 /// Read a classified repository-file entry's source and target, or refuse the
-/// entry with the refusal apply and drift both give.
+/// entry with the refusal deploy and drift both give.
 pub(super) fn read_repo_file<F: FileSystem>(
     filesystem: &F,
     entry: &RepoFile<'_>,

@@ -58,7 +58,7 @@ pub(super) fn refuse_unreadable_spec(
     // the harm: a key shadowing `environments:` makes it miss or find a decoy, and
     // what runs is not what the file's author wrote.
     //
-    // A failure rather than a skip. Apply works through every package and carries
+    // A failure rather than a skip. Deploy works through every package and carries
     // on past one it will not touch; the commands asking here were given a single
     // package name, so there is nothing else to do that would make exiting 0 true.
     //

@@ -24,7 +24,7 @@ fn hidden_content(reason: &str, resolved_lines: usize, current_lines: usize) -> 
     serde_json::json!({
         "reason": reason,
         "message": "auto_accept has no effect on this conflict. Only the user can accept it, by \
-                    running `selfie apply` in a terminal.",
+                    running `selfie dotfiles deploy` in a terminal.",
         "resolved_lines": resolved_lines,
         "current_lines": current_lines,
     })
@@ -312,7 +312,7 @@ pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
     if let Some(result) = &final_result {
         result_data["outcome"] = label(result.outcome());
     }
-    // An apply result that completed carries both counts whatever its status, so a
+    // A deploy result that completed carries both counts whatever its status, so a
     // caller never reads a missing field as zero. A run that stopped or was
     // canceled has no counts to give. `refused` wins the status when both are set:
     // a refusal names a condition the user can act on.
@@ -667,7 +667,7 @@ fn event_to_json(event: &PackageEvent) -> Vec<Value> {
                 "refusal": package_info.refusal.as_ref().map(ToString::to_string),
                 "refusal_elsewhere": package_info.refusal_elsewhere.as_ref().map(ToString::to_string),
                 "dotfiles": dotfiles,
-                "apply_commands": package_info.apply_commands,
+                "deploy_commands": package_info.deploy_commands,
             }))
         }
         PackageEvent::EnvironmentStatusChecked {
@@ -1322,7 +1322,7 @@ pub(crate) fn push_category_label(
         PushIssueCategory::NameCollision => "name_collision",
         PushIssueCategory::FileError => "file_error",
         PushIssueCategory::ParseError => "parse_error",
-        PushIssueCategory::ApplyRefusal => "apply_refusal",
+        PushIssueCategory::DeployRefusal => "deploy_refusal",
     }
 }
 
@@ -1637,7 +1637,7 @@ mod tests {
 
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),
-            result: OperationResult::Success(OperationSuccess::DotfilesApplied {
+            result: OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 deployed_count: 1,
                 up_to_date_count: 0,
                 dry_run: None,
@@ -1747,7 +1747,7 @@ mod tests {
         );
     }
 
-    // An apply that refused an entry comes back as an error result, and the
+    // A deploy that refused an entry comes back as an error result, and the
     // payload agrees with the envelope.
     //
     // `tool_result` turns `success: false` into `CallToolResult::error`, so an
@@ -1756,12 +1756,12 @@ mod tests {
     // flagged as an error is the same two-meanings-in-one-field defect as the
     // counter this distinguishes.
     #[tokio::test]
-    async fn an_apply_that_refused_an_entry_is_an_error_result() {
+    async fn a_deploy_that_refused_an_entry_is_an_error_result() {
         use selfie::package::event::{OperationSuccess, StepCount};
 
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),
-            result: OperationResult::Success(OperationSuccess::DotfilesApplied {
+            result: OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 deployed_count: 0,
                 up_to_date_count: 0,
                 dry_run: None,
@@ -1791,16 +1791,16 @@ mod tests {
         );
     }
 
-    // Every completed apply result carries both counts, whatever its status, so an assistant
+    // Every completed deploy result carries both counts, whatever its status, so an assistant
     // never reads a missing field as zero. `refused` wins the status when both are
     // set; a run that only failed is "failed".
     #[tokio::test]
-    async fn an_apply_result_carries_both_counts_and_its_status() {
+    async fn a_deploy_result_carries_both_counts_and_its_status() {
         use selfie::package::event::{OperationSuccess, StepCount};
 
-        let applied = |refused_count, failed_count| PackageEvent::Completed {
+        let deployed = |refused_count, failed_count| PackageEvent::Completed {
             operation_info: test_op_info(),
-            result: OperationResult::Success(OperationSuccess::DotfilesApplied {
+            result: OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 deployed_count: 1,
                 up_to_date_count: 0,
                 dry_run: None,
@@ -1819,7 +1819,7 @@ mod tests {
             (1, 1, "refused", false),
         ] {
             let result =
-                collect_events(Box::pin(stream::iter(vec![applied(refused, failed)]))).await;
+                collect_events(Box::pin(stream::iter(vec![deployed(refused, failed)]))).await;
             let row = &result.data["result"];
 
             assert_eq!(row["status"], status, "{row}");
@@ -2361,7 +2361,7 @@ mod tests {
             serde_json::json!({
                 "reason": "secret_bearing_entry",
                 "message": "auto_accept has no effect on this conflict. Only the user can accept it, by \
-                    running `selfie apply` in a terminal.",
+                    running `selfie dotfiles deploy` in a terminal.",
                 "resolved_lines": 1,
                 "current_lines": 12
             })
@@ -2372,7 +2372,7 @@ mod tests {
             serde_json::json!({
                 "reason": "private_entry",
                 "message": "auto_accept has no effect on this conflict. Only the user can accept it, by \
-                    running `selfie apply` in a terminal.",
+                    running `selfie dotfiles deploy` in a terminal.",
                 "resolved_lines": 3,
                 "current_lines": 4
             })
@@ -2473,7 +2473,7 @@ mod tests {
             (PushIssueCategory::NameCollision, "name_collision"),
             (PushIssueCategory::FileError, "file_error"),
             (PushIssueCategory::ParseError, "parse_error"),
-            (PushIssueCategory::ApplyRefusal, "apply_refusal"),
+            (PushIssueCategory::DeployRefusal, "deploy_refusal"),
         ];
         for (category, label) in push {
             assert_eq!(push_category_label(category), label, "{category:?}");
@@ -2736,7 +2736,7 @@ mod tests {
             );
             assert_eq!(error.matches("/d/x.yml").count(), 1, "{error}");
             let unrecorded = "The deployment was not recorded. Once one file claims the \
-                              name, record the deployment with: selfie apply x";
+                              name, record the deployment with: selfie dotfiles deploy x";
             assert_eq!(error.contains(unrecorded), left.is_some(), "{error}");
             assert!(error.ends_with(&left.unwrap_or_default()), "{error}");
         }
@@ -2828,7 +2828,7 @@ mod tests {
             },
             PackageEvent::Completed {
                 operation_info: test_op_info(),
-                result: OperationResult::Success(OperationSuccess::DotfilesApplied {
+                result: OperationResult::Success(OperationSuccess::DotfilesDeployed {
                     deployed_count: 0,
                     up_to_date_count: 1,
                     dry_run: None,
@@ -2936,14 +2936,14 @@ mod tests {
         assert_eq!(result.data["result"]["errors"], serde_json::json!([]));
     }
 
-    // Control: an apply with nothing refused is still a success result.
+    // Control: a deploy with nothing refused is still a success result.
     #[tokio::test]
-    async fn an_apply_that_refused_nothing_is_a_success_result() {
+    async fn a_deploy_that_refused_nothing_is_a_success_result() {
         use selfie::package::event::{OperationSuccess, StepCount};
 
         let events = vec![PackageEvent::Completed {
             operation_info: test_op_info(),
-            result: OperationResult::Success(OperationSuccess::DotfilesApplied {
+            result: OperationResult::Success(OperationSuccess::DotfilesDeployed {
                 deployed_count: 1,
                 up_to_date_count: 0,
                 dry_run: None,
@@ -3369,14 +3369,14 @@ mod tests {
     async fn a_canceled_operation_is_reported_as_canceled() {
         let events = vec![PackageEvent::Canceled {
             operation_info: test_op_info(),
-            reason: selfie::package::event::Cancellation::Apply,
+            reason: selfie::package::event::Cancellation::Deploy,
         }];
 
         let result = collect_events(Box::pin(stream::iter(events))).await;
 
         assert!(!result.success);
         assert_eq!(result.data["result"]["status"], "canceled");
-        assert_eq!(result.data["result"]["reason"], "Apply canceled");
+        assert_eq!(result.data["result"]["reason"], "Deploy canceled");
         assert_eq!(result.data["result"]["outcome"], "canceled");
     }
 
@@ -4704,7 +4704,7 @@ mod tests {
     // Each entry is rendered by the listing's own function, so a template names
     // its vars and a command names itself, and the count travels as a number.
     #[tokio::test]
-    async fn package_info_reports_each_dotfile_source_and_the_apply_command_count() {
+    async fn package_info_reports_each_dotfile_source_and_the_deploy_command_count() {
         let entry = |yaml: &str| -> selfie::package::DotfileEntry {
             selfie::yaml::parse(yaml).expect("fixture must parse")
         };
@@ -4729,7 +4729,7 @@ mod tests {
                     refused: true,
                 },
             ],
-            apply_commands: 2,
+            deploy_commands: 2,
         };
         let stream: EventStream = Box::pin(stream::iter(vec![PackageEvent::PackageInfoLoaded {
             operation_info: test_op_info(),
@@ -4738,7 +4738,7 @@ mod tests {
         let result = collect_events(stream).await;
 
         let data = &result.data["data"][0];
-        assert_eq!(data["apply_commands"], 2);
+        assert_eq!(data["deploy_commands"], 2);
         assert_eq!(data["dotfiles"][0]["kind"], "template");
         assert_eq!(data["dotfiles"][0]["vars"][0], "x");
         assert_eq!(data["dotfiles"][1]["kind"], "command");
@@ -4954,13 +4954,13 @@ mod tests {
         );
     }
 
-    // An apply's stop travels typed, and its JSON is the JSON of a failure that is
+    // A deploy's stop travels typed, and its JSON is the JSON of a failure that is
     // only its sentence.
     #[tokio::test]
-    async fn an_apply_stop_collects_as_its_sentence() {
-        use selfie::dotfile_service::ApplyStop;
+    async fn a_deploy_stop_collects_as_its_sentence() {
+        use selfie::dotfile_service::DeployStop;
 
-        let stop = ApplyStop::Entry {
+        let stop = DeployStop::Entry {
             target: "~/.toolrc".into(),
         };
         let completed = |failure| {
@@ -4984,7 +4984,7 @@ mod tests {
         // Control: the error is there, so the equality is not two empty payloads.
         assert_eq!(
             typed.data["result"]["error"],
-            "Stopped after failing to apply dotfile '~/.toolrc' (stop_on_error is enabled)"
+            "Stopped after failing to deploy dotfile '~/.toolrc' (stop_on_error is enabled)"
         );
     }
 

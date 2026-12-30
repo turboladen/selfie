@@ -164,7 +164,7 @@ async fn every_tool_refuses_a_call_with_an_unknown_argument() {
 // A misspelled `dry_run` deploys nothing. The control is the same call spelled
 // correctly without it, which writes the target.
 #[tokio::test]
-async fn apply_with_a_misspelled_dry_run_deploys_nothing() {
+async fn deploy_with_a_misspelled_dry_run_deploys_nothing() {
     let temp = tempfile::TempDir::new().unwrap();
     let packages = temp.path().join("packages");
     let target = temp.path().join("deployed.conf");
@@ -181,12 +181,12 @@ async fn apply_with_a_misspelled_dry_run_deploys_nothing() {
     .unwrap();
     let server = server_over(&packages, Some(&temp.path().join("state")));
 
-    let result = call(&server, "selfie_apply_dotfiles", json!({ "dryRun": true })).await;
+    let result = call(&server, "selfie_dotfiles_deploy", json!({ "dryRun": true })).await;
 
-    assert_refuses(&result, "dryRun", "selfie_apply_dotfiles");
+    assert_refuses(&result, "dryRun", "selfie_dotfiles_deploy");
     assert!(!target.exists(), "a refused call deployed the dotfile");
 
-    let result = call(&server, "selfie_apply_dotfiles", json!({})).await;
+    let result = call(&server, "selfie_dotfiles_deploy", json!({})).await;
     assert_ne!(result.is_error, Some(true), "{result:?}");
     assert!(target.exists(), "the control deploys the dotfile");
 }

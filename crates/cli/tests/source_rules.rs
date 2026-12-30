@@ -172,14 +172,14 @@ const EXEMPT: &[(&str, &str, &str)] = &[
     // sentence, as a block laid out with the sentence it belongs to.
     (
         INDENT.name,
-        "commands/apply.rs",
+        "commands/dotfiles/deploy.rs",
         "InteractiveConflictResolver::reveal",
     ),
     // A secret conflict's summary is a block the library laid out, kept as
     // prose with its own indentation.
     (
         LAX.name,
-        "commands/apply.rs",
+        "commands/dotfiles/deploy.rs",
         "InteractiveConflictResolver::resolve",
     ),
     // A choice's label is escaped as a Name inside it.

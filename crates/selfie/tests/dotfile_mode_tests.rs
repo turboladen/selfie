@@ -15,7 +15,7 @@ use selfie::{
     config::SelfieConfigBuilder,
     dotfile_service::{
         port::{
-            ApplyOptions, ConflictDetail, ConflictResolution, ConflictResolver, DotfileService,
+            ConflictDetail, ConflictResolution, ConflictResolver, DeployOptions, DotfileService,
         },
         service::DotfileServiceImpl,
     },
@@ -163,26 +163,26 @@ impl Fixture {
         )
     }
 
-    async fn apply(&self) -> Vec<String> {
-        self.apply_with(ApplyOptions::default()).await
+    async fn deploy(&self) -> Vec<String> {
+        self.deploy_with(DeployOptions::default()).await
     }
 
-    async fn apply_with(&self, options: ApplyOptions) -> Vec<String> {
-        self.apply_over(RealFileSystem, options).await
+    async fn deploy_with(&self, options: DeployOptions) -> Vec<String> {
+        self.deploy_over(RealFileSystem, options).await
     }
 
-    async fn apply_over<F>(&self, fs: F, options: ApplyOptions) -> Vec<String>
+    async fn deploy_over<F>(&self, fs: F, options: DeployOptions) -> Vec<String>
     where
         F: FileSystem + Clone + std::fmt::Debug + Send + Sync + 'static,
     {
         lines(&self.events(fs, options).await)
     }
 
-    async fn events<F>(&self, fs: F, options: ApplyOptions) -> Vec<PackageEvent>
+    async fn events<F>(&self, fs: F, options: DeployOptions) -> Vec<PackageEvent>
     where
         F: FileSystem + Clone + std::fmt::Debug + Send + Sync + 'static,
     {
-        self.service(fs).apply_all(options).await.collect().await
+        self.service(fs).deploy_all(options).await.collect().await
     }
 
     async fn drift(&self) -> Vec<String> {
@@ -250,7 +250,7 @@ fn lines(events: &[PackageEvent]) -> Vec<String> {
                 Some(format!("failed: {}", failure.message))
             }
             PackageEvent::Completed { result, .. } => Some(match result {
-                OperationResult::Success(OperationSuccess::DotfilesApplied {
+                OperationResult::Success(OperationSuccess::DotfilesDeployed {
                     deployed_count,
                     up_to_date_count,
                     conflict_count,
@@ -284,7 +284,7 @@ fn lines(events: &[PackageEvent]) -> Vec<String> {
 async fn a_created_target_has_the_mode_its_entry_names() {
     for mode in ["0600", "0666", "0400", "777"] {
         let fixture = Fixture::copying(Some(mode));
-        assert_eq!(fixture.apply().await, ["deployed", "1/0/0"], "{mode}");
+        assert_eq!(fixture.deploy().await, ["deployed", "1/0/0"], "{mode}");
         let bits = u32::from_str_radix(mode, 8).unwrap();
         assert_eq!(fixture.holds(), ("repo\n".to_string(), bits));
     }
@@ -295,15 +295,15 @@ async fn a_created_target_has_the_mode_its_entry_names() {
 #[tokio::test]
 async fn an_in_sync_target_is_given_its_mode_and_the_run_says_so() {
     let fixture = Fixture::copying(Some("0600"));
-    fixture.apply().await;
+    fixture.deploy().await;
     fixture.at_target("repo\n", 0o644);
 
-    let dry_run = ApplyOptions {
+    let dry_run = DeployOptions {
         dry_run: true,
         ..Default::default()
     };
     assert_eq!(
-        fixture.apply_with(dry_run).await,
+        fixture.deploy_with(dry_run).await,
         [
             "skipped: content already up to date",
             "would set 0644 to 0600",
@@ -313,7 +313,7 @@ async fn an_in_sync_target_is_given_its_mode_and_the_run_says_so() {
     assert_eq!(mode_of(&fixture.target), 0o644);
 
     assert_eq!(
-        fixture.apply().await,
+        fixture.deploy().await,
         [
             "skipped: content already up to date",
             "set 0644 to 0600",
@@ -322,7 +322,7 @@ async fn an_in_sync_target_is_given_its_mode_and_the_run_says_so() {
     );
     assert_eq!(fixture.holds(), ("repo\n".to_string(), 0o600));
     assert_eq!(
-        fixture.apply().await,
+        fixture.deploy().await,
         ["skipped: already up to date", "0/1/0"]
     );
 }
@@ -338,7 +338,7 @@ async fn a_target_that_changed_to_match_its_source_is_given_its_whole_mode() {
         ("0700", 0o644, "0644 to 0700"),
     ] {
         let fixture = Fixture::copying(Some(mode));
-        fixture.apply().await;
+        fixture.deploy().await;
         write(&fixture.root.join("packages/app/config"), "both\n", 0o644);
         fixture.at_target("both\n", found);
 
@@ -347,16 +347,16 @@ async fn a_target_that_changed_to_match_its_source_is_given_its_whole_mode() {
             format!("drifted: -, {}", change.replace("to", "not"))
         );
         let row = "skipped: content already up to date";
-        let dry_run = ApplyOptions {
+        let dry_run = DeployOptions {
             dry_run: true,
             ..Default::default()
         };
         assert_eq!(
-            fixture.apply_with(dry_run).await[..2],
+            fixture.deploy_with(dry_run).await[..2],
             [row.to_string(), format!("would set {change}")]
         );
         assert_eq!(
-            fixture.apply().await,
+            fixture.deploy().await,
             [row.to_string(), format!("set {change}"), "0/1/0".into()]
         );
         let wanted = u32::from_str_radix(mode, 8).unwrap();
@@ -370,7 +370,10 @@ async fn a_target_whose_entry_names_no_mode_keeps_its_own() {
     for mode in [0o600, 0o640, 0o755] {
         let fixture = Fixture::copying(None);
         fixture.at_target("repo\n", mode);
-        assert_eq!(fixture.apply().await, ["skipped: already in sync", "0/1/0"]);
+        assert_eq!(
+            fixture.deploy().await,
+            ["skipped: already in sync", "0/1/0"]
+        );
         assert_eq!(fixture.drift().await, ["0 of 1, 0 unverified"]);
         assert_eq!(mode_of(&fixture.target), mode);
     }
@@ -380,16 +383,16 @@ async fn a_target_whose_entry_names_no_mode_keeps_its_own() {
 #[tokio::test]
 async fn a_rewritten_target_is_given_its_mode_and_the_run_says_so() {
     let fixture = Fixture::copying(Some("0600"));
-    fixture.apply().await;
+    fixture.deploy().await;
     write(&fixture.root.join("packages/app/config"), "newer\n", 0o644);
     fixture.at_target("repo\n", 0o644);
 
-    let dry_run = ApplyOptions {
+    let dry_run = DeployOptions {
         dry_run: true,
         ..Default::default()
     };
     assert_eq!(
-        fixture.apply_with(dry_run).await,
+        fixture.deploy_with(dry_run).await,
         [
             "skipped: dry run",
             "would set 0644 to 0600",
@@ -397,7 +400,7 @@ async fn a_rewritten_target_is_given_its_mode_and_the_run_says_so() {
         ]
     );
     assert_eq!(
-        fixture.apply().await,
+        fixture.deploy().await,
         ["deployed", "set 0644 to 0600", "1/0/0"]
     );
     assert_eq!(fixture.holds(), ("newer\n".to_string(), 0o600));
@@ -435,12 +438,12 @@ async fn a_conflict_left_in_place_loses_permissions_and_is_given_none() {
                 Fixture::copying(Some(wanted))
             };
             fixture.at_target("mine\n", found);
-            let options = ApplyOptions {
+            let options = DeployOptions {
                 conflict_resolver: resolver.map(|answer| Arc::new(Answers(answer)) as _),
                 ..Default::default()
             };
             assert_eq!(
-                fixture.apply_with(options).await,
+                fixture.deploy_with(options).await,
                 [&["conflict"], says, &["0/0/1"]].concat(),
                 "{wanted}"
             );
@@ -461,16 +464,16 @@ async fn an_accepted_conflict_is_given_its_mode() {
         let fixture = Fixture::copying(Some(wanted));
         fixture.at_target("mine\n", found);
         if wanted == "0644" {
-            fixture.apply().await;
+            fixture.deploy().await;
             let drift = fixture.drift().await;
             assert!(drift[0].contains("0600 not 0644"), "{drift:?}");
         }
-        let options = ApplyOptions {
+        let options = DeployOptions {
             conflict_resolver: Some(Arc::new(Answers(ConflictResolution::Accept))),
             ..Default::default()
         };
         assert_eq!(
-            fixture.apply_with(options).await,
+            fixture.deploy_with(options).await,
             ["deployed", says, "1/0/0"]
         );
         let bits = u32::from_str_radix(wanted, 8).unwrap();
@@ -492,12 +495,12 @@ async fn a_dry_run_previews_the_mode_of_a_conflict() {
     ] {
         let fixture = Fixture::copying(Some(wanted));
         fixture.at_target("mine\n", found);
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run: true,
             ..Default::default()
         };
         assert_eq!(
-            fixture.apply_with(options).await,
+            fixture.deploy_with(options).await,
             [
                 &["conflict"],
                 says,
@@ -524,7 +527,7 @@ async fn a_mode_changed_while_a_conflict_is_asked_about_is_the_one_settled() {
             Fixture::printing(Some("0600")),
         ] {
             fixture.at_target("mine\n", asked_at);
-            let options = ApplyOptions {
+            let options = DeployOptions {
                 conflict_resolver: Some(Arc::new(ChangesModeThenSkips(
                     fixture.target.clone(),
                     answered_at,
@@ -532,7 +535,7 @@ async fn a_mode_changed_while_a_conflict_is_asked_about_is_the_one_settled() {
                 ..Default::default()
             };
             assert_eq!(
-                fixture.apply_with(options).await,
+                fixture.deploy_with(options).await,
                 ["conflict", says, "0/0/1"]
             );
             assert_eq!(mode_of(&fixture.target), left);
@@ -547,11 +550,11 @@ async fn a_resolver_is_told_the_mode_change() {
         for fixture in [Fixture::copying(wanted), Fixture::printing(wanted)] {
             fixture.at_target("mine\n", 0o644);
             let resolver = Arc::new(RecordsMode::default());
-            let options = ApplyOptions {
+            let options = DeployOptions {
                 conflict_resolver: Some(resolver.clone()),
                 ..Default::default()
             };
-            fixture.apply_with(options).await;
+            fixture.deploy_with(options).await;
 
             let asked = resolver.0.lock().unwrap();
             let [mode] = asked[..] else {
@@ -631,14 +634,14 @@ async fn the_mode_of_a_file_that_appears_at_the_target_is_settled() {
             Fixture::copying(Some("0600"))
         };
         let fs = PlantsBeforeWrite::new(&fixture.target, Plant::File(content, planted));
-        let said = fixture.apply_over(fs, ApplyOptions::default()).await;
+        let said = fixture.deploy_over(fs, DeployOptions::default()).await;
         assert_eq!(said[..2], [says, mode_says], "{content}");
         assert_eq!(fixture.holds(), (content.to_string(), left));
     }
 }
 
-// Another program puts its own private file at the target after apply compared the target
-// and before it sets the mode. The entry would open the mode up, and the file apply did
+// Another program puts its own private file at the target after deploy compared the target
+// and before it sets the mode. The entry would open the mode up, and the file deploy did
 // not compare is given nothing.
 #[tokio::test]
 async fn a_file_put_at_the_target_after_it_was_compared_is_given_no_permission() {
@@ -660,12 +663,12 @@ async fn a_file_put_at_the_target_after_it_was_compared_is_given_no_permission()
             } else {
                 Fixture::copying(Some(wanted))
             };
-            fixture.apply().await;
+            fixture.deploy().await;
             fixture.at_target(if printed { SECRET } else { "repo\n" }, there);
             let fs = PlantsBeforeWrite::rewritten_before_write(&fixture.target, rewrite);
 
             let said = fixture
-                .apply_over(fs.clone(), ApplyOptions::default())
+                .deploy_over(fs.clone(), DeployOptions::default())
                 .await;
 
             assert!(fs.rewritten());
@@ -690,7 +693,7 @@ async fn a_file_that_changes_again_while_it_is_settled_is_given_no_permission() 
         let fs = PlantsBeforeWrite::new(&fixture.target, Plant::File(planted, 0o600))
             .then_rewritten(Rewrite::Private("token\n"));
 
-        let events = fixture.events(fs.clone(), ApplyOptions::default()).await;
+        let events = fixture.events(fs.clone(), DeployOptions::default()).await;
 
         assert!(fs.rewritten());
         assert_eq!(lines(&events), [says, "0/0/1"]);
@@ -737,7 +740,7 @@ async fn an_entry_that_runs_commands_is_given_its_mode() {
         if let Some((content, mode)) = there {
             fixture.at_target(content, mode);
         }
-        assert_eq!(fixture.apply().await, says, "{mode:?} over {there:?}");
+        assert_eq!(fixture.deploy().await, says, "{mode:?} over {there:?}");
         assert_eq!(mode_of(&fixture.target), left);
     }
 }
@@ -747,11 +750,11 @@ async fn an_entry_that_runs_commands_is_given_its_mode() {
 async fn a_dry_run_previews_the_mode_of_an_entry_that_runs_commands() {
     let fixture = Fixture::printing(Some("0600"));
     fixture.at_target(SECRET, 0o644);
-    let options = ApplyOptions {
+    let options = DeployOptions {
         dry_run: true,
         ..Default::default()
     };
-    let said = fixture.apply_with(options).await;
+    let said = fixture.deploy_with(options).await;
     let counts = "0/0/0, 0 would deploy, 1 unverified";
     assert_eq!(said[1..], ["would set 0644 to 0600", counts], "{said:?}");
     assert_eq!(mode_of(&fixture.target), 0o644);
@@ -776,11 +779,11 @@ async fn a_target_whose_content_cannot_be_produced_is_tightened() {
         fixture.at_target("mine\n", found);
         let modes = |said: &[String]| said[1..said.len() - 1].to_vec();
 
-        let options = ApplyOptions {
+        let options = DeployOptions {
             dry_run: true,
             ..Default::default()
         };
-        let previewed = fixture.apply_with(options).await;
+        let previewed = fixture.deploy_with(options).await;
         assert_eq!(mode_of(&fixture.target), found);
         let would = says.iter().map(|line| line.replace("set ", "would set "));
         assert_eq!(
@@ -789,7 +792,7 @@ async fn a_target_whose_content_cannot_be_produced_is_tightened() {
             "{previewed:?}"
         );
 
-        let said = fixture.apply().await;
+        let said = fixture.deploy().await;
         assert!(said[0].starts_with("failed: "), "{said:?}");
         assert_eq!(modes(&said), says, "{said:?}");
         assert_eq!(fixture.holds(), ("mine\n".to_string(), left));
@@ -811,7 +814,7 @@ async fn a_target_whose_command_was_not_run_is_tightened() {
     std::fs::write(&spec, entries).unwrap();
     write(&second, "mine\n", 0o644);
 
-    let said = fixture.apply().await;
+    let said = fixture.deploy().await;
 
     assert!(said[1].starts_with("refused: "), "{said:?}");
     assert_eq!(said[2], "set 0644 to 0600", "{said:?}");
@@ -823,12 +826,12 @@ async fn a_target_whose_command_was_not_run_is_tightened() {
 async fn a_canceled_command_leaves_its_targets_mode() {
     let fixture = Fixture::with_content("command: cancel-it", Some("0600"));
     fixture.at_target("mine\n", 0o644);
-    fixture.apply().await;
+    fixture.deploy().await;
     assert_eq!(fixture.holds(), ("mine\n".to_string(), 0o644));
 }
 
 // A target selfie has no record of matches only when its mode does too. Content that
-// matches under another mode is drift, since an apply would change the file.
+// matches under another mode is drift, since a deploy would change the file.
 #[tokio::test]
 async fn an_unrecorded_target_matches_only_in_the_mode_its_entry_names() {
     for (mode, found, expected) in [
@@ -861,7 +864,7 @@ async fn an_unrecorded_target_matches_only_in_the_mode_its_entry_names() {
 #[tokio::test]
 async fn drift_reports_a_mode_that_differs() {
     let fixture = Fixture::copying(Some("0600"));
-    fixture.apply().await;
+    fixture.deploy().await;
     assert_eq!(fixture.drift().await, ["0 of 1, 0 unverified"]);
 
     fixture.at_target("repo\n", 0o640);
@@ -937,7 +940,7 @@ async fn a_conflicts_diff_is_hidden_by_the_mode_in_the_spec_or_else_by_either_fi
             let source = fixture.root.join("packages/app/config");
             write(&source, "repo\n", in_repository);
             fixture.at_target(&format!("one\n{FIXTURE_TOKEN}\n"), on_target);
-            let options = ApplyOptions {
+            let options = DeployOptions {
                 dry_run,
                 ..Default::default()
             };
@@ -999,7 +1002,7 @@ async fn auto_accept_leaves_the_conflict_of_a_private_entry() {
         let source = fixture.root.join("packages/app/config");
         write(&source, "repo\n", in_repository);
         fixture.at_target("mine\n", on_target);
-        let options = ApplyOptions {
+        let options = DeployOptions {
             auto_accept: true,
             conflict_resolver: resolver.map(|answer| Arc::new(Answers(answer)) as _),
             ..Default::default()
@@ -1028,7 +1031,7 @@ async fn a_file_that_appears_at_a_target_is_reported_without_its_content_when_pr
         write(&source, "repo\n", in_repository);
         let fs = PlantsBeforeWrite::new(&fixture.target, Plant::File("theirs\n", on_target));
 
-        let events = fixture.events(fs, ApplyOptions::default()).await;
+        let events = fixture.events(fs, DeployOptions::default()).await;
 
         let reports = conflicts(&events);
         let [report] = reports[..] else {
@@ -1052,12 +1055,12 @@ async fn an_owner_only_source_deploys_like_any_other() {
     std::fs::write(&ordinary, "x").unwrap();
     write(&source, "repo\n", 0o600);
 
-    fixture.apply().await;
+    fixture.deploy().await;
     assert_eq!(mode_of(&fixture.target), mode_of(&ordinary));
 
     fixture.at_target("repo\n", 0o644);
     write(&source, "newer\n", 0o600);
-    assert_eq!(fixture.apply().await, ["deployed", "1/0/0"]);
+    assert_eq!(fixture.deploy().await, ["deployed", "1/0/0"]);
     assert_eq!(fixture.holds(), ("newer\n".to_string(), 0o644));
 }
 
@@ -1096,7 +1099,7 @@ async fn a_mode_that_disagrees_with_the_files_execute_bit_wins_with_a_warning() 
         write(&source, "repo\n", in_repository);
 
         for (run, dry_run) in [("preview", true), ("first", false), ("second", false)] {
-            let options = ApplyOptions {
+            let options = DeployOptions {
                 dry_run,
                 ..Default::default()
             };
@@ -1162,7 +1165,7 @@ async fn an_owner_only_file_deployed_without_a_mode_warns_while_others_can_acces
             if let Some(on_target) = on_target {
                 fixture.at_target("repo\n", on_target);
             }
-            let options = ApplyOptions {
+            let options = DeployOptions {
                 dry_run,
                 ..Default::default()
             };

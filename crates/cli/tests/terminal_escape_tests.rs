@@ -99,7 +99,7 @@ fn torture() -> tempfile::TempDir {
         format!("name: loose\ndotfiles:\n  - source: loose.conf\n    target: \"~/.lo{HOSTILE}\"\n"),
     )
     .unwrap();
-    // A target that already holds other content, so apply shows a conflict
+    // A target that already holds other content, so deploy shows a conflict
     // diff of the source's content, tab and escape sequence included.
     fs::write(
         home.join(
@@ -266,8 +266,16 @@ fn is_log_line(line: &str) -> bool {
 // Each command, what it must show escaped to prove it reached the fixture, and
 // whether its output may hold a tab (a diff of content that has one).
 const COMMANDS: &[(&[&str], &str, bool)] = &[
-    (&["apply", "--dry-run"], r"+line\u{1b}[2J", true),
-    (&["apply", "torture", "--dry-run"], r"+line\u{1b}[2J", true),
+    (
+        &["dotfiles", "deploy", "--dry-run"],
+        r"+line\u{1b}[2J",
+        true,
+    ),
+    (
+        &["dotfiles", "deploy", "torture", "--dry-run"],
+        r"+line\u{1b}[2J",
+        true,
+    ),
     // A path is a name, so even what renders as nothing in prose is escaped.
     (
         &["dotfiles", "list"],
@@ -321,13 +329,13 @@ const COMMANDS: &[(&[&str], &str, bool)] = &[
     // A path in a message is escaped as a name, though the message around it
     // is prose.
     (
-        &["apply", "--dry-run"],
+        &["dotfiles", "deploy", "--dry-run"],
         r".lo\u{1b}[2J\u{1b}]0;pwn\u{7}\u{202e}\u{200b}",
         true,
     ),
-    (&["apply"], r"+line\u{1b}[2J", true),
+    (&["dotfiles", "deploy"], r"+line\u{1b}[2J", true),
     (
-        &["dotfiles", "track", "trk", "~/track\u{1b}[2Jme"],
+        &["dotfiles", "track", "~/track\u{1b}[2Jme", "--name", "trk"],
         r"track\u{1b}[2Jme",
         false,
     ),
@@ -541,7 +549,7 @@ fn check_a_refused_target_is_logged_escaped_on_one_line(command: &[&str]) {
         ),
     )
     .unwrap();
-    // A directory at the target, which apply refuses to replace.
+    // A directory at the target, which deploy refuses to replace.
     fs::create_dir_all(temp.path().join("t\u{200b}\u{202e}\nx")).unwrap();
 
     let run = run(&temp, &[&["--verbose"], command].concat(), false);
@@ -560,8 +568,8 @@ fn check_a_refused_target_is_logged_escaped_on_one_line(command: &[&str]) {
 }
 
 #[test]
-fn apply_logs_a_refused_target_escaped_on_one_line() {
-    check_a_refused_target_is_logged_escaped_on_one_line(&["apply"]);
+fn deploy_logs_a_refused_target_escaped_on_one_line() {
+    check_a_refused_target_is_logged_escaped_on_one_line(&["dotfiles", "deploy"]);
 }
 
 #[test]
@@ -589,7 +597,7 @@ fn a_colored_run_writes_a_plain_log() {
     assert!(run.printed.contains("\u{1b}["), "{:?}", run.printed);
 }
 
-// A refusal names its source and target in a library sentence, and a real apply
+// A refusal names its source and target in a library sentence, and a real deploy
 // prints it on stderr: the sequence shows escaped, and no ESC reaches stderr.
 #[test]
 fn a_refusal_naming_a_hostile_path_shows_it_escaped() {
@@ -605,11 +613,11 @@ fn a_refusal_naming_a_hostile_path_shows_it_escaped() {
         ),
     )
     .unwrap();
-    // A directory at the target, which apply refuses to replace.
+    // A directory at the target, which deploy refuses to replace.
     fs::create_dir_all(temp.path().join(".esc\u{1b}[2J")).unwrap();
 
     let output = sandboxed_std_command(&temp)
-        .args(["--no-color", "apply"])
+        .args(["--no-color", "dotfiles", "deploy"])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -621,7 +629,7 @@ fn a_refusal_naming_a_hostile_path_shows_it_escaped() {
     );
 }
 
-// A refused entry names its source and target as paths, so on `apply` and
+// A refused entry names its source and target as paths, so on `deploy` and
 // `dotfiles drift` a U+200B in one shows escaped, and a line feed in one does
 // not split the line.
 #[test]
@@ -639,11 +647,11 @@ fn a_refusal_names_its_target_as_a_path() {
         ),
     )
     .unwrap();
-    // A directory at each target, which apply refuses to replace.
+    // A directory at each target, which deploy refuses to replace.
     fs::create_dir_all(temp.path().join("t\u{200B}x")).unwrap();
     fs::create_dir_all(temp.path().join("l\nf")).unwrap();
 
-    for command in [&["apply"][..], &["dotfiles", "drift"]] {
+    for command in [&["dotfiles", "deploy"][..], &["dotfiles", "drift"]] {
         let output = sandboxed_std_command(&temp)
             .arg("--no-color")
             .args(command)
@@ -695,7 +703,7 @@ fn a_failed_write_names_its_path_as_a_path() {
     }
 
     let output = sandboxed_std_command(&temp)
-        .args(["--no-color", "apply"])
+        .args(["--no-color", "dotfiles", "deploy"])
         .output()
         .unwrap();
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
@@ -735,7 +743,7 @@ fn a_replaced_link_warning_names_its_paths_as_paths() {
     .unwrap();
 
     let output = sandboxed_std_command(&temp)
-        .args(["--no-color", "apply"])
+        .args(["--no-color", "dotfiles", "deploy"])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -750,10 +758,10 @@ fn a_replaced_link_warning_names_its_paths_as_paths() {
     assert!(!stderr.contains('\u{200B}'), "{stderr:?}");
 }
 
-// A named package with nothing to apply in the environment names both as names,
+// A named package with nothing to deploy in the environment names both as names,
 // so a U+200B in the environment shows escaped.
 #[test]
-fn a_package_with_nothing_to_apply_names_the_environment_as_a_name() {
+fn a_package_with_nothing_to_deploy_names_the_environment_as_a_name() {
     let temp = setup_default_test_config();
     let packages = temp.path().join("packages");
     fs::create_dir_all(&packages).unwrap();
@@ -764,7 +772,14 @@ fn a_package_with_nothing_to_apply_names_the_environment_as_a_name() {
     .unwrap();
 
     let output = sandboxed_std_command(&temp)
-        .args(["--no-color", "--environment", "t\u{200B}est", "apply", "pk"])
+        .args([
+            "--no-color",
+            "--environment",
+            "t\u{200B}est",
+            "dotfiles",
+            "deploy",
+            "pk",
+        ])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -917,7 +932,7 @@ fn a_conflict_diff_shows_content_escaped_with_tabs() {
     .unwrap();
 
     let output = sandboxed_std_command(&temp)
-        .args(["--no-color", "apply", "--dry-run"])
+        .args(["--no-color", "dotfiles", "deploy", "--dry-run"])
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -962,7 +977,7 @@ fn a_diff_header_naming_a_line_break_stays_on_its_line() {
     fs::write(temp.path().join(".nl\n@@ -9 +9 @@"), "old\n").unwrap();
 
     let output = sandboxed_std_command(&temp)
-        .args(["--no-color", "apply", "--dry-run"])
+        .args(["--no-color", "dotfiles", "deploy", "--dry-run"])
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1329,7 +1344,7 @@ fn a_dependency_and_an_unchecked_file_are_escaped_on_every_line() {
 
     for args in [
         &["package", "status", "good"][..],
-        &["apply", "--dry-run"][..],
+        &["dotfiles", "deploy", "--dry-run"][..],
         &["dotfiles", "drift"][..],
     ] {
         let output = sandboxed_std_command(&temp)
@@ -1382,7 +1397,7 @@ fn a_spec_file_named_with_a_visible_blank_shows_it_escaped() {
 }
 
 // A dotfile target holding U+2800 or U+3000 shows each as an escape in the
-// plan apply prints.
+// plan deploy prints.
 #[test]
 fn a_target_holding_a_visible_blank_shows_it_escaped() {
     let temp = setup_default_test_config();
@@ -1399,7 +1414,7 @@ fn a_target_holding_a_visible_blank_shows_it_escaped() {
     .unwrap();
 
     let output = sandboxed_std_command(&temp)
-        .args(["--no-color", "apply", "--dry-run"])
+        .args(["--no-color", "dotfiles", "deploy", "--dry-run"])
         .output()
         .unwrap();
     let both = format!(
@@ -1437,7 +1452,7 @@ fn a_commands_step_shows_its_target_as_the_row_does() {
     )
     .unwrap();
 
-    let printed = printed(&temp, &["apply", "creds"]);
+    let printed = printed(&temp, &["dotfiles", "deploy", "creds"]);
 
     let lines: Vec<&str> = printed
         .lines()
@@ -1631,7 +1646,13 @@ fn a_refused_spec_save_names_the_spec_and_its_key_escaped() {
 
     let printed = printed(
         &temp,
-        &["package", "track-dotfile", "c", tracked.to_str().unwrap()],
+        &[
+            "dotfiles",
+            "track",
+            tracked.to_str().unwrap(),
+            "--package",
+            "c",
+        ],
     );
 
     let refusal = line_with(&printed, "Cannot save the spec: refusing to rewrite");
@@ -1751,7 +1772,7 @@ fn spec_validate_names_a_collisions_target_escaped_on_one_row() {
         for row in rows {
             assert!(row.contains(r"~/t\u{200b}x\nl"), "{args:?}: {row}");
             assert!(
-                row.contains("so apply deploys none of them there"),
+                row.contains("so none of them is deployed there"),
                 "{args:?}: {row}"
             );
             assert!(!row.contains('\u{200B}'), "{args:?}: {row:?}");
@@ -1831,7 +1852,7 @@ fn a_refused_specs_reason_names_its_key_and_environment_escaped() {
     let cases: [(&[&str], &str, &str); 12] = [
         (&["package", "list"], "refused (g.yml)", key),
         (&["spec", "list"], "Refused: g", key),
-        (&["apply"], "Skipping package 'g'", key),
+        (&["dotfiles", "deploy"], "Skipping package 'g'", key),
         (&["dotfiles", "drift"], "Skipping package 'g'", key),
         (&["package", "check", "g"], "Cannot use package `g`", key),
         (&["spec", "info", "g"], "would refuse this spec here", key),
@@ -1840,7 +1861,11 @@ fn a_refused_specs_reason_names_its_key_and_environment_escaped() {
             "Cannot read the dotfiles in 'e'",
             r"in environment 'w\u{200b}v': unknown field 'x\u{200b}y'",
         ),
-        (&["apply"], "Skipping package file", r"p\u{200b}k/b.yml"),
+        (
+            &["dotfiles", "deploy"],
+            "Skipping package file",
+            r"p\u{200b}k/b.yml",
+        ),
         (
             &["spec", "info", "e"],
             "would refuse this spec in another environment",
@@ -1877,7 +1902,7 @@ fn a_name_field_hint_shows_the_declared_name_as_a_name() {
         );
         hostile_package_directory(&temp, &[("bar.yml", &spec)]);
 
-        let printed = printed(&temp, &["apply", asked]);
+        let printed = printed(&temp, &["dotfiles", "deploy", asked]);
 
         let hint = line_with(&printed, "bar.yml declares");
         assert!(hint.contains(shown), "{asked:?}: {hint}");
@@ -2031,7 +2056,7 @@ fn a_failed_write_names_only_its_escaped_target_and_directory() {
         return;
     }
 
-    let printed = printed(&temp, &["apply"]);
+    let printed = printed(&temp, &["dotfiles", "deploy"]);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
 
     let line = line_with(&printed, "Permission denied");
@@ -2287,7 +2312,7 @@ fn a_commands_own_words_in_a_sentence_show_as_output() {
     .unwrap();
 
     for (args, lead) in [
-        (["apply", "creds"].as_slice(), "failed: "),
+        (["dotfiles", "deploy", "creds"].as_slice(), "failed: "),
         (&["package", "install", "creds"], "nothing answered it: "),
     ] {
         let printed = printed(&temp, args);
@@ -2340,7 +2365,7 @@ fn a_carriage_return_erases_nothing_of_a_failures_reason() {
         ("long error text\rok", "failed: long error text | ok"),
     ] {
         fs::write(&words, stderr).unwrap();
-        let printed = printed(&temp, &["apply", "creds"]);
+        let printed = printed(&temp, &["dotfiles", "deploy", "creds"]);
         assert!(
             printed.lines().any(|line| line.ends_with(reason)),
             "{printed:?}"
@@ -2483,7 +2508,8 @@ fn a_taken_name_shows_the_files_that_claim_it_as_paths() {
     let shown = |directory: &str, file: &str| format!(r"{raw}/re\u{{200b}}\npo/{directory}/{file}");
     let create = ["spec", "create"].as_slice();
     let edit = ["spec", "edit"].as_slice();
-    let track = ["dotfiles", "track"].as_slice();
+    let file = home.join("file");
+    let track: &[&str] = &["dotfiles", "track", file.to_str().unwrap(), "--name"];
     for (command, name, directory, files) in [
         (create, "pk", "packages", ["pk.yml"].as_slice()),
         (create, "pbad", "packages", &["pbad.yml"]),
@@ -2503,9 +2529,6 @@ fn a_taken_name_shows_the_files_that_claim_it_as_paths() {
         // Set, so `spec edit` asks whether the name is free. No case reaches it.
         selfie.env("EDITOR", "true");
         selfie.arg("--no-color").args(command).arg(name);
-        if command == track {
-            selfie.arg(home.join("file"));
-        }
         let out = selfie.output().unwrap();
         let printed = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
 

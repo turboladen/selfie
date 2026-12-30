@@ -1,4 +1,4 @@
-//! Resolving a dotfile's content at apply time.
+//! Resolving a dotfile's content at deploy time.
 //!
 //! Secret-bearing content is produced here and held only in memory: it is
 //! compared against the target directly and never recorded.
@@ -289,7 +289,7 @@ impl Composed for UnreadableTemplate {
 /// Resolve a template entry's path, refusing one that escapes `base_dir`.
 ///
 /// The same runtime containment check the repository-file path applies, and it
-/// resolves against the same base via [`resolve_source_path`]. Apply never runs
+/// resolves against the same base via [`resolve_source_path`]. Deploy never runs
 /// validation, so the static `..` check on `source` is not a gate — a package
 /// that was never validated reaches here intact, and without this a crafted
 /// `source` would splice the contents of a file outside the package directory
@@ -419,11 +419,11 @@ where
             // The third repository read, and the one both beads missed. A
             // `source:` + `vars:` entry is secret-bearing, but its *template* is
             // an ordinary file in the dotfiles repository -- so a fifo committed
-            // there hangs apply on the credential path exactly as it does on the
+            // there hangs deploy on the credential path exactly as it does on the
             // plain repository-file path (selfie-lwv5).
             //
             // After `template_path`, which applies the containment guard, and
-            // before the read, matching where apply and drift put theirs. Nothing
+            // before the read, matching where deploy and drift put theirs. Nothing
             // secret exists in scope yet: this reports a path and a file type, and
             // no command has run.
             let text = read_template(filesystem, source, &template_path)?;
@@ -1120,7 +1120,7 @@ mod tests {
     #[tokio::test]
     async fn a_provider_whose_output_could_not_be_read_is_an_error() {
         // Mechanism only. The harm this prevents — a truncated credential
-        // reaching a file — is asserted at the apply level, in
+        // reaching a file — is asserted at the deploy level, in
         // `tests/dotfile_service_tests.rs`, because that is where a write
         // happens and where this test would not notice one.
         let runner = FakeCommandRunner::new().stdout_read_failing("op read x");

@@ -51,8 +51,8 @@ fn every_command_prints_its_result_on_stdout() {
     let temp_dir = sandbox();
 
     let cases: &[&[&str]] = &[
-        &["apply", "--dry-run"],
-        &["apply"],
+        &["dotfiles", "deploy", "--dry-run"],
+        &["dotfiles", "deploy"],
         &["dotfiles", "drift"],
         &["dotfiles", "list"],
         &["package", "install", "bat"],
@@ -73,7 +73,7 @@ fn every_command_prints_its_result_on_stdout() {
         &["sync", "status"],
         &["sync", "pull"],
         &["sync", "push"],
-        &["dotfiles", "track", "rc", "~/.tracked-rc"],
+        &["dotfiles", "track", "~/.tracked-rc", "--name", "rc"],
     ];
 
     for args in cases {

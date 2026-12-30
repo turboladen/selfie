@@ -96,7 +96,7 @@ pub trait ConflictResolver: Send + Sync {
     /// is dropped: the conflict then goes unasked.
     fn resolve(&self, target: &str, detail: ConflictDetail<'_>) -> ConflictResolution;
 
-    /// Hear the entries an apply is about to walk, before any of them can be
+    /// Hear the entries a deploy is about to walk, before any of them can be
     /// put to [`resolve`](ConflictResolver::resolve). Called once per run, on
     /// the library's task, just before the run announces the same entries as a
     /// [`PackageEvent::DotfileEntriesPlanned`](crate::package::event::PackageEvent::DotfileEntriesPlanned)
@@ -142,9 +142,9 @@ where
         .map_or(Asked::Unanswered, Asked::Answered)
 }
 
-/// Options for dotfile apply operations
+/// Options for dotfile deploy operations
 #[derive(Clone, Default)]
-pub struct ApplyOptions {
+pub struct DeployOptions {
     /// Show what would change without writing
     pub dry_run: bool,
     /// Auto-accept overwrite for conflicts (--yes flag), except one whose content
@@ -171,9 +171,9 @@ pub struct ApplyOptions {
     pub conflict_resolver: Option<Arc<dyn ConflictResolver>>,
 }
 
-impl std::fmt::Debug for ApplyOptions {
+impl std::fmt::Debug for DeployOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ApplyOptions")
+        f.debug_struct("DeployOptions")
             .field("dry_run", &self.dry_run)
             .field("auto_accept", &self.auto_accept)
             .field(
@@ -190,7 +190,7 @@ impl std::fmt::Debug for ApplyOptions {
 /// implementations and enable comprehensive testing through mocking.
 ///
 /// Operations:
-/// - `apply_all` / `apply` — Deploy dotfiles to target locations
+/// - `deploy_all` / `deploy` — Deploy dotfiles to target locations
 /// - `check_drift` — Detect changes since last deploy
 /// - `list` — Every dotfile entry declared, without running anything
 /// - `track_standalone` — Start tracking a file as a standalone dotfile
@@ -198,10 +198,14 @@ impl std::fmt::Debug for ApplyOptions {
 #[cfg_attr(any(test, feature = "with_mocks"), mockall::automock)]
 pub trait DotfileService: Send + Sync {
     /// Deploy all dotfiles from all packages
-    fn apply_all(&self, options: ApplyOptions) -> impl Future<Output = EventStream> + Send;
+    fn deploy_all(&self, options: DeployOptions) -> impl Future<Output = EventStream> + Send;
 
     /// Deploy dotfiles for a specific package
-    fn apply(&self, name: &str, options: ApplyOptions) -> impl Future<Output = EventStream> + Send;
+    fn deploy(
+        &self,
+        name: &str,
+        options: DeployOptions,
+    ) -> impl Future<Output = EventStream> + Send;
 
     /// Check for drift between deployed files and repo sources
     fn check_drift(&self) -> impl Future<Output = EventStream> + Send;
@@ -223,11 +227,11 @@ pub trait DotfileService: Send + Sync {
     /// The writes are ordered so a failure leaves nothing to clean up: a refused
     /// copy writes no spec, and a spec that cannot be saved has the copy removed
     /// again. There are two partial outcomes. When the deploy state cannot be
-    /// written, the copy and the entry are correct, the failure names both, and an
-    /// apply records the deployment. When another spec takes `name` while this one
+    /// written, the copy and the entry are correct, the failure names both, and a
+    /// deploy records the deployment. When another spec takes `name` while this one
     /// is written, the copy stays, because either spec may use it, and so does any
     /// spec that was written; the failure says what is there. The deployment is not
-    /// recorded, and an apply records it once one file claims the name. A second
+    /// recorded, and a deploy records it once one file claims the name. A second
     /// call is refused: the spec is there.
     ///
     /// # Errors
@@ -249,7 +253,7 @@ pub trait DotfileService: Send + Sync {
     ///
     /// Orders its writes and reports an unrecorded deployment as
     /// [`track_standalone`](Self::track_standalone) does. A second call reports the
-    /// target as already tracked and records nothing, so only an apply finishes an
+    /// target as already tracked and records nothing, so only a deploy finishes an
     /// unrecorded track — unless the target rule refuses it, which an existing entry
     /// with a relative or `~user/…` target meets before that answer.
     fn track_for_package(

@@ -2291,7 +2291,7 @@ impl std::fmt::Debug for DisplayManager {
 // delivered to the waiting thread ends the wait with EINTR. console then
 // restores the terminal mode it saved and returns `Interrupted`, whichever
 // signal it was. The kernel hands a process's signals to the main thread while
-// it does not block them, and apply's conflict prompt waits on a
+// it does not block them, and deploy's conflict prompt waits on a
 // blocking-pool thread, so the run's cancellation is carried to the prompting
 // thread as SIGURG, the one handled signal it leaves unblocked.
 mod wakeup {

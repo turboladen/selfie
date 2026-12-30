@@ -8,15 +8,15 @@ what differs. Anything not listed here is meant to behave the same in both.
 
 The CLI can ask; the MCP server never does. Where the CLI asks, a tool call does this instead:
 
-| Where the CLI asks                                                                                         | What the MCP server does                                                                                                                               |
-| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `spec remove` confirms the removal, unless `--yes`                                                         | `selfie_spec_remove` removes the spec at once and lists the packages that depended on it in the result                                                 |
-| `sync push` shows each commit message to edit, unless `--yes`                                              | `selfie_sync_push` commits with the generated messages, or the ones given in `message` or `messages`                                                   |
-| `apply` asks about each conflict; `--yes` accepts the ordinary ones                                        | `selfie_apply_dotfiles` skips a conflict and reports it; `auto_accept` accepts the ordinary ones                                                       |
-| `apply` asks about a secret-bearing conflict even with `--yes`                                             | It is always skipped and reported. Only the CLI on a terminal can accept one, or reveal its two values                                                 |
-| `apply` asks, even with `--yes`, about the conflict of a [private entry](package-files.md#private-entries) | It is always skipped and reported, without its diff. Only the CLI on a terminal can accept one                                                         |
-| `spec create` offers a menu when the name is taken                                                         | `selfie_spec_create` refuses the name and lists the files claiming it                                                                                  |
-| A command that asks a question of its own, such as `sudo`'s password                                       | The command is ended and the call fails, naming the question. For an install or a check, `run_in_terminal` gives the command to run where you can type |
+| Where the CLI asks                                                                                                   | What the MCP server does                                                                                                                               |
+| -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `spec remove` confirms the removal, unless `--yes`                                                                   | `selfie_spec_remove` removes the spec at once and lists the packages that depended on it in the result                                                 |
+| `sync push` shows each commit message to edit, unless `--yes`                                                        | `selfie_sync_push` commits with the generated messages, or the ones given in `message` or `messages`                                                   |
+| `dotfiles deploy` asks about each conflict; `--yes` accepts the ordinary ones                                        | `selfie_dotfiles_deploy` skips a conflict and reports it; `auto_accept` accepts the ordinary ones                                                      |
+| `dotfiles deploy` asks about a secret-bearing conflict even with `--yes`                                             | It is always skipped and reported. Only the CLI on a terminal can accept one, or reveal its two values                                                 |
+| `dotfiles deploy` asks, even with `--yes`, about the conflict of a [private entry](package-files.md#private-entries) | It is always skipped and reported, without its diff. Only the CLI on a terminal can accept one                                                         |
+| `spec create` offers a menu when the name is taken                                                                   | `selfie_spec_create` refuses the name and lists the files claiming it                                                                                  |
+| A command that asks a question of its own, such as `sudo`'s password                                                 | The command is ended and the call fails, naming the question. For an install or a check, `run_in_terminal` gives the command to run where you can type |
 
 Both warn about a push that commits the file of a [private entry](package-files.md#private-entries).
 The CLI warns before it asks about the commit messages, so you can stop. `selfie_sync_push` returns
@@ -29,9 +29,8 @@ Only the CLI has:
 
 - `selfie spec edit`, which opens your editor
 - `selfie spec search`
-- `selfie track`, which asks where a file belongs. The tools `selfie_dotfiles_track` and
-  `selfie_package_track_dotfile` each name the destination, as `selfie dotfiles track` and
-  `selfie package track-dotfile` do.
+- `selfie dotfiles track <file>` with neither `--package` nor `--name`, which asks where the file
+  belongs. The tool `selfie_dotfiles_track` needs exactly one of `package` and `name`.
 - `selfie config validate`
 - `selfie completion`
 
@@ -45,22 +44,23 @@ Only the MCP server has:
 
 These do the same thing under different names:
 
-| CLI                                                                       | MCP                                                                             |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `package install --no-recommends`                                         | `skip_recommends` on `selfie_package_install`                                   |
-| `apply --yes`                                                             | `auto_accept` on `selfie_apply_dotfiles`                                        |
-| `package list --all-environments`                                         | `all_environments` on `selfie_package_list`                                     |
-| `package list --not-installed`                                            | `not_installed` on `selfie_package_list`                                        |
-| `spec validate --all`, `package installed-by --all`                       | `selfie_spec_validate_all`, `selfie_package_installed_by_all`                   |
-| `package install --all`, with `--dry-run`                                 | `selfie_package_install_all`, with `dry_run`                                    |
-| `track`, `dotfiles track`, `package track-dotfile`: `--mode`, `--no-mode` | `mode`, `no_mode` on `selfie_dotfiles_track` and `selfie_package_track_dotfile` |
-| `sync push --batch`, `--message`, `--push-waiting`                        | `batch`, `message`, `push_waiting`                                              |
+| CLI                                                 | MCP                                                           |
+| --------------------------------------------------- | ------------------------------------------------------------- |
+| `package install --no-recommends`                   | `skip_recommends` on `selfie_package_install`                 |
+| `dotfiles deploy --yes`                             | `auto_accept` on `selfie_dotfiles_deploy`                     |
+| `package list --all-environments`                   | `all_environments` on `selfie_package_list`                   |
+| `package list --not-installed`                      | `not_installed` on `selfie_package_list`                      |
+| `spec validate --all`, `package installed-by --all` | `selfie_spec_validate_all`, `selfie_package_installed_by_all` |
+| `package install --all`, with `--dry-run`           | `selfie_package_install_all`, with `dry_run`                  |
+| `dotfiles track`: `--package`, `--name`             | `package`, `name` on `selfie_dotfiles_track`                  |
+| `dotfiles track`: `--mode`, `--no-mode`             | `mode`, `no_mode` on `selfie_dotfiles_track`                  |
+| `sync push --batch`, `--message`, `--push-waiting`  | `batch`, `message`, `push_waiting`                            |
 
 These flags have no parameter:
 
 - `--environment`, `--package-directory`, `--dotfiles-directory` and `--state-directory`. The MCP
   server takes all four from the configuration file.
-- `apply --show-private-diffs`. No parameter returns the diff of a private entry.
+- `dotfiles deploy --show-private-diffs`. No parameter returns the diff of a private entry.
 - `--allow-sudo`. The MCP server always refuses to write under sudo.
 - `--verbose` and `--no-color`, and the `cli:` section of the configuration file
 - `spec list --all-environments`. `selfie_spec_list` lists only the current environment's specs.
@@ -126,20 +126,20 @@ an error flag. An operation that ran carries an `outcome`:
 `selfie_dotfiles_drift` returns one `dotfile_drift_detected` row for each, with the same answer in
 `drift_type`:
 
-| CLI row                    | `drift_type`           | Meaning                                                                                                                              |
-| -------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `new`                      | `new`                  | Never deployed, and nothing is at the target. `selfie apply` deploys it                                                              |
-| `drifted … repo changed`   | `repo_changed`         | The repository file changed since the last deploy                                                                                    |
-| `drifted … target changed` | `target_changed`       | The target was edited or removed since the last deploy                                                                               |
-| `drifted … both changed`   | `both_changed`         | Both changed since the last deploy, and they differ                                                                                  |
-| `drifted … not tracked`    | `not_tracked`          | The target exists and does not match, and selfie has no record of deploying it                                                       |
-| `matches … not recorded`   | `matches_not_recorded` | The target already matches, and selfie has no record of deploying it. Not drift. `selfie apply` records it without changing the file |
-| `drifted … mode is …`      | null                   | Only the mode differs. A row for changed content can also name a mode                                                                |
+| CLI row                    | `drift_type`           | Meaning                                                                                                                                        |
+| -------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `new`                      | `new`                  | Never deployed, and nothing is at the target. `selfie dotfiles deploy` deploys it                                                              |
+| `drifted … repo changed`   | `repo_changed`         | The repository file changed since the last deploy                                                                                              |
+| `drifted … target changed` | `target_changed`       | The target was edited or removed since the last deploy                                                                                         |
+| `drifted … both changed`   | `both_changed`         | Both changed since the last deploy, and they differ                                                                                            |
+| `drifted … not tracked`    | `not_tracked`          | The target exists and does not match, and selfie has no record of deploying it                                                                 |
+| `matches … not recorded`   | `matches_not_recorded` | The target already matches, and selfie has no record of deploying it. Not drift. `selfie dotfiles deploy` records it without changing the file |
+| `drifted … mode is …`      | null                   | Only the mode differs. A row for changed content can also name a mode                                                                          |
 
-`selfie apply` also redeploys a drifted entry, and asks before it overwrites a target that changed.
-`selfie_apply_dotfiles` cannot ask, so it leaves such a target and reports a conflict, unless
-`auto_accept` is true and the entry is not private. Neither deploys anything while the deploy state
-file cannot be read or written, and the CLI then does not suggest it.
+`selfie dotfiles deploy` also redeploys a drifted entry, and asks before it overwrites a target that
+changed. `selfie_dotfiles_deploy` cannot ask, so it leaves such a target and reports a conflict,
+unless `auto_accept` is true and the entry is not private. Neither deploys anything while the deploy
+state file cannot be read or written, and the CLI then does not suggest it.
 
 The summary counts new entries apart from drifted ones, as in `3 new, 0 drifted out of 153`. Either
 kind makes the CLI exit `3` and gives the tool the `status` `found`. Targets that match but are not
@@ -147,8 +147,9 @@ recorded are neither: the summary adds `2 matching but not recorded`, and with n
 report the CLI exits `0` and the tool's `status` is `success`. A target whose mode is not the one
 its entry names does not match, whatever its content.
 
-While the deploy state file cannot be read or written, `selfie apply` cannot settle an entry it has
-no record of, so each one is `not tracked`, whatever is at its target. A warning says why.
+While the deploy state file cannot be read or written, `selfie dotfiles deploy` cannot settle an
+entry it has no record of, so each one is `not tracked`, whatever is at its target. A warning says
+why.
 
 ## Sync status fields
 

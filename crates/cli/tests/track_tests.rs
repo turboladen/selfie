@@ -1,4 +1,4 @@
-//! `selfie track` on a file some spec already covers.
+//! `selfie dotfiles track` on a file some spec already covers.
 //!
 //! The command reports the target before it prompts for anything, so this path
 //! is reachable without driving the interactive select.
@@ -9,7 +9,7 @@ use common::{CLEAN, FAILED, SELFIE_ENV, USAGE, sandboxed_command, setup_default_
 
 // Reported from the spec, not from the argument. The two differ exactly here:
 // the spec holds `~/…` and the caller names the same file absolutely, which is
-// what `selfie track <tab-completed path>` produces.
+// what `selfie dotfiles track <tab-completed path>` produces.
 #[test]
 fn already_tracking_names_the_target_the_spec_holds() {
     let temp = setup_default_test_config();
@@ -37,7 +37,7 @@ fn already_tracking_names_the_target_the_spec_holds() {
     let absolute = config.join("config");
     let output = sandboxed_command(&temp)
         .env("HOME", &home)
-        .args(["track", absolute.to_str().unwrap()])
+        .args(["dotfiles", "track", absolute.to_str().unwrap()])
         .output()
         .unwrap();
 
@@ -53,14 +53,14 @@ fn already_tracking_names_the_target_the_spec_holds() {
 }
 
 // The pre-check reports what a spec already tracks, and a spec may hold an entry
-// `selfie apply` will always refuse — a relative target, or one naming another
+// `selfie dotfiles deploy` will always refuse — a relative target, or one naming another
 // user's home. Reporting that as plain success with a clean exit tells the user the
 // file is handled when no deploy will ever touch it (selfie-63yd).
 //
 // The library guards this for the three commands that reach it, but this answer
 // is given before the library is called at all, so it needs the rule itself.
 #[test]
-fn already_tracking_refuses_an_entry_apply_would_refuse() {
+fn already_tracking_refuses_an_entry_deploy_would_refuse() {
     let temp = setup_default_test_config();
     let home = temp.path().canonicalize().unwrap();
 
@@ -80,7 +80,7 @@ fn already_tracking_refuses_an_entry_apply_would_refuse() {
 
     let output = sandboxed_command(&temp)
         .env("HOME", &home)
-        .args(["track", "relative/config"])
+        .args(["dotfiles", "track", "relative/config"])
         .output()
         .unwrap();
 
@@ -127,7 +127,7 @@ fn already_tracking_names_the_spec_to_edit() {
 
     let output = sandboxed_command(&temp)
         .env("HOME", &home)
-        .args(["track", "relative/config"])
+        .args(["dotfiles", "track", "relative/config"])
         .output()
         .unwrap();
 
@@ -176,7 +176,7 @@ fn already_tracking_reports_a_symlinked_target() {
 
     let output = sandboxed_command(&temp)
         .env("HOME", &home)
-        .args(["track", config.join("config").to_str().unwrap()])
+        .args(["dotfiles", "track", config.join("config").to_str().unwrap()])
         .output()
         .unwrap();
 
@@ -227,7 +227,7 @@ fn already_tracking_says_nothing_about_a_plain_target() {
 
     let output = sandboxed_command(&temp)
         .env("HOME", &home)
-        .args(["track", config.join("config").to_str().unwrap()])
+        .args(["dotfiles", "track", config.join("config").to_str().unwrap()])
         .output()
         .unwrap();
 
@@ -279,8 +279,15 @@ fn track_commands_refuse_under_sudo_before_the_service_starts() {
     }
 
     for args in [
-        vec!["-v", "dotfiles", "track", "thing", "~/thing.toml"],
-        vec!["-v", "package", "track-dotfile", "bat", "~/thing.toml"],
+        vec!["-v", "dotfiles", "track", "~/thing.toml", "--name", "thing"],
+        vec![
+            "-v",
+            "dotfiles",
+            "track",
+            "~/thing.toml",
+            "--package",
+            "bat",
+        ],
     ] {
         let output = sandboxed_command(&temp)
             .env("HOME", &home)
@@ -316,7 +323,7 @@ fn track_commands_refuse_under_sudo_before_the_service_starts() {
 }
 
 // **stderr** is not a terminal and stdin is left alone. The picker prompts on
-// `Term::stderr`, so `selfie track x 2>log` from a real terminal is the commonest way
+// `Term::stderr`, so `selfie dotfiles track x 2>log` from a real terminal is the commonest way
 // to hit the spin, and a guard testing stdin lets it through: stdin is a tty there.
 //
 // What this proves depends on where it runs. Attached to a terminal it discriminates:
@@ -335,7 +342,7 @@ fn track_without_a_terminal_on_stderr_refuses_rather_than_prompting_forever() {
 
     let mut child = common::sandboxed_std_command(&temp)
         .env("HOME", &home)
-        .args(["track", untracked.to_str().unwrap()])
+        .args(["dotfiles", "track", untracked.to_str().unwrap()])
         // Inherited deliberately: the subject is stderr.
         .stdin(std::process::Stdio::inherit())
         .stdout(std::process::Stdio::piped())
@@ -391,7 +398,7 @@ fn track_without_a_terminal_refuses_rather_than_prompting_forever() {
 
     let mut child = common::sandboxed_std_command(&temp)
         .env("HOME", &home)
-        .args(["track", untracked.to_str().unwrap()])
+        .args(["dotfiles", "track", untracked.to_str().unwrap()])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -444,13 +451,19 @@ fn a_second_track_of_a_name_says_the_spec_exists() {
     std::fs::write(&second, "b\n").unwrap();
 
     let tracked = sandboxed_command(&temp_dir)
-        .args(["dotfiles", "track", "rc", first.to_str().unwrap()])
+        .args(["dotfiles", "track", first.to_str().unwrap(), "--name", "rc"])
         .output()
         .unwrap();
     assert_eq!(tracked.status.code(), Some(CLEAN), "{tracked:?}");
 
     let output = sandboxed_command(&temp_dir)
-        .args(["dotfiles", "track", "rc", second.to_str().unwrap()])
+        .args([
+            "dotfiles",
+            "track",
+            second.to_str().unwrap(),
+            "--name",
+            "rc",
+        ])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -479,7 +492,7 @@ fn tracking_under_a_package_name_says_it_is_a_package() {
     std::fs::write(&file, "a\n").unwrap();
 
     let output = sandboxed_command(&temp_dir)
-        .args(["dotfiles", "track", "bat", file.to_str().unwrap()])
+        .args(["dotfiles", "track", file.to_str().unwrap(), "--name", "bat"])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -487,7 +500,7 @@ fn tracking_under_a_package_name_says_it_is_a_package() {
     assert_eq!(output.status.code(), Some(FAILED), "{stderr}");
     assert!(stderr.contains("'bat' is already a package"), "{stderr}");
     assert!(
-        stderr.contains("selfie package track-dotfile bat <file>"),
+        stderr.contains("selfie dotfiles track --package bat <file>"),
         "the remedy is the package's own track command: {stderr}"
     );
     assert!(!stderr.contains("dotfile spec named"), "{stderr}");
@@ -503,7 +516,7 @@ fn track_before_the_package_directory_exists_gets_to_choosing_a_destination() {
     std::fs::write(temp.path().join(".rc"), "x").unwrap();
 
     let output = sandboxed_command(&temp)
-        .args(["track", "~/.rc"])
+        .args(["dotfiles", "track", "~/.rc"])
         .output()
         .unwrap();
 
@@ -543,7 +556,7 @@ fn track_names_every_spec_that_already_tracks_the_file() {
 
     let output = sandboxed_command(&temp)
         .env("HOME", &home)
-        .args(["track", "~/.apprc"])
+        .args(["dotfiles", "track", "~/.apprc"])
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -582,7 +595,7 @@ fn an_existing_tracker_is_named_by_its_file_beside_a_spec_that_did_not_load() {
 
     let output = sandboxed_command(&temp)
         .env("HOME", &home)
-        .args(["track", "~/.apprc"])
+        .args(["dotfiles", "track", "~/.apprc"])
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -625,7 +638,7 @@ fn a_spec_both_scans_list_is_one_tracker() {
 
     let output = sandboxed_command(&temp)
         .env("HOME", &home)
-        .args(["track", "~/.apprc"])
+        .args(["dotfiles", "track", "~/.apprc"])
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -660,7 +673,7 @@ fn dotfiles_track_over_a_name_several_specs_claim_gets_one_remedy() {
     let track = |name: &str| {
         let output = sandboxed_command(&temp)
             .env("HOME", &home)
-            .args(["dotfiles", "track", name, file.to_str().unwrap()])
+            .args(["dotfiles", "track", file.to_str().unwrap(), "--name", name])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(FAILED), "{output:?}");
@@ -701,8 +714,15 @@ fn a_dangling_dotfiles_directory_names_its_destination_as_a_path() {
     let untracked = home.join("untracked.conf");
     std::fs::write(&untracked, "x").unwrap();
 
-    let output =
-        common::run_sandboxed(&temp, &["--no-color", "track", untracked.to_str().unwrap()]);
+    let output = common::run_sandboxed(
+        &temp,
+        &[
+            "--no-color",
+            "dotfiles",
+            "track",
+            untracked.to_str().unwrap(),
+        ],
+    );
     let both = format!("{}{}", output.stdout, output.stderr);
 
     assert!(!both.contains('\u{200B}'), "a raw U+200B: {both:?}");
@@ -739,8 +759,15 @@ fn an_uncheckable_dotfiles_directory_is_named_once_as_a_path() {
     let untracked = home.join("untracked.conf");
     std::fs::write(&untracked, "x").unwrap();
 
-    let output =
-        common::run_sandboxed(&temp, &["--no-color", "track", untracked.to_str().unwrap()]);
+    let output = common::run_sandboxed(
+        &temp,
+        &[
+            "--no-color",
+            "dotfiles",
+            "track",
+            untracked.to_str().unwrap(),
+        ],
+    );
     let both = format!("{}{}", output.stdout, output.stderr);
 
     let warning = both
@@ -770,11 +797,17 @@ fn a_track_failure_names_its_target_as_a_path() {
 
     for (args, spelled) in [
         (
-            vec!["dotfiles", "track", "n", directory.to_str().unwrap()],
+            vec![
+                "dotfiles",
+                "track",
+                directory.to_str().unwrap(),
+                "--name",
+                "n",
+            ],
             r"d\u{200b}ir'",
         ),
         (
-            vec!["package", "track-dotfile", "bat", "t\u{200B}x"],
+            vec!["dotfiles", "track", "t\u{200B}x", "--package", "bat"],
             r"'t\u{200b}x'",
         ),
     ] {
@@ -815,7 +848,7 @@ fn a_tracked_elsewhere_remedy_carries_its_note() {
 
     let output = sandboxed_command(&temp)
         .env("HOME", &home)
-        .args(["dotfiles", "track", "n", target.to_str().unwrap()])
+        .args(["dotfiles", "track", target.to_str().unwrap(), "--name", "n"])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -828,7 +861,7 @@ fn a_tracked_elsewhere_remedy_carries_its_note() {
     );
     assert!(
         stderr.contains(&format!(
-            "Escaped: selfie package track-dotfile pk '{spelled}'"
+            "Escaped: selfie dotfiles track --package pk '{spelled}'"
         )),
         "{stderr}"
     );
@@ -859,8 +892,14 @@ fn an_already_tracked_symlink_is_named_as_a_path() {
     let spelled = format!("{}/l\\u{{200b}}nk: target is a symlink", home.display());
 
     for args in [
-        vec!["track", link.to_str().unwrap()],
-        vec!["package", "track-dotfile", "pk", link.to_str().unwrap()],
+        vec!["dotfiles", "track", link.to_str().unwrap()],
+        vec![
+            "dotfiles",
+            "track",
+            link.to_str().unwrap(),
+            "--package",
+            "pk",
+        ],
     ] {
         let output = sandboxed_command(&temp)
             .env("HOME", &home)
@@ -872,4 +911,141 @@ fn an_already_tracked_symlink_is_named_as_a_path() {
         assert!(stderr.contains(&spelled), "{args:?}: {stderr}");
         assert!(!stderr.contains('\u{200B}'), "{args:?}: {stderr:?}");
     }
+}
+
+// A sandbox with a package `bat`, a package `-bat`, and an untracked `~/rc`, whose
+// home holds nothing else a track could write to.
+fn flag_sandbox() -> tempfile::TempDir {
+    let temp = common::setup_test_config_with_state_directory();
+    for name in ["bat", "-bat"] {
+        std::fs::write(
+            temp.path().join(format!("packages/{name}.yml")),
+            common::valid_spec(name),
+        )
+        .unwrap();
+    }
+    std::fs::create_dir_all(temp.path().join("dotfiles")).unwrap();
+    std::fs::write(temp.path().join("rc"), "x\n").unwrap();
+    temp
+}
+
+// Every file under `dir`, with its content, in path order.
+fn files_under(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let content = std::fs::read(&path).unwrap();
+                found.push((path, content));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+// `--package` adds the entry to the package and creates no standalone spec. A
+// package whose name starts with a dash is named as the suggested command names it.
+#[test]
+fn track_with_package_adds_the_file_to_that_package() {
+    for (flag, name) in [
+        (&["--package", "bat"][..], "bat"),
+        (&["--package=-bat"], "-bat"),
+    ] {
+        let temp = flag_sandbox();
+
+        let run = common::run_sandboxed(&temp, &[&["dotfiles", "track", "~/rc"], flag].concat());
+
+        assert_eq!(run.code, Some(CLEAN), "{}", common::shown(&run));
+        let spec = temp.path().join(format!("packages/{name}.yml"));
+        let spec = std::fs::read_to_string(spec).unwrap();
+        assert!(spec.contains("target: ~/rc"), "{spec}");
+        let copy = temp.path().join(format!("packages/{name}/rc"));
+        assert_eq!(std::fs::read(copy).unwrap(), b"x\n");
+        assert_eq!(files_under(&temp.path().join("dotfiles")), []);
+    }
+}
+
+// `--name` creates the standalone spec under that name, not the file's, and leaves
+// every package as it was.
+#[test]
+fn track_with_name_creates_a_standalone_spec() {
+    let temp = flag_sandbox();
+    let packages = files_under(&temp.path().join("packages"));
+
+    let run = common::run_sandboxed(&temp, &["dotfiles", "track", "~/rc", "--name", "shell"]);
+
+    assert_eq!(run.code, Some(CLEAN), "{}", common::shown(&run));
+    let spec = std::fs::read_to_string(temp.path().join("dotfiles/shell.yml")).unwrap();
+    assert!(spec.contains("target: ~/rc"), "{spec}");
+    let copy = temp.path().join("dotfiles/shell/rc");
+    assert_eq!(std::fs::read(copy).unwrap(), b"x\n");
+    assert_eq!(files_under(&temp.path().join("packages")), packages);
+}
+
+// The two flags name different destinations, so neither wins.
+#[test]
+fn track_refuses_package_and_name_together() {
+    let temp = flag_sandbox();
+    let before = files_under(temp.path());
+
+    let run = common::run_sandboxed(
+        &temp,
+        &[
+            "dotfiles",
+            "track",
+            "~/rc",
+            "--package",
+            "bat",
+            "--name",
+            "shell",
+        ],
+    );
+
+    assert_eq!(run.code, Some(USAGE), "{}", common::shown(&run));
+    assert!(
+        run.stderr.contains("cannot be used with"),
+        "{}",
+        common::shown(&run)
+    );
+    assert_eq!(files_under(temp.path()), before);
+}
+
+// With neither flag the destination has to be asked for. With no terminal nothing is
+// written, and the refusal names both flags.
+#[test]
+fn track_with_no_flag_and_no_terminal_writes_nothing() {
+    let temp = flag_sandbox();
+    let before = files_under(temp.path());
+
+    let run = common::run_sandboxed(&temp, &["dotfiles", "track", "~/rc"]);
+
+    assert_eq!(run.code, Some(USAGE), "{}", common::shown(&run));
+    for named in ["needs a terminal", "--package <package>", "--name <name>"] {
+        assert!(run.stderr.contains(named), "{}", common::shown(&run));
+    }
+    assert_eq!(files_under(temp.path()), before);
+}
+
+// A file a spec tracks leaves nothing to ask, so no terminal is needed to say so.
+#[test]
+fn track_with_no_flag_and_no_terminal_reports_a_tracked_file() {
+    let temp = flag_sandbox();
+    let first = common::run_sandboxed(&temp, &["dotfiles", "track", "~/rc", "--package", "bat"]);
+    assert_eq!(first.code, Some(CLEAN), "{}", common::shown(&first));
+    let before = files_under(temp.path());
+
+    let run = common::run_sandboxed(&temp, &["dotfiles", "track", "~/rc"]);
+
+    assert_eq!(run.code, Some(CLEAN), "{}", common::shown(&run));
+    let shown = common::shown(&run);
+    assert!(
+        shown.contains("Already tracking '~/rc' in spec 'bat'"),
+        "{shown}"
+    );
+    assert_eq!(files_under(temp.path()), before);
 }

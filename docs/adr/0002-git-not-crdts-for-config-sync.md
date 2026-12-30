@@ -9,9 +9,10 @@ Accepted
 ## Context
 
 selfie replicates configuration across a user's machines. The canonical form of each config lives in
-a git package repository; `selfie apply` deploys it to its target, and drift detection compares the
-deployed target against that source. Configuration can diverge in two places: between different
-machines' clones of the repository, and between a deployed target and its source after a local edit.
+a git package repository; `selfie dotfiles deploy` deploys it to its target, and drift detection
+compares the deployed target against that source. Configuration can diverge in two places: between
+different machines' clones of the repository, and between a deployed target and its source after a
+local edit.
 
 An earlier design for selfie considered conflict-free replicated data types (CRDTs) as a way to
 reconcile divergent configuration automatically. selfie's model has since settled on deploying files

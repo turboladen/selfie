@@ -1,6 +1,6 @@
-//! Apply command handler for deploying dotfiles
+//! Deploy command handler for deploying dotfiles
 //!
-//! This module handles the `selfie apply` CLI command, which deploys
+//! This module handles the `selfie dotfiles deploy` CLI command, which deploys
 //! dotfiles defined in package YAML files to their target
 //! locations on the system.
 
@@ -11,13 +11,13 @@ use selfie::package::event::{ConflictReport, DotfileSource, ModeDifference, Plan
 
 use selfie::dotfile_service::diff::unified_diff;
 use selfie::dotfile_service::port::{
-    ApplyOptions, ConflictDetail, ConflictResolution, ConflictResolver, DotfileService,
+    ConflictDetail, ConflictResolution, ConflictResolver, DeployOptions, DotfileService,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::{
-    cli::ApplyArgs,
+    cli::DeployArgs,
     commands::common::create_dotfile_service,
     config::CliConfig,
     display_manager::{Channel, Choice, Diff, DisplayManager, PromptFailure, shorten_path},
@@ -418,9 +418,9 @@ impl ConflictResolver for InteractiveConflictResolver {
     }
 }
 
-/// The completion summary apply renders itself, if it renders this one.
+/// The completion summary deploy renders itself, if it renders this one.
 ///
-/// `Some` only for a clean success, which apply prints as info (blue) rather
+/// `Some` only for a clean success, which deploy prints as info (blue) rather
 /// than success (green) so it does not blend with diff additions. Anything else
 /// takes the default rendering, which prints it at the level of its verdict.
 fn summary_to_render(
@@ -436,14 +436,14 @@ fn summary_to_render(
     }
 }
 
-/// Handle the apply command
+/// Handle the deploy command
 ///
 /// Creates a `DotfileServiceImpl` over the package and standalone dotfiles
-/// repositories and delegates to `apply_all` or `apply` based on whether a
+/// repositories and delegates to `deploy_all` or `deploy` based on whether a
 /// package name was given. Events are processed through the standard
 /// `EventProcessor`.
-pub(crate) async fn handle_apply(
-    args: &ApplyArgs,
+pub(crate) async fn handle_deploy(
+    args: &DeployArgs,
     config: &CliConfig,
     display: &DisplayManager,
     cancellation_token: CancellationToken,
@@ -454,7 +454,7 @@ pub(crate) async fn handle_apply(
     } else {
         PrivateDiffs::Hidden
     };
-    let options = ApplyOptions {
+    let options = DeployOptions {
         dry_run: args.dry_run,
         auto_accept: args.yes,
         conflict_resolver: Some(Arc::new(InteractiveConflictResolver {
@@ -464,16 +464,16 @@ pub(crate) async fn handle_apply(
         })),
     };
 
-    // The shared constructor, so apply runs provider commands under the same
+    // The shared constructor, so deploy runs provider commands under the same
     // shell as install and check.
     let service = create_dotfile_service(config, cancellation_token);
 
     let event_stream = if let Some(name) = &args.name {
-        info!("Applying dotfiles for package: {}", name);
-        service.apply(name, options).await
+        info!("Deploying dotfiles for package: {}", name);
+        service.deploy(name, options).await
     } else {
-        info!("Applying all dotfiles");
-        service.apply_all(options).await
+        info!("Deploying all dotfiles");
+        service.deploy_all(options).await
     };
 
     let display_for_handler = display.clone();
@@ -996,8 +996,8 @@ mod tests {
 
     use selfie::package::event::{OperationResult, OperationSuccess, StepCount};
 
-    fn applied(refused_count: usize) -> OperationResult {
-        OperationResult::Success(OperationSuccess::DotfilesApplied {
+    fn deployed(refused_count: usize) -> OperationResult {
+        OperationResult::Success(OperationSuccess::DotfilesDeployed {
             deployed_count: 0,
             up_to_date_count: 0,
             dry_run: None,
@@ -1012,15 +1012,15 @@ mod tests {
 
     // A clean success is rendered here and never reaches the default handler.
     #[test]
-    fn a_clean_success_is_rendered_by_applies_own_handler() {
-        assert!(summary_to_render(&applied(0)).is_some());
+    fn a_clean_success_is_rendered_by_deploys_own_handler() {
+        assert!(summary_to_render(&deployed(0)).is_some());
     }
 
     // A success carrying a refusal is handed on, so it prints as an error rather
-    // than as apply's informational summary.
+    // than as deploy's informational summary.
     #[test]
     fn a_success_carrying_a_refusal_falls_through_to_the_default_handler() {
-        assert!(summary_to_render(&applied(1)).is_none());
+        assert!(summary_to_render(&deployed(1)).is_none());
     }
 
     // Control: failures were always handed on, and still are.

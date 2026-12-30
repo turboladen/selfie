@@ -49,7 +49,7 @@ fn every_enumerating_command_names_the_skipped_spec_the_same_way() {
 
     for args in [
         &["package", "installed-by", "--all"][..],
-        &["apply", "--dry-run"][..],
+        &["dotfiles", "deploy", "--dry-run"][..],
         &["dotfiles", "drift"][..],
     ] {
         let stderr = stderr_of(&temp_dir, args);
@@ -77,7 +77,7 @@ fn a_skipped_spec_is_named_once_on_the_line_that_reports_it() {
 
     for args in [
         &["package", "installed-by", "--all"][..],
-        &["apply", "--dry-run"][..],
+        &["dotfiles", "deploy", "--dry-run"][..],
         &["dotfiles", "drift"][..],
     ] {
         let stderr = stderr_of(&temp_dir, args);
@@ -175,9 +175,9 @@ fn validate_all_names_an_unparsable_spec_once_in_its_results() {
 
 // The exit status and the terminal text are what the library tests cannot see.
 // A handler that claimed the failure event would print it and exit clean.
-fn apply_output(temp_dir: &tempfile::TempDir, name: &str) -> (Option<i32>, String) {
+fn deploy_output(temp_dir: &tempfile::TempDir, name: &str) -> (Option<i32>, String) {
     let output = sandboxed_command(temp_dir)
-        .args(["apply", name])
+        .args(["dotfiles", "deploy", name])
         .output()
         .unwrap();
     let text = format!(
@@ -191,10 +191,10 @@ fn apply_output(temp_dir: &tempfile::TempDir, name: &str) -> (Option<i32>, Strin
 // Naming the unparsable spec must not read as "no such package": the file is
 // there, and the skip line above the failure says why it could not be used.
 #[test]
-fn apply_naming_an_unparsable_spec_fails_and_says_it_could_not_be_loaded() {
+fn deploy_naming_an_unparsable_spec_fails_and_says_it_could_not_be_loaded() {
     let temp_dir = sandbox_with_one_unparsable_spec();
 
-    let (code, text) = apply_output(&temp_dir, "creds");
+    let (code, text) = deploy_output(&temp_dir, "creds");
 
     assert_eq!(code, Some(FAILED), "output was: {text}");
     assert!(
@@ -205,10 +205,10 @@ fn apply_naming_an_unparsable_spec_fails_and_says_it_could_not_be_loaded() {
 }
 
 #[test]
-fn apply_naming_no_package_fails() {
+fn deploy_naming_no_package_fails() {
     let temp_dir = sandbox_with_one_unparsable_spec();
 
-    let (code, text) = apply_output(&temp_dir, "nope");
+    let (code, text) = deploy_output(&temp_dir, "nope");
 
     assert_eq!(code, Some(FAILED), "output was: {text}");
     assert!(
@@ -281,14 +281,14 @@ fn drift_reports_a_clean_check_when_every_spec_loads() {
     assert_eq!(code, Some(CLEAN), "output was: {stdout}{stderr}");
 }
 
-// A named apply that deploys nothing here says nothing about a spec it could not
+// A named deploy that deploys nothing here says nothing about a spec it could not
 // load: no target of its could share one with it.
 #[test]
-fn a_named_apply_deploying_nothing_does_not_report_another_spec_it_could_not_load() {
+fn a_named_deploy_deploying_nothing_does_not_report_another_spec_it_could_not_load() {
     let temp_dir = sandbox_with_one_unparsable_spec();
 
     let output = sandboxed_command(&temp_dir)
-        .args(["apply", "good"])
+        .args(["dotfiles", "deploy", "good"])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -297,19 +297,19 @@ fn a_named_apply_deploying_nothing_does_not_report_another_spec_it_could_not_loa
     assert_eq!(output.status.code(), Some(CLEAN), "{stderr}");
 }
 
-// `selfie apply` with no name counts a spec it could not load as a refusal and
-// exits `FAILED`, while a named apply of a loadable spec is not held to account for an
+// `selfie dotfiles deploy` with no name counts a spec it could not load as a refusal and
+// exits `FAILED`, while a named deploy of a loadable spec is not held to account for an
 // unrelated file.
 #[test]
-fn apply_all_exits_1_over_a_spec_it_could_not_load_and_a_named_apply_does_not() {
+fn deploy_all_exits_1_over_a_spec_it_could_not_load_and_a_named_deploy_does_not() {
     let temp_dir = sandbox_with_one_unparsable_spec();
 
     let all = sandboxed_command(&temp_dir)
-        .args(["apply"])
+        .args(["dotfiles", "deploy"])
         .output()
         .unwrap();
     let named = sandboxed_command(&temp_dir)
-        .args(["apply", "good"])
+        .args(["dotfiles", "deploy", "good"])
         .output()
         .unwrap();
 
@@ -333,7 +333,7 @@ fn combined(output: &std::process::Output) -> String {
     )
 }
 
-// The sandbox above, with `good` deploying a file, so a named apply and an apply of
+// The sandbox above, with `good` deploying a file, so a named deploy and a deploy of
 // everything both have a target they could not compare with `creds.yml`'s.
 fn sandbox_deploying_beside_an_unparsable_spec() -> tempfile::TempDir {
     let temp_dir = sandbox_with_one_unparsable_spec();
@@ -351,14 +351,14 @@ fn sandbox_deploying_beside_an_unparsable_spec() -> tempfile::TempDir {
     temp_dir
 }
 
-// A named apply names the spec it could not load once, as one it could not check
+// A named deploy names the spec it could not load once, as one it could not check
 // for a shared target, and still succeeds.
 #[test]
-fn a_named_apply_names_another_spec_it_could_not_check() {
+fn a_named_deploy_names_another_spec_it_could_not_check() {
     let temp_dir = sandbox_deploying_beside_an_unparsable_spec();
 
     let output = sandboxed_command(&temp_dir)
-        .args(["apply", "good", "--dry-run"])
+        .args(["dotfiles", "deploy", "good", "--dry-run"])
         .output()
         .unwrap();
     let both = combined(&output);
@@ -371,21 +371,21 @@ fn a_named_apply_names_another_spec_it_could_not_check() {
     assert_eq!(
         naming,
         [
-            "⚠ Could not check packages/creds.yml for an entry deploying to a target this apply \
+            "⚠ Could not check packages/creds.yml for an entry deploying to a target this run \
           deploys: it could not be loaded"
         ],
         "{both}"
     );
 }
 
-// Applying everything names the spec on its skip line and again on the line
+// Deploying everything names the spec on its skip line and again on the line
 // saying no target was compared with it: twice, and no more.
 #[test]
-fn applying_everything_names_a_spec_it_could_not_check_after_skipping_it() {
+fn deploying_everything_names_a_spec_it_could_not_check_after_skipping_it() {
     let temp_dir = sandbox_deploying_beside_an_unparsable_spec();
 
     let output = sandboxed_command(&temp_dir)
-        .args(["apply", "--dry-run"])
+        .args(["dotfiles", "deploy", "--dry-run"])
         .output()
         .unwrap();
     let both = combined(&output);

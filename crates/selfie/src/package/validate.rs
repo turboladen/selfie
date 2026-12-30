@@ -15,7 +15,7 @@ use super::{Override, overrides, port::ReferencedFileError, seen_in};
 
 // Validation has no file system, so it compares targets through `NoHome`. What it
 // cannot match is `~/x` against the absolute path of the same file, or a pair that
-// meets only after a `..` climbs out of home and back in. Apply compares against the
+// meets only after a `..` climbs out of home and back in. Deploy compares against the
 // real home and decides those. `validate_on` takes a home for the one question whose
 // answer depends on the machine it runs on: which shared entries are overridden there.
 use crate::fs::{
@@ -138,7 +138,7 @@ impl CrossSpecCollision {
             .append(Parts::joined(environments, ", ", |environment| {
                 Parts::new().text("'").name(environment).text("'")
             }))
-            .text(", so apply deploys none of them there")
+            .text(", so none of them is deployed there")
             .into();
         self.members
             .iter()
@@ -280,7 +280,7 @@ fn anchor_suggestion<F: KnownFields>(unknown: &UnknownKey) -> Option<String> {
     unknown.shadows.then(|| format!("{}.", F::ANCHOR_ADVICE))
 }
 
-/// Report the top-level keys apply and the writer already found unrecognized.
+/// Report the top-level keys deploy and the writer already found unrecognized.
 ///
 /// Takes them rather than re-reading the file, so `selfie spec validate` cannot
 /// judge a key the other two did not, or word it differently.
@@ -303,12 +303,12 @@ fn unknown_top_level_keys(keys: &[UnknownKey]) -> Vec<ValidationIssue> {
 /// Flag unrecognized keys inside each `environments.<env>` mapping.
 ///
 /// Reads the keys off the parsed environments, which needs no second read of the
-/// file — the same place `selfie apply` and the writer guard read them.
+/// file — the same place `selfie dotfiles deploy` and the writer guard read them.
 fn unknown_environment_keys(package: &Package) -> Vec<ValidationIssue> {
     // Reading the raw file for these instead made this the one check a file
     // selfie could not read back silently dropped, so `selfie spec validate`
-    // passed a package `selfie apply` then refused (selfie-5j5j). Keep the source
-    // here the same as apply's, or the two can disagree again.
+    // passed a package `selfie dotfiles deploy` then refused (selfie-5j5j). Keep the source
+    // here the same as deploy's, or the two can disagree again.
     let mut issues = Vec::new();
 
     for (env_name, env) in package.environments_sorted() {
@@ -336,7 +336,7 @@ fn unknown_dotfile_issue(entry_key: UnknownEntryKey) -> ValidationIssue {
     // depends on which the user meant, so the suggestion explains the rule rather
     // than prescribing one fix.
     let suggestion = anchor_suggestion::<DotfileField>(&entry_key.unknown).unwrap_or_else(|| {
-        "This entry is skipped by 'selfie apply' until the key is corrected or removed.".to_string()
+        "This entry is skipped by 'selfie dotfiles deploy' until the key is corrected or removed.".to_string()
     });
 
     ValidationIssue::error(
@@ -439,7 +439,7 @@ pub(crate) fn exposed_target_issue(
 }
 
 /// The issue with an entry whose `mode` does not let the owner read the target.
-// Not an error, since the first apply does deploy the file.
+// Not an error, since the first run does deploy the file.
 fn unreadable_mode_issue(scoped: &ScopedEntry<'_>, concerns: bool) -> Option<ValidationIssue> {
     let mode = scoped
         .entry
@@ -449,7 +449,7 @@ fn unreadable_mode_issue(scoped: &ScopedEntry<'_>, concerns: bool) -> Option<Val
         scoped,
         concerns,
         Message::from(Parts::new().text("'mode' is '").word(mode).text(
-            "', which does not let you read the target, so 'selfie apply' refuses the entry once \
+            "', which does not let you read the target, so 'selfie dotfiles deploy' refuses the entry once \
              the target has it",
         ))
         .into(),
@@ -664,7 +664,7 @@ impl Package {
             issues.push(issue);
         }
 
-        // The rule apply refuses on, so the two cannot disagree about a spec.
+        // The rule deploy refuses on, so the two cannot disagree about a spec.
         if self.requires_environments()
             && let Err(issue) = self.validate_environments_exists()
         {
@@ -686,7 +686,7 @@ impl Package {
     /// dotfiles at all. `target` is not a top-level field, so the
     /// documented `_target: &target …` anchor is unaffected.
     ///
-    /// Apply does not run validation; it refuses the package through
+    /// Deploy does not run validation; it refuses the package through
     /// `Package::spec_refusal`, which reads the same recorded keys. This is what
     /// `selfie spec validate` says about the same file, worded identically from
     /// those keys.
@@ -701,22 +701,22 @@ impl Package {
         // Environment keys come off the parsed environments, so they are reported
         // whether or not the top level could be read back. Only the top level
         // needs the raw file, and returning early on a failed re-read used to take
-        // the environment check down with it -- validate passed a package apply
+        // the environment check down with it -- validate passed a package deploy
         // then refused.
         let mut issues = unknown_environment_keys(self);
 
         // The keys `set_source` derived, not a second parse of the same file, so
-        // validate, apply and the writer cannot disagree about what the top level
+        // validate, deploy and the writer cannot disagree about what the top level
         // holds or about whether it could be read back at all.
         match self.top_level_keys() {
             TopLevelKeys::Checked(keys) => issues.extend(unknown_top_level_keys(keys)),
             // No key of the top level was examined, so an unrecognized one cannot
             // be ruled out, and an unrecognized one refuses the package. An error
-            // therefore: anything milder calls a file valid that apply, drift and a
+            // therefore: anything milder calls a file valid that deploy, drift and a
             // rewrite all decline.
             //
             // Worded by the refusal itself, so the two commands say the same thing.
-            // `sync push` skips apply's refusal when an error is reported at the
+            // `sync push` skips deploy's refusal when an error is reported at the
             // field `RefusalReason::fields` names for it, `package`.
             TopLevelKeys::Unchecked(error) => issues.push(ValidationIssue::error(
                 ValidationErrorCategory::InvalidValue,
@@ -1057,21 +1057,21 @@ impl Package {
                     Parts::new()
                         .text("Dotfile entries ")
                         .append(collision.describe())
-                        .text(", so apply deploys none of them"),
+                        .text(", so none of them is deployed"),
                 ),
                 Some(super::KEEP_ONE_ENTRY),
                 SourceLocation::from_location(first.entry.target_location()),
             )
         }));
-        issues.extend(self.report_apply_time_commands());
+        issues.extend(self.report_deploy_time_commands());
 
         issues
     }
 
     /// Every group of entries that deploy to one target in some environment,
-    /// which apply refuses whole, each group once.
+    /// which deploy refuses whole, each group once.
     fn every_target_collision(&self) -> Vec<TargetCollision<'_>> {
-        // What apply asks in each environment, plus the shared list alone, which
+        // What deploy asks in each environment, plus the shared list alone, which
         // an environment declaring no dotfiles deploys. A group is merged by
         // target within an environment, and one found identically in several
         // environments, such as two shared entries, is kept once.
@@ -1098,12 +1098,12 @@ impl Package {
         .collect()
     }
 
-    /// Note how many commands `selfie apply` will run for this package's
+    /// Note how many commands `selfie dotfiles deploy` will run for this package's
     /// dotfiles.
     ///
     /// Informational rather than a warning, and it counts the worst case across
     /// environments rather than the sum.
-    // `selfie apply` executes commands taken from the package file rather than
+    // `selfie dotfiles deploy` executes commands taken from the package file rather than
     // only copying data out of it, which makes a package directory code and not
     // data for anyone deciding whether to trust one.
     //
@@ -1112,8 +1112,8 @@ impl Package {
     //
     // Worst case, not a sum over `dotfiles_with_scope`, which would report three
     // commands for one provider entry overridden on two machines. Counts what
-    // each entry declares, not `command_count`, which answers apply's question.
-    fn report_apply_time_commands(&self) -> Vec<ValidationIssue> {
+    // each entry declares, not `command_count`, which answers deploy's question.
+    fn report_deploy_time_commands(&self) -> Vec<ValidationIssue> {
         // What the entry declares: a whole-file `command`, plus one per binding.
         // A malformed entry carrying both is counted honestly as both.
         fn declared(entry: &DotfileEntry) -> usize {
@@ -1143,12 +1143,12 @@ impl Package {
             "dotfiles",
             Message::from(
                 Parts::new()
-                    .text("'selfie apply' executes ")
+                    .text("'selfie dotfiles deploy' executes ")
                     .word(command_count)
                     .text(" command(s) for this package's dotfiles"),
             ),
             Some(
-                "Review the 'command' and 'vars' entries before applying a package you did not write.",
+                "Review the 'command' and 'vars' entries before deploying a package you did not write.",
             ),
         )]
     }
@@ -1166,7 +1166,7 @@ impl Package {
     /// excluded, having no template to read, as is one whose bindings all arrived
     /// under a colliding anchor and left `vars` empty.
     // Reads those fields directly. Do not route this through
-    // `DotfileEntry::content_source`: that answers apply's question, may this
+    // `DotfileEntry::content_source`: that answers deploy's question, may this
     // entry be deployed, so one defect making an entry undeployable would
     // suppress this check for every other var in the same entry and report one
     // problem in a file that has two. Validation has to report everything wrong
@@ -1263,7 +1263,7 @@ impl Package {
 
         // The same predicate `DotfileEntry::content_source` refuses on, reported
         // here with a field path and a suggestion. Both must stay in step, or
-        // `selfie spec validate` and `selfie apply` would disagree about which
+        // `selfie spec validate` and `selfie dotfiles deploy` would disagree about which
         // names are usable; `var_name_rule_matches_the_content_source_refusal`
         // holds them together.
         for name in dotfile.vars().keys() {
@@ -1364,7 +1364,7 @@ impl Package {
 
         // The textual half of the rule `deploy_target` applies, reported here with
         // a field path and a suggestion. One function decides, so a spec cannot
-        // pass validation with a target apply refuses *on the text* -- which is
+        // pass validation with a target deploy refuses *on the text* -- which is
         // what let `~alice/.gemrc` pass and be silently skipped (selfie-jlum).
         //
         // Only the textual half: `TargetRejection::NoHome` is machine state, so
@@ -1758,9 +1758,9 @@ mod tests {
     // A key that collides with nothing gets different advice from one that does,
     // and both sentences have to survive. The collision cannot prescribe a fix,
     // because selfie does not know which reading was meant; a plain misspelling
-    // can, and saying what apply will do with the entry is the useful half.
+    // can, and saying what deploy will do with the entry is the useful half.
     #[test]
-    fn a_plain_unknown_entry_key_is_told_what_apply_will_do() {
+    fn a_plain_unknown_entry_key_is_told_what_deploy_will_do() {
         let package = package_from_yaml(
             "name: creds\nenvironments:\n  test:\n    install: echo i\ndotfiles:\n  \
              - source: creds.tpl\n    target: ~/.creds\n    vrs:\n      k: op read x\n",
@@ -1777,7 +1777,9 @@ mod tests {
 
         assert_eq!(
             issue.suggestion().map(String::as_str),
-            Some("This entry is skipped by 'selfie apply' until the key is corrected or removed."),
+            Some(
+                "This entry is skipped by 'selfie dotfiles deploy' until the key is corrected or removed."
+            ),
             "a non-colliding key keeps its own advice"
         );
     }
@@ -2199,7 +2201,7 @@ environments:
         assert_eq!(
             message,
             "Dotfile entries environments.work.dotfiles[0], environments.work.dotfiles[1] and \
-             environments.work.dotfiles[2] all deploy to '~/.x', so apply deploys none of them"
+             environments.work.dotfiles[2] all deploy to '~/.x', so none of them is deployed"
         );
 
         let issues = package_from_yaml(yaml).validate_dotfiles();
@@ -2246,7 +2248,7 @@ environments:
     }
 
     // Shared A and B on one target, overridden in `work` by E. Work's effective
-    // set holds E once, so apply deploys it once there. The pair is still an
+    // set holds E once, so it is deployed once there. The pair is still an
     // error, found through the shared list.
     #[test]
     fn two_shared_entries_overridden_by_one_environment_entry_are_reported_once() {
@@ -2524,9 +2526,9 @@ environments:
     }
 
     #[test]
-    fn the_apply_time_command_notice_survives_a_bad_var_name() {
+    fn the_deploy_time_command_notice_survives_a_bad_var_name() {
         // The notice exists so someone deciding whether to trust a package they
-        // did not write can see that applying it runs code. Counting via the
+        // did not write can see that deploying it runs code. Counting via the
         // deploy-path classification gave this package no notice at all, even
         // though it contains a command and would run it the moment the name is
         // corrected.
@@ -2550,9 +2552,9 @@ environments:
 
     #[test]
     fn declared_and_deployable_command_counts_agree() {
-        // `report_apply_time_commands` counts declared commands; `command_count`
-        // counts what apply would run. They are allowed to differ only for an
-        // entry apply refuses — for every valid shape they must agree, or the
+        // `report_deploy_time_commands` counts declared commands; `command_count`
+        // counts what deploy would run. They are allowed to differ only for an
+        // entry deploy refuses — for every valid shape they must agree, or the
         // notice would misreport a package that is perfectly fine.
         for (yaml, expected) in [
             ("source: a.tpl\ntarget: ~/.a\n", 0),
@@ -2602,7 +2604,7 @@ environments:
     }
 
     #[test]
-    fn validation_reports_that_apply_executes_commands() {
+    fn validation_reports_that_deploy_executes_commands() {
         let yaml = r#"
 name: creds
 environments:
@@ -2634,9 +2636,9 @@ dotfiles:
     }
 
     #[test]
-    fn the_apply_time_count_is_the_worst_single_environment_not_the_sum() {
-        // One provider entry, overridden on two machines. Any single `selfie
-        // apply` runs exactly one command; summing every scoped entry would
+    fn the_deploy_time_count_is_the_worst_single_environment_not_the_sum() {
+        // One provider entry, overridden on two machines. Any single `selfie dotfiles
+        // deploy` runs exactly one command; summing every scoped entry would
         // report three and overstate what the user is agreeing to.
         let yaml = r#"
 name: creds
@@ -2671,7 +2673,7 @@ environments:
     }
 
     #[test]
-    fn a_package_with_no_apply_time_commands_gets_no_notice() {
+    fn a_package_with_no_deploy_time_commands_gets_no_notice() {
         let package = PackageBuilder::default()
             .name("bat")
             .dotfiles(vec![DotfileEntry::new(
@@ -2690,7 +2692,7 @@ environments:
     }
 
     #[test]
-    fn the_apply_time_notice_does_not_make_a_package_invalid() {
+    fn the_deploy_time_notice_does_not_make_a_package_invalid() {
         let yaml = r#"
 name: creds
 environments:
@@ -2753,7 +2755,7 @@ dotfiles:
 
     // One rule decides whether a spec must declare an environment, and it holds
     // for every spec except a standalone one. A package built in memory is held
-    // to it, so validation agrees with the refusal apply gives the saved file.
+    // to it, so validation agrees with the refusal deploy gives the saved file.
     #[test]
     fn a_package_built_in_memory_is_told_it_lacks_an_environment() {
         let package = PackageBuilder::default().name("test-package").build();
@@ -3050,7 +3052,7 @@ dotfiles:
     }
 
     // selfie-jlum: `~alice/.gemrc` passed `selfie spec validate` and was then
-    // silently skipped by apply, because the validator tested `starts_with('~')`
+    // silently skipped by deploy, because the validator tested `starts_with('~')`
     // and selfie does not expand `~user`.
     //
     // Asserts the message names the unsupported form rather than merely that
@@ -3356,8 +3358,8 @@ environments:
     //
     // It reads the key off the parsed environment, which needs no re-read, so
     // returning early on a failed re-read would take it down and leave the key
-    // unreported. `selfie apply` reads the same place and refuses, so dropping the
-    // key here is how validate comes to pass a package apply declines (selfie-5j5j).
+    // unreported. `selfie dotfiles deploy` reads the same place and refuses, so dropping the
+    // key here is how validate comes to pass a package deploy declines (selfie-5j5j).
     #[test]
     fn an_environment_key_is_still_reported_when_the_top_level_cannot_be_re_read() {
         // A `!!timestamp` value parses as a package's text, and not on the
@@ -3458,10 +3460,10 @@ environments:
         assert_eq!(issues.len(), 1, "got: {issues:?}");
         // An error, not a notice: no key of the top level was examined, so an
         // unrecognized one cannot be ruled out, and an unrecognized one refuses
-        // the package. A milder level calls the file valid while apply, drift and
+        // the package. A milder level calls the file valid while deploy, drift and
         // a rewrite all decline it.
         assert_eq!(issues[0].level, ValidationLevel::Error);
-        // Apply's own clause, not a second wording. `sync push` deduplicates by
+        // Deploy's own clause, not a second wording. `sync push` deduplicates by
         // testing whether an issue's message contains the refusal's text, so the
         // clause has to survive the subject verbatim.
         let TopLevelKeys::Unchecked(error) = package.top_level_keys() else {
@@ -3474,7 +3476,7 @@ environments:
             issues[0].message
         );
         // A clause opens with "its", so a table row carrying it alone has a pronoun
-        // and no antecedent. The subject comes first, as apply's warning does.
+        // and no antecedent. The subject comes first, as deploy's warning does.
         assert!(
             issues[0].message().starts_with("package 'myapp':"),
             "the message must name what it is about, got: {}",
@@ -3878,8 +3880,8 @@ environments:
             ),
             (
                 "Dotfile entries environments.w\u{200B}k.dotfiles[2] and \
-                 environments.w\u{200B}k.dotfiles[3] both deploy to '~/c\u{200B}x', so apply \
-                 deploys none of them",
+                 environments.w\u{200B}k.dotfiles[3] both deploy to '~/c\u{200B}x', so none of \
+                 them is deployed",
                 Some("Keep one entry per target."),
             ),
             (
@@ -3900,7 +3902,7 @@ environments:
             (
                 "Dotfile entries package 'a' (environments.w\u{200B}k.dotfiles[0]) and package \
                  's' (environments.w\u{200B}k.dotfiles[0]) both deploy to '~/t\u{200B}x' in \
-                 environment 'w\u{200B}k', so apply deploys none of them there",
+                 environment 'w\u{200B}k', so none of them is deployed there",
                 Some("Keep one entry for this target, in one spec."),
             ),
         ];

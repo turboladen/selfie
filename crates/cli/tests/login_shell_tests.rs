@@ -78,7 +78,7 @@ fn a_command_that_runs_nothing_does_not_warn() {
 }
 
 #[test]
-fn apply_under_tcsh_deploys_command_content_and_warns_once() {
+fn deploy_under_tcsh_deploys_command_content_and_warns_once() {
     let temp = setup_default_test_config();
     let target = temp.path().join("generated");
     std::fs::write(
@@ -93,7 +93,7 @@ fn apply_under_tcsh_deploys_command_content_and_warns_once() {
     )
     .unwrap();
 
-    let run = run_with_shell(&temp, MISSING_TCSH, &["apply", "--yes"]);
+    let run = run_with_shell(&temp, MISSING_TCSH, &["dotfiles", "deploy", "--yes"]);
 
     assert_eq!(run.code, Some(CLEAN), "{}\n{}", run.stdout, run.stderr);
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "hi\n");

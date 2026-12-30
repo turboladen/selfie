@@ -142,7 +142,7 @@ pub(super) fn classify_link(
     }
 }
 
-/// What is at an entry's target when apply, drift or track reaches it.
+/// What is at an entry's target when deploy, drift or track reaches it.
 ///
 /// Kept distinct from `Option<Vec<u8>>` because "absent" and "present but
 /// unreadable" call for opposite handling: the first is safe to write, the second
@@ -179,7 +179,7 @@ pub(super) enum TargetState {
 // between the two deploys instead of refusing, and a directory is named rather than
 // reported as a read failure. The port says what is there, including why a read
 // failed, so nothing here looks at the path again. A target that cannot be told is
-// never written over: apply refuses it on both paths, and drift refuses it too.
+// never written over: deploy refuses it on both paths, and drift refuses it too.
 pub(super) fn read_target_state<F: FileSystem>(filesystem: &F, target: &TargetPath) -> TargetState {
     match filesystem.read_file_no_follow(target) {
         Ok(TargetRead::Bytes { bytes, mode }) => TargetState::Readable { bytes, mode },
@@ -503,7 +503,7 @@ pub(super) fn path_state_refusal(
     in_the_way(state).map(|found| path_refusal(source, target, &found, extra))
 }
 
-// Every site that words a refused deploy shares this, so apply, drift and the
+// Every site that words a refused deploy shares this, so deploy, drift and the
 // writer cannot describe the same refusal differently. `a_refused_write_is_worded_whole`
 // pins it at the write site.
 fn refusal_message<'a>(source: SpelledPath<'a>, refusal: &'a FileSystemError) -> Parts<'a> {
@@ -530,7 +530,7 @@ fn unreadable_message<'a>(
         .append(error)
 }
 
-// Why an entry whose target would not open is refused, worded the same by apply
+// Why an entry whose target would not open is refused, worded the same by deploy
 // and drift, with `unrun` after it. The error ends the sentence without a stop, so
 // the sentence gets one only when `unrun` follows it.
 pub(super) fn unreadable_target_refusal(
@@ -597,7 +597,7 @@ fn then_unrun<'a>(parts: Parts<'a>, unrun: &'static str) -> Parts<'a> {
 }
 
 // The target's content if the entry can go on to a decision: `None` for an absent
-// target, `Err(refusal)` for anything else. Apply and drift both classify through
+// target, `Err(refusal)` for anything else. Deploy and drift both classify through
 // here, so they cannot answer differently about one file.
 pub(super) fn readable_target<F: FileSystem>(
     filesystem: &F,
@@ -608,7 +608,7 @@ pub(super) fn readable_target<F: FileSystem>(
 }
 
 // The frame for a target refused by the rule, which `classify_entry` gives for
-// apply and drift alike. `TargetRejection` supplies the words; this supplies the
+// deploy and drift alike. `TargetRejection` supplies the words; this supplies the
 // frame.
 pub(super) fn target_refusal(target: SpelledPath<'_>, rejection: &TargetRejection) -> Refusal {
     Refusal::found(

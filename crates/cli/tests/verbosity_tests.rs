@@ -213,15 +213,15 @@ fn an_installed_by_check_of_every_package_names_each_one() {
 }
 
 #[test]
-fn apply_prints_no_header_by_default() {
+fn deploy_prints_no_header_by_default() {
     let temp_dir = setup_default_test_config();
     write_bat(temp_dir.path());
 
-    let out = run(&temp_dir, &["apply", "--dry-run"]);
+    let out = run(&temp_dir, &["dotfiles", "deploy", "--dry-run"]);
 
     assert_eq!(out.code, Some(CLEAN), "{}", out.stderr);
     for text in [&out.stdout, &out.stderr] {
-        assert_eq!(count(text, "Dotfile apply in environment"), 0, "{text}");
+        assert_eq!(count(text, "Dotfile deploy in environment"), 0, "{text}");
     }
 }
 
@@ -362,11 +362,11 @@ fn a_verbose_run_logs_even_when_the_config_fails_to_load() {
     }
 }
 
-// A file apply had nothing to do for would bury the ones it wrote, so only
+// A file deploy had nothing to do for would bury the ones it wrote, so only
 // `--verbose` names it, on stderr. stdout reads the same either way, in a dry
 // run too.
 #[test]
-fn apply_names_an_up_to_date_file_only_when_verbose() {
+fn deploy_names_an_up_to_date_file_only_when_verbose() {
     for (dry_run, wrote) in [(false, "deployed "), (true, "would deploy ")] {
         let stdouts = ["quiet", "-v"].map(|verbosity| {
             let temp_dir = setup_default_test_config();
@@ -382,7 +382,7 @@ fn apply_names_an_up_to_date_file_only_when_verbose() {
             fs::create_dir_all(root.join(".config/bat")).unwrap();
             fs::write(root.join(".config/bat/config"), "cfg\n").unwrap();
 
-            let mut args = vec!["apply"];
+            let mut args = vec!["dotfiles", "deploy"];
             if verbosity == "-v" {
                 args.insert(0, "-v");
             }
