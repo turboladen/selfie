@@ -590,11 +590,7 @@ impl EventSender {
             operation_type = operation_info.operation_type.to_string(),
             package_name = &operation_info.package_name,
             environment = &operation_info.environment,
-            success = match &result {
-                OperationResult::Success(_) => true,
-                OperationResult::Failure(_) => false,
-                OperationResult::InstallAndDeploy(_) => result.outcome() != Outcome::Failed,
-            },
+            success = matches!(&result, OperationResult::Success(_)),
             "operation completed",
         );
 
@@ -1172,6 +1168,17 @@ impl EventSender {
         .await;
     }
 
+    /// Send an event naming the packages of the install whose dotfiles the deploy
+    /// leaves out.
+    pub(crate) async fn send_dotfiles_left_out(&self, packages: Vec<LeftOut>) {
+        let operation_info = self.touch_operation_info();
+        self.send(PackageEvent::DotfilesLeftOut {
+            operation_info,
+            packages,
+        })
+        .await;
+    }
+
     /// Send an event naming the package whose entries the run walks next.
     pub(crate) async fn send_dotfiles_of_package(&self, package_name: impl Into<String>) {
         let operation_info = self.touch_operation_info();
@@ -1326,7 +1333,6 @@ pub struct InstallAsked {
 ///         }) if was_already_installed => format!("{package_name} was already installed"),
 ///         OperationResult::Success(_) => "done".to_string(),
 ///         OperationResult::Failure(failure) => format!("failed: {failure}"),
-///         OperationResult::InstallAndDeploy(both) => render(both.install),
 ///     }
 /// }
 /// ```
@@ -1334,9 +1340,6 @@ pub struct InstallAsked {
 pub enum OperationResult {
     Success(OperationSuccess),
     Failure(OperationFailure),
-    /// An install that went on to deploy dotfiles, whatever became of either
-    /// half.
-    InstallAndDeploy(Box<InstallAndDeploy>),
 }
 
 impl OperationResult {
@@ -1348,39 +1351,19 @@ impl OperationResult {
         match self {
             OperationResult::Success(success) => success.outcome(),
             OperationResult::Failure(_) => Outcome::Failed,
-            OperationResult::InstallAndDeploy(both) => both.outcome(),
         }
     }
 }
 
-/// How an install that also deploys dotfiles ended.
-#[derive(Debug, Clone)]
-pub struct InstallAndDeploy {
-    /// What the install came to, as an install without a deploy reports it.
-    pub install: OperationResult,
-    /// What the deploy came to, as a deploy by itself reports it. `None` when no
-    /// package ended the run installed, so there was nothing to deploy.
-    pub deploy: Option<OperationResult>,
-    /// The packages the run covered whose dotfiles were not deployed. One that has
-    /// none in this environment, or whose spec could not be used, is not here. Empty
-    /// when the specs could not be read, which `deploy` then reports as its failure.
-    pub not_deployed: Vec<NotDeployed>,
-}
-
-impl InstallAndDeploy {
-    /// How the run scores: as the worse of its halves.
-    #[must_use]
-    pub fn outcome(&self) -> Outcome {
-        let deploy = self.deploy.as_ref().map(OperationResult::outcome);
-        self.install.outcome().max(deploy.unwrap_or(Outcome::Clean))
-    }
-}
-
-/// A package an install covered and did not deploy the dotfiles of.
+/// A package an install covered whose dotfiles the deploy after it leaves out.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NotDeployed {
+pub struct LeftOut {
     pub package_name: String,
     pub reason: NotDeployedReason,
+    /// The command that deploys them: for a package that is not installed, the one
+    /// that runs the install again. `None` when no shell word can carry a name it
+    /// needs.
+    pub command: Option<crate::parts::SuggestedCommand>,
 }
 
 /// Why an install did not deploy a package's dotfiles.
@@ -1611,6 +1594,13 @@ pub enum OperationSuccess {
         other_warning_count: usize,
         environment: String,
         steps_completed: StepCount,
+    },
+    /// A deploy after an install that left no package installed, so it had none to
+    /// deploy the dotfiles of.
+    NoPackageToDeploy {
+        /// Whether the install was a dry run, which counts a package it would
+        /// install as installed.
+        dry_run: bool,
     },
     /// Dotfile deploy operation completed
     DotfilesDeployed {
@@ -3019,6 +3009,12 @@ impl Composed for OperationSuccess {
             OperationSuccess::SyncPullUpToDate { .. } => {
                 Parts::new().text("Already up to date with remote")
             }
+            OperationSuccess::NoPackageToDeploy { dry_run: false } => Parts::new().text(
+                "No dotfiles deployed: the install neither installed a package nor found one installed",
+            ),
+            OperationSuccess::NoPackageToDeploy { dry_run: true } => Parts::new().text(
+                "No dotfiles to deploy: the install would not install a package and found none installed",
+            ),
             OperationSuccess::SyncNothingToPush { .. } => {
                 Parts::new().text("Nothing to push — working tree is clean")
             }
@@ -3361,6 +3357,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPushComplete { .. }
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
+            | OperationSuccess::NoPackageToDeploy { .. }
             | OperationSuccess::SyncNothingToPush { .. }
             | OperationSuccess::SyncStatusReported { .. } => None,
         }
@@ -3422,6 +3419,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPushComplete { .. }
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
+            | OperationSuccess::NoPackageToDeploy { .. }
             | OperationSuccess::SyncNothingToPush { .. }
             | OperationSuccess::SyncStatusReported { .. }
             | OperationSuccess::PackageListGenerated { .. }
@@ -3473,6 +3471,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPushComplete { .. }
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
+            | OperationSuccess::NoPackageToDeploy { .. }
             | OperationSuccess::SyncNothingToPush { .. } => None,
             // A spec a listing refuses is not work refused: `package list` reports
             // it as a gap, and `spec list` shows it. Counting it here would fail a
@@ -3514,6 +3513,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPushComplete { .. }
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
+            | OperationSuccess::NoPackageToDeploy { .. }
             | OperationSuccess::SyncNothingToPush { .. }
             | OperationSuccess::SyncStatusReported { .. } => None,
         }
@@ -3547,6 +3547,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPushComplete { .. }
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
+            | OperationSuccess::NoPackageToDeploy { .. }
             | OperationSuccess::SyncNothingToPush { .. }
             | OperationSuccess::SyncStatusReported { .. } => None,
         }
@@ -3574,6 +3575,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPushComplete { .. }
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
+            | OperationSuccess::NoPackageToDeploy { .. }
             | OperationSuccess::SyncNothingToPush { .. }
             | OperationSuccess::SyncStatusReported { .. } => None,
             OperationSuccess::PackageStatusChecked { gaps, .. }
@@ -3703,6 +3705,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPushComplete { .. }
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
+            | OperationSuccess::NoPackageToDeploy { .. }
             | OperationSuccess::SyncNothingToPush { .. } => Outcome::Clean,
             // Drift is beside what status is asked for, so finding it is an
             // answer, while a check that failed left part of the answer out.
@@ -3738,6 +3741,7 @@ impl OperationSuccess {
             | OperationSuccess::SyncPushComplete { .. }
             | OperationSuccess::SyncPullComplete { .. }
             | OperationSuccess::SyncPullUpToDate { .. }
+            | OperationSuccess::NoPackageToDeploy { .. }
             | OperationSuccess::SyncNothingToPush { .. }
             | OperationSuccess::SyncStatusReported { .. } => None,
         }
@@ -3811,6 +3815,7 @@ impl OperationSuccess {
                 steps_completed, ..
             } => Some(*steps_completed),
             OperationSuccess::DotfilesListed { .. }
+            | OperationSuccess::NoPackageToDeploy { .. }
             | OperationSuccess::SyncStatusReported { .. } => None,
         }
     }
@@ -4235,8 +4240,6 @@ pub enum Cancellation {
     Operation,
     /// A deploy.
     Deploy,
-    /// The deploy that follows an install, once the install had ended.
-    DeployAfterInstall,
     /// A drift check.
     DriftCheck,
 }
@@ -4249,7 +4252,6 @@ impl Composed for Cancellation {
             Self::BeforeStart => "Operation canceled before start",
             Self::Operation => "Operation canceled",
             Self::Deploy => "Deploy canceled",
-            Self::DeployAfterInstall => "Deploy canceled after the install had ended",
             Self::DriftCheck => "Drift check canceled",
         })
     }
@@ -4614,6 +4616,15 @@ pub enum PackageEvent {
     DotfileEntriesPlanned {
         operation_info: OperationInfo,
         entries: Vec<PlannedEntry>,
+    },
+
+    /// The packages of an install whose dotfiles the deploy after it leaves out, by
+    /// reason and then by name. Sent once, before the first entry's event, and only
+    /// when there are any. A package with no dotfiles in the environment, or whose
+    /// spec could not be used, is not here.
+    DotfilesLeftOut {
+        operation_info: OperationInfo,
+        packages: Vec<LeftOut>,
     },
 
     /// The events for this package's dotfile entries follow, up to the next of

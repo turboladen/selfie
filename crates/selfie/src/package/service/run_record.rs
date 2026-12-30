@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use indexmap::IndexMap;
 
-use crate::package::event::{NotDeployed, NotDeployedReason, Settled};
+use crate::package::event::{NotDeployedReason, Settled};
 
 /// Every package an install run came to know of, with the strongest thing it
 /// learned about each, and the latest of two as strong.
@@ -19,6 +19,8 @@ pub(crate) struct RunRecord {
     /// The package whose failure stopped each one that failed or was not tried,
     /// which can be itself. Keyed as `packages` is.
     failures: HashMap<String, String>,
+    /// Whether the run read a spec that made no package part of it.
+    read_another_spec: bool,
 }
 
 /// What a run knows about one package.
@@ -76,7 +78,7 @@ pub(crate) struct Coverage {
     /// The packages that ended the run installed.
     pub(crate) installed: Vec<String>,
     /// Every other package of the run, by reason and then by name.
-    pub(crate) left_out: Vec<NotDeployed>,
+    pub(crate) left_out: Vec<(String, NotDeployedReason)>,
 }
 
 impl RunRecord {
@@ -139,6 +141,16 @@ impl RunRecord {
             .is_some_and(|known| known.strength() > Known::NoCheckAnswer.strength())
     }
 
+    /// Record that the run read a spec, for a run that may cover no package.
+    pub(super) fn read_a_spec(&mut self) {
+        self.read_another_spec = true;
+    }
+
+    /// Whether the run read any spec.
+    pub(crate) fn has_read_a_spec(&self) -> bool {
+        self.read_another_spec || !self.packages.is_empty()
+    }
+
     /// The packages a deploy after the run covers, and those it leaves out.
     pub(crate) fn into_coverage(self) -> Coverage {
         let mut coverage = Coverage {
@@ -148,15 +160,12 @@ impl RunRecord {
         for (package_name, known) in self.packages.into_values() {
             match known.left_out() {
                 None => coverage.installed.push(package_name),
-                Some(reason) => coverage.left_out.push(NotDeployed {
-                    package_name,
-                    reason,
-                }),
+                Some(reason) => coverage.left_out.push((package_name, reason)),
             }
         }
         coverage
             .left_out
-            .sort_by_cached_key(|left| (left.reason, left.package_name.to_lowercase()));
+            .sort_by_cached_key(|(name, reason)| (*reason, name.to_lowercase()));
         coverage
     }
 
@@ -198,10 +207,6 @@ mod tests {
             installed,
             left_out,
         } = record.into_coverage();
-        let left_out = left_out
-            .into_iter()
-            .map(|left| (left.package_name, left.reason))
-            .collect();
         (installed, left_out)
     }
 

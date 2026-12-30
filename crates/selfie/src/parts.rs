@@ -215,31 +215,37 @@ impl SuggestedCommand {
         use crate::package::event::OperationType;
 
         let name = operation.package_name.as_str();
-        let (subcommand, flags) = match operation.operation_type {
-            OperationType::PackageInstall => {
-                let asked = operation.context.install;
-                let flags = [
-                    // `--all` installs no recommends and refuses the flag that says so.
-                    (asked.skip_recommends && !name.is_empty(), "--no-recommends"),
-                    (asked.deploy_dotfiles, "--deploy-dotfiles"),
-                    (name.is_empty(), "--all"),
-                ];
-                (Subcommand::PackageInstall, flags.to_vec())
+        match operation.operation_type {
+            OperationType::PackageInstall => Self::install(name, operation.context.install),
+            OperationType::PackageCheck if !name.is_empty() => {
+                crate::fs::shell_operand(name).map(|word| Self {
+                    program: Program::Selfie(Subcommand::PackageCheck),
+                    word,
+                })
             }
-            OperationType::PackageCheck if !name.is_empty() => (Subcommand::PackageCheck, vec![]),
-            _ => return None,
-        };
+            _ => None,
+        }
+    }
+
+    /// The command that installs the package `name` as `asked`, or every package
+    /// when `name` is empty. `None` when `name` holds NUL.
+    pub(crate) fn install(name: &str, asked: crate::package::event::InstallAsked) -> Option<Self> {
         // Flags stand first, since everything after a `--` is read as an operand.
-        let mut words: Vec<String> = flags
-            .into_iter()
-            .filter(|(given, _)| *given)
-            .map(|(_, flag)| flag.to_string())
-            .collect();
+        // `--all` installs no recommends and refuses the flag that says so.
+        let mut words: Vec<String> = [
+            (asked.skip_recommends && !name.is_empty(), "--no-recommends"),
+            (asked.deploy_dotfiles, "--deploy-dotfiles"),
+            (name.is_empty(), "--all"),
+        ]
+        .into_iter()
+        .filter(|(given, _)| *given)
+        .map(|(_, flag)| flag.to_string())
+        .collect();
         if !name.is_empty() {
             words.push(crate::fs::shell_operand(name)?);
         }
         Some(Self {
-            program: Program::Selfie(subcommand),
+            program: Program::Selfie(Subcommand::PackageInstall),
             word: words.join(" "),
         })
     }

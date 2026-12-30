@@ -6,14 +6,17 @@
 //! take the default rendering.
 
 use crate::received;
-use crate::terminal_text::{Command, DisplayPath, Name, Output, Prose, Shown, lit, noted, shown};
+use crate::terminal_text::{
+    Command, DisplayPath, Literal, Name, Output, Prose, Shown, lit, noted, shown,
+};
 use futures::StreamExt;
 use selfie::commands::{LONGEST_WORD, LineCut};
 use selfie::package::{
     event::{
         BulkOutcome, CollectionRefusal, ConflictReport, ConsoleOutput, DotfileSource, DriftType,
-        EventStream, NotDeployed, NotDeployedReason, OperationInfo, OperationResult, OperationType,
-        Outcome, PackageEvent, RefusedPackage, Settled, SkipReason, StepId, StepKind, Warning,
+        EventStream, LeftOut, NotDeployedReason, OperationInfo, OperationResult, OperationSuccess,
+        OperationType, Outcome, PackageEvent, RefusedPackage, Settled, SkipReason, StepId,
+        StepKind, Warning,
     },
     port::{PackageError, PackageParseKind},
 };
@@ -532,6 +535,10 @@ impl EventProcessor {
                 self.display.plan_entry_columns(&entries);
             }
 
+            PackageEvent::DotfilesLeftOut { packages, .. } => {
+                print_left_out(&self.display, &packages);
+            }
+
             // Printed above the package's first row, so a package with nothing to
             // show prints nothing.
             PackageEvent::DotfilesOfPackage { package_name, .. } => {
@@ -768,6 +775,12 @@ impl EventProcessor {
             OperationResult::Success(success) => {
                 let outcome = success.outcome();
                 let line = received::success(&success);
+                // Unmarked by its clean outcome, whose check mark would read as a
+                // deploy that went well.
+                if matches!(success, OperationSuccess::NoPackageToDeploy { .. }) {
+                    self.display.print_info(line);
+                    return;
+                }
                 if outcome == Outcome::Failed {
                     self.display
                         .collect_error(ErrorDetail::of(operation_info, line.clone()));
@@ -948,14 +961,6 @@ impl EventProcessor {
                     }
                 }
             }
-            // Each half reads as it does when it is run by itself.
-            OperationResult::InstallAndDeploy(both) => {
-                self.print_completed(operation_info, both.install);
-                print_not_deployed(&self.display, &both.not_deployed);
-                if let Some(deploy) = both.deploy {
-                    self.print_completed(operation_info, deploy);
-                }
-            }
         }
     }
 
@@ -984,17 +989,25 @@ impl EventProcessor {
 }
 
 /// Name each package in `left` on stderr, with the command that deploys its
-/// dotfiles where only its check kept the run from it.
-pub(crate) fn print_not_deployed(display: &DisplayManager, left: &[NotDeployed]) {
-    let not_installed: Vec<Name> = left
+/// dotfiles.
+fn print_left_out(display: &DisplayManager, left: &[LeftOut]) {
+    // One line for all of them, since one command, the install itself, settles them.
+    let not_installed: Vec<&LeftOut> = left
         .iter()
         .filter(|package| package.reason == NotDeployedReason::NotInstalled)
-        .map(|package| Name::new(&package.package_name))
         .collect();
-    if !not_installed.is_empty() {
-        display.print_warning(shown!(
+    if let Some(first) = not_installed.first() {
+        let names = not_installed
+            .iter()
+            .map(|package| Name::new(&package.package_name));
+        let line = shown!(
             "Dotfiles not deployed for packages this run neither installed nor found installed: {}",
-            crate::formatters::comma_joined(not_installed)
+            crate::formatters::comma_joined(names)
+        );
+        display.print_warning(with_command(
+            line,
+            lit!("Install and deploy again with"),
+            first.command.as_ref(),
         ));
     }
     for package in left {
@@ -1008,10 +1021,19 @@ pub(crate) fn print_not_deployed(display: &DisplayManager, left: &[NotDeployed])
             Name::new(&package.package_name),
             why
         );
-        display.print_warning(match received::deploy_command(&package.package_name) {
-            Some(command) => noted(shown!("{}. Deploy them with: {}", line, command), &command),
-            None => line,
-        });
+        display.print_warning(with_command(
+            line,
+            lit!("Deploy them with"),
+            package.command.as_ref(),
+        ));
+    }
+}
+
+// `line` followed by a sentence offering `command`, which `lead` introduces.
+fn with_command(line: Shown, lead: Literal, command: Option<&SuggestedCommand>) -> Shown {
+    match command.map(crate::sentence::suggested) {
+        Some(command) => noted(shown!("{}. {}: {}", line, lead, command), &command),
+        None => shown!("{}. No command can carry its name", line),
     }
 }
 
@@ -1364,23 +1386,34 @@ mod tests {
         assert!(display.take_package(Channel::Stderr).is_some());
     }
 
-    // Each package left out is named once, and only one its check kept out comes
-    // with a command.
+    // Each package left out is named once, with a command that deploys its dotfiles.
+    // Those not installed share the one that runs the install again.
     #[test]
     fn packages_left_out_are_named_with_the_command_that_deploys_them() {
         let display = DisplayManager::new(false);
+        let again = {
+            let mut install =
+                test_common::create_test_operation_info("package_install", "app", "test");
+            install.context.install.deploy_dotfiles = true;
+            SuggestedCommand::for_operation(&install)
+        };
         let left = [
-            ("a", NotDeployedReason::NotInstalled),
-            ("b", NotDeployedReason::NoCheckCommand),
-            ("c", NotDeployedReason::NoCheckAnswer),
-            ("d", NotDeployedReason::NotInstalled),
+            ("a", NotDeployedReason::NotInstalled, again.clone()),
+            ("d", NotDeployedReason::NotInstalled, again),
+            (
+                "b",
+                NotDeployedReason::NoCheckCommand,
+                SuggestedCommand::deploy("b"),
+            ),
+            ("c", NotDeployedReason::NoCheckAnswer, None),
         ]
-        .map(|(name, reason)| NotDeployed {
+        .map(|(name, reason, command)| LeftOut {
             package_name: name.to_string(),
             reason,
+            command,
         });
 
-        print_not_deployed(&display, &left);
+        print_left_out(&display, &left);
 
         let printed: Vec<String> = display
             .printed()
@@ -1388,15 +1421,21 @@ mod tests {
             .map(|(_, line)| line)
             .collect();
         assert_eq!(printed.len(), 3, "{printed:?}");
-        assert!(printed[0].ends_with("installed: a, d"), "{printed:?}");
+        assert!(
+            printed[0].ends_with(
+                "installed: a, d. Install and deploy again with: \
+                 selfie package install --deploy-dotfiles app"
+            ),
+            "{printed:?}"
+        );
         assert!(printed[1].contains("no check command"), "{printed:?}");
         assert!(
-            printed[1].ends_with("selfie dotfiles deploy b"),
+            printed[1].ends_with("Deploy them with: selfie dotfiles deploy b"),
             "{printed:?}"
         );
         assert!(printed[2].contains("gave no answer"), "{printed:?}");
         assert!(
-            printed[2].ends_with("selfie dotfiles deploy c"),
+            printed[2].ends_with("No command can carry its name"),
             "{printed:?}"
         );
     }

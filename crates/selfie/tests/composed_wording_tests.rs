@@ -106,6 +106,7 @@ const SUCCESSES: &[&str] = &[
     "Pushed 2 commits to remote",
     "Pulled 1 commit from remote (updated: tool, tool; removed: tool)",
     "Already up to date with remote",
+    "No dotfiles deployed: the install neither installed a package nor found one installed",
     "Nothing to push — working tree is clean",
     "Sync status complete, but 1 refusal(s) left dotfiles unchecked",
 ];

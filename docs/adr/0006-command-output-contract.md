@@ -14,7 +14,9 @@ runs are Found, and by
 [0011](0011-an-install-run-settles-each-package-once-and-installs-recommends-in-order.md), which
 adds one line to what §5 prints at default verbosity, and by
 [0023](0023-a-bulk-install-tries-each-package-once-and-follows-no-recommends.md), which decides what
-an install of every package reports. 0008, 0009 and 0011 change no verdict or exit code.
+an install of every package reports, and by
+[0024](0024-an-install-that-deploys-dotfiles-is-two-operations.md), which decides what an install
+that deploys dotfiles reports. 0008, 0009 and 0011 change no verdict or exit code.
 
 ## Context
 

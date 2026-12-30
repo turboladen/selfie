@@ -6,7 +6,7 @@ pub mod common;
 use std::fs;
 
 use common::{
-    CLEAN, FAILED, SELFIE_ENV, USAGE, run_sandboxed, run_sandboxed_with_env,
+    CLEAN, FAILED, SELFIE_ENV, USAGE, run_sandboxed, run_sandboxed_with_env, sandboxed_std_command,
     setup_test_config_with_state_directory, shown,
 };
 use tempfile::TempDir;
@@ -41,8 +41,9 @@ fn target(home: &TempDir, name: &str) -> Option<String> {
     fs::read_to_string(home.path().join(format!(".{name}rc"))).ok()
 }
 
-// Each package's rows stand under its name, in the order the packages settled,
-// and a package with nothing to show has no line of its own.
+// The install is reported in full first, its result included. Then each package's
+// rows stand under its name, dependencies first, and a package with nothing to show
+// has no line of its own.
 #[test]
 fn an_install_deploys_its_packages_dotfiles_under_their_names() {
     let home = app_and_lib();
@@ -52,14 +53,27 @@ fn an_install_deploys_its_packages_dotfiles_under_their_names() {
     assert_eq!(out.code, Some(CLEAN), "{}", shown(&out));
     assert_eq!(target(&home, "app").as_deref(), Some("from the repo\n"));
     assert_eq!(target(&home, "lib").as_deref(), Some("from the repo\n"));
-    let order: Vec<_> = ["Dotfiles of lib:", "/.librc", "Dotfiles of app:", "/.apprc"]
-        .iter()
-        .map(|text| {
-            out.stdout
-                .find(text)
-                .unwrap_or_else(|| panic!("{text}: {out:?}"))
-        })
-        .collect();
+    let plain = run_sandboxed(&app_and_lib(), &["package", "install", "app"]);
+    assert!(out.stdout.starts_with(&plain.stdout), "{}", out.stdout);
+    assert!(
+        plain.stdout.contains("completed successfully"),
+        "{}",
+        plain.stdout
+    );
+    let order: Vec<_> = [
+        "Dotfiles of lib:",
+        "/.librc",
+        "Dotfiles of app:",
+        "/.apprc",
+        "Dotfiles deployed",
+    ]
+    .iter()
+    .map(|text| {
+        out.stdout
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {out:?}"))
+    })
+    .collect();
     assert!(order.is_sorted(), "{}", out.stdout);
 
     let again = run_sandboxed(&home, &["package", "install", "app", FLAG]);
@@ -206,11 +220,54 @@ fn a_failed_install_deploys_the_rest_and_names_what_it_left_out() {
     assert_eq!(target(&home, "app"), None);
     assert!(
         out.stderr.contains(
-            "Dotfiles not deployed for packages this run neither installed nor found installed: app, bad"
+            "Dotfiles not deployed for packages this run neither installed nor found installed: app, bad. \
+             Install and deploy again with: selfie package install --deploy-dotfiles app"
         ),
         "{}",
         out.stderr
     );
+}
+
+// `--all` repeats each post-install note once the deploy is over, after its result
+// and the advice for a conflict. One package's note prints once, as it installs.
+#[test]
+fn the_notes_are_repeated_after_everything_the_deploy_says() {
+    // One file takes both streams, so their lines keep the order they printed in.
+    let interleaved = |what: &str| {
+        let home = app_and_lib();
+        let spec = home.path().join("packages/app.yml");
+        let noted = fs::read_to_string(&spec).unwrap() + "post_install_note: Restart the shell\n";
+        fs::write(spec, noted).unwrap();
+        fs::write(home.path().join(".librc"), "mine\n").unwrap();
+        let log = home.path().join("log");
+        let file = fs::File::create(&log).unwrap();
+        let status = sandboxed_std_command(&home)
+            .args(["package", "install", what, FLAG])
+            .stdin(std::process::Stdio::null())
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
+            .status()
+            .unwrap();
+        let log = fs::read_to_string(log).unwrap();
+        assert_eq!(status.code(), Some(CLEAN), "{log}");
+        log
+    };
+
+    let log = interleaved("--all");
+    assert_eq!(log.matches("Restart the shell").count(), 2, "{log}");
+    let order: Vec<_> = [
+        "Installed 2 packages",
+        "Dotfiles deployed in",
+        "Suggestion: ",
+        "app: Restart the shell",
+    ]
+    .iter()
+    .map(|text| log.find(text).unwrap_or_else(|| panic!("{text}: {log}")))
+    .collect();
+    assert!(order.is_sorted(), "{log}");
+
+    let log = interleaved("app");
+    assert_eq!(log.matches("Restart the shell").count(), 1, "{log}");
 }
 
 // The help for a spec with no entry here is the one a plain install gives, and
@@ -235,6 +292,9 @@ fn an_environment_error_keeps_its_help() {
         "{}",
         out.stderr
     );
+    assert_eq!(target(&home, "other"), None);
+    // Not marked as a deploy that went well.
+    assert!(out.stdout.contains("ℹ No dotfiles deployed"), "{out:?}");
 }
 
 #[test]

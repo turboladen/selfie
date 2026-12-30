@@ -62,6 +62,12 @@ where
         Err(failure) => return OperationResult::Failure(*failure),
     };
 
+    // A spec with no entry for this environment, or one refused whole, makes no
+    // package part of the run.
+    if !scan.environment_stats.is_empty() || !scan.refused.is_empty() {
+        record.read_a_spec();
+    }
+
     // Named by its file, as everything else in the run is. The `name:` field can be
     // another package's.
     let scan_gaps: Vec<(&str, Gap)> = scan

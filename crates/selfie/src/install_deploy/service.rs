@@ -1,29 +1,31 @@
 //! The [`InstallDeployService`] port's adapter.
 
-use std::sync::Arc;
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     commands::CommandRunner,
     dotfile_service::{
-        port::{ConflictResolver, DeployOptions},
-        service::{DotfileServiceImpl, Selection},
+        port::DeployOptions,
+        service::{Deployer, DotfileServiceImpl, Selection},
     },
     fs::filesystem::FileSystem,
     git::GitStatusProvider,
     package::{
         InstallOptions,
         event::{
-            Cancellation, EventSender, EventStream, InstallAndDeploy, InstallAsked,
-            OperationContext, OperationFailure, OperationResult, create_settling_event_stream,
-            metadata::OperationType,
+            Cancellation, EventSender, EventStream, LeftOut, NotDeployedReason, OperationContext,
+            OperationFailure, OperationResult, OperationSuccess, PackageEvent, Settle,
+            create_event_stream, create_settling_event_stream, metadata::OperationType,
         },
         port::PackageRepository,
-        service::{Coverage, PackageServiceImpl, ProgressTracker, RunRecord},
+        service::{Coverage, InstallRun, PackageServiceImpl, RunRecord},
     },
-    privilege::Privilege,
+    parts::SuggestedCommand,
+    privilege::{Privilege, SudoRefusal},
 };
 
-use super::port::InstallDeployService;
+use super::port::{DeployStep, InstallDeployService, InstallThenDeploy};
 
 /// Concrete implementation of the [`InstallDeployService`] trait, over the
 /// package service that installs and the dotfile service that deploys.
@@ -31,12 +33,6 @@ use super::port::InstallDeployService;
 pub struct InstallDeployServiceImpl<R, F, CR, G, P> {
     packages: PackageServiceImpl<R, CR, G>,
     dotfiles: DotfileServiceImpl<R, F, CR, P>,
-}
-
-/// What a run installs.
-enum Install {
-    One(String, InstallOptions),
-    All { dry_run: bool },
 }
 
 impl<R, F, CR, G, P> InstallDeployServiceImpl<R, F, CR, G, P>
@@ -50,7 +46,7 @@ where
     /// Create the service over `packages` and `dotfiles`.
     ///
     /// Build both over the same configuration and cancellation token, or a
-    /// cancel stops only one half of a run.
+    /// cancel stops only one of the two.
     pub fn new(
         packages: PackageServiceImpl<R, CR, G>,
         dotfiles: DotfileServiceImpl<R, F, CR, P>,
@@ -58,152 +54,195 @@ where
         Self { packages, dotfiles }
     }
 
-    fn run(
-        &self,
-        install: Install,
-        conflict_resolver: Option<Arc<dyn ConflictResolver>>,
-    ) -> EventStream {
-        let deployer = self.dotfiles.deployer();
-        let packages = self.packages.clone();
-
-        create_settling_event_stream(move |tx, settle| async move {
-            let (package_name, skip_recommends) = match &install {
-                Install::One(name, options) => (name.clone(), options.skip_recommends),
-                Install::All { .. } => (String::new(), false),
-            };
-            let sender = EventSender::new_with_context(
-                tx,
-                OperationType::PackageInstall,
-                package_name,
-                packages.config().environment().to_string(),
-                OperationContext {
-                    install: InstallAsked {
-                        skip_recommends,
-                        deploy_dotfiles: true,
-                    },
-                    ..OperationContext::default()
-                },
-            );
-            let token = packages.cancellation_token();
-            if token.is_cancelled() {
-                return sender.send_canceled(Cancellation::BeforeStart).await;
+    // Install `what`, and leave the deploy ready to start on what the install finds.
+    fn run(&self, what: InstallRun) -> InstallThenDeploy {
+        let operation = what.operation(true);
+        // Asked before the install, since a run that installs and then refuses to
+        // write the dotfiles has done half of what was asked.
+        let deployer = match self.dotfiles.deployer() {
+            Ok(deployer) => deployer,
+            Err(refusal) => {
+                let environment = self.packages.config().environment().to_string();
+                let token = self.packages.cancellation_token().clone();
+                return InstallThenDeploy {
+                    install: refused(operation, environment, refusal, token),
+                    deploy: DeployStep::new(|_| None),
+                };
             }
-            sender.send_started().await;
-            // Before the install, since a run that installs and then refuses to
-            // write the dotfiles has done half of what was asked.
-            let deployer = match deployer {
-                Ok(deployer) => deployer,
-                Err(refusal) => {
-                    let failure = OperationFailure::Privilege(refusal);
-                    return sender
-                        .send_completed(OperationResult::Failure(failure))
-                        .await;
-                }
-            };
+        };
+        let dry_run = matches!(what, InstallRun::All { dry_run: true });
 
-            let mut record = RunRecord::default();
-            let (result, dry_run) = match &install {
-                Install::One(name, options) => {
-                    let mut progress =
-                        ProgressTracker::new(PackageServiceImpl::<R, CR, G>::INSTALL_STEPS);
-                    let result = packages
-                        .run_install(name, options, &sender, &mut progress, &mut record)
-                        .await;
-                    (result, false)
-                }
-                Install::All { dry_run } => {
-                    let mut progress =
-                        ProgressTracker::new(PackageServiceImpl::<R, CR, G>::INSTALL_ALL_STEPS);
-                    let result = packages
-                        .run_install_all(*dry_run, &sender, &mut progress, &mut record)
-                        .await;
-                    (result, *dry_run)
-                }
+        // The record is sent before the install's result is, so a consumer that has
+        // the result always finds it. An install that is canceled or dies sends none.
+        let (hand_over, mut handed_over) = oneshot::channel();
+        let install = self.packages.start_install(what, true, |record| {
+            let _ = hand_over.send(record);
+        });
+        let environment = self.packages.config().environment().to_string();
+        let token = self.packages.cancellation_token().clone();
+        let deploy = DeployStep::new(move |conflict_resolver| {
+            let record = handed_over.try_recv().ok()?;
+            if !record.has_read_a_spec() {
+                return None;
+            }
+            let options = DeployOptions {
+                dry_run,
+                auto_accept: false,
+                conflict_resolver,
             };
-            if token.is_cancelled() {
-                return sender.send_canceled(Cancellation::Operation).await;
-            }
+            let run = DeployRun {
+                deployer,
+                options,
+                record,
+                operation,
+                environment,
+                token,
+            };
+            Some(create_settling_event_stream(|tx, settle| {
+                run.deploy(tx, settle)
+            }))
+        });
+        InstallThenDeploy { install, deploy }
+    }
+}
 
-            // Collected here, after the install, so the deploy reads each spec and
-            // source as the install commands left them.
-            let collected = deployer.collect();
-            if token.is_cancelled() {
-                return sender.send_canceled(Cancellation::DeployAfterInstall).await;
+// The events of an install that `refusal` keeps from starting, or a cancel that came
+// before it.
+fn refused(
+    (package_name, context): (String, OperationContext),
+    environment: String,
+    refusal: SudoRefusal,
+    token: CancellationToken,
+) -> EventStream {
+    create_event_stream(move |tx| async move {
+        let sender = EventSender::new_with_context(
+            tx,
+            OperationType::PackageInstall,
+            package_name,
+            environment,
+            context,
+        );
+        if token.is_cancelled() {
+            return sender.send_canceled(Cancellation::BeforeStart).await;
+        }
+        sender.send_started().await;
+        let failure = OperationFailure::Privilege(refusal);
+        sender
+            .send_completed(OperationResult::Failure(failure))
+            .await;
+    })
+}
+
+/// The deploy of what an install left installed.
+struct DeployRun<R, F, CR> {
+    deployer: Deployer<R, F, CR>,
+    options: DeployOptions,
+    record: RunRecord,
+    /// The install's package and what it was asked for.
+    operation: (String, OperationContext),
+    environment: String,
+    token: CancellationToken,
+}
+
+impl<R, F, CR> DeployRun<R, F, CR>
+where
+    R: PackageRepository,
+    F: FileSystem,
+    CR: CommandRunner,
+{
+    async fn deploy(self, tx: mpsc::Sender<PackageEvent>, settle: Settle) {
+        let (package_name, context) = self.operation;
+        let install_again = SuggestedCommand::install(&package_name, context.install);
+        let sender = EventSender::new_with_context(
+            tx,
+            OperationType::DotfileDeploy,
+            package_name,
+            self.environment,
+            context,
+        );
+        sender.send_started().await;
+
+        // Collected here, after the install, so the deploy reads each spec and
+        // source as the install commands left them.
+        let collected = self.deployer.collect();
+        if self.token.is_cancelled() {
+            return sender.send_canceled(Cancellation::Deploy).await;
+        }
+        let collected = match collected {
+            Ok(collected) => collected,
+            // Which packages have dotfiles is unknown, so none is named, and the
+            // failure speaks for them all.
+            Err(error) => {
+                let failure = OperationFailure::PackageList(error);
+                return sender
+                    .send_completed(OperationResult::Failure(failure))
+                    .await;
             }
-            let Coverage {
-                installed,
-                mut left_out,
-            } = record.into_coverage();
-            let deploy = match collected {
-                Ok(collected) => {
-                    // A package with nothing to deploy here lost nothing, and the
-                    // install's own result already says what became of it.
-                    left_out.retain(|left| deployer.has_dotfiles(&collected, &left.package_name));
-                    if installed.is_empty() {
-                        None
-                    } else {
-                        let options = DeployOptions {
-                            dry_run,
-                            auto_accept: false,
-                            conflict_resolver,
-                        };
-                        let selection = Selection::Installed(installed);
-                        let deployed = deployer
-                            .deploy(collected, selection, &options, &sender, &settle)
-                            .await;
-                        if deployed.is_none() {
-                            return sender.send_canceled(Cancellation::DeployAfterInstall).await;
-                        }
-                        deployed
+        };
+
+        let Coverage {
+            installed,
+            left_out,
+        } = self.record.into_coverage();
+        // A package with nothing to deploy here lost nothing, and the install's own
+        // result already says what became of it.
+        let left_out: Vec<LeftOut> = left_out
+            .into_iter()
+            .filter(|(name, _)| self.deployer.has_dotfiles(&collected, name))
+            .map(|(package_name, reason)| LeftOut {
+                command: match reason {
+                    NotDeployedReason::NotInstalled => install_again.clone(),
+                    NotDeployedReason::NoCheckCommand | NotDeployedReason::NoCheckAnswer => {
+                        SuggestedCommand::deploy(&package_name)
                     }
-                }
-                Err(error) => {
-                    // Which packages have dotfiles is unknown, so none is named, and
-                    // the failure speaks for them all.
-                    left_out.clear();
-                    Some(OperationResult::Failure(OperationFailure::PackageList(
-                        error,
-                    )))
-                }
-            };
-            sender
-                .send_completed(OperationResult::InstallAndDeploy(Box::new(
-                    InstallAndDeploy {
-                        install: result,
-                        deploy,
-                        not_deployed: left_out,
-                    },
-                )))
-                .await;
-        })
+                },
+                package_name,
+                reason,
+            })
+            .collect();
+        if !left_out.is_empty() {
+            sender.send_dotfiles_left_out(left_out).await;
+        }
+
+        let result = if installed.is_empty() {
+            // With no deploy to notice it, a cancel since the last look is looked
+            // for here.
+            (!self.token.is_cancelled()).then_some(OperationResult::Success(
+                OperationSuccess::NoPackageToDeploy {
+                    dry_run: self.options.dry_run,
+                },
+            ))
+        } else {
+            self.deployer
+                .deploy(
+                    collected,
+                    Selection::Installed(installed),
+                    &self.options,
+                    &sender,
+                    &settle,
+                )
+                .await
+        };
+        match result {
+            Some(result) => sender.send_completed(result).await,
+            None => sender.send_canceled(Cancellation::Deploy).await,
+        }
     }
 }
 
 impl<R, F, CR, G, P> InstallDeployService for InstallDeployServiceImpl<R, F, CR, G, P>
 where
-    R: PackageRepository + Clone + 'static,
-    F: FileSystem + Clone + Send + Sync + 'static,
-    CR: CommandRunner + Clone + 'static,
-    G: GitStatusProvider + Clone + 'static,
+    R: PackageRepository + Clone + std::fmt::Debug + Send + Sync + 'static,
+    F: FileSystem + Clone + std::fmt::Debug + Send + Sync + 'static,
+    CR: CommandRunner + Clone + std::fmt::Debug + Send + Sync + 'static,
+    G: GitStatusProvider + Clone + std::fmt::Debug + Send + Sync + 'static,
     P: Privilege + Send + Sync,
 {
-    async fn install(
-        &self,
-        package_name: &str,
-        options: InstallOptions,
-        conflict_resolver: Option<Arc<dyn ConflictResolver>>,
-    ) -> EventStream {
-        self.run(
-            Install::One(package_name.to_string(), options),
-            conflict_resolver,
-        )
+    async fn install(&self, package_name: &str, options: InstallOptions) -> InstallThenDeploy {
+        self.run(InstallRun::One(package_name.to_string(), options))
     }
 
-    async fn install_all(
-        &self,
-        dry_run: bool,
-        conflict_resolver: Option<Arc<dyn ConflictResolver>>,
-    ) -> EventStream {
-        self.run(Install::All { dry_run }, conflict_resolver)
+    async fn install_all(&self, dry_run: bool) -> InstallThenDeploy {
+        self.run(InstallRun::All { dry_run })
     }
 }
