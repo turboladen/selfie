@@ -162,6 +162,23 @@ impl Composed for DeployStop {
     }
 }
 
+/// The warning for a package asked for by name that has no dotfiles in
+/// `environment`. `so` is what that leaves the command, such as "nothing to
+/// deploy".
+pub(super) fn no_dotfiles_here<'a>(
+    package: &'a Package,
+    environment: &'a str,
+    so: &'static str,
+) -> Parts<'a> {
+    Parts::new()
+        .text("Package '")
+        .name(package.label())
+        .text("' has no dotfiles for environment '")
+        .name(environment)
+        .text("'; ")
+        .text(so)
+}
+
 /// How one entry ended, for the loop to tally once.
 pub(super) enum EntryOutcome {
     Deployed,
@@ -427,10 +444,12 @@ where
                 .await;
             }
             Scope::Named(_, refusals) | Scope::Installed { refusals, .. } => {
-                let places: Vec<_> = refusals
-                    .iter()
-                    .map(crate::package::collect::unchecked::Unchecked::from)
-                    .collect();
+                let places = crate::package::collect::unchecked::beside(
+                    refusals,
+                    catalog.packages,
+                    packages,
+                    config.environment(),
+                );
                 crate::package::collect::unchecked::send_unchecked_warnings(
                     sender,
                     &places,
@@ -540,14 +559,11 @@ where
             // answer.
             if matches!(scope, Scope::Named(..)) {
                 sender
-                    .send_warning(
-                        Parts::new()
-                            .text("Package '")
-                            .name(package.name())
-                            .text("' has no dotfiles for environment '")
-                            .name(config.environment())
-                            .text("'; nothing to deploy"),
-                    )
+                    .send_warning(no_dotfiles_here(
+                        package,
+                        config.environment(),
+                        "nothing to deploy",
+                    ))
                     .await;
             }
             continue;

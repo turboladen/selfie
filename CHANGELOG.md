@@ -71,6 +71,8 @@ use instead of replacing them.
   deployed that no entry deploys to. An entry never deployed is listed as `new` and counted apart. A
   file that already matches, but that selfie has no record of deploying, is listed as `matches` and
   is not drift.
+- `selfie dotfiles drift` and `selfie dotfiles list` take the name of one package or standalone
+  dotfile spec, and the MCP tools take `name`.
 - `selfie dotfiles track` brings an existing file under management, in a package with `--package` or
   as a spec of its own with `--name`, and asks which when you give neither. It writes the entry's
   `mode` when only you can access the file, or when your umask would give a new file another mode;

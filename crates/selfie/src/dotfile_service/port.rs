@@ -191,8 +191,8 @@ impl std::fmt::Debug for DeployOptions {
 ///
 /// Operations:
 /// - `deploy_all` / `deploy` — Deploy dotfiles to target locations
-/// - `check_drift` — Detect changes since last deploy
-/// - `list` — Every dotfile entry declared, without running anything
+/// - `check_drift` / `check_drift_of` — Detect changes since last deploy
+/// - `list` / `list_of` — Every dotfile entry declared, without running anything
 /// - `track_standalone` — Start tracking a file as a standalone dotfile
 /// - `track_for_package` — Add a file to an existing package's dotfiles
 #[cfg_attr(any(test, feature = "with_mocks"), mockall::automock)]
@@ -210,6 +210,15 @@ pub trait DotfileService: Send + Sync {
     /// Check for drift between deployed files and repo sources
     fn check_drift(&self) -> impl Future<Output = EventStream> + Send;
 
+    /// Check the one spec `name` names, package or standalone, for drift.
+    ///
+    /// The name is a spec file's name, ignoring case. Reports that spec's entries
+    /// and the orphans recorded for it, and counts nothing about any other spec.
+    /// A name no usable spec has fails as it does for [`deploy`](Self::deploy). A
+    /// spec with no dotfiles in this environment is a warning, and its orphans are
+    /// still reported.
+    fn check_drift_of(&self, name: &str) -> impl Future<Output = EventStream> + Send;
+
     /// Every dotfile entry declared across both directories.
     ///
     /// Reads files and runs nothing, so it cannot leak a provider's secret or
@@ -218,6 +227,14 @@ pub trait DotfileService: Send + Sync {
     /// than dropped, because a listing missing a package silently is one the
     /// caller reads as the whole picture.
     fn list(&self) -> impl Future<Output = EventStream> + Send;
+
+    /// The dotfile entries declared by the one spec `name` names, package or
+    /// standalone.
+    ///
+    /// The name is a spec file's name, ignoring case. The listing is empty when
+    /// the spec declares no dotfiles. A name no usable spec has fails as it does
+    /// for [`deploy`](Self::deploy).
+    fn list_of(&self, name: &str) -> impl Future<Output = EventStream> + Send;
 
     /// Track a file as a standalone dotfile.
     ///

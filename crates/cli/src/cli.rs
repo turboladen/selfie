@@ -10,7 +10,7 @@ use clap::{Args, ColorChoice, CommandFactory, FromArgMatches, Parser, Subcommand
 use clap_complete::engine::ArgValueCompleter;
 use selfie::{dotfile_service::port::TrackMode, fs::FileMode};
 
-use crate::completers::complete_package_names;
+use crate::completers::{complete_dotfile_spec_names, complete_package_names};
 use crate::display_manager::{Channel, colors_on};
 
 /// Selfie - A personal package manager
@@ -506,8 +506,16 @@ pub(crate) enum DotfilesSubcommands {
     /// unverified rather than compared, since checking it would run its
     /// resolving command.
     ///
+    /// With a name, checks the dotfiles of that one package or standalone spec.
+    ///
     /// Example: `selfie dotfiles drift`
-    Drift,
+    ///
+    /// Example: `selfie dotfiles drift neovim`
+    Drift {
+        /// Package or standalone dotfile spec to check (checks all if omitted)
+        #[arg(add = ArgValueCompleter::new(complete_dotfile_spec_names))]
+        name: Option<String>,
+    },
 
     /// List all dotfiles defined across packages
     ///
@@ -516,8 +524,16 @@ pub(crate) enum DotfilesSubcommands {
     /// entry's content is never resolved here: only its var names or command
     /// string are shown, never a value. An entry with a `mode` shows it.
     ///
+    /// With a name, lists the dotfiles of that one package or standalone spec.
+    ///
     /// Example: `selfie dotfiles list`
-    List,
+    ///
+    /// Example: `selfie dotfiles list neovim`
+    List {
+        /// Package or standalone dotfile spec to list (lists all if omitted)
+        #[arg(add = ArgValueCompleter::new(complete_dotfile_spec_names))]
+        name: Option<String>,
+    },
 
     /// Start tracking a config file
     ///
@@ -684,7 +700,7 @@ pub(crate) enum ConfigSubcommands {
 #[derive(Args, Debug, Clone)]
 pub(crate) struct DeployArgs {
     /// Specific package name (deploys all if omitted)
-    #[arg(add = ArgValueCompleter::new(complete_package_names))]
+    #[arg(add = ArgValueCompleter::new(complete_dotfile_spec_names))]
     pub(crate) name: Option<String>,
 
     /// Show what would change without writing. Does not resolve secret-bearing

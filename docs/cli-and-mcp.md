@@ -45,18 +45,19 @@ Only the MCP server has:
 
 These do the same thing under different names:
 
-| CLI                                                    | MCP                                                                            |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| `package install --no-recommends`                      | `skip_recommends` on `selfie_package_install`                                  |
-| `package install --deploy-dotfiles`, also with `--all` | `deploy_dotfiles` on `selfie_package_install` and `selfie_package_install_all` |
-| `dotfiles deploy --yes`                                | `auto_accept` on `selfie_dotfiles_deploy`                                      |
-| `package list --all-environments`                      | `all_environments` on `selfie_package_list`                                    |
-| `package list --not-installed`                         | `not_installed` on `selfie_package_list`                                       |
-| `spec validate --all`, `package installed-by --all`    | `selfie_spec_validate_all`, `selfie_package_installed_by_all`                  |
-| `package install --all`, with `--dry-run`              | `selfie_package_install_all`, with `dry_run`                                   |
-| `dotfiles track`: `--package`, `--name`                | `package`, `name` on `selfie_dotfiles_track`                                   |
-| `dotfiles track`: `--mode`, `--no-mode`                | `mode`, `no_mode` on `selfie_dotfiles_track`                                   |
-| `sync push --batch`, `--message`, `--push-waiting`     | `batch`, `message`, `push_waiting`                                             |
+| CLI                                                    | MCP                                                                                    |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `package install --no-recommends`                      | `skip_recommends` on `selfie_package_install`                                          |
+| `package install --deploy-dotfiles`, also with `--all` | `deploy_dotfiles` on `selfie_package_install` and `selfie_package_install_all`         |
+| `dotfiles deploy --yes`                                | `auto_accept` on `selfie_dotfiles_deploy`                                              |
+| `package list --all-environments`                      | `all_environments` on `selfie_package_list`                                            |
+| `package list --not-installed`                         | `not_installed` on `selfie_package_list`                                               |
+| `spec validate --all`, `package installed-by --all`    | `selfie_spec_validate_all`, `selfie_package_installed_by_all`                          |
+| `package install --all`, with `--dry-run`              | `selfie_package_install_all`, with `dry_run`                                           |
+| `dotfiles deploy`, `drift` and `list` with a name      | `name` on `selfie_dotfiles_deploy`, `selfie_dotfiles_drift` and `selfie_dotfiles_list` |
+| `dotfiles track`: `--package`, `--name`                | `package`, `name` on `selfie_dotfiles_track`                                           |
+| `dotfiles track`: `--mode`, `--no-mode`                | `mode`, `no_mode` on `selfie_dotfiles_track`                                           |
+| `sync push --batch`, `--message`, `--push-waiting`     | `batch`, `message`, `push_waiting`                                                     |
 
 These flags have no parameter:
 

@@ -26005,3 +26005,544 @@ mod secrets_in_the_repository {
         }
     }
 }
+
+// A drift check or a listing asked for one spec by name.
+mod one_spec_by_name {
+    use super::*;
+    use selfie::package::event::{DotfileListData, Outcome};
+
+    // Write `<name>.yml` in `dir`, deploying `<name>.conf` to a target of that
+    // name, and return the target.
+    fn spec(dirs: &TestDirs, dir: &Path, name: &str) -> PathBuf {
+        let source = format!("{name}.conf");
+        std::fs::write(dir.join(&source), "repo").unwrap();
+        let target = dirs.target_dir.join(&source);
+        create_package_with_dotfiles(dir, name, &[(&source, target.to_str().unwrap())]);
+        target
+    }
+
+    // Packages `alpha` and `beta` and the standalone `starship`, all deployed and
+    // then each changed at its target.
+    async fn three_drifted(dirs: &TestDirs) -> [PathBuf; 3] {
+        let targets = [
+            spec(dirs, &dirs.package_dir, "alpha"),
+            spec(dirs, &dirs.package_dir, "beta"),
+            spec(dirs, &dirs.dotfiles_dir, "starship"),
+        ];
+        let service = dirs.service_with_dotfiles();
+        collect_events(service.deploy_all(DeployOptions::default()).await).await;
+        for target in &targets {
+            std::fs::write(target, "edited").unwrap();
+        }
+        targets
+    }
+
+    async fn drift_of(dirs: &TestDirs, name: &str) -> Vec<PackageEvent> {
+        collect_events(dirs.service_with_dotfiles().check_drift_of(name).await).await
+    }
+
+    async fn list_of(dirs: &TestDirs, name: &str) -> Vec<PackageEvent> {
+        collect_events(dirs.service_with_dotfiles().list_of(name).await).await
+    }
+
+    fn drifted(events: &[PackageEvent]) -> Vec<&str> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                PackageEvent::DotfileDriftDetected { target, .. } => Some(target.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn orphaned(events: &[PackageEvent]) -> Vec<&str> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                PackageEvent::DotfileOrphaned { target, .. } => Some(target.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn outcome(events: &[PackageEvent]) -> Option<Outcome> {
+        get_operation_result(events).map(OperationResult::outcome)
+    }
+
+    fn listing(events: &[PackageEvent]) -> &DotfileListData {
+        events
+            .iter()
+            .find_map(|event| match event {
+                PackageEvent::DotfileListLoaded { dotfile_list, .. } => Some(dotfile_list),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no listing: {events:?}"))
+    }
+
+    fn listed(events: &[PackageEvent]) -> Vec<&str> {
+        listing(events).packages.iter().map(|p| p.name()).collect()
+    }
+
+    fn failure(events: &[PackageEvent]) -> String {
+        match get_operation_result(events) {
+            Some(OperationResult::Failure(failure)) => failure.to_string(),
+            other => panic!("expected a failure, got: {other:?}"),
+        }
+    }
+
+    // How many spec files the run said it could not load.
+    fn skipped_specs(events: &[PackageEvent]) -> usize {
+        events
+            .iter()
+            .filter(|event| matches!(event, PackageEvent::SpecSkipped { .. }))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn drift_checks_only_the_named_spec() {
+        let dirs = TestDirs::new();
+        let [alpha, _, starship] = three_drifted(&dirs).await;
+
+        for (name, target) in [
+            ("alpha", &alpha),
+            ("ALPHA", &alpha),
+            ("starship", &starship),
+        ] {
+            let events = drift_of(&dirs, name).await;
+            assert_eq!(drifted(&events), [target.to_str().unwrap()], "{name}");
+            assert_eq!(drift_summary(&events), (1, 1, 0), "{name}");
+            assert_eq!(outcome(&events), Some(Outcome::Found), "{name}");
+        }
+
+        let events = collect_events(dirs.service_with_dotfiles().check_drift().await).await;
+        assert_eq!(drift_summary(&events), (3, 3, 0), "every spec is checked");
+    }
+
+    // Another spec's drift does not reach a check of one that is in sync.
+    #[tokio::test]
+    async fn drift_of_a_spec_in_sync_is_clean() {
+        let dirs = TestDirs::new();
+        let [alpha, ..] = three_drifted(&dirs).await;
+        std::fs::write(&alpha, "repo").unwrap();
+
+        let events = drift_of(&dirs, "alpha").await;
+
+        assert_eq!(drift_summary(&events), (0, 1, 0), "{events:?}");
+        assert_eq!(outcome(&events), Some(Outcome::Clean));
+    }
+
+    #[tokio::test]
+    async fn list_shows_only_the_named_spec() {
+        let dirs = TestDirs::new();
+        three_drifted(&dirs).await;
+
+        for (name, expected) in [
+            ("alpha", "alpha"),
+            ("Alpha", "alpha"),
+            ("starship", "starship"),
+        ] {
+            let events = list_of(&dirs, name).await;
+            assert_eq!(listed(&events), [expected], "{name}");
+            assert!(
+                matches!(
+                    get_operation_result(&events),
+                    Some(OperationResult::Success(OperationSuccess::DotfilesListed {
+                        package_count: 1,
+                        ..
+                    }))
+                ),
+                "{events:?}"
+            );
+        }
+        let events = collect_events(dirs.service_with_dotfiles().list().await).await;
+        assert_eq!(listed(&events), ["alpha", "beta", "starship"]);
+    }
+
+    // Each way a name can find no usable spec: drift and list fail as deploy does,
+    // word for word, and say as much about the file.
+    #[tokio::test]
+    async fn a_name_with_no_usable_spec_fails_as_deploy_does() {
+        let dirs = TestDirs::new();
+        three_drifted(&dirs).await;
+        write_package_yaml(&dirs.package_dir, "broken", "name: [unclosed\n");
+        write_package_yaml(
+            &dirs.package_dir,
+            "nvim",
+            "name: neovim\nenvironments:\n  test:\n    install: \"true\"\n",
+        );
+        for file in ["twin.yml", "twin.yaml"] {
+            std::fs::write(
+                dirs.package_dir.join(file),
+                "name: twin\nenvironments:\n  test:\n    install: \"true\"\n",
+            )
+            .unwrap();
+        }
+
+        for (name, opening) in [
+            ("missing", "No package named 'missing' was found"),
+            (
+                "neovim",
+                "No package named 'neovim' was found. packages/nvim.yml",
+            ),
+            ("broken", "Package 'broken' could not be loaded"),
+            ("twin", ""),
+        ] {
+            let service = dirs.service_with_dotfiles();
+            let deploy = collect_events(service.deploy(name, DeployOptions::default()).await).await;
+            assert!(
+                failure(&deploy).starts_with(opening),
+                "{}",
+                failure(&deploy)
+            );
+
+            for events in [drift_of(&dirs, name).await, list_of(&dirs, name).await] {
+                assert_eq!(failure(&events), failure(&deploy), "{name}");
+                assert_eq!(outcome(&events), Some(Outcome::Failed), "{name}");
+                assert_eq!(
+                    warning_messages(&events),
+                    warning_messages(&deploy),
+                    "{name}"
+                );
+                assert_eq!(skipped_specs(&events), skipped_specs(&deploy), "{name}");
+                assert!(drifted(&events).is_empty(), "{name}: {events:?}");
+            }
+        }
+    }
+
+    // A spec with no dotfiles in this environment is not an unknown name. The
+    // check says why it checked nothing and is clean.
+    #[tokio::test]
+    async fn drift_of_a_spec_with_no_dotfiles_here_says_so() {
+        let dirs = TestDirs::new();
+        three_drifted(&dirs).await;
+        create_package_with_dotfiles(&dirs.package_dir, "bare", &[]);
+
+        let events = drift_of(&dirs, "bare").await;
+
+        assert_eq!(
+            warning_messages(&events),
+            ["Package 'bare' has no dotfiles for environment 'test'; nothing to check"]
+        );
+        assert_eq!(drift_summary(&events), (0, 0, 0));
+        assert_eq!(outcome(&events), Some(Outcome::Clean));
+
+        let events = collect_events(dirs.service_with_dotfiles().check_drift().await).await;
+        assert!(warning_messages(&events).is_empty(), "{events:?}");
+    }
+
+    #[tokio::test]
+    async fn a_listing_of_a_spec_with_no_dotfiles_is_empty() {
+        let dirs = TestDirs::new();
+        three_drifted(&dirs).await;
+        create_package_with_dotfiles(&dirs.package_dir, "bare", &[]);
+
+        let events = list_of(&dirs, "bare").await;
+
+        assert!(listed(&events).is_empty(), "{events:?}");
+        assert_eq!(outcome(&events), Some(Outcome::Clean));
+    }
+
+    // Records no entry deploys to any more, one for each of two packages.
+    #[tokio::test]
+    async fn drift_reports_only_the_named_specs_orphans() {
+        let dirs = TestDirs::new();
+        let [alpha, beta, _] = three_drifted(&dirs).await;
+        for name in ["alpha", "beta"] {
+            create_package_with_dotfiles(&dirs.package_dir, name, &[]);
+        }
+
+        let events = drift_of(&dirs, "Alpha").await;
+        assert_eq!(orphaned(&events), [alpha.to_str().unwrap()]);
+        assert_eq!(outcome(&events), Some(Outcome::Found), "{events:?}");
+
+        let events = collect_events(dirs.service_with_dotfiles().check_drift().await).await;
+        assert_eq!(
+            orphaned(&events),
+            [alpha.to_str().unwrap(), beta.to_str().unwrap()]
+        );
+    }
+
+    // The only spec that deployed anything keeps its file and loses its entry. A
+    // check of that spec leaves a record unjudged. A check of everything has no
+    // entry to judge one by, so it counts none.
+    #[tokio::test]
+    async fn drift_by_name_counts_a_record_it_could_not_judge() {
+        let dirs = TestDirs::new();
+        spec(&dirs, &dirs.package_dir, "alpha");
+        let service = dirs.service_with_dotfiles();
+        collect_events(service.deploy_all(DeployOptions::default()).await).await;
+        create_package_with_dotfiles(&dirs.package_dir, "alpha", &[]);
+
+        let named = drift_of(&dirs, "alpha").await;
+        let every = collect_events(service.check_drift().await).await;
+
+        for (events, unjudged, ending) in [(named, 1, Outcome::Found), (every, 0, Outcome::Clean)] {
+            let warned = warning_messages(&events)
+                .iter()
+                .filter(|warning| warning.starts_with("Not checking 1 deployed target(s)"))
+                .count();
+            assert_eq!(warned, 1, "{events:?}");
+            assert!(orphaned(&events).is_empty(), "{events:?}");
+            match get_operation_result(&events) {
+                Some(OperationResult::Success(OperationSuccess::DotfileDriftChecked {
+                    unjudged_count,
+                    ..
+                })) => assert_eq!(*unjudged_count, unjudged, "{events:?}"),
+                other => panic!("the check must finish: {other:?}"),
+            }
+            assert_eq!(outcome(&events), Some(ending), "{events:?}");
+        }
+    }
+
+    // A check of one spec counts no other spec's refusal, and names each spec whose
+    // targets it could not compare with its own.
+    #[tokio::test]
+    async fn drift_names_other_unusable_specs_only_as_unchecked() {
+        let dirs = TestDirs::new();
+        three_drifted(&dirs).await;
+        write_package_yaml(&dirs.package_dir, "broken", "environments: {oops\n");
+
+        let events = drift_of(&dirs, "alpha").await;
+
+        assert_eq!(
+            warning_messages(&events),
+            [
+                "Could not check packages/broken.yml for an entry deploying to a target this run \
+              checks: it could not be loaded"
+            ]
+        );
+        assert_eq!(skipped_specs(&events), 0, "{events:?}");
+        assert_eq!(drift_summary(&events), (1, 1, 0));
+        assert_eq!(outcome(&events), Some(Outcome::Found));
+
+        let events = collect_events(dirs.service_with_dotfiles().check_drift().await).await;
+        assert_eq!(
+            drift_summary(&events),
+            (3, 3, 1),
+            "the unnamed check counts it"
+        );
+    }
+
+    // Write `<name>.yml` with a top-level key that hides its dotfile list, so the
+    // package loads and is refused whole.
+    fn hidden_list(directory: &Path, name: &str) {
+        write_package_yaml(
+            directory,
+            name,
+            &format!(
+                "name: {name}\n_dotfiles: &d\n  - source: a\n    target: ~/.a\nenvironments:\n  \
+                 test:\n    install: \"true\"\n"
+            ),
+        );
+    }
+
+    // `alpha`, which deploys one entry, beside a package and a standalone spec that
+    // are refused whole.
+    fn beside_specs_refused_whole() -> (TestDirs, PathBuf) {
+        let dirs = TestDirs::new();
+        let alpha = spec(&dirs, &dirs.package_dir, "alpha");
+        hidden_list(&dirs.package_dir, "beta");
+        hidden_list(&dirs.dotfiles_dir, "gamma");
+        (dirs, alpha)
+    }
+
+    // The run's only warnings name `beta` and `gamma` as unchecked and say why.
+    // `verb` is what the run does to a target.
+    fn assert_names_the_refused_specs(events: &[PackageEvent], verb: &str) {
+        let warnings = warning_messages(events);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        for (warning, file) in warnings
+            .iter()
+            .zip(["packages/beta.yml", "dotfiles/gamma.yml"])
+        {
+            assert!(
+                warning.starts_with(&format!(
+                    "Could not check {file} for an entry deploying to a target this run {verb}: "
+                )) && warning.contains("_dotfiles"),
+                "{warning}"
+            );
+        }
+    }
+
+    // Another spec refused whole may hide an entry for a target this check covers,
+    // so the check names it, and counts nothing for it.
+    #[tokio::test]
+    async fn drift_names_other_specs_refused_whole_as_unchecked() {
+        let (dirs, alpha) = beside_specs_refused_whole();
+        let service = dirs.service_with_dotfiles();
+        collect_events(service.deploy("alpha", DeployOptions::default()).await).await;
+        assert!(alpha.exists());
+
+        let events = drift_of(&dirs, "alpha").await;
+        assert_names_the_refused_specs(&events, "checks");
+        assert_eq!(drift_summary(&events), (0, 1, 0), "{events:?}");
+        assert_eq!(outcome(&events), Some(Outcome::Clean));
+
+        // A check of a refused spec has no entry to compare with the others.
+        let events = drift_of(&dirs, "beta").await;
+        assert!(
+            !warning_messages(&events)
+                .iter()
+                .any(|warning| warning.contains("Could not check")),
+            "{events:?}"
+        );
+        assert_eq!(drift_summary(&events), (0, 0, 1), "{events:?}");
+    }
+
+    // A deploy of one spec names them too, and writes the target all the same.
+    #[tokio::test]
+    async fn deploy_names_other_specs_refused_whole_as_unchecked() {
+        let (dirs, alpha) = beside_specs_refused_whole();
+        let service = dirs.service_with_dotfiles();
+
+        let events = collect_events(service.deploy("alpha", DeployOptions::default()).await).await;
+
+        assert_names_the_refused_specs(&events, "deploys");
+        assert_eq!(refused_count(&events), 0, "{events:?}");
+        assert!(alpha.exists());
+    }
+
+    // The warning names a spec by its file, the name it was asked for by.
+    #[tokio::test]
+    async fn a_spec_with_no_dotfiles_is_named_by_its_file() {
+        let dirs = TestDirs::new();
+        for (file, name) in [("nvim", "neovim"), ("neovim", "neovim")] {
+            write_package_yaml(
+                &dirs.package_dir,
+                file,
+                &format!("name: {name}\nenvironments:\n  test:\n    install: \"true\"\n"),
+            );
+        }
+        let service = dirs.service_with_dotfiles();
+        let deploy = collect_events(service.deploy("nvim", DeployOptions::default()).await).await;
+
+        for (events, so) in [(deploy, "deploy"), (drift_of(&dirs, "nvim").await, "check")] {
+            assert_eq!(
+                warning_messages(&events),
+                [format!(
+                    "Package 'nvim' has no dotfiles for environment 'test'; nothing to {so}"
+                )]
+            );
+        }
+    }
+
+    // The named spec is compared with every other, so a target two specs deploy is
+    // refused as a check of everything refuses it.
+    #[tokio::test]
+    async fn drift_refuses_a_target_another_spec_also_deploys() {
+        let dirs = TestDirs::new();
+        let alpha = spec(&dirs, &dirs.package_dir, "alpha");
+        create_package_with_dotfiles(
+            &dirs.package_dir,
+            "beta",
+            &[("alpha.conf", alpha.to_str().unwrap())],
+        );
+
+        let events = drift_of(&dirs, "alpha").await;
+
+        assert_eq!(drift_summary(&events), (0, 0, 1), "{events:?}");
+        assert_eq!(outcome(&events), Some(Outcome::Failed));
+    }
+
+    // Two packages refused whole: each command reports the named one alone.
+    #[tokio::test]
+    async fn a_package_refused_whole_is_refused_by_name() {
+        let dirs = TestDirs::new();
+        spec(&dirs, &dirs.package_dir, "alpha");
+        for name in ["shadowed", "hidden"] {
+            write_package_yaml(
+                &dirs.package_dir,
+                name,
+                &format!(
+                    "name: {name}\n_dotfiles: &d\n  - source: a\n    target: ~/.a\n\
+                     environments:\n  test:\n    install: \"true\"\n"
+                ),
+            );
+        }
+
+        let events = drift_of(&dirs, "shadowed").await;
+        assert_eq!(drift_summary(&events), (0, 0, 1), "{events:?}");
+
+        let events = list_of(&dirs, "shadowed").await;
+        let refused: Vec<_> = listing(&events)
+            .refused
+            .iter()
+            .map(|refused| refused.package_name.as_str())
+            .collect();
+        assert_eq!(refused, ["shadowed"]);
+        assert_eq!(outcome(&events), Some(Outcome::Found));
+
+        let events = list_of(&dirs, "alpha").await;
+        assert!(listing(&events).refused.is_empty(), "{events:?}");
+        assert_eq!(outcome(&events), Some(Outcome::Clean));
+    }
+
+    // Another spec that does not parse, and another name two files claim, are no
+    // part of a listing of one spec.
+    #[tokio::test]
+    async fn a_listing_by_name_says_nothing_of_other_specs() {
+        let dirs = TestDirs::new();
+        three_drifted(&dirs).await;
+        write_package_yaml(&dirs.package_dir, "broken", "environments: {oops\n");
+        for file in ["twin.yml", "twin.yaml"] {
+            std::fs::write(
+                dirs.package_dir.join(file),
+                "name: twin\nenvironments:\n  test:\n    install: \"true\"\n",
+            )
+            .unwrap();
+        }
+
+        let events = list_of(&dirs, "alpha").await;
+
+        assert_eq!(listed(&events), ["alpha"]);
+        assert!(listing(&events).refused.is_empty(), "{events:?}");
+        assert!(warning_messages(&events).is_empty(), "{events:?}");
+        assert_eq!(skipped_specs(&events), 0, "{events:?}");
+        assert_eq!(outcome(&events), Some(Outcome::Clean));
+    }
+
+    // Nor is a dotfiles/ file of the same name, which nothing uses, whether or not it
+    // parses. When the package itself is not usable, the listing says why.
+    #[tokio::test]
+    async fn a_listing_by_name_says_nothing_of_a_file_it_does_not_use() {
+        let dirs = TestDirs::new();
+        spec(&dirs, &dirs.package_dir, "alpha");
+
+        for unused in ["environments: {oops\n", "name: alpha\ndotfiles: []\n"] {
+            write_package_yaml(&dirs.dotfiles_dir, "alpha", unused);
+            let events = list_of(&dirs, "alpha").await;
+
+            assert_eq!(listed(&events), ["alpha"], "{unused}");
+            assert_eq!(skipped_specs(&events), 0, "{unused}: {events:?}");
+            assert!(warning_messages(&events).is_empty(), "{unused}: {events:?}");
+            assert_eq!(outcome(&events), Some(Outcome::Clean), "{unused}");
+        }
+
+        write_package_yaml(&dirs.package_dir, "alpha", "environments: {oops\n");
+        let events = list_of(&dirs, "alpha").await;
+        assert_eq!(skipped_specs(&events), 1, "{events:?}");
+        assert_eq!(warning_messages(&events).len(), 1, "{events:?}");
+        assert_eq!(outcome(&events), Some(Outcome::Failed));
+    }
+
+    // An unlistable dotfiles directory fails a listing of everything. A package
+    // that was found is listed all the same, and a name that was not may be there.
+    #[tokio::test]
+    async fn a_listing_by_name_survives_an_unlistable_dotfiles_directory() {
+        let Some((dirs, _)) = dirs_with_an_unlistable_dotfiles_directory() else {
+            eprintln!("SKIP a_listing_by_name_survives_an_unlistable_dotfiles_directory");
+            return;
+        };
+
+        let events = list_of(&dirs, "bat").await;
+        assert_eq!(listed(&events), ["bat"]);
+        assert_eq!(warning_messages(&events).len(), 1, "{events:?}");
+        assert_eq!(outcome(&events), Some(Outcome::Clean), "{events:?}");
+
+        assert_no_such_package(
+            &list_of(&dirs, "starship").await,
+            "starship",
+            selfie::package::event::NoSuchPackageReason::MaybeInUnlistableDirectory,
+        );
+    }
+}

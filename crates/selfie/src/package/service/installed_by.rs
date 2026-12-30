@@ -199,11 +199,7 @@ where
         // The spec name each check looks the package up by, not the `name:`
         // field: lookup resolves a file's name, and a field that disagrees with
         // it names nothing the lookup finds.
-        .map(|package| {
-            package
-                .spec_name_as_spelled()
-                .unwrap_or_else(|| package.name().to_string())
-        })
+        .map(|package| package.label())
         .collect();
 
     let total_packages = package_names.len();

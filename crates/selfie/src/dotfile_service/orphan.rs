@@ -234,8 +234,8 @@ pub(super) struct Findings {
     /// Records to attribute, as `(target, package)`.
     pub(super) attributions: Vec<(String, String)>,
     /// Records left unjudged because something kept the check from seeing
-    /// every entry. Zero when there was simply nothing deployable to judge
-    /// against.
+    /// every entry. Zero when a check of every package found nothing deployable
+    /// to judge against.
     pub(super) unjudged: usize,
 }
 
@@ -258,8 +258,8 @@ impl Findings {
 /// once instead.
 ///
 /// `owners` limits the check to the records of the packages with those spec
-/// names, for a deploy of those alone. Sends nothing when there is nothing to say, and changes
-/// nothing: the caller decides whether to [`settle`](Findings::settle).
+/// names, for a run over those alone. Sends nothing when there is nothing to say,
+/// and changes nothing: the caller decides whether to [`settle`](Findings::settle).
 pub(super) async fn check<F: FileSystem>(
     filesystem: &F,
     catalog: Catalog<'_>,
@@ -284,10 +284,11 @@ pub(super) async fn check<F: FileSystem>(
                 .send_warning(shortfall_warning(shortfall, unproduced.len()))
                 .await;
         }
-        // With nothing deployable in this environment there is nothing the check
-        // missed; every other shortfall leaves records it could not judge.
+        // With nothing deployable in this environment a run over every package has
+        // nothing to judge by. A run for named packages found them, so a record of
+        // theirs is one it could not judge, as after every other shortfall.
         let unjudged = match shortfall {
-            Shortfall::NothingProduced => 0,
+            Shortfall::NothingProduced if owners.is_none() => 0,
             _ => unproduced.len(),
         };
         return Findings {

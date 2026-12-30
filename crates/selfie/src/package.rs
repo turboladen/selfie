@@ -2355,6 +2355,14 @@ impl Package {
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
     }
+
+    /// The name to show for this package: [`Self::spec_name_as_spelled`], or the
+    /// declared name for a package with no spec file.
+    #[must_use]
+    pub fn label(&self) -> String {
+        self.spec_name_as_spelled()
+            .unwrap_or_else(|| self.name().to_string())
+    }
 }
 
 #[cfg(test)]

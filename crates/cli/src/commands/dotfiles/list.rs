@@ -25,11 +25,12 @@ use crate::{
 
 /// Handle the `selfie dotfiles list` command
 ///
-/// Drives `DotfileService::list`, which reads both directories and reports every
-/// spec it could not read. This command runs nothing: it renders var names and
-/// command strings, never a resolved value, so it cannot leak a secret or raise
-/// an authentication prompt.
+/// Lists the dotfiles of the spec `name` names, or of every spec in both
+/// directories without one, and reports what it could not read. This command
+/// runs nothing: it renders var names and command strings, never a resolved
+/// value, so it cannot leak a secret or raise an authentication prompt.
 pub(crate) async fn handle_list(
+    name: Option<&str>,
     config: &CliConfig,
     display: &DisplayManager,
     cancellation_token: CancellationToken,
@@ -37,15 +38,24 @@ pub(crate) async fn handle_list(
     info!("Listing dotfiles");
 
     let service = create_dotfile_service(config, cancellation_token);
-    let event_stream = service.list().await;
+    let event_stream = match name {
+        Some(name) => service.list_of(name).await,
+        None => service.list().await,
+    };
 
+    let name_for_handler = name.map(ToString::to_string);
     let config_for_handler = config.clone();
     let display_for_handler = display.clone();
     let processor = EventProcessor::new(display.clone());
     let result = processor
         .process_events(event_stream, |event| match event {
             PackageEvent::DotfileListLoaded { dotfile_list, .. } => {
-                render_listing(dotfile_list, &config_for_handler, &display_for_handler);
+                render_listing(
+                    dotfile_list,
+                    name_for_handler.as_deref(),
+                    &config_for_handler,
+                    &display_for_handler,
+                );
                 true
             }
             // A clean completion is not printed: it repeats the count the table
@@ -63,8 +73,14 @@ pub(crate) async fn handle_list(
     result.exit
 }
 
-/// Render the table, or say there is nothing to put in one.
-fn render_listing(data: &DotfileListData, config: &CliConfig, display: &DisplayManager) {
+/// Render the table, or say there is nothing to put in one. `name` is the one
+/// spec the user asked for, if any.
+fn render_listing(
+    data: &DotfileListData,
+    name: Option<&str>,
+    config: &CliConfig,
+    display: &DisplayManager,
+) {
     // Before the table, and before the empty-listing line: a refused package may
     // be the only reason the table is short, and saying "no dotfiles found" over
     // one is the answer this reporting exists to stop.
@@ -79,7 +95,10 @@ fn render_listing(data: &DotfileListData, config: &CliConfig, display: &DisplayM
 
     if data.packages.is_empty() {
         if data.refused.is_empty() {
-            display.print_info(lit!("No dotfiles found in any packages."));
+            display.print_info(match name {
+                Some(name) => shown!("Package '{}' has no dotfiles.", Name::new(name)),
+                None => lit!("No dotfiles found in any packages.").into(),
+            });
         }
         return;
     }
@@ -97,9 +116,10 @@ fn render_listing(data: &DotfileListData, config: &CliConfig, display: &DisplayM
 
     let mut total = 0;
     for pkg in &data.packages {
+        let label = pkg.label();
         for (scope, entry) in pkg.dotfiles_for_listing(&data.current_environment) {
             table.add_row([
-                Cell::from(Name::new(pkg.name())),
+                Cell::from(Name::new(&label)),
                 scope.map_or_else(|| lit!("(shared)").into(), |scope| Name::new(scope).into()),
                 source_cell(entry).into(),
                 shorten_path(entry.target().as_written()).into(),

@@ -1200,8 +1200,8 @@ way, [before running its commands](#deploy-behavior-and-permissions).
 When you change an entry's `target`, remove an entry, or remove a package, the file selfie last
 deployed there stays on disk and nothing manages it any more. selfie calls such a file _orphaned_.
 It never deletes or changes one: the file may still be something you want. `selfie dotfiles deploy`,
-`selfie dotfiles deploy <name>` and `selfie dotfiles drift` report each orphaned file that is still
-there:
+`selfie dotfiles deploy <name>` and `selfie dotfiles drift`, with or without a name, report each
+orphaned file that is still there:
 
 ```
 ⚠   Orphaned ~/.config/old.toml: deployed from myapp/config.toml by package 'myapp', and no entry deploys to it now. selfie leaves it in place; check whether you still need it
@@ -1219,17 +1219,18 @@ therefore reported after you switch environments. A target that another package 
 not an orphan, and neither is the same file reached under another spelling: through a symlinked
 directory, or by a change of case alone on a case-insensitive volume.
 
-`selfie dotfiles deploy <name>` reports only the targets its own package last deployed. A record
-naming no package, as a state file from an earlier version of selfie holds, is reported by
-`selfie dotfiles deploy` and `selfie dotfiles drift` but never by `selfie dotfiles deploy <name>`. A
-deploy names the package on a record whose target exactly one package deploys to, which an orphan's
-never is: it fills in a missing name and replaces the name of a package that no longer deploys
-there. `selfie dotfiles deploy <name>` does this only for its own package's targets. An older
-version of selfie that rewrites the state file drops every record's package; the next deploy names
-it again only where exactly one package deploys to the target. The warning names the source,
-directory and package the target was last deployed or found in sync from. A deploy that finds the
-target in sync after its spec moves between the package and dotfiles directories, or is renamed,
-updates all three, while a dry run and `selfie dotfiles drift` leave them as they were.
+`selfie dotfiles deploy <name>` and `selfie dotfiles drift <name>` report only the targets their own
+package last deployed. A record naming no package, as a state file from an earlier version of selfie
+holds, is reported by both commands without a name and never with one. When a package's spec is
+gone, its name is unknown, so only a run without a name reports its files. A deploy names the
+package on a record whose target exactly one package deploys to, which an orphan's never is: it
+fills in a missing name and replaces the name of a package that no longer deploys there.
+`selfie dotfiles deploy <name>` does this only for its own package's targets. An older version of
+selfie that rewrites the state file drops every record's package; the next deploy names it again
+only where exactly one package deploys to the target. The warning names the source, directory and
+package the target was last deployed or found in sync from. A deploy that finds the target in sync
+after its spec moves between the package and dotfiles directories, or is renamed, updates all three,
+while a dry run and `selfie dotfiles drift` leave them as they were.
 
 Once the file is gone, `selfie dotfiles deploy` drops selfie's record of it and says nothing. A dry
 run and `selfie dotfiles drift` change nothing, and a run that stops part way drops nothing. A
@@ -1248,8 +1249,9 @@ spec by the same name, a package is refused whole, a dotfiles directory cannot b
 `dotfiles_directory` is missing, or a `~` target cannot be resolved for want of a home directory. It
 also happens when no package deploys anything in the current environment, which is what a mistyped
 `package_directory` looks like. `selfie dotfiles drift` exits `3` when it could not judge a record,
-since part of what it was asked went unanswered, except when no package deploys anything here: then
-there was nothing to judge, and it exits `0`.
+since part of what it was asked went unanswered, except when it checks every spec and no package
+deploys anything here: then there was nothing to judge, and it exits `0`. With a name, it exits `3`
+there too, since it found the spec and could not judge a target last deployed from it.
 
 ### How targets are written
 
@@ -2128,6 +2130,9 @@ Check whether deployed dotfiles have been modified since they were last deployed
 # Dedicated drift check (shows per-file status)
 selfie dotfiles drift
 
+# Check one package or standalone dotfile spec
+selfie dotfiles drift neovim
+
 # Or use --dry-run for a preview of what would change
 selfie dotfiles deploy --dry-run
 ```
@@ -2138,11 +2143,15 @@ See all dotfile mappings across packages and standalone dotfiles:
 
 ```bash
 selfie dotfiles list
+
+# List one package or standalone dotfile spec
+selfie dotfiles list neovim
 ```
 
 The list shows what `selfie dotfiles deploy` would use, and says what a deploy says about the rest:
 a standalone spec whose name a package spec also has is left out with a deploy's warning, and every
-file of a name several files claim is a refused row.
+file of a name several files claim is a refused row. With a name, the list leaves out every other
+spec, and a name several files claim is an error, as it is for `selfie dotfiles deploy <name>`.
 
 The `Mode` column holds the entry's [`mode`](#the-mode-of-a-target), and is empty for an entry
 without one. An entry is [private](#private-entries) when that mode is owner-only, or when its

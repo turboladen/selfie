@@ -201,11 +201,12 @@ async fn dispatch_dotfiles_command(
         DotfilesSubcommands::Deploy(args) => {
             dotfiles::deploy::handle_deploy(args, config, display, cancellation_token).await
         }
-        DotfilesSubcommands::Drift => {
-            dotfiles::drift::handle_drift(config, display, cancellation_token).await
+        DotfilesSubcommands::Drift { name } => {
+            dotfiles::drift::handle_drift(name.as_deref(), config, display, cancellation_token)
+                .await
         }
-        DotfilesSubcommands::List => {
-            dotfiles::list::handle_list(config, display, cancellation_token).await
+        DotfilesSubcommands::List { name } => {
+            dotfiles::list::handle_list(name.as_deref(), config, display, cancellation_token).await
         }
         DotfilesSubcommands::Track {
             file,

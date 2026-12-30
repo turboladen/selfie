@@ -111,9 +111,7 @@ pub fn trackers_of<H: HomeDir + ?Sized>(
                         .find(|entry| is_for_target(entry))
                         .cloned()
                 })?;
-            let spec_name = package
-                .spec_name_as_spelled()
-                .unwrap_or_else(|| package.name().to_string());
+            let spec_name = package.label();
             Some(Tracker {
                 spec_name,
                 spec_path: package.path().clone(),

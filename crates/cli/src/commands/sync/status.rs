@@ -200,7 +200,11 @@ fn handle_status_event(
                     matches_not_recorded: counts.matches_not_recorded,
                 }
             };
-            for advice in details.into_iter().chain(deploy_advice(deploy)) {
+            for advice in details
+                .map(Shown::from)
+                .into_iter()
+                .chain(deploy_advice(deploy, None))
+            {
                 display.print_note(shown!("{}{}", INDENT, advice));
             }
             // Their own line: an orphan is neither drift nor a gap in the check.
