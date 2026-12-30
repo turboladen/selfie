@@ -185,3 +185,33 @@ fn drift_of_a_spec_with_no_dotfiles_still_finds_its_orphans() {
         "{stdout}{stderr}"
     );
 }
+
+// A listing labels each entry with its spec file's name, the one the command takes,
+// whatever `name:` the file declares.
+#[test]
+fn list_labels_entries_by_spec_file_name() {
+    let temp = sandbox();
+    spec(&temp, "packages", "neovim", &["neovimrc"]);
+    let file = temp.path().join("packages/neovim.yml");
+    let yaml = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        temp.path().join("packages/nvim.yml"),
+        yaml.replace("neovimrc", "nvimrc"),
+    )
+    .unwrap();
+
+    let row = |args: &[&str]| {
+        let (code, stdout, stderr) = run(&temp, args);
+        assert_eq!(code, Some(CLEAN), "{stdout}{stderr}");
+        stdout
+            .lines()
+            .find(|line| line.contains("~/nvimrc"))
+            .unwrap_or_else(|| panic!("no row: {stdout}"))
+            .to_string()
+    };
+    for args in [&["dotfiles", "list", "nvim"][..], &["dotfiles", "list"]] {
+        let row = row(args);
+        assert!(row.contains("nvim "), "{row}");
+        assert!(!row.contains("neovim"), "{row}");
+    }
+}

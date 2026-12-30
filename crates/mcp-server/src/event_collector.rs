@@ -839,10 +839,11 @@ fn event_to_json(event: &PackageEvent, package: Option<&str>) -> Vec<Value> {
                 .iter()
                 .flat_map(|pkg| {
                     let origin = origin_label(pkg.origin());
+                    let label = pkg.label();
                     pkg.dotfiles_for_listing(&dotfile_list.current_environment)
                         .into_iter()
                         .map(move |(scope, entry)| {
-                            let mut row = dotfile_entry_json(pkg.name(), scope, entry);
+                            let mut row = dotfile_entry_json(&label, scope, entry);
                             row["origin"] = origin.into();
                             row
                         })

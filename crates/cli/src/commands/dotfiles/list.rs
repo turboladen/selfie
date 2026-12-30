@@ -116,9 +116,10 @@ fn render_listing(
 
     let mut total = 0;
     for pkg in &data.packages {
+        let label = pkg.label();
         for (scope, entry) in pkg.dotfiles_for_listing(&data.current_environment) {
             table.add_row([
-                Cell::from(Name::new(pkg.name())),
+                Cell::from(Name::new(&label)),
                 scope.map_or_else(|| lit!("(shared)").into(), |scope| Name::new(scope).into()),
                 source_cell(entry).into(),
                 shorten_path(entry.target().as_written()).into(),
