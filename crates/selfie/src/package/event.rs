@@ -1347,10 +1347,11 @@ pub struct InstallAndDeploy {
     /// What the install came to, as an install without a deploy reports it.
     pub install: OperationResult,
     /// What the deploy came to, as a deploy by itself reports it. `None` when no
-    /// package ended the run installed, so nothing was deployed.
+    /// package ended the run installed, so there was nothing to deploy.
     pub deploy: Option<OperationResult>,
     /// The packages the run covered whose dotfiles were not deployed. One that has
-    /// none in this environment, or whose spec could not be used, is not here.
+    /// none in this environment, or whose spec could not be used, is not here. Empty
+    /// when the specs could not be read, which `deploy` then reports as its failure.
     pub not_deployed: Vec<NotDeployed>,
 }
 
@@ -1374,7 +1375,11 @@ pub struct NotDeployed {
 ///
 /// Converts to a label for an adapter: `not_installed`, `no_check_command` or
 /// `no_check_answer`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr, strum::VariantNames)]
+// Declared in the order a run lists its left-out packages by, which is what the
+// derived order compares.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr, strum::VariantNames,
+)]
 #[strum(serialize_all = "snake_case")]
 pub enum NotDeployedReason {
     /// The run neither installed it nor found it installed: it failed, or the

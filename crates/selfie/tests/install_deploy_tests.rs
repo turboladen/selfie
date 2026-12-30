@@ -17,8 +17,8 @@ use selfie::{
         service::DotfileServiceImpl,
     },
     fs::{
-        FileIdentity, FileMode, FileSystemError, RealFileSystem, RepositoryDirectories,
-        RepositoryPlace, TargetPath,
+        DirectoryState, FileIdentity, FileMode, FileSystemError, RealFileSystem,
+        RepositoryDirectories, RepositoryPlace, TargetPath,
     },
     install_deploy::{InstallDeployService, InstallDeployServiceImpl},
     package::{
@@ -62,12 +62,20 @@ impl ConflictResolver for Answering {
     }
 }
 
-// The specs in a directory. Listing them cancels `cancels`, if given, as a cancel
-// that comes while they are read does.
+// What listing the specs does.
+#[derive(Debug, Clone)]
+enum Listing {
+    Succeeds,
+    // Cancels the token first, as a cancel that comes while they are read does.
+    Cancels(CancellationToken),
+    Fails,
+}
+
+// The specs in a directory.
 #[derive(Debug, Clone)]
 struct Specs {
     inner: YamlPackageRepository<RealFileSystem>,
-    cancels: Option<CancellationToken>,
+    listing: Listing,
 }
 
 impl PackageRepository for Specs {
@@ -112,8 +120,15 @@ impl PackageRepository for Specs {
     }
 
     fn list_packages(&self) -> Result<ListPackagesOutput, PackageListError> {
-        if let Some(token) = &self.cancels {
-            token.cancel();
+        match &self.listing {
+            Listing::Succeeds => {}
+            Listing::Cancels(token) => token.cancel(),
+            Listing::Fails => {
+                return Err(PackageListError::new(
+                    "/unlisted".into(),
+                    DirectoryState::Directory,
+                ));
+            }
         }
         self.inner.list_packages()
     }
@@ -181,47 +196,47 @@ impl Machine {
     where
         CR: CommandRunner + Clone + std::fmt::Debug + 'static,
     {
-        self.service_reading(runner, None)
+        self.service_reading(runner, Listing::Succeeds)
     }
 
-    // A service whose deploy half cancels `cancels`, if given, when it lists the specs.
+    // A service whose deploy half gets `listing` when it lists the specs.
     fn service_reading<CR>(
         &self,
         runner: CR,
-        cancels: Option<CancellationToken>,
+        listing: Listing,
     ) -> impl InstallDeployService + use<CR>
     where
         CR: CommandRunner + Clone + std::fmt::Debug + 'static,
     {
         let config = self.config();
-        let packages = |cancels| Specs {
+        let packages = |listing| Specs {
             inner: YamlPackageRepository::new(
                 RealFileSystem,
                 config.package_directory().clone(),
                 SpecOrigin::PackageDirectory,
             ),
-            cancels,
+            listing,
         };
-        let dotfiles = |cancels| Specs {
+        let dotfiles = |listing| Specs {
             inner: YamlPackageRepository::new(
                 RealFileSystem,
                 config.dotfiles_directory(),
                 SpecOrigin::DotfilesDirectory,
             ),
-            cancels,
+            listing,
         };
         InstallDeployServiceImpl::new(
             PackageServiceImpl::new(
-                packages(None),
-                dotfiles(None),
+                packages(Listing::Succeeds),
+                dotfiles(Listing::Succeeds),
                 runner.clone(),
                 test_common::isolated_git_adapter(),
                 config.clone(),
                 self.token.clone(),
             ),
             DotfileServiceImpl::new(
-                packages(cancels),
-                dotfiles(None),
+                packages(listing),
+                dotfiles(Listing::Succeeds),
                 RealFileSystem,
                 runner,
                 config.clone(),
@@ -488,8 +503,8 @@ async fn a_failed_install_still_deploys_what_installed_before_it() {
     assert_eq!(
         left_out(&events),
         [
-            ("second", NotDeployedReason::NotInstalled),
-            ("app", NotDeployedReason::NotInstalled)
+            ("app", NotDeployedReason::NotInstalled),
+            ("second", NotDeployedReason::NotInstalled)
         ]
     );
     assert!(matches!(
@@ -538,8 +553,8 @@ async fn an_install_that_never_began_deploys_nothing() {
     assert_eq!(
         left_out(&events),
         [
-            ("old", NotDeployedReason::NotInstalled),
-            ("app", NotDeployedReason::NotInstalled)
+            ("app", NotDeployedReason::NotInstalled),
+            ("old", NotDeployedReason::NotInstalled)
         ]
     );
     assert_eq!(machine.log(), Vec::<String>::new());
@@ -598,7 +613,7 @@ async fn a_package_found_installed_is_deployed_however_its_graph_ends() {
         if app_installs {
             deployed.insert(0, "app");
         } else {
-            left.push("app");
+            left.insert(0, "app");
         }
         let under = deployed_under(&events);
         let names: Vec<&str> = under.iter().map(|(name, _)| name.as_str()).collect();
@@ -793,7 +808,7 @@ async fn a_bulk_run_deploys_what_was_installed_and_what_it_installed() {
         [
             ("bad", NotDeployedReason::NotInstalled),
             ("needy", NotDeployedReason::NotInstalled),
-            ("unchecked", NotDeployedReason::NoCheckCommand),
+            ("unchecked", NotDeployedReason::NoCheckCommand)
         ]
     );
     assert_eq!(machine.deployed("unchecked"), None);
@@ -884,8 +899,8 @@ async fn a_package_the_run_reached_is_not_named_for_its_check() {
     assert_eq!(
         left_out(&events),
         [
-            ("mute", NotDeployedReason::NotInstalled),
             ("app", NotDeployedReason::NotInstalled),
+            ("mute", NotDeployedReason::NotInstalled)
         ]
     );
 }
@@ -903,6 +918,350 @@ async fn an_unchecked_package_installed_as_a_dependency_is_deployed() {
     assert_eq!(machine.deployed("unchecked").as_deref(), Some("unchecked"));
     assert_eq!(left_out(&events), []);
     assert_eq!(outcome(&events), Outcome::Clean);
+}
+
+// What a package of the exit-path table does when the run reaches it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    // Not installed until its install command runs.
+    Fresh,
+    // Not installed, and its install command fails.
+    Bad,
+    // It has an install command and no check.
+    Unchecked,
+    // It has a check and no install command, and the check says it is installed.
+    Found,
+    // As `Found`, but the first run of its check gives no answer.
+    FoundLater,
+    // As `Found`, but its check says it is not installed.
+    Absent,
+    // It has neither command.
+    Blank,
+}
+
+fn write_kind(
+    machine: &Machine,
+    runner: FakeCommandRunner,
+    name: &str,
+    kind: Kind,
+    fields: &str,
+) -> FakeCommandRunner {
+    let install = format!("install-{name}");
+    let check = format!("check-{name}");
+    let has_install = matches!(kind, Kind::Fresh | Kind::Bad | Kind::Unchecked);
+    let has_check = !matches!(kind, Kind::Unchecked | Kind::Blank);
+    machine.spec(
+        name,
+        if has_install { &install } else { "" },
+        has_check.then_some(check.as_str()),
+        fields,
+    );
+    match kind {
+        Kind::Fresh => runner
+            .succeeding(&install, b"")
+            .succeeding(&check, b"")
+            .failing_until(&check, &install),
+        Kind::Bad => runner.failing(&install, b"").failing(&check, b""),
+        Kind::Unchecked => runner.succeeding(&install, b""),
+        Kind::Found => runner.succeeding(&check, b""),
+        Kind::FoundLater => runner
+            .succeeding(&check, b"")
+            .erroring_once(&check, no_answer(&check)),
+        Kind::Absent => runner.failing(&check, b""),
+        Kind::Blank => runner,
+    }
+}
+
+fn no_answer(command: &str) -> selfie::commands::runner::CommandError {
+    selfie::commands::runner::CommandError::StdoutSpawn {
+        command: command.to_string(),
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Asked {
+    App,
+    All,
+    DryRunOfAll,
+}
+
+// Every way a run can end, and what each knows of the packages it met: `deployed`
+// ended it installed, and `left` did not. `app` needs `needs` in that order, and a
+// `nosuch` among them has no spec.
+//
+// A run of every package takes them in the order of their names, so a package that
+// has to fail while `app` is being installed sorts after it.
+#[tokio::test]
+async fn however_a_run_ends_it_accounts_for_every_package_it_met() {
+    use Asked::{All, App, DryRunOfAll};
+    use Kind::{Absent, Bad, Blank, Found, FoundLater, Fresh, Unchecked};
+    use NotDeployedReason::{NoCheckCommand, NotInstalled};
+
+    struct Exit {
+        path: &'static str,
+        asked: Asked,
+        needs: &'static [(&'static str, Kind)],
+        // Whether `app` recommends a package that needs `needs`, and needs none itself.
+        recommended: bool,
+        deployed: &'static [&'static str],
+        left: &'static [(&'static str, NotDeployedReason)],
+    }
+    let exit = |path, asked, needs, deployed, left| Exit {
+        path,
+        asked,
+        needs,
+        recommended: false,
+        deployed,
+        left,
+    };
+    let recommended = |path, needs, deployed, left| Exit {
+        recommended: true,
+        ..exit(path, App, needs, deployed, left)
+    };
+    let exits = [
+        exit(
+            "success",
+            App,
+            &[("lib", Fresh), ("old", Found)],
+            &["lib", "old", "app"],
+            &[],
+        ),
+        exit(
+            "resolution",
+            App,
+            &[("lib", Fresh), ("nosuch", Blank), ("late", Fresh)],
+            &[],
+            &[("app", NotInstalled), ("lib", NotInstalled)],
+        ),
+        exit(
+            "refusal before any check",
+            App,
+            &[("old", Found), ("blank", Blank)],
+            &[],
+            &[
+                ("app", NotInstalled),
+                ("blank", NotInstalled),
+                ("old", NotInstalled),
+            ],
+        ),
+        exit(
+            "preflight",
+            App,
+            &[("old", Found), ("gone", Absent), ("late", Fresh)],
+            &["old"],
+            &[
+                ("app", NotInstalled),
+                ("gone", NotInstalled),
+                ("late", NotInstalled),
+            ],
+        ),
+        exit(
+            "install",
+            App,
+            &[
+                ("lib", Fresh),
+                ("bad", Bad),
+                ("old", Found),
+                ("late", Fresh),
+            ],
+            &["lib", "old"],
+            &[
+                ("app", NotInstalled),
+                ("bad", NotInstalled),
+                ("late", NotInstalled),
+            ],
+        ),
+        recommended(
+            "a recommend's resolution",
+            &[("lib", Fresh), ("nosuch", Blank)],
+            &["app"],
+            &[("extra", NotInstalled), ("lib", NotInstalled)],
+        ),
+        recommended(
+            "a recommend's preflight",
+            &[("old", Found), ("gone", Absent)],
+            &["app", "old"],
+            &[("extra", NotInstalled), ("gone", NotInstalled)],
+        ),
+        recommended(
+            "a recommend's install",
+            &[("lib", Fresh), ("bad", Bad)],
+            &["app", "lib"],
+            &[("bad", NotInstalled), ("extra", NotInstalled)],
+        ),
+        exit(
+            "success",
+            All,
+            &[("lib", Fresh), ("old", Found)],
+            &["lib", "old", "app"],
+            &[],
+        ),
+        // What only its check left out keeps that reason when nothing better was
+        // learned of it.
+        exit(
+            "resolution",
+            All,
+            &[("free", Unchecked), ("nosuch", Blank), ("late", Fresh)],
+            &["late"],
+            &[("app", NotInstalled), ("free", NoCheckCommand)],
+        ),
+        exit(
+            "refusal before any check",
+            All,
+            &[("old", Found), ("blank", Blank)],
+            &["old"],
+            &[("app", NotInstalled), ("blank", NotInstalled)],
+        ),
+        exit(
+            "preflight",
+            All,
+            &[("later", FoundLater), ("gone", Absent), ("late", Fresh)],
+            &["late", "later"],
+            &[("app", NotInstalled), ("gone", NotInstalled)],
+        ),
+        exit(
+            "install",
+            All,
+            &[("free", Unchecked), ("bad", Bad), ("late", Unchecked)],
+            &["free"],
+            &[
+                ("app", NotInstalled),
+                ("bad", NotInstalled),
+                ("late", NoCheckCommand),
+            ],
+        ),
+        exit(
+            "resolution",
+            DryRunOfAll,
+            &[("free", Unchecked), ("nosuch", Blank)],
+            &[],
+            &[("app", NotInstalled), ("free", NoCheckCommand)],
+        ),
+        exit(
+            "refusal",
+            DryRunOfAll,
+            &[("lib", Fresh), ("old", Found), ("gone", Absent)],
+            &["lib", "old"],
+            &[("app", NotInstalled), ("gone", NotInstalled)],
+        ),
+    ];
+
+    for exit in exits {
+        let what = format!("{} of {:?}", exit.path, exit.asked);
+        let machine = Machine::new();
+        let mut runner = FakeCommandRunner::new();
+        for (name, kind) in exit.needs {
+            if *name != "nosuch" {
+                runner = write_kind(&machine, runner, name, *kind, "");
+            }
+        }
+        let names: Vec<&str> = exit.needs.iter().map(|(name, _)| *name).collect();
+        let mut fields = list("dependencies", &names);
+        if exit.recommended {
+            runner = write_kind(&machine, runner, "extra", Fresh, &fields);
+            fields = list("recommends", &["extra"]);
+        }
+        runner = write_kind(&machine, runner, "app", Fresh, &fields);
+
+        let events = run_asked(&machine, runner, exit.asked).await;
+
+        let deployed: Vec<String> = deployed_under(&events)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(deployed, exit.deployed, "{what}");
+        assert_eq!(left_out(&events), exit.left, "{what}");
+        assert_eq!(
+            both(&events).deploy.is_none(),
+            deployed.is_empty(),
+            "{what}"
+        );
+    }
+
+    // A canceled run accounts for nothing: it deploys nothing and has no result.
+    for asked in [App, All] {
+        for command in ["check-old", "install-lib", "install-app"] {
+            let machine = Machine::new();
+            let mut runner = FakeCommandRunner::new();
+            runner = write_kind(&machine, runner, "old", Found, "");
+            runner = write_kind(&machine, runner, "lib", Fresh, "");
+            let fields = list("dependencies", &["old", "lib"]);
+            runner = write_kind(&machine, runner, "app", Fresh, &fields);
+            runner = runner.canceling(command, &machine.token);
+
+            let events = run_asked(&machine, runner, asked).await;
+
+            let what = format!("{asked:?} canceled at {command}");
+            assert_eq!(canceled(&events), Some(Cancellation::Operation), "{what}");
+            assert!(get_operation_result(&events).is_none(), "{what}");
+            assert_eq!(deployed_under(&events), [], "{what}");
+        }
+    }
+}
+
+async fn run_asked(
+    machine: &Machine,
+    runner: FakeCommandRunner,
+    asked: Asked,
+) -> Vec<PackageEvent> {
+    let service = machine.service_running(runner);
+    let stream = match asked {
+        Asked::App => {
+            service
+                .install("app", InstallOptions::default(), None)
+                .await
+        }
+        Asked::All => service.install_all(false, None).await,
+        Asked::DryRunOfAll => service.install_all(true, None).await,
+    };
+    collect_events(stream).await
+}
+
+// A package whose check the scan got no answer from, and that a later check found
+// installed, is deployed, and no half of the result says its check gave no answer.
+#[tokio::test]
+async fn a_later_answer_replaces_a_scan_that_got_none() {
+    let machine = Machine::new();
+    let mut runner = FakeCommandRunner::new();
+    runner = write_kind(&machine, runner, "mute", Kind::FoundLater, "");
+    runner = write_kind(&machine, runner, "gone", Kind::Absent, "");
+    let fields = list("dependencies", &["mute", "gone"]);
+    runner = write_kind(&machine, runner, "app", Kind::Fresh, &fields);
+
+    let events = run_asked(&machine, runner, Asked::All).await;
+
+    assert_eq!(machine.deployed("mute").as_deref(), Some("mute"));
+    let OperationResult::Success(OperationSuccess::AllPackagesInstalled { gaps, failed, .. }) =
+        &both(&events).install
+    else {
+        panic!("{events:?}");
+    };
+    assert!(gaps.is_empty(), "{gaps:?}");
+    assert_eq!(failed, &["gone"]);
+}
+
+// With the specs unreadable the run cannot tell which packages have dotfiles, so the
+// deploy half fails, whether or not a package ended the run installed.
+#[tokio::test]
+async fn specs_the_deploy_cannot_read_fail_the_run() {
+    for kind in [Kind::Fresh, Kind::Unchecked] {
+        let machine = Machine::new();
+        let runner = write_kind(&machine, FakeCommandRunner::new(), "app", kind, "");
+
+        let service = machine.service_reading(runner, Listing::Fails);
+        let events = collect_events(service.install_all(false, None).await).await;
+
+        assert_eq!(both(&events).install.outcome(), Outcome::Clean, "{kind:?}");
+        assert!(
+            matches!(
+                &both(&events).deploy,
+                Some(OperationResult::Failure(OperationFailure::PackageList(_)))
+            ),
+            "{kind:?}: {events:?}"
+        );
+        assert_eq!(left_out(&events), [], "{kind:?}");
+        assert_eq!(outcome(&events), Outcome::Failed, "{kind:?}");
+    }
 }
 
 #[tokio::test]
@@ -1007,7 +1366,7 @@ async fn a_cancel_while_the_specs_are_read_ends_the_run_canceled() {
     let machine = Machine::new();
     machine.spec("unchecked", "true", None, "");
 
-    let service = machine.service_reading(shell(), Some(machine.token.clone()));
+    let service = machine.service_reading(shell(), Listing::Cancels(machine.token.clone()));
     let events = collect_events(service.install_all(false, None).await).await;
 
     assert_eq!(canceled(&events), Some(Cancellation::DeployAfterInstall));

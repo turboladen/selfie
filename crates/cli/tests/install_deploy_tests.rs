@@ -206,7 +206,7 @@ fn a_failed_install_deploys_the_rest_and_names_what_it_left_out() {
     assert_eq!(target(&home, "app"), None);
     assert!(
         out.stderr.contains(
-            "Dotfiles not deployed for packages this run neither installed nor found installed: bad, app"
+            "Dotfiles not deployed for packages this run neither installed nor found installed: app, bad"
         ),
         "{}",
         out.stderr
@@ -321,4 +321,44 @@ fn the_flag_does_not_open_a_dry_run_of_one_package() {
     let out = run_sandboxed(&home, &["package", "install", "app", "--dry-run", FLAG]);
 
     assert_eq!(out.code, Some(USAGE), "{}", shown(&out));
+}
+
+// With the package directory unreadable after the install, the run fails and says so,
+// where the same install without the flag is clean.
+#[test]
+fn specs_that_cannot_be_read_after_the_install_fail_the_run() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let home = setup_test_config_with_state_directory();
+    let packages = home.path().join("packages");
+    fs::create_dir_all(&packages).unwrap();
+    // It has no check, so the run leaves it out and the install half is clean.
+    fs::write(
+        packages.join("unchecked.yml"),
+        format!("name: unchecked\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n"),
+    )
+    .unwrap();
+    // Its check makes the directory unlistable once the scan has read it.
+    fs::write(
+        packages.join("old.yml"),
+        format!(
+            "name: old\nenvironments:\n  {SELFIE_ENV}:\n    install: \"true\"\n    \
+             check: \"chmod 300 .\"\n"
+        ),
+    )
+    .unwrap();
+
+    let plain = run_sandboxed(&home, &["package", "install", "--all"]);
+    let open = || fs::set_permissions(&packages, fs::Permissions::from_mode(0o700)).unwrap();
+    open();
+    let out = run_sandboxed(&home, &["package", "install", "--all", FLAG]);
+    open();
+
+    assert_eq!(plain.code, Some(CLEAN), "{}", shown(&plain));
+    assert_eq!(out.code, Some(FAILED), "{}", shown(&out));
+    assert!(
+        out.stderr.contains("could not be listed"),
+        "{}",
+        shown(&out)
+    );
 }

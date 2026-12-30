@@ -29,7 +29,8 @@ use instead of replacing them.
   is a warning, and `--no-recommends` skips them all. Each package, dependency and recommended
   package is shown by its spec file's name, spelled as the file is, however another spec spells it.
 - `selfie package install --all` installs every package whose check says it is not installed. It
-  goes on past a failure, tries each package once, and lists what failed at the end. Adding
+  goes on past a failure, tries each package once, and lists what failed at the end. A package whose
+  check gave no answer at first is not reported for it when a later check in the run answers. Adding
   `--dry-run` shows what it would install.
 - `selfie package install --deploy-dotfiles`, for one package or with `--all`, goes on to deploy the
   dotfiles of every package that ends the run installed. A conflict is asked about as

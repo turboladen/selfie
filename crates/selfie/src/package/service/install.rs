@@ -8,9 +8,8 @@ use crate::{
     package::{
         EnvironmentConfig,
         event::{
-            CheckFailure, CheckResult, CheckResultData, Coverage, EventSender, Gap, NotDeployed,
-            NotDeployedReason, OperationFailure, OperationResult, OperationSuccess, Settled,
-            UnknownStatus,
+            CheckFailure, CheckResult, CheckResultData, Coverage, EventSender, Gap,
+            OperationFailure, OperationResult, OperationSuccess, Settled, UnknownStatus,
         },
         port::PackageRepository,
         service::{InstallOptions, ProgressTracker},
@@ -20,13 +19,12 @@ use crate::{
 
 use tokio_util::sync::CancellationToken;
 
-use std::collections::{HashMap, HashSet};
-
-use indexmap::IndexMap;
+use std::collections::HashMap;
 
 use super::{
     check,
     deps::{self, Installability},
+    run_record::RunRecord,
     steps,
 };
 
@@ -39,19 +37,8 @@ fn already_installed_step(name: &str) -> Parts<'_> {
         .text(" is already installed")
 }
 
-/// How an install ended, and what a deploy after it covers.
-pub(crate) struct InstallRun {
-    pub(crate) result: OperationResult,
-    /// The packages that ended the run installed, in the order the run settled
-    /// them, then those it found installed and never came to settle. A package that
-    /// failed is not among them, and a failed `result` can come with some.
-    pub(crate) installed: Vec<String>,
-    /// The packages the run covered that are not in `installed`.
-    pub(crate) not_deployed: Vec<NotDeployed>,
-}
-
 /// Install one package with its dependencies and, unless `options` leaves them
-/// out, its recommends.
+/// out, its recommends. What the run learns of each goes in `record`.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_install<PR, CR>(
     package_name: &str,
@@ -62,79 +49,7 @@ pub(super) async fn handle_install<PR, CR>(
     progress: &mut ProgressTracker,
     token: &CancellationToken,
     options: &InstallOptions,
-) -> InstallRun
-where
-    PR: PackageRepository + Sync,
-    CR: CommandRunner,
-{
-    // Every package that settled in this run, which no later graph checks or
-    // installs again. The root's graph runs first, so it reuses nothing.
-    let mut settled = SettledPackages::new();
-    let mut covered = Covered::default();
-    let result = install_with_recommends(
-        package_name,
-        repo,
-        config,
-        command_runner,
-        sender,
-        progress,
-        token,
-        options,
-        &mut settled,
-        &mut covered,
-    )
-    .await;
-
-    // Compared without case: a graph keeps the spelling of the spec that asked
-    // for a dependency, so one package can be here under two.
-    let mut named = HashSet::new();
-    let installed = settled
-        .into_keys()
-        .chain(covered.found_installed)
-        .filter(|name| named.insert(name.to_lowercase()))
-        .collect();
-    let not_deployed = covered
-        .set_out
-        .into_iter()
-        .filter(|name| named.insert(name.to_lowercase()))
-        .map(|package_name| NotDeployed {
-            package_name,
-            reason: NotDeployedReason::NotInstalled,
-        })
-        .collect();
-    InstallRun {
-        result,
-        installed,
-        not_deployed,
-    }
-}
-
-/// The packages an install run covered, for the deploy that can follow it.
-#[derive(Default)]
-struct Covered {
-    /// Each package the run set out to install.
-    set_out: Vec<String>,
-    /// Each package [`confirm_installable`] found installed. Its graph can end
-    /// before the package's turn to settle, when another package is refused or fails.
-    // Kept apart from the settled packages, which a later graph does not check
-    // again and reports as reused.
-    found_installed: Vec<String>,
-}
-
-/// Install `package_name` as [`handle_install`] does, recording in `settled` each
-/// package that settles and in `covered` those a deploy after it needs to know of.
-#[allow(clippy::too_many_arguments)]
-async fn install_with_recommends<PR, CR>(
-    package_name: &str,
-    repo: &PR,
-    config: &SelfieConfig,
-    command_runner: &CR,
-    sender: &EventSender,
-    progress: &mut ProgressTracker,
-    token: &CancellationToken,
-    options: &InstallOptions,
-    settled: &mut SettledPackages,
-    covered: &mut Covered,
+    record: &mut RunRecord,
 ) -> OperationResult
 where
     PR: PackageRepository + Sync,
@@ -146,19 +61,11 @@ where
         .await;
 
     let dep_graph =
-        match deps::resolve_dependencies(package_name, repo, config.environment(), sender).await {
+        match deps::resolve_for_run(package_name, repo, config.environment(), sender, record).await
+        {
             Ok(graph) => graph,
-            Err(failure) => {
-                // No graph names what the run would have covered, so the package
-                // it was asked for stands alone.
-                covered.set_out.push(package_name.to_string());
-                return OperationResult::Failure(*failure);
-            }
+            Err(failure) => return OperationResult::Failure(*failure),
         };
-
-    covered
-        .set_out
-        .extend(dep_graph.install_order.iter().cloned());
 
     // Update total steps: 1 (resolve) + 7 per package (fetch, env, check, get_cmd, execute, verify, complete)
     let num_packages = dep_graph.install_order.len();
@@ -172,7 +79,7 @@ where
         sender,
         progress,
         token,
-        &mut covered.found_installed,
+        record,
     )
     .await
     {
@@ -209,7 +116,7 @@ where
             Ok(mut installed) => {
                 // Read before the gap is taken, or an unconfirmed install would
                 // be recorded as a confirmed one.
-                settled.insert(pkg_name.clone(), Settled::from(&installed));
+                record.settled(pkg_name, Settled::from(&installed));
                 gaps.extend(installed.gap.take());
                 root = Some((pkg_name.as_str(), installed));
             }
@@ -227,8 +134,7 @@ where
             command_runner,
             sender,
             token,
-            settled,
-            covered,
+            record,
         )
         .await;
     }
@@ -272,28 +178,25 @@ impl From<&Installed> for Settled {
     }
 }
 
-/// The packages that settled earlier in an install run, by name, in the order
-/// they settled. Only a success is recorded, so a package that failed is tried
-/// again by the next graph that needs it.
-pub(super) type SettledPackages = IndexMap<String, Settled>;
-
-/// Remove from `graph`'s install order every package in `settled`, and return
-/// those packages with how each settled, in install order.
+/// Remove from `graph`'s install order every package that settled earlier in the
+/// run, and return those packages with how each settled, in install order.
+///
+/// A package that failed stays, so the next graph that needs it tries it again.
 pub(super) fn drop_settled(
     graph: &mut deps::DependencyGraph,
-    settled: &SettledPackages,
+    record: &RunRecord,
 ) -> Vec<(String, Settled)> {
     let reused = graph
         .install_order
         .iter()
-        .filter_map(|name| settled.get(name).map(|how| (name.clone(), *how)))
+        .filter_map(|name| record.how_settled(name).map(|how| (name.clone(), how)))
         .collect();
-    // Still a dependency order: a package is recorded only once every package
-    // before it in its own graph had settled, so whatever it depends on is
+    // Still a dependency order: a package settles only once every package before
+    // it in its own graph had settled, so whatever it depends on is
     // settled too, and a subsequence of a dependency order is one.
     graph
         .install_order
-        .retain(|name| !settled.contains_key(name));
+        .retain(|name| record.how_settled(name).is_none());
     reused
 }
 
@@ -308,8 +211,8 @@ pub(super) struct Refusal {
 /// already being installed.
 ///
 /// Returns those checks' results, by package, so each package's turn reports it
-/// installed without running its check again. Adds each of those packages to
-/// `found_installed` as it is found, also when a later one is then refused.
+/// installed without running its check again. What each check answers goes in
+/// `record`, also when a later package is then refused.
 ///
 /// # Errors
 ///
@@ -322,7 +225,7 @@ pub(super) async fn confirm_installable<CR: CommandRunner>(
     sender: &EventSender,
     progress: &mut ProgressTracker,
     token: &CancellationToken,
-    found_installed: &mut Vec<String>,
+    record: &mut RunRecord,
 ) -> Result<HashMap<String, CheckResultData>, Refusal> {
     let verdict = |name: &String| graph.installability.get(name);
     if let Some((name, failure)) = graph.refusals().next() {
@@ -364,11 +267,13 @@ pub(super) async fn confirm_installable<CR: CommandRunner>(
             CheckResult::CouldNotRun(failure) => {
                 return Err(refused(Box::new(OperationFailure::from(failure))));
             }
-            CheckResult::Failed { .. } | CheckResult::NoCheckCommand => {
+            CheckResult::Failed { .. } => {
+                record.found_missing(name);
                 return Err(refused(otherwise.clone()));
             }
+            CheckResult::NoCheckCommand => return Err(refused(otherwise.clone())),
         }
-        found_installed.push(name.clone());
+        record.found_installed(name);
         confirmed.insert(name.clone(), result);
     }
     Ok(confirmed)
@@ -871,8 +776,7 @@ async fn install_recommends<PR, CR>(
     command_runner: &CR,
     sender: &EventSender,
     token: &CancellationToken,
-    settled: &mut SettledPackages,
-    covered: &mut Covered,
+    record: &mut RunRecord,
 ) where
     PR: PackageRepository + Sync,
     CR: CommandRunner,
@@ -902,17 +806,9 @@ async fn install_recommends<PR, CR>(
             Ok(package) => deps::file_name_of(&package.package, asked),
             Err(_) => asked.clone(),
         };
-        let tried = install_recommend_in_bulk(
-            &name,
-            repo,
-            config,
-            command_runner,
-            sender,
-            token,
-            settled,
-            covered,
-        )
-        .await;
+        let tried =
+            install_recommend_in_bulk(&name, repo, config, command_runner, sender, token, record)
+                .await;
         if !tried {
             untried.push(name);
         }
@@ -938,8 +834,7 @@ async fn install_recommend_in_bulk<PR, CR>(
     command_runner: &CR,
     sender: &EventSender,
     token: &CancellationToken,
-    settled: &mut SettledPackages,
-    covered: &mut Covered,
+    record: &mut RunRecord,
 ) -> bool
 where
     PR: PackageRepository + Sync,
@@ -962,8 +857,7 @@ where
         sender,
         &mut rec_progress,
         token,
-        settled,
-        covered,
+        record,
     )
     .await
     {
@@ -1004,8 +898,7 @@ async fn install_single_recommend<PR, CR>(
     sender: &EventSender,
     progress: &mut ProgressTracker,
     token: &CancellationToken,
-    settled: &mut SettledPackages,
-    covered: &mut Covered,
+    record: &mut RunRecord,
 ) -> Result<(), RecommendError>
 where
     PR: PackageRepository + Sync,
@@ -1013,19 +906,13 @@ where
 {
     // Resolve hard dependencies for this recommend
     let mut dep_graph =
-        deps::resolve_dependencies(recommend_name, repo, config.environment(), sender)
+        deps::resolve_for_run(recommend_name, repo, config.environment(), sender, record)
             .await
-            .map_err(|failure| {
-                covered.set_out.push(recommend_name.to_string());
-                RecommendError::Failed(failure)
-            })?;
-    covered
-        .set_out
-        .extend(dep_graph.install_order.iter().cloned());
+            .map_err(RecommendError::Failed)?;
     // A package that settled earlier in the run is neither refused, checked,
     // counted nor installed again here. Its outcome, gap included, was
     // reported under the graph that settled it.
-    let reused = drop_settled(&mut dep_graph, settled);
+    let reused = drop_settled(&mut dep_graph, record);
     // 7 per package (fetch, env, check, get_cmd, execute, verify, complete).
     // Resolution takes no step here.
     progress.set_total_steps(7 * dep_graph.install_order.len());
@@ -1038,7 +925,7 @@ where
         sender,
         progress,
         token,
-        &mut covered.found_installed,
+        record,
     )
     .await
     .map_err(|refusal| RecommendError::Failed(refusal.failure))?;
@@ -1066,7 +953,7 @@ where
         )
         .await
         .map_err(|failure| RecommendError::Failed(Box::new(failure)))?;
-        settled.insert(pkg_name.clone(), Settled::from(&installed));
+        record.settled(pkg_name, Settled::from(&installed));
 
         // A recommend leaves the run clean whatever happens to it, so a check
         // that gave no answer for it, or for one of its own dependencies, is a

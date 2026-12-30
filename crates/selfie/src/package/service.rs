@@ -17,12 +17,13 @@ mod deps;
 pub(crate) use deps::dependencies_first;
 mod info;
 mod install;
-pub(crate) use install::InstallRun;
 mod install_all;
 mod installed_by;
 mod list;
 mod remove;
+mod run_record;
 pub use remove::RemovalPlan;
+pub(crate) use run_record::{Coverage, RunRecord};
 mod spec_common;
 mod spec_list;
 mod spec_search;
@@ -407,7 +408,8 @@ where
         options: &InstallOptions,
         sender: &EventSender,
         progress: &mut ProgressTracker,
-    ) -> InstallRun {
+        record: &mut RunRecord,
+    ) -> OperationResult {
         install::handle_install(
             package_name,
             &self.package_repository,
@@ -417,6 +419,7 @@ where
             progress,
             &self.cancellation_token,
             options,
+            record,
         )
         .await
     }
@@ -428,7 +431,8 @@ where
         dry_run: bool,
         sender: &EventSender,
         progress: &mut ProgressTracker,
-    ) -> InstallRun {
+        record: &mut RunRecord,
+    ) -> OperationResult {
         install_all::handle_install_all(
             &self.package_repository,
             &self.config,
@@ -437,6 +441,7 @@ where
             progress,
             dry_run,
             &self.cancellation_token,
+            record,
         )
         .await
     }
@@ -849,9 +854,14 @@ where
             Self::INSTALL_STEPS,
             move |_, _, _, sender, mut progress, _| async move {
                 service
-                    .run_install(&package_name_owned, &options, &sender, &mut progress)
+                    .run_install(
+                        &package_name_owned,
+                        &options,
+                        &sender,
+                        &mut progress,
+                        &mut RunRecord::default(),
+                    )
                     .await
-                    .result
             },
         )
     }
@@ -866,9 +876,8 @@ where
             Self::INSTALL_ALL_STEPS,
             move |_, _, _, sender, mut progress, _| async move {
                 service
-                    .run_install_all(dry_run, &sender, &mut progress)
+                    .run_install_all(dry_run, &sender, &mut progress, &mut RunRecord::default())
                     .await
-                    .result
             },
         )
     }

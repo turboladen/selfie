@@ -1,7 +1,7 @@
 //! Runs `package install --all`: installs every package in the environment
 //! whose check says it is not installed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use tokio_util::sync::CancellationToken;
 
@@ -10,9 +10,8 @@ use crate::{
     config::SelfieConfig,
     package::{
         event::{
-            BulkOutcome, EnvironmentStatus, EventSender, Gap, ListCounts, NotDeployed,
-            NotDeployedReason, OperationFailure, OperationResult, OperationSuccess, RefusedSpec,
-            Settled, UnknownStatus,
+            BulkOutcome, EnvironmentStatus, EventSender, Gap, ListCounts, OperationFailure,
+            OperationResult, OperationSuccess, RefusedSpec, Settled, UnknownStatus,
         },
         port::PackageRepository,
         service::ProgressTracker,
@@ -21,8 +20,9 @@ use crate::{
 
 use super::{
     deps::{self, DependencyGraph, Installability},
-    install::{self, InstallRun, Refusal, SettledPackages},
+    install::{self, Refusal},
     list,
+    run_record::RunRecord,
 };
 
 /// Install every package in the environment whose check says it is not
@@ -31,7 +31,8 @@ use super::{
 ///
 /// One package's failure does not stop the others. A package is tried at most
 /// once, so one that needs a failed package is not tried. Recommends are not
-/// followed.
+/// followed. What the run learns of each package goes in `record`.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_install_all<PR, CR>(
     repo: &PR,
     config: &SelfieConfig,
@@ -40,16 +41,12 @@ pub(super) async fn handle_install_all<PR, CR>(
     progress: &mut ProgressTracker,
     dry_run: bool,
     token: &CancellationToken,
-) -> InstallRun
+    record: &mut RunRecord,
+) -> OperationResult
 where
     PR: PackageRepository + Sync,
     CR: CommandRunner + Clone + 'static,
 {
-    let stopped = |failure| InstallRun {
-        result: OperationResult::Failure(failure),
-        installed: Vec::new(),
-        not_deployed: Vec::new(),
-    };
     let scan = match list::scan_packages(
         repo,
         config,
@@ -62,7 +59,7 @@ where
     .await
     {
         Ok(scan) => scan,
-        Err(failure) => return stopped(*failure),
+        Err(failure) => return OperationResult::Failure(*failure),
     };
 
     // Named by its file, as everything else in the run is. The `name:` field can be
@@ -99,6 +96,21 @@ where
     .collect();
     let counts = ListCounts::of(scan.packages.iter().map(|package| &package.item));
 
+    // What the scan found installed is neither checked again nor asked whether it
+    // can be installed.
+    for name in named(|status| matches!(status, EnvironmentStatus::Installed)) {
+        record.settled(&name, Settled::AlreadyInstalled);
+    }
+    for name in &targets {
+        record.covered(name);
+    }
+    for name in &no_check {
+        record.no_check_command(name);
+    }
+    for (name, _) in &scan_gaps {
+        record.no_check_answer(name);
+    }
+
     let mut run = Run {
         repo,
         config,
@@ -107,12 +119,7 @@ where
         token,
         dry_run,
         targets: targets.iter().cloned().collect(),
-        // What the scan found installed is neither checked again nor asked
-        // whether it can be installed.
-        settled: named(|status| matches!(status, EnvironmentStatus::Installed))
-            .map(|name| (name, Settled::AlreadyInstalled))
-            .collect(),
-        unsettled: HashMap::new(),
+        record,
         installed: Vec::new(),
         dependencies: Vec::new(),
         failed: Vec::new(),
@@ -121,55 +128,28 @@ where
     };
     for name in &targets {
         if token.is_cancelled() {
-            return stopped(OperationFailure::Canceled);
+            return OperationResult::Failure(OperationFailure::Canceled);
         }
         run.package(name).await;
     }
     // A cancel that lands in the last package leaves no later turn to see it.
     if token.is_cancelled() {
-        return stopped(OperationFailure::Canceled);
+        return OperationResult::Failure(OperationFailure::Canceled);
     }
 
-    // A package left out of the targets can still install as a dependency, and
-    // its outcome then replaces what the scan said. A dry run runs no check
+    // A package left out of the targets can still be reached as a dependency, and
+    // what became of it then replaces what the scan said. A dry run runs no check
     // after the scan, so what the scan could not answer stays unanswered.
-    let reached = |name: &str| run.settled.contains_key(name) || run.unsettled.contains_key(name);
-    no_check.retain(|name| !reached(name));
-    let left_out = |names: &mut dyn Iterator<Item = &str>, reason| {
-        names
-            .map(|name| NotDeployed {
-                package_name: name.to_string(),
-                reason,
-            })
-            .collect::<Vec<_>>()
-    };
-    let not_deployed = [
-        left_out(
-            &mut run.failed.iter().chain(&run.not_tried).map(String::as_str),
-            NotDeployedReason::NotInstalled,
-        ),
-        left_out(
-            &mut no_check.iter().map(String::as_str),
-            NotDeployedReason::NoCheckCommand,
-        ),
-        left_out(
-            &mut scan_gaps
-                .iter()
-                .map(|(name, _)| *name)
-                .filter(|name| !reached(name)),
-            NotDeployedReason::NoCheckAnswer,
-        ),
-    ]
-    .concat();
+    no_check.retain(|name| !run.record.is_answered(name));
     let gaps = scan_gaps
         .into_iter()
-        .filter(|(spec_name, _)| dry_run || !reached(spec_name))
+        .filter(|(spec_name, _)| dry_run || !run.record.is_answered(spec_name))
         .map(|(_, gap)| gap)
         .chain(unusable_gaps)
         .chain(run.gaps)
         .collect();
 
-    let result = OperationResult::Success(OperationSuccess::AllPackagesInstalled {
+    OperationResult::Success(OperationSuccess::AllPackagesInstalled {
         dry_run,
         counts,
         installed: run.installed,
@@ -180,12 +160,7 @@ where
         gaps,
         environment: config.environment().to_string(),
         steps_completed: (progress.current_step(), progress.total_steps()).into(),
-    });
-    InstallRun {
-        result,
-        installed: run.settled.into_keys().collect(),
-        not_deployed,
-    }
+    })
 }
 
 /// A bulk install under way, with what became of each package so far.
@@ -198,12 +173,9 @@ struct Run<'a, PR, CR> {
     dry_run: bool,
     /// The packages the scan found not installed.
     targets: HashSet<String>,
-    /// Packages no later package's graph checks or installs again. A dry run
-    /// records here what it has reported it would install.
-    settled: SettledPackages,
-    /// Packages that failed or were not tried, each with the package that
-    /// failed: itself, or the one it needs.
-    unsettled: HashMap<String, String>,
+    /// What the run knows of each package. A dry run records as installed what it
+    /// has reported it would install.
+    record: &'a mut RunRecord,
     installed: Vec<String>,
     dependencies: Vec<String>,
     failed: Vec<String>,
@@ -219,14 +191,16 @@ where
     /// Install `target` with its dependencies, unless it was already reached as
     /// an earlier package's dependency.
     async fn package(&mut self, target: &str) {
-        if self.settled.contains_key(target) || self.unsettled.contains_key(target) {
+        if self.record.how_settled(target).is_some() || self.record.failure_behind(target).is_some()
+        {
             return;
         }
-        let mut graph = match deps::resolve_dependencies(
+        let mut graph = match deps::resolve_for_run(
             target,
             self.repo,
             self.config.environment(),
             self.sender,
+            self.record,
         )
         .await
         {
@@ -240,12 +214,12 @@ where
         if let Some(cause) = graph
             .install_order
             .iter()
-            .find_map(|name| self.unsettled.get(name))
-            .cloned()
+            .find_map(|name| self.record.failure_behind(name))
+            .map(str::to_string)
         {
             return self.leave_untried(target, cause).await;
         }
-        install::drop_settled(&mut graph, &self.settled);
+        install::drop_settled(&mut graph, self.record);
 
         let failure = if self.dry_run {
             self.plan(&graph).await
@@ -287,7 +261,7 @@ where
             });
         }
         for name in &graph.install_order {
-            self.settled.insert(name.clone(), Settled::Installed);
+            self.record.settled(name, Settled::Installed);
             let required_by = if self.targets.contains(name) {
                 self.installed.push(name.clone());
                 None
@@ -315,10 +289,7 @@ where
             self.sender,
             &mut progress,
             self.token,
-            // Not used. The scan ran each of these checks: one it found installed
-            // has left the graph, one it did not is a target with its own turn, and
-            // one that gave it no answer is in the result as that.
-            &mut Vec::new(),
+            self.record,
         )
         .await?;
         for name in &graph.install_order {
@@ -345,7 +316,7 @@ where
             // recorded as a confirmed one.
             let how = Settled::from(&installed);
             self.gaps.extend(installed.gap.take());
-            self.settled.insert(name.clone(), how);
+            self.record.settled(name, how);
             if self.targets.contains(name) {
                 self.installed.push(name.clone());
             } else if how == Settled::AlreadyInstalled {
@@ -362,7 +333,7 @@ where
     }
 
     async fn fail(&mut self, name: &str, failure: Box<OperationFailure>) {
-        self.unsettled.insert(name.to_string(), name.to_string());
+        self.record.not_installed(name, name);
         self.failed.push(name.to_string());
         self.sender
             .send_bulk_install_outcome(name, BulkOutcome::Failed(failure))
@@ -370,7 +341,7 @@ where
     }
 
     async fn leave_untried(&mut self, name: &str, needs: String) {
-        self.unsettled.insert(name.to_string(), needs.clone());
+        self.record.not_installed(name, &needs);
         self.not_tried.push(name.to_string());
         self.sender
             .send_bulk_install_outcome(name, BulkOutcome::NotTried { needs })

@@ -9,6 +9,7 @@ use crate::package::{
     Package,
     event::{EventSender, OperationFailure},
     port::PackageRepository,
+    service::run_record::RunRecord,
 };
 
 /// The result of resolving a package's dependency graph.
@@ -159,6 +160,26 @@ pub(crate) async fn resolve_dependencies<PR>(
 where
     PR: PackageRepository,
 {
+    let mut unread = RunRecord::default();
+    resolve_for_run(root_package, repo, config_environment, sender, &mut unread).await
+}
+
+/// Resolve as [`resolve_dependencies`] does for an install run, adding to `record`
+/// each package whose spec it loads, also when resolution then fails.
+///
+/// # Errors
+///
+/// As [`resolve_dependencies`].
+pub(super) async fn resolve_for_run<PR>(
+    root_package: &str,
+    repo: &PR,
+    config_environment: &str,
+    sender: &EventSender,
+    record: &mut RunRecord,
+) -> Result<DependencyGraph, Box<OperationFailure>>
+where
+    PR: PackageRepository,
+{
     let mut visit_state: HashMap<String, VisitState> = HashMap::new();
     let mut install_order: Vec<String> = Vec::new();
     let mut installability: HashMap<String, Installability> = HashMap::new();
@@ -184,6 +205,7 @@ where
         &mut installability,
         &mut required_by,
         &mut path,
+        record,
     )
     .await?;
 
@@ -264,6 +286,7 @@ fn dfs<'a, PR>(
     installability: &'a mut HashMap<String, Installability>,
     required_by: &'a mut HashMap<String, String>,
     path: &'a mut Vec<String>,
+    record: &'a mut RunRecord,
 ) -> DfsFuture<'a>
 where
     PR: PackageRepository + Sync,
@@ -329,6 +352,7 @@ where
         // whatever it pulls in to be reported against.
         let name = file_name_of(&package_blob.package, package_name);
         name.clone_into(path.last_mut().expect("the package is on its own path"));
+        record.covered(&name);
 
         // The package that pulled this one in, if one did. Children push onto
         // `path` and pop off again, so it holds for the whole visit.
@@ -387,6 +411,7 @@ where
                 installability,
                 required_by,
                 path,
+                record,
             )
             .await?;
             path.pop();
