@@ -444,10 +444,12 @@ where
                 .await;
             }
             Scope::Named(_, refusals) | Scope::Installed { refusals, .. } => {
-                let places: Vec<_> = refusals
-                    .iter()
-                    .map(crate::package::collect::unchecked::Unchecked::from)
-                    .collect();
+                let places = crate::package::collect::unchecked::beside(
+                    refusals,
+                    catalog.packages,
+                    packages,
+                    config.environment(),
+                );
                 crate::package::collect::unchecked::send_unchecked_warnings(
                     sender,
                     &places,

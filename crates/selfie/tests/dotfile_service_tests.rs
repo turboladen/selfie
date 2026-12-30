@@ -26389,6 +26389,19 @@ mod one_spec_by_name {
         assert_eq!(drift_summary(&events), (0, 0, 1), "{events:?}");
     }
 
+    // A deploy of one spec names them too, and writes the target all the same.
+    #[tokio::test]
+    async fn deploy_names_other_specs_refused_whole_as_unchecked() {
+        let (dirs, alpha) = beside_specs_refused_whole();
+        let service = dirs.service_with_dotfiles();
+
+        let events = collect_events(service.deploy("alpha", DeployOptions::default()).await).await;
+
+        assert_names_the_refused_specs(&events, "deploys");
+        assert_eq!(refused_count(&events), 0, "{events:?}");
+        assert!(alpha.exists());
+    }
+
     // The warning names a spec by its file, the name it was asked for by.
     #[tokio::test]
     async fn a_spec_with_no_dotfiles_is_named_by_its_file() {
