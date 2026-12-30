@@ -26,7 +26,10 @@ use super::{
     cancellation_tests::{connected, sh_runner},
     tests::{no_params, server_with, server_wrapping, tool_json},
 };
-use crate::services::{ConcreteDotfileService, ConcreteService, LiveServices, Scoped, ServiceSet};
+use crate::services::{
+    ConcreteDotfileService, ConcreteInstallDeployService, ConcreteService, LiveServices, Scoped,
+    ServiceSet,
+};
 
 // The live package and dotfile services, with `sync` in place of the live
 // sync service for every request.
@@ -38,6 +41,7 @@ pub(super) struct MockedSync {
 impl ServiceSet for MockedSync {
     type Package = ConcreteService;
     type Dotfile = ConcreteDotfileService;
+    type InstallDeploy = ConcreteInstallDeployService;
     type Sync = MockSyncService;
 
     fn for_request(&self, ct: CancellationToken) -> Scoped<Self> {
@@ -45,6 +49,7 @@ impl ServiceSet for MockedSync {
         Scoped {
             package: live.package,
             dotfile: live.dotfile,
+            install_deploy: live.install_deploy,
             sync: Arc::clone(&self.sync),
         }
     }

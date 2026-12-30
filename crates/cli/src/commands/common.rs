@@ -12,13 +12,14 @@ use selfie::{
     },
     fs::{filesystem::FileSystem, real::RealFileSystem},
     git::GixGitAdapter,
+    install_deploy::{InstallDeployService, InstallDeployServiceImpl},
     package::{
-        SpecOrigin, SpecService,
+        SpecOrigin,
         event::PackageEvent,
         git_adapter::GixGitStatusProvider,
         port::{PackageListError, PackageRepository},
         repository::yaml::YamlPackageRepository,
-        service::{PackageService, PackageServiceImpl},
+        service::PackageServiceImpl,
     },
     privilege::{RealPrivilege, SudoPolicy, WriteScope},
     sync_service::{SyncService, service::SyncServiceImpl},
@@ -515,7 +516,11 @@ pub(crate) fn create_package_service(
     config: &CliConfig,
     display: &DisplayManager,
     cancellation_token: CancellationToken,
-) -> impl PackageService + SpecService + use<> {
+) -> PackageServiceImpl<
+    YamlPackageRepository<RealFileSystem>,
+    ShellCommandRunner,
+    GixGitStatusProvider,
+> {
     let repo = create_package_repository(config);
     let command_runner =
         create_command_runner(config).with_prompt_handler(terminal_prompts(display.clone()));
@@ -526,6 +531,19 @@ pub(crate) fn create_package_service(
         GixGitStatusProvider::default(),
         config.selfie_config().clone(),
         cancellation_token,
+    )
+}
+
+/// Create the service that installs packages and then deploys their dotfiles,
+/// over the services that `package install` and `dotfiles deploy` run on.
+pub(crate) fn create_install_deploy_service(
+    config: &CliConfig,
+    display: &DisplayManager,
+    cancellation_token: CancellationToken,
+) -> impl InstallDeployService + use<> {
+    InstallDeployServiceImpl::new(
+        create_package_service(config, display, cancellation_token.clone()),
+        create_dotfile_service(config, cancellation_token),
     )
 }
 

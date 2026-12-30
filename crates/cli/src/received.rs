@@ -28,7 +28,7 @@ use selfie::yaml::SourceLocation;
 use crate::display_manager::Suggestion;
 use crate::terminal_text::{Command, DisplayPath, Name, Output, Prose, Shown, lit, shown};
 
-pub(crate) use crate::sentence::{composed, message, sentence, suggested};
+pub(crate) use crate::sentence::{composed, deploy_command, message, sentence, suggested};
 
 /// `first`, or `second` when `first` is blank, as a tool's output; `None` when
 /// both are blank.

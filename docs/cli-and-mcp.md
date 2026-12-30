@@ -15,6 +15,7 @@ The CLI can ask; the MCP server never does. Where the CLI asks, a tool call does
 | `dotfiles deploy` asks about each conflict; `--yes` accepts the ordinary ones                                        | `selfie_dotfiles_deploy` skips a conflict and reports it; `auto_accept` accepts the ordinary ones                                                      |
 | `dotfiles deploy` asks about a secret-bearing conflict even with `--yes`                                             | It is always skipped and reported. Only the CLI on a terminal can accept one, or reveal its two values                                                 |
 | `dotfiles deploy` asks, even with `--yes`, about the conflict of a [private entry](package-files.md#private-entries) | It is always skipped and reported, without its diff. Only the CLI on a terminal can accept one                                                         |
+| `package install --deploy-dotfiles` asks about each conflict                                                         | The install tools with `deploy_dotfiles` skip a conflict and report it. They take no `auto_accept`; `selfie_dotfiles_deploy` does                      |
 | `spec create` offers a menu when the name is taken                                                                   | `selfie_spec_create` refuses the name and lists the files claiming it                                                                                  |
 | A command that asks a question of its own, such as `sudo`'s password                                                 | The command is ended and the call fails, naming the question. For an install or a check, `run_in_terminal` gives the command to run where you can type |
 
@@ -44,17 +45,18 @@ Only the MCP server has:
 
 These do the same thing under different names:
 
-| CLI                                                 | MCP                                                           |
-| --------------------------------------------------- | ------------------------------------------------------------- |
-| `package install --no-recommends`                   | `skip_recommends` on `selfie_package_install`                 |
-| `dotfiles deploy --yes`                             | `auto_accept` on `selfie_dotfiles_deploy`                     |
-| `package list --all-environments`                   | `all_environments` on `selfie_package_list`                   |
-| `package list --not-installed`                      | `not_installed` on `selfie_package_list`                      |
-| `spec validate --all`, `package installed-by --all` | `selfie_spec_validate_all`, `selfie_package_installed_by_all` |
-| `package install --all`, with `--dry-run`           | `selfie_package_install_all`, with `dry_run`                  |
-| `dotfiles track`: `--package`, `--name`             | `package`, `name` on `selfie_dotfiles_track`                  |
-| `dotfiles track`: `--mode`, `--no-mode`             | `mode`, `no_mode` on `selfie_dotfiles_track`                  |
-| `sync push --batch`, `--message`, `--push-waiting`  | `batch`, `message`, `push_waiting`                            |
+| CLI                                                    | MCP                                                                            |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| `package install --no-recommends`                      | `skip_recommends` on `selfie_package_install`                                  |
+| `package install --deploy-dotfiles`, also with `--all` | `deploy_dotfiles` on `selfie_package_install` and `selfie_package_install_all` |
+| `dotfiles deploy --yes`                                | `auto_accept` on `selfie_dotfiles_deploy`                                      |
+| `package list --all-environments`                      | `all_environments` on `selfie_package_list`                                    |
+| `package list --not-installed`                         | `not_installed` on `selfie_package_list`                                       |
+| `spec validate --all`, `package installed-by --all`    | `selfie_spec_validate_all`, `selfie_package_installed_by_all`                  |
+| `package install --all`, with `--dry-run`              | `selfie_package_install_all`, with `dry_run`                                   |
+| `dotfiles track`: `--package`, `--name`                | `package`, `name` on `selfie_dotfiles_track`                                   |
+| `dotfiles track`: `--mode`, `--no-mode`                | `mode`, `no_mode` on `selfie_dotfiles_track`                                   |
+| `sync push --batch`, `--message`, `--push-waiting`     | `batch`, `message`, `push_waiting`                                             |
 
 These flags have no parameter:
 

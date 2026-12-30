@@ -152,6 +152,12 @@ fn noted_line(line: Vec<Shown>, commands: &mut Vec<Command>) -> Shown {
         })
 }
 
+/// The command that deploys the dotfiles of the spec `name` alone, or `None` when
+/// no shell word can carry the name.
+pub(crate) fn deploy_command(name: &str) -> Option<Command> {
+    SuggestedCommand::deploy(name).as_ref().map(suggested)
+}
+
 /// `command`, a command the library suggests, as the CLI shows it: its
 /// program's words, then the words of its operand or operands.
 pub(crate) fn suggested(command: &SuggestedCommand) -> Command {

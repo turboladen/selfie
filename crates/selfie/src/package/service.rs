@@ -16,6 +16,7 @@ mod create;
 mod deps;
 mod info;
 mod install;
+pub(crate) use install::InstallRun;
 mod install_all;
 mod installed_by;
 mod list;
@@ -387,6 +388,66 @@ where
             cancellation_token,
             ..self.clone()
         }
+    }
+
+    /// The steps an install starts with: resolving dependencies. The install
+    /// sets its own total once it knows the packages.
+    pub(crate) const INSTALL_STEPS: usize = 1;
+
+    /// The steps an install of every package starts with: loading the packages
+    /// and checking each.
+    pub(crate) const INSTALL_ALL_STEPS: usize = 2;
+
+    /// Install a package, reporting to `sender`. The caller starts and completes
+    /// the operation.
+    pub(crate) async fn run_install(
+        &self,
+        package_name: &str,
+        options: &InstallOptions,
+        sender: &EventSender,
+        progress: &mut ProgressTracker,
+    ) -> InstallRun {
+        install::handle_install(
+            package_name,
+            &self.package_repository,
+            &self.config,
+            &self.command_runner,
+            sender,
+            progress,
+            &self.cancellation_token,
+            options,
+        )
+        .await
+    }
+
+    /// Install every package that is not installed, or with `dry_run` plan it,
+    /// reporting to `sender`. The caller starts and completes the operation.
+    pub(crate) async fn run_install_all(
+        &self,
+        dry_run: bool,
+        sender: &EventSender,
+        progress: &mut ProgressTracker,
+    ) -> InstallRun {
+        install_all::handle_install_all(
+            &self.package_repository,
+            &self.config,
+            &self.command_runner,
+            sender,
+            progress,
+            dry_run,
+            &self.cancellation_token,
+        )
+        .await
+    }
+
+    /// The configuration this service runs under.
+    pub(crate) fn config(&self) -> &SelfieConfig {
+        &self.config
+    }
+
+    /// The token that cancels this service's operations.
+    pub(crate) fn cancellation_token(&self) -> &CancellationToken {
+        &self.cancellation_token
     }
 
     /// Create an event stream from an async operation
@@ -779,45 +840,34 @@ where
     #[instrument]
     async fn install(&self, package_name: &str, options: InstallOptions) -> EventStream {
         let package_name_owned = package_name.to_string();
+        let service = self.clone();
         self.execute_operation_with_deps(
             OperationType::PackageInstall,
             package_name,
             OperationContext::default(),
-            1, // Initial step (dependency resolution); total is adjusted dynamically
-            move |repo, command_runner, config, sender, mut progress, token| async move {
-                install::handle_install(
-                    &package_name_owned,
-                    &repo,
-                    &config,
-                    &command_runner,
-                    &sender,
-                    &mut progress,
-                    &token,
-                    &options,
-                )
-                .await
+            Self::INSTALL_STEPS,
+            move |_, _, _, sender, mut progress, _| async move {
+                service
+                    .run_install(&package_name_owned, &options, &sender, &mut progress)
+                    .await
+                    .result
             },
         )
     }
 
     #[instrument]
     async fn install_all(&self, dry_run: bool) -> EventStream {
+        let service = self.clone();
         self.execute_operation_with_deps(
             OperationType::PackageInstall,
             "",
             OperationContext::default(),
-            2, // Load packages + check status
-            move |repo, command_runner, config, sender, mut progress, token| async move {
-                install_all::handle_install_all(
-                    &repo,
-                    &config,
-                    &command_runner,
-                    &sender,
-                    &mut progress,
-                    dry_run,
-                    &token,
-                )
-                .await
+            Self::INSTALL_ALL_STEPS,
+            move |_, _, _, sender, mut progress, _| async move {
+                service
+                    .run_install_all(dry_run, &sender, &mut progress)
+                    .await
+                    .result
             },
         )
     }

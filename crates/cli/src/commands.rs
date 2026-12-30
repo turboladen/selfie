@@ -13,7 +13,7 @@ pub(crate) mod spec;
 pub(crate) mod sync;
 pub(crate) mod validation_display;
 
-use common::create_package_service;
+use common::{create_install_deploy_service, create_package_service};
 use package::list::ListCommand;
 use selfie::package::ListScope;
 use selfie::sync_service::PushMode;
@@ -127,7 +127,7 @@ async fn dispatch_package_command(
 ) -> Exit {
     debug!("Handling package command: {:?}", command);
 
-    let service = create_package_service(config, &display, cancellation_token);
+    let service = create_package_service(config, &display, cancellation_token.clone());
 
     match command {
         PackageSubcommands::Install {
@@ -135,17 +135,24 @@ async fn dispatch_package_command(
             all,
             dry_run,
             no_recommends,
+            deploy_dotfiles,
         } => {
-            if *all {
-                return package::install::handle_install_all(&service, *dry_run, &display).await;
-            }
             // clap enforces: package_name is required unless --all
-            let package_name = package_name.as_ref().unwrap();
-            let options = selfie::package::service::InstallOptions {
-                skip_recommends: *no_recommends,
+            let what = match package_name {
+                Some(name) if !*all => package::install::Install::One {
+                    name,
+                    options: selfie::package::service::InstallOptions {
+                        skip_recommends: *no_recommends,
+                    },
+                },
+                _ => package::install::Install::All { dry_run: *dry_run },
             };
-            package::install::handle_install(&service, package_name, options, config, &display)
-                .await
+            if *deploy_dotfiles {
+                let service = create_install_deploy_service(config, &display, cancellation_token);
+                package::install::handle_install_and_deploy(&service, what, config, &display).await
+            } else {
+                package::install::handle_install(&service, what, config, &display).await
+            }
         }
         PackageSubcommands::Check { package_name } => {
             package::check::handle_check(&service, package_name, config, &display).await

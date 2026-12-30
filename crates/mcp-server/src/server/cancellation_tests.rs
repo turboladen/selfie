@@ -107,6 +107,7 @@ pub(super) fn install_params(
     rmcp::handler::server::wrapper::Parameters(InstallParam {
         package: package.to_string(),
         skip_recommends: false,
+        deploy_dotfiles: false,
     })
 }
 

@@ -345,7 +345,11 @@ pub(crate) enum PackageSubcommands {
     /// check command says it is not installed, and goes on past a failure.
     ///
     /// Example: `selfie package install node`
+    /// With --deploy-dotfiles, goes on to deploy the dotfiles of every package
+    /// that ends the run installed.
+    ///
     /// Example: `selfie package install --all --dry-run`
+    /// Example: `selfie package install node --deploy-dotfiles`
     Install {
         /// Name of the package to install (required unless --all is used)
         ///
@@ -378,6 +382,22 @@ pub(crate) enum PackageSubcommands {
         /// follows recommendations, so the two cannot be combined.
         #[arg(long, conflicts_with = "all")]
         no_recommends: bool,
+
+        /// Also deploy the dotfiles of every package that ends the run installed
+        ///
+        /// That is each package this run installed or found already installed:
+        /// the one named, its dependencies and its recommended packages, or with
+        /// --all every package its check says is installed. When an install
+        /// fails, the packages that did install still get their files, and the
+        /// others that have dotfiles here are named.
+        ///
+        /// Each target is handled as `selfie dotfiles deploy` handles it without
+        /// --yes: one with content selfie did not write, or edited since, is
+        /// asked about, and is left as it is when there is no terminal to ask
+        /// on. With --dry-run, shows what would be deployed too. Refused under
+        /// sudo before anything installs.
+        #[arg(long)]
+        deploy_dotfiles: bool,
     },
 
     /// Check if a package is already installed

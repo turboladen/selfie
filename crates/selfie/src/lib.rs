@@ -7,6 +7,7 @@
 //!
 //! - [`package`] — package definitions, services, and domain logic
 //! - [`dotfile_service`] — deploying dotfiles to their targets
+//! - [`install_deploy`] — installing packages and deploying their dotfiles in one run
 //! - [`sync_service`] — syncing specs and dotfiles over git
 //! - [`config`] — configuration
 //! - [`commands`] — command execution
@@ -28,6 +29,7 @@ pub mod config;
 pub mod dotfile_service;
 pub mod fs;
 pub mod git;
+pub mod install_deploy;
 pub mod namespace;
 pub mod package;
 pub mod parts;

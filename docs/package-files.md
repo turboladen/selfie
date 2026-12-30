@@ -195,9 +195,9 @@ deployed. Only `target` is required, so a misspelling would otherwise be dropped
 _unrendered_, placeholders and all, over the file it was meant to fill in. See
 [Unrecognized keys](#unrecognized-keys).
 
-Dotfiles are deployed with `selfie dotfiles deploy`, not during `selfie package install`. This
-separation keeps installation fast and gives you explicit control over when dotfiles are written to
-disk.
+Dotfiles are deployed with `selfie dotfiles deploy`. `selfie package install` writes none of them
+unless you pass `--deploy-dotfiles`; see
+[Deploying dotfiles after an install](#deploying-dotfiles-after-an-install).
 
 See [Dotfile Deployment](#dotfile-deployment) below for the full workflow, and
 [Provider-sourced and templated dotfiles](#provider-sourced-and-templated-dotfiles) for entries
@@ -1096,6 +1096,38 @@ Under `--dry-run` each file that would be written gets a `would deploy` row. A d
 the commands behind a secret-bearing entry, so it shows that entry as `unverified`, or as
 `would deploy` when a symlink is at the target, which a real run always replaces.
 
+### Deploying Dotfiles After an Install
+
+`--deploy-dotfiles` makes one run install packages and then deploy their dotfiles:
+
+```bash
+# One package, with its dependencies and recommends
+selfie package install starship --deploy-dotfiles
+
+# Every package in the environment, such as on a new machine
+selfie package install --all --deploy-dotfiles
+
+# Show what both halves would do
+selfie package install --all --dry-run --deploy-dotfiles
+```
+
+The run deploys the dotfiles of every package it installed or found already installed. For one
+package, that is the package, its dependencies and its recommends. With `--all`, it is every package
+whose check says it is installed, including those that were installed before the run. Standalone
+dotfiles belong to no package and are not deployed.
+
+When an install fails, the packages that did install still get their files, and selfie names those
+it left out that have dotfiles in this environment. With `--all`, a package with no check command,
+or whose check gave no answer, is left out too, since selfie cannot tell whether it is installed.
+selfie prints the `selfie dotfiles deploy` command to run for each of those. Pressing Ctrl+C while
+packages install deploys nothing.
+
+Each target is handled as `selfie dotfiles deploy` handles it without `--yes`. A conflict is asked
+about, one file at a time; with no terminal to ask on, it is left as it is and the run still exits
+`0`, naming for each package with such a conflict the `selfie dotfiles deploy <name>` that settles
+it. A refused or failed entry makes the run exit `1`. Under `sudo` the run is
+[refused](configuration.md#running-under-sudo) before anything installs.
+
 ### Conflict Detection
 
 Selfie tracks checksums of deployed files. If you modify a deployed file locally _and_ the source
@@ -1147,10 +1179,10 @@ in your scrollback and in any recording of the session.
 
 The MCP server's `selfie_dotfiles_deploy` returns the same line counts and the reason for such a
 conflict, and has no parameter that returns the diff. Its `auto_accept`, like `--yes`, leaves such a
-conflict alone; to accept it, run `selfie dotfiles deploy` in a terminal. For any other conflict it
-returns the diff, with [whatever stands before an `@`](#credentials-in-command-output) in a URL or
-an address shown as `***`, control characters shown as escapes such as `\u{1b}`, and the middle of a
-long diff cut out.
+conflict alone; to accept it, run `selfie dotfiles deploy <name>` in a terminal. For any other
+conflict it returns the diff, with [whatever stands before an `@`](#credentials-in-command-output)
+in a URL or an address shown as `***`, control characters shown as escapes such as `\u{1b}`, and the
+middle of a long diff cut out.
 
 A repository-file target that selfie cannot read is not a conflict, and it is not empty. That
 includes a target behind a parent directory selfie is not allowed to search, or below a symlink

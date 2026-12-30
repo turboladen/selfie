@@ -18,6 +18,7 @@ use selfie::{
     config::{IgnoredKey, SelfieConfig},
     dotfile_service::port::{DeployOptions, TrackMode},
     fs::{FileMode, RealFileSystem},
+    install_deploy::InstallDeployService,
     package::{
         EnvironmentConfig, ListScope, Package, PackageService, SpecService,
         event::PackageUpdateFields,
@@ -40,6 +41,7 @@ pub struct SelfieServer<S: ServiceSet> {
     // replaces them with the request's through `for_request`.
     service: Arc<S::Package>,
     dotfile_service: Arc<S::Dotfile>,
+    install_deploy_service: Arc<S::InstallDeploy>,
     sync_service: Arc<S::Sync>,
     /// Holds a token for as long as a tool call runs, so shutdown can wait for a
     /// canceled call to stop its commands.
@@ -59,6 +61,7 @@ impl<S: ServiceSet> Clone for SelfieServer<S> {
             services: Arc::clone(&self.services),
             service: Arc::clone(&self.service),
             dotfile_service: Arc::clone(&self.dotfile_service),
+            install_deploy_service: Arc::clone(&self.install_deploy_service),
             sync_service: Arc::clone(&self.sync_service),
             in_flight: self.in_flight.clone(),
             ignored_config_keys: self.ignored_config_keys.clone(),
@@ -93,6 +96,9 @@ pub struct InstallParam {
     /// Skip installing recommended (soft) dependencies
     #[serde(default)]
     pub skip_recommends: bool,
+    /// Also deploy the dotfiles of every package this call installs or finds already installed. A conflict is skipped and reported, never overwritten
+    #[serde(default)]
+    pub deploy_dotfiles: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -101,6 +107,9 @@ pub struct InstallAllParam {
     /// Report what would be installed, and install nothing
     #[serde(default)]
     pub dry_run: bool,
+    /// Also deploy the dotfiles of every package that is installed when the installs end. A conflict is skipped and reported, never overwritten. With `dry_run`, report what would be deployed too
+    #[serde(default)]
+    pub deploy_dotfiles: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -328,6 +337,7 @@ impl<S: ServiceSet> SelfieServer<S> {
             services: Arc::new(services),
             service: scoped.package,
             dotfile_service: scoped.dotfile,
+            install_deploy_service: scoped.install_deploy,
             sync_service: scoped.sync,
             in_flight: TaskTracker::new(),
             ignored_config_keys,
@@ -341,6 +351,7 @@ impl<S: ServiceSet> SelfieServer<S> {
         Self {
             service: scoped.package,
             dotfile_service: scoped.dotfile,
+            install_deploy_service: scoped.install_deploy,
             sync_service: scoped.sync,
             ..self.clone()
         }
@@ -645,20 +656,26 @@ impl<S: ServiceSet> SelfieServer<S> {
 
     #[tool(
         name = "selfie_package_install_all",
-        description = "Install every package in the current environment whose check command says it is not installed, each with its dependencies first, one at a time. Call it with dry_run=true first and show the user what it would install: a dry run runs the check commands and no install command, and gives an `install_planned` row per package in install order, with `required_by` naming the package that needs it when it is there only as a dependency. A real run can take many minutes and returns nothing until it ends. It goes on past a failure, and tries each package once: a package that needs one that failed is not tried. Recommended packages are not followed; one that is not installed is installed as a package of its own. A real run gives a row per package: `install_settled` with `settled` \"installed\", \"already_installed\" (an earlier install in the run provided it) or \"unconfirmed\" (its install command succeeded and its check gave no answer); `install_failed` with `error` and the fields a failed selfie_package_install result carries, such as `kind`, `stderr` and `run_in_terminal`; and `install_not_tried` with `needs`, the package that failed. A dry run gives an `install_failed` row for a package that cannot be installed here. The result lists package names in `installed` (in a dry run, what would be), `dependencies` (others installed because one of those needs them), `failed`, `not_tried` and `no_check` (left out because they have no check command), and carries `dry_run` and `not_installed_count`, how many the checks said were missing. `unanswered` lists `{package, kind, reason}` for a package left out because its check gave no answer or its spec could not be used, and for one that installed and whose check then gave no answer; any such row makes `status` \"found\". Any package failed or not tried makes the call an ERROR result with status 'failed'; the others are still installed, and calling it again tries only what is still missing. Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call."
+        description = "Install every package in the current environment whose check command says it is not installed, each with its dependencies first, one at a time. Call it with dry_run=true first and show the user what it would install: a dry run runs the check commands and no install command, and gives an `install_planned` row per package in install order, with `required_by` naming the package that needs it when it is there only as a dependency. A real run can take many minutes and returns nothing until it ends. It goes on past a failure, and tries each package once: a package that needs one that failed is not tried. Recommended packages are not followed; one that is not installed is installed as a package of its own. A real run gives a row per package: `install_settled` with `settled` \"installed\", \"already_installed\" (an earlier install in the run provided it) or \"unconfirmed\" (its install command succeeded and its check gave no answer); `install_failed` with `error` and the fields a failed selfie_package_install result carries, such as `kind`, `stderr` and `run_in_terminal`; and `install_not_tried` with `needs`, the package that failed. A dry run gives an `install_failed` row for a package that cannot be installed here. The result lists package names in `installed` (in a dry run, what would be), `dependencies` (others installed because one of those needs them), `failed`, `not_tried` and `no_check` (left out because they have no check command), and carries `dry_run` and `not_installed_count`, how many the checks said were missing. `unanswered` lists `{package, kind, reason}` for a package left out because its check gave no answer or its spec could not be used, and for one that installed and whose check then gave no answer; any such row makes `status` \"found\". Any package failed or not tried makes the call an ERROR result with status 'failed'; the others are still installed, and calling it again tries only what is still missing. Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call. With deploy_dotfiles=true it goes on to deploy the dotfiles of every package its check says is installed and every one this call installed, also when some failed; with dry_run=true as well, it previews both halves. The rows are then those of the install followed by those of selfie_dotfiles_deploy, with a `dotfiles_of_package` row, `{package}`, ahead of each package's. No conflict is overwritten: each is skipped and reported in a `dotfile_conflict` row, and the user settles it with selfie_dotfiles_deploy, given that package as `name`, or by running `selfie dotfiles deploy <package>` in a terminal. Without a name either one deploys every spec, those outside this install included. The result then has other fields: `install` and `dotfiles` are what selfie_package_install_all and selfie_dotfiles_deploy would have returned as their `result` (`dotfiles` is null when the install was refused before it began, and nothing was deployed), `dotfiles_not_deployed` lists `{package, reason, deploy_command}` for each package left out that has dotfiles in this environment, with `reason` \"not_installed\", \"no_check_command\" or \"no_check_answer\" and `deploy_command` the command that deploys it where only its check left it out (null otherwise), and `status` (\"success\", \"found\" or \"failed\") and `outcome` are the worse of the two halves. A skipped conflict does not fail the call; a refused or failed entry does."
     )]
     async fn package_install_all(
         &self,
         Parameters(params): Parameters<InstallAllParam>,
     ) -> Result<CallToolResult, McpError> {
-        let stream = self.service.install_all(params.dry_run).await;
+        let stream = if params.deploy_dotfiles {
+            self.install_deploy_service
+                .install_all(params.dry_run, None)
+                .await
+        } else {
+            self.service.install_all(params.dry_run).await
+        };
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
     }
 
     #[tool(
         name = "selfie_package_install",
-        description = "Install a package using its configured method for the current environment. Its recommended packages install after it: one that fails is reported in a `recommend_failed` row and does not fail the call. Before anything installs, the package, each dependency and each recommend is judged installable here: one with an install command is; one whose install command is blank (empty, or only whitespace, invisible characters or a comment, such as the `# TODO` placeholder of a spec the CLI's `selfie spec create` wrote) is only if its check command says it is already installed, and that check runs first; one with neither, or with no entry for this environment, is refused with an ERROR result naming it and the package that requires it, and nothing installs. If the install command succeeds but the check still says not installed, the call fails with `kind` \"not_installed_after_install\", carrying the install command's `stdout` and `stderr`, each cut to its first and last 1000 bytes, and nothing after it installs. If the check gives no answer (it timed out, or its result could not be read), the install may have worked: `status` is \"found\" and `unanswered` lists `{package, kind, reason}`. A check that could not start, or could not enter its working directory, fails the call. This server has no terminal, so a command that asks for input there, such as the password `sudo` wants, is ended and fails the call with `kind` \"input_required\"; `run_in_terminal` then holds the command to give the user, who runs it where they can type. A recommend never changes the call's result: each of these is a `recommend_failed` row or a warning. An install command is stopped after `command_timeout` seconds without output, so one that keeps printing has no time limit. The command's output is never returned while it runs, nor when the install succeeds. A failed command's result says why in `kind`, beside `command`: \"execution_failed\" (it exited non-zero, or was killed by a signal) adds `exit_code` (null for a signal), and `stdout` and `stderr`, each cut to its first and last 1000 bytes; \"timed_out\" adds `timeout_seconds` and `limit` (\"silence\" for an install command, \"total\" for a check), and, only when the install command itself was stopped and selfie had collected its output, `stdout` and `stderr` as it had printed them, each cut to its first and last 1000 bytes; a check that timed out, before or after the install, carries neither; \"working_directory_unusable\" adds `working_directory`. A `recommend_failed` row names the recommend in `recommend` and carries the same fields as the call's own failure would, `package` included when that failure names one (a dependency of the recommend can be what failed), with `run_in_terminal` naming the recommend. Canceling the call, which a client does with `notifications/cancelled`, stops the command; MCP gives a canceled call no result, so the client receives none."
+        description = "Install a package using its configured method for the current environment. Its recommended packages install after it: one that fails is reported in a `recommend_failed` row and does not fail the call. Before anything installs, the package, each dependency and each recommend is judged installable here: one with an install command is; one whose install command is blank (empty, or only whitespace, invisible characters or a comment, such as the `# TODO` placeholder of a spec the CLI's `selfie spec create` wrote) is only if its check command says it is already installed, and that check runs first; one with neither, or with no entry for this environment, is refused with an ERROR result naming it and the package that requires it, and nothing installs. If the install command succeeds but the check still says not installed, the call fails with `kind` \"not_installed_after_install\", carrying the install command's `stdout` and `stderr`, each cut to its first and last 1000 bytes, and nothing after it installs. If the check gives no answer (it timed out, or its result could not be read), the install may have worked: `status` is \"found\" and `unanswered` lists `{package, kind, reason}`. A check that could not start, or could not enter its working directory, fails the call. This server has no terminal, so a command that asks for input there, such as the password `sudo` wants, is ended and fails the call with `kind` \"input_required\"; `run_in_terminal` then holds the command to give the user, who runs it where they can type. A recommend never changes the call's result: each of these is a `recommend_failed` row or a warning. An install command is stopped after `command_timeout` seconds without output, so one that keeps printing has no time limit. The command's output is never returned while it runs, nor when the install succeeds. A failed command's result says why in `kind`, beside `command`: \"execution_failed\" (it exited non-zero, or was killed by a signal) adds `exit_code` (null for a signal), and `stdout` and `stderr`, each cut to its first and last 1000 bytes; \"timed_out\" adds `timeout_seconds` and `limit` (\"silence\" for an install command, \"total\" for a check), and, only when the install command itself was stopped and selfie had collected its output, `stdout` and `stderr` as it had printed them, each cut to its first and last 1000 bytes; a check that timed out, before or after the install, carries neither; \"working_directory_unusable\" adds `working_directory`. A `recommend_failed` row names the recommend in `recommend` and carries the same fields as the call's own failure would, `package` included when that failure names one (a dependency of the recommend can be what failed), with `run_in_terminal` naming the recommend. Canceling the call, which a client does with `notifications/cancelled`, stops the command; MCP gives a canceled call no result, so the client receives none. With deploy_dotfiles=true it goes on to deploy the dotfiles of the package, its dependencies and its recommends, each one that this call installed or found already installed, also when the install failed part way. The rows are then those of the install followed by those of selfie_dotfiles_deploy, with a `dotfiles_of_package` row, `{package}`, ahead of each package's. No conflict is overwritten: each is skipped and reported in a `dotfile_conflict` row, and the user settles it with selfie_dotfiles_deploy, given that package as `name`, or by running `selfie dotfiles deploy <package>` in a terminal. Without a name either one deploys every spec, those outside this install included. The result then has other fields: `install` and `dotfiles` are what selfie_package_install and selfie_dotfiles_deploy would have returned as their `result` (`dotfiles` is null when the install was refused before it began, and nothing was deployed), `dotfiles_not_deployed` lists `{package, reason, deploy_command}` for each package left out that has dotfiles in this environment, with `reason` \"not_installed\", \"no_check_command\" or \"no_check_answer\" and `deploy_command` the command that deploys it where only its check left it out (null otherwise), and `status` (\"success\", \"found\" or \"failed\") and `outcome` are the worse of the two halves. A skipped conflict does not fail the call; a refused or failed entry does."
     )]
     async fn package_install(
         &self,
@@ -667,7 +684,13 @@ impl<S: ServiceSet> SelfieServer<S> {
         let options = selfie::package::InstallOptions {
             skip_recommends: params.skip_recommends,
         };
-        let stream = self.service.install(&params.package, options).await;
+        let stream = if params.deploy_dotfiles {
+            self.install_deploy_service
+                .install(&params.package, options, None)
+                .await
+        } else {
+            self.service.install(&params.package, options).await
+        };
         let result = event_collector::collect_events(stream).await;
         Ok(tool_result(result))
     }
@@ -756,7 +779,7 @@ Rows are in package-name order, as `selfie package list` prints them."
 
     #[tool(
         name = "selfie_dotfiles_deploy",
-        description = "Deploy dotfiles to their target locations. Omit name to deploy all. A name is matched against package file names, ignoring case, the way selfie_package_install resolves one; a name matching no package, or naming a spec that could not be loaded, comes back as an ERROR result with status 'failure' and nothing deployed, and a `reason` field of \"not_found\", \"maybe_in_unlistable_directory\", \"maybe_in_uncheckable_directory\", \"not_loaded\" or \"ambiguous\" (several spec files, such as bat.yml and bat.yaml, claim the name, so none is used, whatever they declare; a `conflicting_paths` field lists them); branch on `reason`, not on `error`. The two directory reasons differ in what is known: \"unlistable\" means a directory is there and its entries could not be read, \"uncheckable\" means the path could not be classified at all, so whether a directory is there is unknown. Conflicts (a target that exists, is untracked by selfie, and differs from the repo source — e.g. a second machine with its own edits) are skipped and reported with a diff, never overwritten, unless you pass auto_accept=true, and auto_accept never writes through a repository-file entry's symlinked target, which is refused. A file with different content that appears at a target while a deploy is writing it is left in place and reported as a conflict with a `warning` row, even with auto_accept=true; the next call handles it as any existing target. On a volume or sandbox without an exclusive rename, selfie only looks once more just before writing, which narrows that window rather than closing it. Secret-bearing dotfiles — content from a `command`, or from a `source` with `vars` — are an exception: their conflicts are ALWAYS reported and skipped, auto_accept has no effect on them, and their content is never returned. A `dotfile_conflict` row carries `diff` for a repository file, with whatever stands before an `@` in a URL or an address shown as `***`, since it may be a credential (an email address or a `package@version` loses its start too), control characters shown as escapes such as `\\u{1b}`, and the middle of a long diff cut out. It carries `hidden`, `{reason, message, resolved_lines, current_lines}`, instead where the content is not returned; the other is null. `hidden.reason` is \"secret_bearing_entry\", \"private_entry\" for a repository file whose entry in the spec has an owner-only `mode` (\"0600\", for example), or \"owner_only_file\" when the entry has no `mode` and only the user can access the target or the repository file, since any of them may hold a credential; no parameter returns that diff. An entry whose `mode` gives the group or others anything returns its diff whatever the target's mode is. A `warning` row names a repository file whose execute bit disagrees with its entry's `mode`; the mode is used. Another names an owner-only repository file whose entry has no `mode`, when the target is or may be open to others; it gives the `mode` to add to the entry. auto_accept has no effect on such a conflict, which is always reported and skipped: only the user can accept it, by running `selfie dotfiles deploy` in a terminal. The user can see the diff by running `selfie dotfiles deploy --dry-run --show-private-diffs`; leave that to them, since the output is the file's content. `declined` says whether an interactive resolver answered and declined the conflict; this server supplies none, so it is always false here. dry_run=true previews without running any provider command, so it cannot say whether a secret-bearing entry would change. An entry left as it is comes back as a `dotfile_skipped` row whose `reason` is \"up_to_date\", \"in_sync\", \"permissions_tightened\", \"mode_only\" (its content was up to date and only the mode changes, which the next row gives), \"dry_run\" or \"secret_dry_run\"; a \"secret_dry_run\" row also carries `commands`, how many commands the deploy would run, and `link`, `{kind, destination}` with `kind` \"none\" or \"symlink\" for a link the deploy would replace (`destination` null when it could not be read). Other rows carry null for both. An entry with a `mode` in its spec has that mode set on its target by every deploy; when the target had another mode, a `dotfile_mode_set` row follows the entry's own row with `target`, `found` and `wanted` (octal strings such as \"0600\") and `dry_run`, true when the mode was only previewed. A conflict left in place loses at once the permissions the entry's mode does not give, reported as a `dotfile_mode_set` row, and is given none: when the mode would give some, a `dotfile_mode_pending` row with `target`, `found` (the mode it stays at), `wanted` and `until` (\"conflict_resolved\") follows, and accepting the conflict sets `wanted`. The same happens to the target of an entry whose `command` or `vars` did not run or failed, beside its `dotfile_failed` or `dotfile_refused` row and in a dry run, with \"content_settled\" as `until`. If selfie refuses any entry — an unrecognized key, two or more entries that deploy to the same target in this environment, whether of one package or of several specs, packages or standalone dotfiles (every one of them is refused, one `dotfile_refused` row each, and none is written; deploying one package by name refuses its entry when another spec deploys there too), a target it will not write to or cannot read (a repository-file entry's symlinked target is always refused, even one whose content already matches; a secret-bearing entry's link is replaced instead, and reported in a `warning` row), a source it cannot read — or, when deploying all, cannot read a dotfiles directory that is there or cannot classify the path at all, or finds several spec files in one directory claiming one name where one failed to parse or declares dotfiles for this environment (none of them deploys) or a spec file it could not load, the call comes back as an ERROR result with status 'refused' and a non-zero `refused` count, even though the rest of the run carried on; a conflict is reported instead as a conflict and is not a refusal. Each refused entry is a `dotfile_refused` row with `package`, `spec_target` (the target as the package file spells it), `condition` (what selfie found: \"collision\", \"invalid_entry\", \"target_rule\", \"escapes\", \"in_repository\" (a secret-bearing entry whose target would land in the package or dotfiles directory, or elsewhere in the git repository that holds the specs where git tracks or does not ignore the target or the '.selfie-*' temporary file written beside it), \"symlink\", \"irregular\", \"directory\", \"not_a_directory\", \"absent\", \"unreadable\", \"undetermined\" or \"earlier_program_failed\"; branch on it), `location` (where it found it: \"entry\", \"source\", \"template\", \"target\" or \"above_target\") and `message` (prose for display). An entry selfie tried to deploy where an operation it ran failed is a `dotfile_failed` row instead, with `package`, `spec_target`, `operation` (\"resolve\", \"backup\", \"write\" or \"permission_fix\"; branch on it), `error` (the error, as prose) and `message`; a run with a failed entry and no refused one comes back as an ERROR result with status 'failed'. Every deploy result that completes carries both counts, `refused` and `failed`, whatever its status ('success', 'refused' or 'failed'); when both are non-zero the status is 'refused'. A run that stops early (status 'failure', as when stop_on_error stops it) or is canceled carries neither count, as it carries no `steps`. A package refused whole (an unrecognized top-level or environment key, a top level that could not be re-read, no environment declared, or a name several spec files claim) is reported before anything deploys as a `package_refused` row per package, with `package`, `paths` (its spec file, or every file claiming the name), `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\"; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason` (prose, shared by every package refused for it). With stop_on_error set, any such package stops the call before anything deploys. Once a provider command fails, later entries running the same program (the first word of a command or of a template binding, after any leading NAME=value assignments) are refused without running, each in a `dotfile_refused` row with `condition` \"earlier_program_failed\": they share one cause, such as a locked vault, and did not run, so fix that one failure rather than each entry. Entries running another program still run. If `dotfiles_directory` is set and no directory is at that path, a `warning` row says what is there instead — nothing, a file, a symlink whose destination is gone, or a path running through a non-directory — and the call carries on without standalone dotfiles. A spec that could not be loaded is reported as a `spec_skipped` row. Its `level` is \"error\" for a file selfie would use and \"warning\" for a dotfiles spec whose name a package spec claims, which is not a refusal. It also carries `path`, `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching. A deploy state file that exists but cannot be read, is empty, or does not parse is refused: the call comes back as an ERROR result with status 'failure' whose message names the file and the remedy, and nothing is deployed; a dry run warns instead and previews against an empty state. So is a deploy state selfie cannot write: the state is written back before the call's first write of any kind (a secret-bearing file, a backup, a deployed file or a record), and when that fails the call is an ERROR result with nothing written. A call that writes nothing is not stopped by it. A dry run warns when the state directory's permissions would stop a real run, and previews. A write that fails later anyway (a full disk, for example) stops the run after that one file, and the failure names it. A file selfie deployed that no entry deploys to any more in this environment (its target changed, or its entry or package was removed) is reported as a `dotfile_orphaned` row with `source`, `target` and `package` (null when the record does not name one) and counted in the result's `orphan_count`; selfie never deletes it, and it is not an error. With a name, only that package's orphans are reported. Once such a file is gone, a non-dry run drops selfie's record of it. The same file under another spelling (a symlinked directory, or a case-only change on a case-insensitive volume) is not an orphan. When selfie cannot see every entry (a spec it could not load or use, a package it refused, a dotfiles directory it could not read or that is missing, no home directory, or no package deploying anything in this environment), orphans are not judged and a `warning` row names the reason, so an `orphan_count` of 0 then means unjudged, not none. Targets are not compared with a spec file selfie could not load, one of several spec files claiming one name, or a dotfiles directory it could not read, so a `warning` row names them: one row naming every one when deploying all (as `packages/<file>`, `dotfiles/<file>` or \"the dotfiles directory\"), or one row each, saying why, for a named package. There is no such row when nothing deploys in this environment or when stop_on_error stopped the run. A result that completed carries `steps`, `{completed, total}`, the operation's step count; no message carries a count, and a result with status 'failure' carries none. Every row that names a dotfile's source (`dotfile_deploying`, `dotfile_deployed`, `dotfile_skipped`, `dotfile_conflict` and `dotfile_orphaned`) carries `kind`: \"file\", \"template\", \"command\" or \"recorded\" (an old record naming no base directory). The kind says which of the other source fields apply: `source` is the file's full path, with a template's var names, or the command; `base` (\"packages\" or \"dotfiles\") and `relative_path` give the file relative to the directory it was read from, and `vars` lists a template's var names. An orphan's full path joins its recorded path to the directory configured now, so after `package_directory` or `dotfiles_directory` changes it names the new one; an orphan whose record names no base directory has a null `source` and gives `recorded_source`, the spelling the record holds."
+        description = "Deploy dotfiles to their target locations. Omit name to deploy all. A name is matched against package file names, ignoring case, the way selfie_package_install resolves one; a name matching no package, or naming a spec that could not be loaded, comes back as an ERROR result with status 'failure' and nothing deployed, and a `reason` field of \"not_found\", \"maybe_in_unlistable_directory\", \"maybe_in_uncheckable_directory\", \"not_loaded\" or \"ambiguous\" (several spec files, such as bat.yml and bat.yaml, claim the name, so none is used, whatever they declare; a `conflicting_paths` field lists them); branch on `reason`, not on `error`. The two directory reasons differ in what is known: \"unlistable\" means a directory is there and its entries could not be read, \"uncheckable\" means the path could not be classified at all, so whether a directory is there is unknown. Conflicts (a target that exists, is untracked by selfie, and differs from the repo source — e.g. a second machine with its own edits) are skipped and reported with a diff, never overwritten, unless you pass auto_accept=true, and auto_accept never writes through a repository-file entry's symlinked target, which is refused. A file with different content that appears at a target while a deploy is writing it is left in place and reported as a conflict with a `warning` row, even with auto_accept=true; the next call handles it as any existing target. On a volume or sandbox without an exclusive rename, selfie only looks once more just before writing, which narrows that window rather than closing it. Secret-bearing dotfiles — content from a `command`, or from a `source` with `vars` — are an exception: their conflicts are ALWAYS reported and skipped, auto_accept has no effect on them, and their content is never returned. A `dotfile_conflict` row carries `diff` for a repository file, with whatever stands before an `@` in a URL or an address shown as `***`, since it may be a credential (an email address or a `package@version` loses its start too), control characters shown as escapes such as `\\u{1b}`, and the middle of a long diff cut out. It carries `hidden`, `{reason, message, resolved_lines, current_lines}`, instead where the content is not returned; the other is null. `hidden.reason` is \"secret_bearing_entry\", \"private_entry\" for a repository file whose entry in the spec has an owner-only `mode` (\"0600\", for example), or \"owner_only_file\" when the entry has no `mode` and only the user can access the target or the repository file, since any of them may hold a credential; no parameter returns that diff. An entry whose `mode` gives the group or others anything returns its diff whatever the target's mode is. A `warning` row names a repository file whose execute bit disagrees with its entry's `mode`; the mode is used. Another names an owner-only repository file whose entry has no `mode`, when the target is or may be open to others; it gives the `mode` to add to the entry. auto_accept has no effect on such a conflict, which is always reported and skipped: only the user can accept it, by running `selfie dotfiles deploy <name>` in a terminal. The user can see the diff by running `selfie dotfiles deploy --dry-run --show-private-diffs <name>`, which without a name shows the private diffs of every spec; leave that to them, since the output is the file's content. `declined` says whether an interactive resolver answered and declined the conflict; this server supplies none, so it is always false here. dry_run=true previews without running any provider command, so it cannot say whether a secret-bearing entry would change. An entry left as it is comes back as a `dotfile_skipped` row whose `reason` is \"up_to_date\", \"in_sync\", \"permissions_tightened\", \"mode_only\" (its content was up to date and only the mode changes, which the next row gives), \"dry_run\" or \"secret_dry_run\"; a \"secret_dry_run\" row also carries `commands`, how many commands the deploy would run, and `link`, `{kind, destination}` with `kind` \"none\" or \"symlink\" for a link the deploy would replace (`destination` null when it could not be read). Other rows carry null for both. An entry with a `mode` in its spec has that mode set on its target by every deploy; when the target had another mode, a `dotfile_mode_set` row follows the entry's own row with `target`, `found` and `wanted` (octal strings such as \"0600\") and `dry_run`, true when the mode was only previewed. A conflict left in place loses at once the permissions the entry's mode does not give, reported as a `dotfile_mode_set` row, and is given none: when the mode would give some, a `dotfile_mode_pending` row with `target`, `found` (the mode it stays at), `wanted` and `until` (\"conflict_resolved\") follows, and accepting the conflict sets `wanted`. The same happens to the target of an entry whose `command` or `vars` did not run or failed, beside its `dotfile_failed` or `dotfile_refused` row and in a dry run, with \"content_settled\" as `until`. If selfie refuses any entry — an unrecognized key, two or more entries that deploy to the same target in this environment, whether of one package or of several specs, packages or standalone dotfiles (every one of them is refused, one `dotfile_refused` row each, and none is written; deploying one package by name refuses its entry when another spec deploys there too), a target it will not write to or cannot read (a repository-file entry's symlinked target is always refused, even one whose content already matches; a secret-bearing entry's link is replaced instead, and reported in a `warning` row), a source it cannot read — or, when deploying all, cannot read a dotfiles directory that is there or cannot classify the path at all, or finds several spec files in one directory claiming one name where one failed to parse or declares dotfiles for this environment (none of them deploys) or a spec file it could not load, the call comes back as an ERROR result with status 'refused' and a non-zero `refused` count, even though the rest of the run carried on; a conflict is reported instead as a conflict and is not a refusal. Each refused entry is a `dotfile_refused` row with `package`, `spec_target` (the target as the package file spells it), `condition` (what selfie found: \"collision\", \"invalid_entry\", \"target_rule\", \"escapes\", \"in_repository\" (a secret-bearing entry whose target would land in the package or dotfiles directory, or elsewhere in the git repository that holds the specs where git tracks or does not ignore the target or the '.selfie-*' temporary file written beside it), \"symlink\", \"irregular\", \"directory\", \"not_a_directory\", \"absent\", \"unreadable\", \"undetermined\" or \"earlier_program_failed\"; branch on it), `location` (where it found it: \"entry\", \"source\", \"template\", \"target\" or \"above_target\") and `message` (prose for display). An entry selfie tried to deploy where an operation it ran failed is a `dotfile_failed` row instead, with `package`, `spec_target`, `operation` (\"resolve\", \"backup\", \"write\" or \"permission_fix\"; branch on it), `error` (the error, as prose) and `message`; a run with a failed entry and no refused one comes back as an ERROR result with status 'failed'. Every deploy result that completes carries both counts, `refused` and `failed`, whatever its status ('success', 'refused' or 'failed'); when both are non-zero the status is 'refused'. A run that stops early (status 'failure', as when stop_on_error stops it) or is canceled carries neither count, as it carries no `steps`. A package refused whole (an unrecognized top-level or environment key, a top level that could not be re-read, no environment declared, or a name several spec files claim) is reported before anything deploys as a `package_refused` row per package, with `package`, `paths` (its spec file, or every file claiming the name), `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\"; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason` (prose, shared by every package refused for it). With stop_on_error set, any such package stops the call before anything deploys. Once a provider command fails, later entries running the same program (the first word of a command or of a template binding, after any leading NAME=value assignments) are refused without running, each in a `dotfile_refused` row with `condition` \"earlier_program_failed\": they share one cause, such as a locked vault, and did not run, so fix that one failure rather than each entry. Entries running another program still run. If `dotfiles_directory` is set and no directory is at that path, a `warning` row says what is there instead — nothing, a file, a symlink whose destination is gone, or a path running through a non-directory — and the call carries on without standalone dotfiles. A spec that could not be loaded is reported as a `spec_skipped` row. Its `level` is \"error\" for a file selfie would use and \"warning\" for a dotfiles spec whose name a package spec claims, which is not a refusal. It also carries `path`, `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching. A deploy state file that exists but cannot be read, is empty, or does not parse is refused: the call comes back as an ERROR result with status 'failure' whose message names the file and the remedy, and nothing is deployed; a dry run warns instead and previews against an empty state. So is a deploy state selfie cannot write: the state is written back before the call's first write of any kind (a secret-bearing file, a backup, a deployed file or a record), and when that fails the call is an ERROR result with nothing written. A call that writes nothing is not stopped by it. A dry run warns when the state directory's permissions would stop a real run, and previews. A write that fails later anyway (a full disk, for example) stops the run after that one file, and the failure names it. A file selfie deployed that no entry deploys to any more in this environment (its target changed, or its entry or package was removed) is reported as a `dotfile_orphaned` row with `source`, `target` and `package` (null when the record does not name one) and counted in the result's `orphan_count`; selfie never deletes it, and it is not an error. With a name, only that package's orphans are reported. Once such a file is gone, a non-dry run drops selfie's record of it. The same file under another spelling (a symlinked directory, or a case-only change on a case-insensitive volume) is not an orphan. When selfie cannot see every entry (a spec it could not load or use, a package it refused, a dotfiles directory it could not read or that is missing, no home directory, or no package deploying anything in this environment), orphans are not judged and a `warning` row names the reason, so an `orphan_count` of 0 then means unjudged, not none. Targets are not compared with a spec file selfie could not load, one of several spec files claiming one name, or a dotfiles directory it could not read, so a `warning` row names them: one row naming every one when deploying all (as `packages/<file>`, `dotfiles/<file>` or \"the dotfiles directory\"), or one row each, saying why, for a named package. There is no such row when nothing deploys in this environment or when stop_on_error stopped the run. A result that completed carries `steps`, `{completed, total}`, the operation's step count; no message carries a count, and a result with status 'failure' carries none. Every row that names a dotfile's source (`dotfile_deploying`, `dotfile_deployed`, `dotfile_skipped`, `dotfile_conflict` and `dotfile_orphaned`) carries `kind`: \"file\", \"template\", \"command\" or \"recorded\" (an old record naming no base directory). The kind says which of the other source fields apply: `source` is the file's full path, with a template's var names, or the command; `base` (\"packages\" or \"dotfiles\") and `relative_path` give the file relative to the directory it was read from, and `vars` lists a template's var names. An orphan's full path joins its recorded path to the directory configured now, so after `package_directory` or `dotfiles_directory` changes it names the new one; an orphan whose record names no base directory has a null `source` and gives `recorded_source`, the spelling the record holds."
     )]
     async fn selfie_dotfiles_deploy(
         &self,
@@ -1520,6 +1543,25 @@ mod tests {
             let mut expected = expected.clone();
             expected.sort_unstable();
             assert_eq!(listed, expected, "{}", tool.name);
+        }
+    }
+
+    // Both install descriptions list every reason a package's dotfiles can be
+    // left out for.
+    #[test]
+    fn the_install_descriptions_list_every_reason_for_leaving_a_package_out() {
+        use selfie::package::event::NotDeployedReason;
+        use strum::VariantNames;
+
+        let mut expected = NotDeployedReason::VARIANTS.to_vec();
+        expected.sort_unstable();
+        for tool in [
+            LiveServer::package_install_tool_attr(),
+            LiveServer::package_install_all_tool_attr(),
+        ] {
+            let description = tool.description.unwrap_or_default();
+            let reasons = between(&description, "with `reason`", "and `deploy_command`");
+            assert_eq!(labels_in(reasons), expected, "{}", tool.name);
         }
     }
 
@@ -3386,6 +3428,7 @@ mod tests {
     // Deploys one entry that copies a repository file, whose `mode` is `mode`, over a
     // target holding a token the repository copy lacks, and returns the tool's text.
     async fn deploy_over_a_token(
+        name: Option<&str>,
         mode: Option<&str>,
         [in_repository, on_target]: [u32; 2],
         dry_run: bool,
@@ -3424,7 +3467,7 @@ mod tests {
 
         let result = server
             .selfie_dotfiles_deploy(Parameters(DeployParam {
-                name: None,
+                name: name.map(str::to_string),
                 dry_run,
                 auto_accept,
             }))
@@ -3445,11 +3488,17 @@ mod tests {
             (None, [0o644, 0o600], "owner_only_file"),
             (None, [0o600, 0o644], "owner_only_file"),
         ];
-        for ((dry_run, auto_accept), (mode, on_disk, reason)) in runs
-            .into_iter()
-            .flat_map(|run| private.map(|entry| (run, entry)))
+        let names = [
+            (None, "selfie dotfiles deploy"),
+            (Some("npm"), "selfie dotfiles deploy npm"),
+        ];
+        for ((name, command), (dry_run, auto_accept), (mode, on_disk, reason)) in
+            names.into_iter().flat_map(|name| {
+                runs.into_iter()
+                    .flat_map(move |run| private.map(|entry| (name, run, entry)))
+            })
         {
-            let text = deploy_over_a_token(mode, on_disk, dry_run, auto_accept).await;
+            let text = deploy_over_a_token(name, mode, on_disk, dry_run, auto_accept).await;
 
             assert_secret_free(&text, FIXTURE_TOKEN, "the tool's answer");
             let json: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -3464,8 +3513,10 @@ mod tests {
                 row["hidden"],
                 serde_json::json!({
                     "reason": reason,
-                    "message": "auto_accept has no effect on this conflict. Only the user can accept it, by \
-                    running `selfie dotfiles deploy` in a terminal.",
+                    "message": format!(
+                        "auto_accept has no effect on this conflict. Only the user can accept \
+                         it, by running `{command}` in a terminal."
+                    ),
                     "resolved_lines": 1,
                     "current_lines": 2
                 }),
@@ -3475,7 +3526,7 @@ mod tests {
 
         // A mode in the spec that shares the file wins over the files' own.
         for (mode, on_disk) in [(None, [0o644; 2]), (Some("0644"), [0o600; 2])] {
-            let shown = deploy_over_a_token(mode, on_disk, true, false).await;
+            let shown = deploy_over_a_token(None, mode, on_disk, true, false).await;
             assert!(shown.contains(FIXTURE_TOKEN), "{mode:?}: {shown}");
         }
     }
@@ -3509,7 +3560,8 @@ mod tests {
                 vec![set, ("dotfile_mode_pending", "0600", "0700")],
             ),
         ] {
-            let text = deploy_over_a_token(Some(wanted), [found; 2], dry_run, auto_accept).await;
+            let text =
+                deploy_over_a_token(None, Some(wanted), [found; 2], dry_run, auto_accept).await;
 
             let json: serde_json::Value = serde_json::from_str(&text).unwrap();
             let rows: Vec<_> = json["data"]
@@ -3608,8 +3660,12 @@ mod tests {
             .unwrap();
         }
         let server = server_with(temp.path(), None, None);
-        let install_all =
-            |dry_run| server.package_install_all(Parameters(InstallAllParam { dry_run }));
+        let install_all = |dry_run| {
+            server.package_install_all(Parameters(InstallAllParam {
+                dry_run,
+                deploy_dotfiles: false,
+            }))
+        };
 
         let planned = install_all(true).await.unwrap();
         assert_eq!(planned.is_error, Some(false));
@@ -3644,6 +3700,122 @@ mod tests {
         assert_eq!(row("install_failed")["kind"], "execution_failed");
         assert_eq!(row("install_not_tried")["needs"], "bad");
         assert_eq!(row("install_settled")["settled"], "installed");
+    }
+
+    // A package directory where `app` needs `lib` and `left` has no check. Each
+    // but `left` deploys one file, and `lib`'s target already holds other content.
+    fn dotfiles_to_deploy() -> (tempfile::TempDir, LiveServer) {
+        let temp = tempfile::tempdir().unwrap();
+        let packages = temp.path().join("packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        for (name, check, needs) in [
+            (
+                "app",
+                "    check: test -e app.ok\n",
+                "    dependencies: [lib]\n",
+            ),
+            ("lib", "    check: \"true\"\n", ""),
+            ("left", "", ""),
+        ] {
+            std::fs::write(packages.join(format!("{name}.conf")), "from the repo\n").unwrap();
+            std::fs::write(
+                packages.join(format!("{name}.yml")),
+                format!(
+                    "name: {name}\nenvironments:\n  test:\n    install: touch {name}.ok\n{check}{needs}\
+                     dotfiles:\n  - source: {name}.conf\n    target: \"{}\"\n",
+                    temp.path().join(name).display()
+                ),
+            )
+            .unwrap();
+        }
+        std::fs::write(temp.path().join("lib"), "mine\n").unwrap();
+        let state = temp.path().join("state");
+        let server = server_with(&packages, None, Some(&state));
+        (temp, server)
+    }
+
+    // An install that deploys gives each half as its own tool would, and skips a
+    // conflict without failing the call. One that was not asked to deploys nothing.
+    #[tokio::test]
+    async fn an_install_deploys_dotfiles_only_when_asked() {
+        let (temp, server) = dotfiles_to_deploy();
+        let install = |deploy_dotfiles| {
+            server.package_install(Parameters(InstallParam {
+                package: "app".to_string(),
+                skip_recommends: false,
+                deploy_dotfiles,
+            }))
+        };
+
+        let plain = tool_json(&install(false).await.unwrap());
+        assert_eq!(plain["result"]["status"], "success", "got: {plain}");
+        assert!(plain["result"].get("install").is_none(), "got: {plain}");
+        assert!(!temp.path().join("app").exists());
+
+        let result = install(true).await.unwrap();
+        assert_eq!(result.is_error, Some(false));
+        let json = tool_json(&result);
+        let fields = &json["result"];
+        assert_eq!(fields["status"], "success", "got: {json}");
+        assert_eq!(fields["outcome"], "clean", "got: {json}");
+        assert_eq!(fields["install"]["status"], "success", "got: {json}");
+        assert_eq!(fields["dotfiles"]["refused"], 0, "got: {json}");
+        assert_eq!(fields["dotfiles_not_deployed"], serde_json::json!([]));
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("app")).unwrap(),
+            "from the repo\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("lib")).unwrap(),
+            "mine\n"
+        );
+        let rows: Vec<_> = json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| match row["type"].as_str().unwrap() {
+                "dotfiles_of_package" => Some(row["package"].as_str().unwrap()),
+                kind @ ("dotfile_conflict" | "dotfile_deployed") => Some(kind),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows, ["lib", "dotfile_conflict", "app", "dotfile_deployed"]);
+    }
+
+    // A bulk install that deploys names a package its check cannot answer for,
+    // with the command that deploys it, and a dry run of it writes nothing.
+    #[tokio::test]
+    async fn installing_all_deploys_dotfiles_only_when_asked() {
+        let (temp, server) = dotfiles_to_deploy();
+        let install_all = |dry_run, deploy_dotfiles| {
+            server.package_install_all(Parameters(InstallAllParam {
+                dry_run,
+                deploy_dotfiles,
+            }))
+        };
+
+        let preview = tool_json(&install_all(true, true).await.unwrap());
+        assert_eq!(preview["result"]["install"]["dry_run"], true);
+        assert!(preview["result"]["dotfiles"].is_object(), "got: {preview}");
+        assert!(!temp.path().join("packages/app.ok").exists());
+        assert!(!temp.path().join("app").exists());
+
+        let plain = tool_json(&install_all(false, false).await.unwrap());
+        assert_eq!(plain["result"]["installed"], serde_json::json!(["app"]));
+        assert!(!temp.path().join("app").exists());
+
+        let json = tool_json(&install_all(false, true).await.unwrap());
+        assert_eq!(
+            json["result"]["dotfiles_not_deployed"],
+            serde_json::json!([{
+                "package": "left",
+                "reason": "no_check_command",
+                "deploy_command": "selfie dotfiles deploy left",
+            }]),
+            "got: {json}"
+        );
+        assert!(temp.path().join("app").exists());
+        assert!(!temp.path().join("left").exists());
     }
 
     // Sync status relays drift's warnings, but not that one: it counts what the
