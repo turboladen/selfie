@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use selfie::package::{
-    event::{OperationResult, Outcome, PackageEvent, Settled},
+    event::{OperationResult, OperationSuccess, Outcome, PackageEvent, Settled},
     service::{InstallOptions, PackageService},
 };
 use tempfile::TempDir;
@@ -452,4 +452,62 @@ async fn a_refused_recommend_reports_no_reuse() {
         .collect();
     assert_eq!(failed, ["rec"], "{events:#?}");
     assert_eq!(settled_earlier(&events), []);
+}
+
+// Lookup ignores case, so each spelling below names the one package `lib`. It is
+// checked and installed once, a recommend reuses it, and every report names it as
+// its file does.
+#[tokio::test]
+async fn a_package_spelled_in_another_case_installs_once_under_its_file_s_name() {
+    let temp = TempDir::new().unwrap();
+    write_spec(
+        temp.path(),
+        "pkg",
+        "    dependencies:\n      - mid\n      - LIB\n    recommends:\n      - Rec\n",
+    );
+    write_spec(temp.path(), "mid", "    dependencies:\n      - Lib\n");
+    write_spec(temp.path(), "lib", "    check: check-lib\n");
+    write_spec(temp.path(), "rec", "    dependencies:\n      - lIb\n");
+    let runner = installing(&["pkg", "mid", "lib", "rec"]).succeeding("check-lib", b"");
+
+    let events = collect_events(
+        service(&temp, runner.clone())
+            .install("PKG", InstallOptions::default())
+            .await,
+    )
+    .await;
+
+    assert_eq!(runs(&runner, "check-lib"), 1, "{:?}", runner.calls());
+    assert_eq!(
+        settled_earlier(&events),
+        [settled("lib", "rec", Settled::AlreadyInstalled)]
+    );
+    assert!(recommend_succeeded(&events, "rec"));
+    match get_operation_result(&events) {
+        Some(OperationResult::Success(OperationSuccess::PackageInstalled {
+            package_name, ..
+        })) => assert_eq!(package_name, "pkg"),
+        other => panic!("the install must succeed: {other:?}"),
+    }
+}
+
+// Each member of a cycle is named as its file is, and the cycle closes on the
+// name it opened with.
+#[tokio::test]
+async fn a_cycle_through_another_spelling_is_named_by_file() {
+    for edge in ["dependencies", "recommends"] {
+        let temp = TempDir::new().unwrap();
+        write_spec(temp.path(), "pkg", &format!("    {edge}:\n      - LIB\n"));
+        write_spec(temp.path(), "lib", "    dependencies:\n      - Pkg\n");
+
+        let events = install(&temp, FakeCommandRunner::new()).await;
+
+        match get_operation_result(&events) {
+            Some(OperationResult::Failure(failure)) => {
+                let failure = failure.to_string();
+                assert!(failure.contains("pkg -> lib -> pkg"), "{edge}: {failure}");
+            }
+            other => panic!("{edge}: the cycle must fail the install: {other:?}"),
+        }
+    }
 }

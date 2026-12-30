@@ -5313,6 +5313,14 @@ impl RefusedSpec {
         }
     }
 
+    /// The same refusal under the name of the spec's file, spelled as the file is.
+    pub(crate) fn named_by_file(mut self) -> Self {
+        if let Some(name) = crate::package::spec_name_as_spelled(&self.path) {
+            self.package_name = name;
+        }
+        self
+    }
+
     /// The gap this refusal leaves in a listing's coverage.
     pub(crate) fn gap(&self) -> Option<Gap> {
         Gap::new(

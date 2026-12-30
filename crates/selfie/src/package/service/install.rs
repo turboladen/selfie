@@ -895,9 +895,15 @@ async fn install_recommends<PR, CR>(
     // trying. All of them are named, so a canceled install never reads as one
     // that tried every recommend.
     let mut untried: Vec<String> = Vec::new();
-    for name in recommends {
+    for asked in recommends {
+        // Each goes by its file's name in everything reported about it, and one with
+        // no spec to read by the name it was asked for.
+        let name = match repo.get_package(asked) {
+            Ok(package) => deps::file_name_of(&package.package, asked),
+            Err(_) => asked.clone(),
+        };
         let tried = install_recommend_in_bulk(
-            name,
+            &name,
             repo,
             config,
             command_runner,
@@ -908,7 +914,7 @@ async fn install_recommends<PR, CR>(
         )
         .await;
         if !tried {
-            untried.push(name.clone());
+            untried.push(name);
         }
     }
 
@@ -1066,7 +1072,7 @@ where
         // that gave no answer for it, or for one of its own dependencies, is a
         // warning, never one of the run's gaps.
         if let Some(gap) = installed.gap {
-            let whose = if gap.package_name() == recommend_name {
+            let whose = if gap.package_name() == dep_graph.root {
                 Parts::new()
                     .text("Recommended package '")
                     .name(recommend_name)

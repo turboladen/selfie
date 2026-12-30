@@ -372,6 +372,13 @@ pub(crate) fn spec_name_of(path: &std::path::Path) -> Option<String> {
         .and_then(spec_name_from_file_name)
 }
 
+/// [`spec_name_of`] as the file spells it, before case is folded.
+pub(crate) fn spec_name_as_spelled(path: &std::path::Path) -> Option<String> {
+    spec_name_of(path)?;
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+}
+
 /// `items` grouped by the package name each one's file name claims, each group
 /// sorted. An item whose file name claims no name is left out.
 ///
@@ -2350,10 +2357,7 @@ impl Package {
     /// listing or a refusal shows. `None` when the file name is not a spec's.
     #[must_use]
     pub fn spec_name_as_spelled(&self) -> Option<String> {
-        self.spec_name()?;
-        self.path
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
+        spec_name_as_spelled(&self.path)
     }
 
     /// The name to show for this package: [`Self::spec_name_as_spelled`], or the

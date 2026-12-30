@@ -11,8 +11,8 @@ use crate::{
     package::{
         event::{
             BulkOutcome, EnvironmentStatus, EventSender, Gap, ListCounts, NotDeployed,
-            NotDeployedReason, OperationFailure, OperationResult, OperationSuccess, Settled,
-            UnknownStatus,
+            NotDeployedReason, OperationFailure, OperationResult, OperationSuccess, RefusedSpec,
+            Settled, UnknownStatus,
         },
         port::PackageRepository,
         service::ProgressTracker,
@@ -65,18 +65,23 @@ where
         Err(failure) => return stopped(*failure),
     };
 
-    // Kept with the name each spec is looked up by. A gap names the package's
-    // `name:` field, which can be another package's.
+    // Named by its file, as everything else in the run is. The `name:` field can be
+    // another package's.
     let scan_gaps: Vec<(&str, Gap)> = scan
         .packages
         .iter()
         .filter_map(|package| {
-            let gap = package.item.status.gap(&package.item.name)?;
+            let gap = package.item.status.gap(&package.spec_name)?;
             Some((package.spec_name.as_str(), gap))
         })
         .collect();
-    let unusable_gaps =
-        list::listing_gaps([], &scan.invalid, &scan.refused, config.package_directory());
+    let refused: Vec<RefusedSpec> = scan
+        .refused
+        .iter()
+        .cloned()
+        .map(RefusedSpec::named_by_file)
+        .collect();
+    let unusable_gaps = list::listing_gaps([], &scan.invalid, &refused, config.package_directory());
     let named = |wanted: fn(&EnvironmentStatus) -> bool| {
         scan.packages
             .iter()
@@ -102,11 +107,6 @@ where
         token,
         dry_run,
         targets: targets.iter().cloned().collect(),
-        spellings: scan
-            .packages
-            .iter()
-            .map(|package| (package.spec_name.to_lowercase(), package.spec_name.clone()))
-            .collect(),
         // What the scan found installed is neither checked again nor asked
         // whether it can be installed.
         settled: named(|status| matches!(status, EnvironmentStatus::Installed))
@@ -198,8 +198,6 @@ struct Run<'a, PR, CR> {
     dry_run: bool,
     /// The packages the scan found not installed.
     targets: HashSet<String>,
-    /// Each package's name as its file spells it, by that name in lower case.
-    spellings: HashMap<String, String>,
     /// Packages no later package's graph checks or installs again. A dry run
     /// records here what it has reported it would install.
     settled: SettledPackages,
@@ -235,7 +233,6 @@ where
             Ok(graph) => graph,
             Err(failure) => return self.fail(target, failure).await,
         };
-        self.respell(&mut graph);
         // A package that failed is never tried again in a bulk run, unlike in
         // one package's install. Most packages share a few dependencies, such
         // as a package manager, and a failing one would run its installer once
@@ -267,33 +264,6 @@ where
         if !of_target {
             self.leave_untried(target, package).await;
         }
-    }
-
-    /// Name each package in `graph` as its file spells it, once.
-    // A dependency is looked up without regard to case, and the graph keeps
-    // the spelling of the spec that asked for it. Every record of the run is by
-    // name, so two spellings of one package would be two packages to it.
-    fn respell(&self, graph: &mut DependencyGraph) {
-        let spelled = |name: String| {
-            self.spellings
-                .get(&name.to_lowercase())
-                .cloned()
-                .unwrap_or(name)
-        };
-        let mut seen = HashSet::new();
-        graph.install_order = std::mem::take(&mut graph.install_order)
-            .into_iter()
-            .map(spelled)
-            .filter(|name| seen.insert(name.clone()))
-            .collect();
-        graph.installability = std::mem::take(&mut graph.installability)
-            .into_iter()
-            .map(|(name, verdict)| (spelled(name), verdict))
-            .collect();
-        graph.required_by = std::mem::take(&mut graph.required_by)
-            .into_iter()
-            .map(|(name, by)| (spelled(name), spelled(by)))
-            .collect();
     }
 
     /// Report each package in `graph` a real run would install.

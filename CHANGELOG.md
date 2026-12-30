@@ -26,7 +26,8 @@ use instead of replacing them.
   dependencies and recommended packages.
 - `selfie package install` installs a package and its dependencies, skips what is already installed,
   and runs the check again afterward to confirm the install took. A recommended package that fails
-  is a warning, and `--no-recommends` skips them all.
+  is a warning, and `--no-recommends` skips them all. Each package, dependency and recommended
+  package is shown by its spec file's name, spelled as the file is, however another spec spells it.
 - `selfie package install --all` installs every package whose check says it is not installed. It
   goes on past a failure, tries each package once, and lists what failed at the end. Adding
   `--dry-run` shows what it would install.
