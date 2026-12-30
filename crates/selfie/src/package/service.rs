@@ -14,6 +14,7 @@
 mod check;
 mod create;
 mod deps;
+pub(crate) use deps::dependencies_first;
 mod info;
 mod install;
 pub(crate) use install::InstallRun;

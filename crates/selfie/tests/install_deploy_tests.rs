@@ -787,7 +787,7 @@ async fn a_bulk_run_deploys_what_was_installed_and_what_it_installed() {
         .into_iter()
         .map(|(name, _)| name)
         .collect();
-    assert_eq!(names, ["old", "fresh"]);
+    assert_eq!(names, ["fresh", "old"]);
     assert_eq!(
         left_out(&events),
         [
@@ -798,6 +798,26 @@ async fn a_bulk_run_deploys_what_was_installed_and_what_it_installed() {
     );
     assert_eq!(machine.deployed("unchecked"), None);
     assert_eq!(outcome(&events), Outcome::Failed);
+}
+
+// A dependency's dotfiles deploy before those of the package that needs it, also
+// when the scan found both installed and met them in the order of their names, and
+// when the package between them has none to deploy.
+#[tokio::test]
+async fn a_dependency_s_files_deploy_first_whatever_the_scan_s_order() {
+    let machine = Machine::new();
+    machine.present("app", &list("dependencies", &["Middle"]));
+    machine.spec_without_dotfiles("middle", "true", None, &list("dependencies", &["zlib"]));
+    machine.present("zlib", "");
+    machine.present("other", "");
+
+    let events = machine.install_all(false).await;
+
+    let names: Vec<String> = deployed_under(&events)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(names, ["zlib", "app", "other"]);
 }
 
 // A package whose check gives no answer is left out under a reason of its own,

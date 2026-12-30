@@ -3,9 +3,10 @@
 //! Resolves package dependencies into a topological install order and detects
 //! circular dependencies using DFS with four-state visit tracking.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::package::{
+    Package,
     event::{EventSender, OperationFailure},
     port::PackageRepository,
 };
@@ -57,6 +58,51 @@ pub(crate) enum Installability {
     /// It cannot be installed here: the environment is missing, or the install
     /// command is blank and there is no check to ask.
     Refused(Box<OperationFailure>),
+}
+
+/// The spec names in `names`, each after every other one it depends on in
+/// `environment`, directly or through packages of `packages` not named.
+///
+/// Names are in lower case. Packages with no dependency between them stand in the
+/// order of their names. Of packages that depend on each other, the one whose name
+/// comes first stands last.
+pub(crate) fn dependencies_first(
+    names: &BTreeSet<String>,
+    packages: &[Package],
+    environment: &str,
+) -> Vec<String> {
+    let dependencies: HashMap<String, Vec<String>> = packages
+        .iter()
+        .filter_map(|package| {
+            let config = package.environments().get(environment)?;
+            let needs = config.dependencies.iter().map(|name| name.to_lowercase());
+            Some((package.spec_name()?, needs.collect()))
+        })
+        .collect();
+
+    // A package can be on this walk twice, since nothing refuses a cycle among
+    // packages that are installed already. The mark set on the way down ends it.
+    fn visit(
+        name: &str,
+        dependencies: &HashMap<String, Vec<String>>,
+        visited: &mut HashSet<String>,
+        order: &mut Vec<String>,
+    ) {
+        if !visited.insert(name.to_string()) {
+            return;
+        }
+        for needed in dependencies.get(name).into_iter().flatten() {
+            visit(needed, dependencies, visited, order);
+        }
+        order.push(name.to_string());
+    }
+    let mut visited = HashSet::new();
+    let mut order = Vec::new();
+    for name in names {
+        visit(name, &dependencies, &mut visited, &mut order);
+    }
+    order.retain(|name| names.contains(name));
+    order
 }
 
 /// The failure for the package `path` ends with, which is also on it earlier.
@@ -522,6 +568,43 @@ mod tests {
             file_path: std::path::PathBuf::from(format!("/tmp/{name}.yml")),
             is_new: false,
         }
+    }
+
+    // Each package follows what it needs, by name otherwise: `a` needs `z` only
+    // through `mid`, which is not asked for, and `x` and `y` need each other.
+    #[test]
+    fn dependencies_stand_first_and_the_rest_by_name() {
+        let packages: Vec<Package> = [
+            ("a", &["MID"][..]),
+            ("mid", &["z"]),
+            ("b", &[]),
+            ("z", &["gone"]),
+            ("x", &["y"]),
+            ("y", &["x"]),
+        ]
+        .into_iter()
+        .map(|(name, needs)| {
+            let needs: Vec<String> = needs.iter().map(|name| name.to_string()).collect();
+            PackageBuilder::default()
+                .name("shared")
+                .path(format!("/packages/{name}.yml"))
+                .environment("test", move |b| {
+                    b.install("true").dependencies(needs.clone())
+                })
+                .build()
+        })
+        .collect();
+        let names = ["a", "b", "x", "y", "z", "removed"].map(str::to_string);
+
+        let order = dependencies_first(&names.into(), &packages, "test");
+
+        assert_eq!(order, ["z", "a", "b", "removed", "y", "x"]);
+        let names = ["a", "z"].map(str::to_string);
+        assert_eq!(
+            dependencies_first(&names.into(), &packages, "other"),
+            ["a", "z"],
+            "another environment's dependencies order nothing"
+        );
     }
 
     #[tokio::test]
