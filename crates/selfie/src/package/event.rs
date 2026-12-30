@@ -1295,6 +1295,18 @@ pub struct OperationContext {
     pub package_path: Option<std::path::PathBuf>,
     /// Target environment for cross-environment operations
     pub target_environment: Option<String>,
+    /// What an install was asked for beyond the package
+    pub install: InstallAsked,
+}
+
+/// What an install was asked for beyond which packages to install, so that a
+/// command to run it again asks for the same.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InstallAsked {
+    /// Recommended packages are not installed, as in every install of all packages.
+    pub skip_recommends: bool,
+    /// The dotfiles of the packages it installs are deployed after it.
+    pub deploy_dotfiles: bool,
 }
 
 /// Result of an operation.

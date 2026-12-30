@@ -13,8 +13,8 @@ use crate::{
     package::{
         InstallOptions,
         event::{
-            Cancellation, EventSender, EventStream, InstallAndDeploy, OperationContext,
-            OperationFailure, OperationResult, create_settling_event_stream,
+            Cancellation, EventSender, EventStream, InstallAndDeploy, InstallAsked,
+            OperationContext, OperationFailure, OperationResult, create_settling_event_stream,
             metadata::OperationType,
         },
         port::PackageRepository,
@@ -67,16 +67,22 @@ where
         let packages = self.packages.clone();
 
         create_settling_event_stream(move |tx, settle| async move {
-            let package_name = match &install {
-                Install::One(name, _) => name.clone(),
-                Install::All { .. } => String::new(),
+            let (package_name, skip_recommends) = match &install {
+                Install::One(name, options) => (name.clone(), options.skip_recommends),
+                Install::All { .. } => (String::new(), false),
             };
             let sender = EventSender::new_with_context(
                 tx,
                 OperationType::PackageInstall,
                 package_name,
                 packages.config().environment().to_string(),
-                OperationContext::default(),
+                OperationContext {
+                    install: InstallAsked {
+                        skip_recommends,
+                        deploy_dotfiles: true,
+                    },
+                    ..OperationContext::default()
+                },
             );
             let token = packages.cancellation_token();
             if token.is_cancelled() {

@@ -51,8 +51,8 @@ use tracing::instrument;
 
 use super::{
     event::{
-        EventSender, EventStream, ListScope, OperationContext, OperationResult, PackageEvent,
-        StepId, StepKind, metadata::OperationType,
+        EventSender, EventStream, InstallAsked, ListScope, OperationContext, OperationResult,
+        PackageEvent, StepId, StepKind, metadata::OperationType,
     },
     git::GitStatusProvider,
     port::PackageRepository,
@@ -588,7 +588,7 @@ where
     async fn validate(&self, package_name: &str, package_path: Option<PathBuf>) -> EventStream {
         let context = OperationContext {
             package_path,
-            target_environment: None,
+            ..OperationContext::default()
         };
 
         let package_name_owned = package_name.to_string();
@@ -850,7 +850,13 @@ where
         self.execute_operation_with_deps(
             OperationType::PackageInstall,
             package_name,
-            OperationContext::default(),
+            OperationContext {
+                install: InstallAsked {
+                    skip_recommends: options.skip_recommends,
+                    deploy_dotfiles: false,
+                },
+                ..OperationContext::default()
+            },
             Self::INSTALL_STEPS,
             move |_, _, _, sender, mut progress, _| async move {
                 service
@@ -872,7 +878,13 @@ where
         self.execute_operation_with_deps(
             OperationType::PackageInstall,
             "",
-            OperationContext::default(),
+            OperationContext {
+                install: InstallAsked {
+                    skip_recommends: true,
+                    deploy_dotfiles: false,
+                },
+                ..OperationContext::default()
+            },
             Self::INSTALL_ALL_STEPS,
             move |_, _, _, sender, mut progress, _| async move {
                 service

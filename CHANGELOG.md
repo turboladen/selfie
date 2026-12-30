@@ -108,6 +108,10 @@ use instead of replacing them.
 - `selfie-mcp` gives AI assistants tools for specs, packages, dotfiles, sync and configuration over
   stdio.
 - Every result says whether the call was clean, found something, failed or was canceled.
+- An install command, or the check of one package, that asks for input, such as a password, fails
+  the call, and `run_in_terminal` names the command to run where you can type. It adds
+  `--no-recommends` when the call installs no recommended packages. When the tools that check every
+  package meet a check that asks, they report that it gave no answer and name no command.
 - Canceling an install, check, installed-by or dotfile call stops the commands it started.
 - A secret-bearing dotfile's content is never sent to the assistant, and an assistant cannot
   overwrite a conflicting one. The diff of a private entry is withheld too, and only you can accept

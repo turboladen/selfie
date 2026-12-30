@@ -903,11 +903,13 @@ fn event_to_json(event: &PackageEvent, package: Option<&str>) -> Vec<Value> {
             // The row carries the failure's own fields, `package` included when the
             // failure names one, and the recommend under a key of its own, since a
             // dependency of the recommend can be what failed. A command to run in
-            // a terminal installs the recommend, not its parent.
-            let recommend = OperationInfo {
+            // a terminal installs the recommend, not its parent, and leaves out the
+            // recommend's own recommends as the install did.
+            let mut recommend = OperationInfo {
                 package_name: recommend_name.clone(),
                 ..operation_info.clone()
             };
+            recommend.context.install.skip_recommends = true;
             let mut row = failure_json(error, Some(&recommend));
             if let Value::Object(map) = &mut row {
                 map.remove("status");
@@ -2988,6 +2990,39 @@ mod tests {
         assert!(payload["error"].as_str().unwrap().contains("Password:"));
     }
 
+    // The command asks for what the install was asked for, so it does not install a
+    // recommend the caller asked to skip. One for every package names none.
+    #[test]
+    fn the_command_to_run_repeats_what_the_install_was_asked_for() {
+        use selfie::package::event::InstallAsked;
+
+        for (package, skip_recommends, deploy_dotfiles, words) in [
+            ("app", true, false, "--no-recommends app"),
+            ("app", false, true, "--deploy-dotfiles app"),
+            (
+                "-app",
+                true,
+                true,
+                "--no-recommends --deploy-dotfiles -- -app",
+            ),
+            ("", false, true, "--deploy-dotfiles --all"),
+            ("", false, false, "--all"),
+        ] {
+            let mut install = operation(OperationType::PackageInstall, package);
+            install.context.install = InstallAsked {
+                skip_recommends,
+                deploy_dotfiles,
+            };
+
+            let payload = failure_json(&asked_for_input(), Some(&install));
+
+            assert_eq!(
+                payload["run_in_terminal"],
+                format!("selfie package install {words}")
+            );
+        }
+    }
+
     // The command repeats the operation that asked, so a check that asked is not
     // sent to an install, which changes the machine.
     #[test]
@@ -3957,14 +3992,15 @@ mod tests {
     }
 
     // A recommend whose install asked for input says so as a top-level failure
-    // does, with the command that installs the recommend, not its parent.
+    // does, with the command that installs the recommend, not its parent nor the
+    // recommend's own recommends.
     #[test]
     fn a_recommend_that_asked_for_input_says_what_to_run() {
         use selfie::package::event::CheckFailure;
 
         let rows = event_to_json(
             &PackageEvent::RecommendFailed {
-                operation_info: test_op_info(),
+                operation_info: operation(OperationType::PackageInstall, "app"),
                 recommend_name: "rec-b".to_string(),
                 error: Box::new(OperationFailure::Check(CheckFailure::InputRequired {
                     message: test_common::message("m"),
@@ -3978,8 +4014,10 @@ mod tests {
         assert_eq!(row["type"], "recommend_failed");
         assert_eq!(row["recommend"], "rec-b");
         assert_eq!(row["kind"], "input_required");
-        let run = row["run_in_terminal"].as_str().unwrap_or_default();
-        assert!(run.ends_with("rec-b"), "{row}");
+        assert_eq!(
+            row["run_in_terminal"],
+            "selfie package install --no-recommends rec-b"
+        );
         assert!(row.get("status").is_none(), "{row}");
     }
 

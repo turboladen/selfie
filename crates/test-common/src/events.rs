@@ -150,10 +150,7 @@ pub fn create_test_operation_info(
         operation_type: op_type,
         package_name: package_name.to_string(),
         environment: environment.to_string(),
-        context: OperationContext {
-            package_path: None,
-            target_environment: None,
-        },
+        context: OperationContext::default(),
         timestamp: Instant::now(),
     }
 }

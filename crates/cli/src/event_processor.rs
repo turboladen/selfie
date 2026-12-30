@@ -3973,10 +3973,7 @@ mod tests {
             operation_type: OperationType::PackageCheck,
             package_name: package_name.to_string(),
             environment: "test".to_string(),
-            context: OperationContext {
-                package_path: None,
-                target_environment: None,
-            },
+            context: OperationContext::default(),
             timestamp: std::time::Instant::now(),
         }
     }

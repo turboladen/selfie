@@ -776,7 +776,11 @@ discarded. Ctrl+C at the question cancels the run.
 - When selfie has no terminal to ask on, such as in a pipe or a CI job, or when it is driven through
   the MCP server, the command is ended and the run fails naming the question. The MCP server's
   result then has `kind: "input_required"` and `run_in_terminal`, the `selfie package install`
-  command for you to run where you can type.
+  command for you to run where you can type. It has `--no-recommends` when the install was asked to
+  skip the recommended packages, was one of every package, or stopped at a recommended package,
+  whose own recommends it does not install. It has `--deploy-dotfiles` when it was asked to deploy
+  dotfiles. A check that asks while selfie checks every package is reported as giving no answer,
+  with no command.
 - The command's shell is a session leader on that terminal, so when it exits the kernel hangs up its
   background jobs. A job that has to outlive the command ignores SIGHUP, for example with `nohup`.
 
