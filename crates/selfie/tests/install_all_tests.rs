@@ -434,8 +434,39 @@ async fn an_unanswered_package_named_like_an_installed_one_is_still_a_gap() {
     let service = create_service_test_service_with_runner(&temp, runner);
     let report = report(&collect_events(service.install_all(false).await).await);
 
-    assert_eq!(report.gaps, [("b".to_string(), Coverage::Unanswered)]);
+    assert_eq!(report.gaps, [("a".to_string(), Coverage::Unanswered)]);
     assert_eq!(report.outcome, Outcome::Found);
+}
+
+// Each spec the run could not answer for is named by its file, spelled as the file
+// is, whatever its `name:` says and whichever way it went unanswered.
+#[tokio::test]
+async fn an_unanswered_spec_is_named_by_its_file() {
+    let temp = TempDir::new().unwrap();
+    let environments = "environments:\n  test:\n    install: \"true\"\n    check: slow-check\n";
+    for (file, name, extra) in [
+        ("Slow", "other", ""),
+        ("Refused", "another", "extras: {}\n"),
+    ] {
+        std::fs::write(
+            temp.path().join(format!("{file}.yml")),
+            format!("name: {name}\n{environments}{extra}"),
+        )
+        .unwrap();
+    }
+    let runner = FakeCommandRunner::new().erroring(
+        "slow-check",
+        selfie::commands::runner::CommandError::StdoutSpawn {
+            command: "slow-check".to_string(),
+        },
+    );
+
+    for dry_run in [true, false] {
+        let service = create_service_test_service_with_runner(&temp, runner.clone());
+        let report = report(&collect_events(service.install_all(dry_run).await).await);
+        let named: Vec<&str> = report.gaps.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(named, ["Slow", "Refused"], "dry run {dry_run}");
+    }
 }
 
 // A package with a blank install command can only be found installed. The scan

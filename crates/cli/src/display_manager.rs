@@ -662,6 +662,8 @@ impl ErrorDetail {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ErrorCollector {
     errors: Vec<ErrorDetail>,
+    // How many of them a summary has covered.
+    summarized: usize,
 }
 
 impl ErrorCollector {
@@ -676,12 +678,16 @@ impl ErrorCollector {
         !self.errors.is_empty()
     }
 
-    /// Format and return the error summary.
+    /// Format and return a summary of the errors collected since the last one.
     ///
-    /// Returns `None` if fewer than 2 errors were collected, since single
-    /// errors are already shown inline by the event processor.
-    pub(crate) fn format_summary(&self) -> Option<Shown> {
-        if self.errors.len() <= 1 {
+    /// Returns `None` for fewer than 2 errors, since single errors are already
+    /// shown inline by the event processor.
+    pub(crate) fn format_summary(&mut self) -> Option<Shown> {
+        // A command of two operations then lists each one's errors under that
+        // operation alone.
+        let errors = &self.errors[self.summarized..];
+        self.summarized = self.errors.len();
+        if errors.len() <= 1 {
             return None;
         }
 
@@ -690,7 +696,7 @@ impl ErrorCollector {
             lit!("── Errors ─────────────────────────────────────").into(),
         ];
 
-        for error in &self.errors {
+        for error in errors {
             lines.push(shown!("✗ {} ({})", error.package_name, error.operation));
             if !error.message.is_empty() {
                 lines.push(led(&Shown::from(lit!("  ")), error.message.clone()));
@@ -2085,17 +2091,17 @@ impl DisplayManager {
         }
     }
 
-    /// Print the error summary if any errors were collected
+    /// Print a summary of the errors collected since the last call, when there is
+    /// more than one.
     ///
-    /// Call this after all operations are complete (e.g., at the end of
-    /// `EventProcessor::process_events`).
+    /// Call this when an operation ends, as `EventProcessor::process_events` does.
     pub(crate) fn finish(&self) {
         // A stream that ended without a result still has its spinner drawn.
         self.clear_waiting();
         // Extract summary while holding the lock, then drop it before
         // doing terminal I/O to avoid blocking concurrent collect_error() calls.
         let summary = {
-            if let Ok(collector) = self.errors.lock() {
+            if let Ok(mut collector) = self.errors.lock() {
                 collector.format_summary()
             } else {
                 None
@@ -2991,7 +2997,7 @@ mod tests {
 
     #[test]
     fn test_error_collector_empty() {
-        let collector = ErrorCollector::default();
+        let mut collector = ErrorCollector::default();
         assert!(!collector.has_errors());
         assert!(collector.format_summary().is_none());
     }
@@ -3185,6 +3191,7 @@ mod tests {
         dm.finish();
 
         let printed = dm.printed();
+        let printed_lines = printed.len();
         assert!(
             printed
                 .iter()
@@ -3194,6 +3201,19 @@ mod tests {
         let summary: String = printed.into_iter().map(|(_, text)| text).collect();
         assert!(summary.contains("── Errors"), "{summary}");
         assert!(summary.contains(r"✗ a\u{200b}b (install)"), "{summary}");
+
+        // The next operation's summary holds its own errors alone, so a single one
+        // there prints none.
+        dm.collect_error(ErrorDetail {
+            package_name: Name::new("d"),
+            operation: Prose::new("deploy"),
+            command: None,
+            exit_code: None,
+            stderr: None,
+            message: lit!("failed").into(),
+        });
+        dm.finish();
+        assert_eq!(dm.printed().len(), printed_lines);
     }
 
     #[test]

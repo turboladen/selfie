@@ -87,6 +87,10 @@ impl std::fmt::Debug for Response {
 #[derive(Debug, Clone, Default)]
 pub struct FakeCommandRunner {
     responses: HashMap<String, Response>,
+    /// What a command answers until the command named beside it has run.
+    at_first: HashMap<String, (String, Response)>,
+    /// What a command answers once it has run this many times.
+    in_the_end: HashMap<String, (usize, CommandError)>,
     calls: Arc<Mutex<Vec<(String, PathBuf)>>>,
     cancels: HashMap<String, CancellationToken>,
     yields: bool,
@@ -133,6 +137,40 @@ impl FakeCommandRunner {
     pub fn erroring(mut self, command: &str, error: CommandError) -> Self {
         self.responses
             .insert(command.to_string(), Response::Error(error));
+        self
+    }
+
+    /// Have `command` exit non-zero until `until` has run, and answer as scripted
+    /// from then on.
+    #[must_use]
+    pub fn failing_until(mut self, command: &str, until: &str) -> Self {
+        let failed = Response::Output {
+            exit_code: 1,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            separation: Separation::CLEAN,
+        };
+        self.at_first
+            .insert(command.to_string(), (until.to_string(), failed));
+        self
+    }
+
+    /// Have the first run of `command` answer `error`, and every later one answer
+    /// as scripted.
+    #[must_use]
+    pub fn erroring_once(mut self, command: &str, error: CommandError) -> Self {
+        self.at_first.insert(
+            command.to_string(),
+            (command.to_string(), Response::Error(error)),
+        );
+        self
+    }
+
+    /// Have `command` answer as scripted for its first `runs` runs, and `error` from
+    /// then on.
+    #[must_use]
+    pub fn erroring_after(mut self, command: &str, runs: usize, error: CommandError) -> Self {
+        self.in_the_end.insert(command.to_string(), (runs, error));
         self
     }
 
@@ -277,9 +315,22 @@ impl FakeCommandRunner {
         if self.yields {
             tokio::task::yield_now().await;
         }
+        // Asked before this run is recorded, so a command can wait on itself.
+        let at_first = self
+            .at_first
+            .get(command)
+            .filter(|(until, _)| !self.calls().iter().any(|(ran, _)| ran == until))
+            .map(|(_, response)| response);
+        let in_the_end = self.in_the_end.get(command).filter(|(runs, _)| {
+            let calls = self.calls();
+            calls.iter().filter(|(ran, _)| ran == command).count() >= *runs
+        });
         self.record(command, working_dir);
+        if let Some((_, error)) = in_the_end {
+            return Err(error.clone());
+        }
 
-        match self.responses.get(command) {
+        match at_first.or_else(|| self.responses.get(command)) {
             Some(Response::Output {
                 exit_code,
                 stdout,

@@ -776,7 +776,11 @@ discarded. Ctrl+C at the question cancels the run.
 - When selfie has no terminal to ask on, such as in a pipe or a CI job, or when it is driven through
   the MCP server, the command is ended and the run fails naming the question. The MCP server's
   result then has `kind: "input_required"` and `run_in_terminal`, the `selfie package install`
-  command for you to run where you can type.
+  command for you to run where you can type. It has `--no-recommends` when the install was asked to
+  skip the recommended packages, was one of every package, or stopped at a recommended package,
+  whose own recommends it does not install. It has `--deploy-dotfiles` when it was asked to deploy
+  dotfiles. A check that asks while selfie checks every package is reported as giving no answer,
+  with no command.
 - The command's shell is a session leader on that terminal, so when it exits the kernel hangs up its
   background jobs. A job that has to outlive the command ignores SIGHUP, for example with `nohup`.
 
@@ -1098,7 +1102,7 @@ the commands behind a secret-bearing entry, so it shows that entry as `unverifie
 
 ### Deploying Dotfiles After an Install
 
-`--deploy-dotfiles` makes one run install packages and then deploy their dotfiles:
+`--deploy-dotfiles` installs packages and then deploys their dotfiles:
 
 ```bash
 # One package, with its dependencies and recommends
@@ -1107,7 +1111,7 @@ selfie package install starship --deploy-dotfiles
 # Every package in the environment, such as on a new machine
 selfie package install --all --deploy-dotfiles
 
-# Show what both halves would do
+# Show what both would do
 selfie package install --all --dry-run --deploy-dotfiles
 ```
 
@@ -1116,11 +1120,17 @@ package, that is the package, its dependencies and its recommends. With `--all`,
 whose check says it is installed, including those that were installed before the run. Standalone
 dotfiles belong to no package and are not deployed.
 
+The install reports what it reports without the flag, and the deploy starts once it has ended. A
+package's files deploy after those of the packages it depends on. Pressing Ctrl+C while packages
+install deploys nothing. Pressing it during the deploy leaves the packages installed and their
+result on screen, and the run exits `130`. Otherwise the exit code is the worse of the two.
+
 When an install fails, the packages that did install still get their files, and selfie names those
 it left out that have dotfiles in this environment. With `--all`, a package with no check command,
 or whose check gave no answer, is left out too, since selfie cannot tell whether it is installed.
-selfie prints the `selfie dotfiles deploy` command to run for each of those. Pressing Ctrl+C while
-packages install deploys nothing.
+Each comes with a command to run: for a package that is not installed, the same install again, and
+otherwise `selfie dotfiles deploy <name>`. When no package is installed at the end, selfie says that
+no dotfiles were deployed.
 
 Each target is handled as `selfie dotfiles deploy` handles it without `--yes`. A conflict is asked
 about, one file at a time; with no terminal to ask on, it is left as it is and the run still exits

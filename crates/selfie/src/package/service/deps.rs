@@ -3,16 +3,23 @@
 //! Resolves package dependencies into a topological install order and detects
 //! circular dependencies using DFS with four-state visit tracking.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::package::{
+    Package,
     event::{EventSender, OperationFailure},
     port::PackageRepository,
+    service::run_record::RunRecord,
 };
 
 /// The result of resolving a package's dependency graph.
+///
+/// Every package in it goes by the name of its spec file, spelled as the file is,
+/// however the specs that depend on it spell it.
 #[derive(Debug, Clone)]
 pub(crate) struct DependencyGraph {
+    /// The package that was asked for.
+    pub root: String,
     /// Packages in topological install order (dependencies first, target last).
     pub install_order: Vec<String>,
     /// The root package's recommends for the environment, from the same read
@@ -54,7 +61,77 @@ pub(crate) enum Installability {
     Refused(Box<OperationFailure>),
 }
 
-/// Visit state for cycle detection during DFS traversal.
+/// The spec names in `names`, each after every other one it depends on in
+/// `environment`, directly or through packages of `packages` not named.
+///
+/// Names are in lower case. Packages with no dependency between them stand in the
+/// order of their names. Of packages that depend on each other, the one whose name
+/// comes first stands last.
+pub(crate) fn dependencies_first(
+    names: &BTreeSet<String>,
+    packages: &[Package],
+    environment: &str,
+) -> Vec<String> {
+    let dependencies: HashMap<String, Vec<String>> = packages
+        .iter()
+        .filter_map(|package| {
+            let config = package.environments().get(environment)?;
+            let needs = config.dependencies.iter().map(|name| name.to_lowercase());
+            Some((package.spec_name()?, needs.collect()))
+        })
+        .collect();
+
+    // A package can be on this walk twice, since nothing refuses a cycle among
+    // packages that are installed already. The mark set on the way down ends it.
+    fn visit(
+        name: &str,
+        dependencies: &HashMap<String, Vec<String>>,
+        visited: &mut HashSet<String>,
+        order: &mut Vec<String>,
+    ) {
+        if !visited.insert(name.to_string()) {
+            return;
+        }
+        for needed in dependencies.get(name).into_iter().flatten() {
+            visit(needed, dependencies, visited, order);
+        }
+        order.push(name.to_string());
+    }
+    let mut visited = HashSet::new();
+    let mut order = Vec::new();
+    for name in names {
+        visit(name, &dependencies, &mut visited, &mut order);
+    }
+    order.retain(|name| names.contains(name));
+    order
+}
+
+/// The failure for the package `path` ends with, which is also on it earlier.
+// The end holds the spelling of the spec that asked, so the cycle closes with the
+// name its first member goes by.
+fn closed_cycle(path: &[String]) -> Box<OperationFailure> {
+    let (again, before) = path.split_last().expect("a cycle is found on a path");
+    let start = before
+        .iter()
+        .position(|name| name.to_lowercase() == again.to_lowercase())
+        .expect("package must be on path when in Visiting state");
+    let mut cycle = before[start..].to_vec();
+    cycle.push(before[start].clone());
+    Box::new(OperationFailure::circular_dependency(
+        before[start].clone(),
+        cycle,
+    ))
+}
+
+/// The name of the spec file `package` was read from, or `asked` when it has none.
+pub(super) fn file_name_of(package: &crate::package::Package, asked: &str) -> String {
+    package
+        .spec_name_as_spelled()
+        .unwrap_or_else(|| asked.to_string())
+}
+
+/// Visit state for cycle detection during DFS traversal, by name in lower case, as
+/// lookup compares names.
 // Two walks share one map, and they finish a package for different reasons:
 // `dfs` places it in `install_order`, `check_recommend_cycles` only reads its
 // edges. They need separate marks, because a package the recommend walk has
@@ -83,10 +160,31 @@ pub(crate) async fn resolve_dependencies<PR>(
 where
     PR: PackageRepository,
 {
+    let mut unread = RunRecord::default();
+    resolve_for_run(root_package, repo, config_environment, sender, &mut unread).await
+}
+
+/// Resolve as [`resolve_dependencies`] does for an install run, adding to `record`
+/// each package whose spec it loads, also when resolution then fails.
+///
+/// # Errors
+///
+/// As [`resolve_dependencies`].
+pub(super) async fn resolve_for_run<PR>(
+    root_package: &str,
+    repo: &PR,
+    config_environment: &str,
+    sender: &EventSender,
+    record: &mut RunRecord,
+) -> Result<DependencyGraph, Box<OperationFailure>>
+where
+    PR: PackageRepository,
+{
     let mut visit_state: HashMap<String, VisitState> = HashMap::new();
     let mut install_order: Vec<String> = Vec::new();
     let mut installability: HashMap<String, Installability> = HashMap::new();
     let mut required_by: HashMap<String, String> = HashMap::new();
+    let mut path = vec![root_package.to_string()];
 
     sender
         .send_trace(format!(
@@ -106,7 +204,8 @@ where
         &mut install_order,
         &mut installability,
         &mut required_by,
-        &mut vec![root_package.to_string()],
+        &mut path,
+        record,
     )
     .await?;
 
@@ -117,7 +216,10 @@ where
         ))
         .await;
 
+    // Every visit pops what it pushed, so the root is all the path holds.
+    let root = path.swap_remove(0);
     Ok(DependencyGraph {
+        root,
         install_order,
         root_recommends,
         installability,
@@ -184,32 +286,22 @@ fn dfs<'a, PR>(
     installability: &'a mut HashMap<String, Installability>,
     required_by: &'a mut HashMap<String, String>,
     path: &'a mut Vec<String>,
+    record: &'a mut RunRecord,
 ) -> DfsFuture<'a>
 where
     PR: PackageRepository + Sync,
 {
     Box::pin(async move {
+        let visited_as = package_name.to_lowercase();
         let state = visit_state
-            .get(package_name)
+            .get(&visited_as)
             .copied()
             .unwrap_or(VisitState::Unvisited);
 
         match state {
             VisitState::Visited => return Ok(Vec::new()),
             VisitState::Visiting => {
-                // Build the cycle path from where the cycle starts.
-                // The path already ends with package_name (pushed by the caller),
-                // so path[cycle_start..] gives e.g. [A, B, A] for A->B->A.
-                let cycle_start = path
-                    .iter()
-                    .position(|n| n == package_name)
-                    .expect("package must be on path when in Visiting state");
-                let cycle: Vec<String> = path[cycle_start..].to_vec();
-
-                return Err(Box::new(OperationFailure::circular_dependency(
-                    package_name.to_string(),
-                    cycle,
-                )));
+                return Err(closed_cycle(path));
             }
             // `CycleChecked` means the recommend walk read this package's edges
             // and nothing more. Where it belongs in `install_order` is still
@@ -217,7 +309,7 @@ where
             VisitState::Unvisited | VisitState::CycleChecked => {}
         }
 
-        visit_state.insert(package_name.to_string(), VisitState::Visiting);
+        visit_state.insert(visited_as.clone(), VisitState::Visiting);
 
         // Load the package to discover its dependencies
         let package_blob = repo.get_package(package_name).map_err(|repo_err| {
@@ -256,6 +348,12 @@ where
             }
         })?;
 
+        // From here on the package goes by its file's name, which the path holds for
+        // whatever it pulls in to be reported against.
+        let name = file_name_of(&package_blob.package, package_name);
+        name.clone_into(path.last_mut().expect("the package is on its own path"));
+        record.covered(&name);
+
         // The package that pulled this one in, if one did. Children push onto
         // `path` and pop off again, so it holds for the whole visit.
         let parent = (path.len() >= 2).then(|| path[path.len() - 2].clone());
@@ -271,7 +369,7 @@ where
             // install one package and is handed the name of another has no way
             // to tell why selfie looked at it.
             return Err(Box::new(OperationFailure::unreadable_spec(
-                package_name.to_string(),
+                name,
                 parent,
                 crate::parts::Message::of(&refusal),
             )));
@@ -290,17 +388,13 @@ where
 
         if !deps.is_empty() {
             sender
-                .send_trace(format!(
-                    "Package '{package_name}' has dependencies: {deps:?}"
-                ))
+                .send_trace(format!("Package '{name}' has dependencies: {deps:?}"))
                 .await;
         }
 
         if !recommends.is_empty() {
             sender
-                .send_trace(format!(
-                    "Package '{package_name}' has recommends: {recommends:?}"
-                ))
+                .send_trace(format!("Package '{name}' has recommends: {recommends:?}"))
                 .await;
         }
 
@@ -317,6 +411,7 @@ where
                 installability,
                 required_by,
                 path,
+                record,
             )
             .await?;
             path.pop();
@@ -334,14 +429,14 @@ where
         }
 
         if let Some(parent) = &parent {
-            required_by.insert(package_name.to_string(), parent.clone());
+            required_by.insert(name.clone(), parent.clone());
         }
         installability.insert(
-            package_name.to_string(),
-            installability_of(&package_blob, package_name, config_environment, parent),
+            name.clone(),
+            installability_of(&package_blob, &name, config_environment, parent),
         );
-        visit_state.insert(package_name.to_string(), VisitState::Visited);
-        install_order.push(package_name.to_string());
+        visit_state.insert(visited_as, VisitState::Visited);
+        install_order.push(name);
 
         Ok(recommends)
     })
@@ -371,8 +466,9 @@ where
     PR: PackageRepository + Sync,
 {
     Box::pin(async move {
+        let visited_as = package_name.to_lowercase();
         let state = visit_state
-            .get(package_name)
+            .get(&visited_as)
             .copied()
             .unwrap_or(VisitState::Unvisited);
 
@@ -383,22 +479,13 @@ where
             VisitState::Visited | VisitState::CycleChecked => return Ok(()),
             // Currently on the DFS stack — cycle detected
             VisitState::Visiting => {
-                let cycle_start = path
-                    .iter()
-                    .position(|n| n == package_name)
-                    .expect("package must be on path when in Visiting state");
-                let cycle: Vec<String> = path[cycle_start..].to_vec();
-
-                return Err(Box::new(OperationFailure::circular_dependency(
-                    package_name.to_string(),
-                    cycle,
-                )));
+                return Err(closed_cycle(path));
             }
             VisitState::Unvisited => {}
         }
 
         // Mark visiting for cycle detection
-        visit_state.insert(package_name.to_string(), VisitState::Visiting);
+        visit_state.insert(visited_as.clone(), VisitState::Visiting);
 
         // Every load failure is skipped here, absent file and unreadable file
         // alike, because a recommend is soft and refusing one must not fail the
@@ -411,9 +498,12 @@ where
         // a dependency of one, which reports the failure as `RecommendFailed`. A
         // package neither reaches is never installed.
         let Ok(package_blob) = repo.get_package(package_name) else {
-            visit_state.remove(package_name);
+            visit_state.remove(&visited_as);
             return Ok(());
         };
+
+        file_name_of(&package_blob.package, package_name)
+            .clone_into(path.last_mut().expect("the package is on its own path"));
 
         // The same question `dfs` asks, and the same reason: a key shadowing
         // `environments:` empties the two lists below, so the edges this walk is
@@ -422,7 +512,7 @@ where
         // must not fail the install its parent asked for. Clearing the entry keeps
         // a `Visited` mark off a package whose edges nothing looked at.
         if package_blob.package.is_refused(config_environment) {
-            visit_state.remove(package_name);
+            visit_state.remove(&visited_as);
             return Ok(());
         }
 
@@ -454,7 +544,7 @@ where
         // `install_order`, and marking it the way `dfs` marks a package it has
         // installed would make `dfs` skip it. A package reached here first can
         // still be some other package's hard dependency.
-        visit_state.insert(package_name.to_string(), VisitState::CycleChecked);
+        visit_state.insert(visited_as, VisitState::CycleChecked);
         Ok(())
     })
 }
@@ -503,6 +593,43 @@ mod tests {
             file_path: std::path::PathBuf::from(format!("/tmp/{name}.yml")),
             is_new: false,
         }
+    }
+
+    // Each package follows what it needs, by name otherwise: `a` needs `z` only
+    // through `mid`, which is not asked for, and `x` and `y` need each other.
+    #[test]
+    fn dependencies_stand_first_and_the_rest_by_name() {
+        let packages: Vec<Package> = [
+            ("a", &["MID"][..]),
+            ("mid", &["z"]),
+            ("b", &[]),
+            ("z", &["gone"]),
+            ("x", &["y"]),
+            ("y", &["x"]),
+        ]
+        .into_iter()
+        .map(|(name, needs)| {
+            let needs: Vec<String> = needs.iter().map(|name| name.to_string()).collect();
+            PackageBuilder::default()
+                .name("shared")
+                .path(format!("/packages/{name}.yml"))
+                .environment("test", move |b| {
+                    b.install("true").dependencies(needs.clone())
+                })
+                .build()
+        })
+        .collect();
+        let names = ["a", "b", "x", "y", "z", "removed"].map(str::to_string);
+
+        let order = dependencies_first(&names.into(), &packages, "test");
+
+        assert_eq!(order, ["z", "a", "b", "removed", "y", "x"]);
+        let names = ["a", "z"].map(str::to_string);
+        assert_eq!(
+            dependencies_first(&names.into(), &packages, "other"),
+            ["a", "z"],
+            "another environment's dependencies order nothing"
+        );
     }
 
     #[tokio::test]

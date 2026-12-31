@@ -26,14 +26,18 @@ use instead of replacing them.
   dependencies and recommended packages.
 - `selfie package install` installs a package and its dependencies, skips what is already installed,
   and runs the check again afterward to confirm the install took. A recommended package that fails
-  is a warning, and `--no-recommends` skips them all.
+  is a warning, and `--no-recommends` skips them all. Each package, dependency and recommended
+  package is shown by its spec file's name, spelled as the file is, however another spec spells it.
 - `selfie package install --all` installs every package whose check says it is not installed. It
-  goes on past a failure, tries each package once, and lists what failed at the end. Adding
+  goes on past a failure, tries each package once, and lists what failed at the end. A package whose
+  check gave no answer at first is not reported for it when a later check in the run answers. Adding
   `--dry-run` shows what it would install.
 - `selfie package install --deploy-dotfiles`, for one package or with `--all`, goes on to deploy the
   dotfiles of every package that ends the run installed. A conflict is asked about as
-  `selfie dotfiles deploy` asks, and packages left out are named. The MCP install tools take
-  `deploy_dotfiles`.
+  `selfie dotfiles deploy` asks, and each package left out is named with a command that deploys its
+  dotfiles. The install reports what it reports without the flag, and a cancel during the deploy
+  keeps its result. A package's files deploy after those of the packages it depends on. The MCP
+  install tools take `deploy_dotfiles`.
 - `selfie package list`, `status` and `check` report what is installed on this machine.
   `package list --not-installed` lists only the packages that are not installed.
 - `selfie package installed-by` reports where a package was installed from and flags conflicting
@@ -106,6 +110,10 @@ use instead of replacing them.
 - `selfie-mcp` gives AI assistants tools for specs, packages, dotfiles, sync and configuration over
   stdio.
 - Every result says whether the call was clean, found something, failed or was canceled.
+- An install command, or the check of one package, that asks for input, such as a password, fails
+  the call, and `run_in_terminal` names the command to run where you can type. It adds
+  `--no-recommends` when the call installs no recommended packages. When the tools that check every
+  package meet a check that asks, they report that it gave no answer and name no command.
 - Canceling an install, check, installed-by or dotfile call stops the commands it started.
 - A secret-bearing dotfile's content is never sent to the assistant, and an assistant cannot
   overwrite a conflicting one. The diff of a private entry is withheld too, and only you can accept

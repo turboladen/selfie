@@ -4,7 +4,6 @@
 //! from the package repository and the standalone dotfiles directory, then hands
 //! each operation to its handler.
 
-use indexmap::IndexSet;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -36,6 +35,7 @@ use crate::package::SpecOrigin;
 use crate::package::collect::unchecked::collect_others;
 use crate::package::collect::warning::{CollectionRefusal, Finding, no_such_package};
 use crate::package::collect::{Collected, collect_all_packages};
+use crate::package::service::dependencies_first;
 
 /// Whether `package` is the one `folded_name`, already lowercased, names.
 ///
@@ -282,7 +282,8 @@ pub(crate) enum Selection {
     All,
     /// The one package the user named.
     Named(String),
-    /// The packages an install ended with, in the order to deploy them.
+    /// The packages an install ended with, in any order. Each deploys after its
+    /// dependencies.
     Installed(Vec<String>),
 }
 
@@ -396,9 +397,14 @@ where
                 (&selected, Scope::Named(name.to_lowercase(), refusals))
             }
             Selection::Installed(installed) => {
-                // Two spellings of one name are one package, deployed once.
-                let names: IndexSet<String> =
-                    installed.iter().map(|name| name.to_lowercase()).collect();
+                // Two spellings of one name are one package, deployed once. A
+                // dependency's dotfiles can configure a program that a later
+                // package's dotfiles are read with, so they go first.
+                let names = dependencies_first(
+                    &installed.iter().map(|name| name.to_lowercase()).collect(),
+                    &packages,
+                    self.config.environment(),
+                );
                 // An install command can remove a spec, and a standalone spec of
                 // the same name must not then be deployed or offered for it.
                 let installable: Vec<Package> = packages
@@ -416,7 +422,7 @@ where
                 }
                 selected = found;
                 let scope = Scope::Installed {
-                    names: names.into_iter().collect(),
+                    names,
                     missing,
                     refusals,
                 };

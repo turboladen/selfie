@@ -1,4 +1,4 @@
-//! Installing packages and deploying their dotfiles in one run.
+//! Installing packages and then deploying their dotfiles.
 //!
 //! [`InstallDeployService`] is the port and [`InstallDeployServiceImpl`] its
 //! adapter, which runs the install a [`PackageService`](crate::package::PackageService)
@@ -8,7 +8,7 @@
 pub mod port;
 pub mod service;
 
-pub use self::port::InstallDeployService;
+pub use self::port::{DeployStep, InstallDeployService, InstallThenDeploy};
 pub use self::service::InstallDeployServiceImpl;
 
 #[cfg(any(test, feature = "with_mocks"))]

@@ -203,22 +203,50 @@ impl SuggestedCommand {
         })
     }
 
-    /// The command that runs `operation` again, for an operation on one named
-    /// package that has a command of its own. `None` for any other operation, and
-    /// when the package name holds NUL, which no shell word can carry. The name is
+    /// The command that runs `operation` again, for an install, with what it was
+    /// asked for, and for the check of one package. An install that names no
+    /// package is one of every package. `None` for any other operation, and when
+    /// the package name holds NUL, which no shell word can carry. The name is
     /// quoted as one shell word, after `--` when it starts with a dash.
+    ///
+    /// The command of a dry run is the one without `--dry-run`.
     #[must_use]
     pub fn for_operation(operation: &crate::package::event::OperationInfo) -> Option<Self> {
         use crate::package::event::OperationType;
 
-        let subcommand = match operation.operation_type {
-            OperationType::PackageInstall => Subcommand::PackageInstall,
-            OperationType::PackageCheck => Subcommand::PackageCheck,
-            _ => return None,
-        };
-        crate::fs::shell_operand(&operation.package_name).map(|word| Self {
-            program: Program::Selfie(subcommand),
-            word,
+        let name = operation.package_name.as_str();
+        match operation.operation_type {
+            OperationType::PackageInstall => Self::install(name, operation.context.install),
+            OperationType::PackageCheck if !name.is_empty() => {
+                crate::fs::shell_operand(name).map(|word| Self {
+                    program: Program::Selfie(Subcommand::PackageCheck),
+                    word,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The command that installs the package `name` as `asked`, or every package
+    /// when `name` is empty. `None` when `name` holds NUL.
+    pub(crate) fn install(name: &str, asked: crate::package::event::InstallAsked) -> Option<Self> {
+        // Flags stand first, since everything after a `--` is read as an operand.
+        // `--all` installs no recommends and refuses the flag that says so.
+        let mut words: Vec<String> = [
+            (asked.skip_recommends && !name.is_empty(), "--no-recommends"),
+            (asked.deploy_dotfiles, "--deploy-dotfiles"),
+            (name.is_empty(), "--all"),
+        ]
+        .into_iter()
+        .filter(|(given, _)| *given)
+        .map(|(_, flag)| flag.to_string())
+        .collect();
+        if !name.is_empty() {
+            words.push(crate::fs::shell_operand(name)?);
+        }
+        Some(Self {
+            program: Program::Selfie(Subcommand::PackageInstall),
+            word: words.join(" "),
         })
     }
 

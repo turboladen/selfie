@@ -1,12 +1,13 @@
 use futures::StreamExt;
 use selfie::git::{PushTarget, Upstream, Waiting};
+use selfie::install_deploy::InstallThenDeploy;
 use selfie::package::PrivateBecause;
 use selfie::package::SpecOrigin;
 use selfie::package::event::{
     BulkOutcome, CheckFailure, CollectionRefusal, CommandFailure, ConflictReport, Coverage,
-    DotfileSource, EnvironmentStatus, EventStream, Gap, InstallAndDeploy, InstalledByResult,
-    LinkAtTarget, NoSuchPackageReason, NotDeployedReason, OperationFailure, OperationInfo,
-    OperationResult, OperationType, Outcome, PackageEvent, RefusalKind, SkipReason,
+    DotfileSource, EnvironmentStatus, EventStream, Gap, InstalledByResult, LeftOut, LinkAtTarget,
+    NoSuchPackageReason, OperationFailure, OperationInfo, OperationResult, OperationSuccess,
+    OperationType, Outcome, PackageEvent, RefusalKind, SkipReason,
 };
 use selfie::parts::SuggestedCommand;
 use selfie::validation::{ValidationErrorCategory, ValidationLevel};
@@ -260,6 +261,12 @@ fn completed_json(result: &OperationResult, operation: Option<&OperationInfo>) -
     // found. The payload's `status` moves in step with the envelope, so a caller
     // never reads `"status": "success"` inside a result flagged as an error.
     let (success, mut result_data) = match result {
+        // Its own status, so a deploy that had no package to cover is never read as
+        // one that deployed.
+        OperationResult::Success(s @ OperationSuccess::NoPackageToDeploy { .. }) => (
+            true,
+            serde_json::json!({ "status": "nothing_deployed", "message": format!("{s}") }),
+        ),
         OperationResult::Success(s) => match s.outcome() {
             Outcome::Clean => (
                 true,
@@ -288,7 +295,6 @@ fn completed_json(result: &OperationResult, operation: Option<&OperationInfo>) -
             ),
         },
         OperationResult::Failure(f) => (false, failure_json(f, operation)),
-        OperationResult::InstallAndDeploy(both) => return install_and_deploy_json(both, operation),
     };
     result_data["outcome"] = label(result.outcome());
     // A deploy result that completed carries both counts whatever its status, so a
@@ -376,59 +382,93 @@ fn completed_json(result: &OperationResult, operation: Option<&OperationInfo>) -
     (success, result_data)
 }
 
-/// The payload of an install that deployed dotfiles: each half as it is by itself,
-/// and the packages whose dotfiles were not deployed.
-fn install_and_deploy_json(
-    both: &InstallAndDeploy,
-    operation: Option<&OperationInfo>,
-) -> (bool, Value) {
-    let (_, install) = completed_json(&both.install, operation);
-    let dotfiles = both
-        .deploy
-        .as_ref()
-        .map(|deploy| completed_json(deploy, operation).1);
-    let not_deployed: Vec<Value> = both
-        .not_deployed
-        .iter()
-        .map(|left| {
-            // A package that did not install has that to settle first, so it gets
-            // no command.
-            let command = match left.reason {
-                NotDeployedReason::NotInstalled => None,
-                NotDeployedReason::NoCheckCommand | NotDeployedReason::NoCheckAnswer => {
-                    SuggestedCommand::deploy(&left.package_name)
-                }
-            };
-            serde_json::json!({
-                "package": left.package_name,
-                "reason": label(left.reason),
-                "deploy_command": command.map(|command| command.to_string()),
-            })
-        })
-        .collect();
-    let outcome = both.outcome();
-    let status = match outcome {
-        Outcome::Clean => "success",
-        Outcome::Found => "found",
-        Outcome::Failed => "failed",
-    };
-    (
-        outcome != Outcome::Failed,
-        serde_json::json!({
-            "status": status,
-            "outcome": label(outcome),
-            "install": install,
-            "dotfiles": dotfiles,
-            "dotfiles_not_deployed": not_deployed,
-        }),
-    )
+/// Collect the events of one operation into its result and rows.
+pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
+    let Collected {
+        success,
+        result,
+        rows,
+        ..
+    } = collect(stream).await;
+    EventCollectorResult {
+        success,
+        data: serde_json::json!({ "result": result, "data": rows }),
+    }
 }
 
-pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
+/// Collect an install and then the deploy that follows it into one result, which
+/// holds the result of each as that operation gives it by itself, and the rows of
+/// both.
+///
+/// No conflict is asked about: each is left as it is and reported.
+pub async fn collect_install_and_deploy(run: InstallThenDeploy) -> EventCollectorResult {
+    let install = collect(run.install).await;
+    let deploy = match run.deploy.start(None) {
+        Some(stream) => Some(collect(stream).await),
+        None => None,
+    };
+
+    let worse = deploy
+        .iter()
+        .map(|deploy| deploy.ending)
+        .fold(install.ending, Ending::max);
+    let mut rows = install.rows;
+    let (dotfiles, left_out) = match deploy {
+        Some(deploy) => {
+            rows.extend(deploy.rows);
+            (deploy.result, deploy.left_out)
+        }
+        None => (Value::Null, Vec::new()),
+    };
+    let (status, outcome) = match worse {
+        Ending::Completed(outcome) => (
+            match outcome {
+                Outcome::Clean => "success".into(),
+                Outcome::Found | Outcome::Failed => label(outcome),
+            },
+            label(outcome),
+        ),
+        Ending::Canceled => ("canceled".into(), "canceled".into()),
+    };
+    EventCollectorResult {
+        success: worse < Ending::Completed(Outcome::Failed),
+        data: serde_json::json!({
+            "result": {
+                "status": status,
+                "outcome": outcome,
+                "install": install.result,
+                "dotfiles": dotfiles,
+                "dotfiles_not_deployed": left_out,
+            },
+            "data": rows,
+        }),
+    }
+}
+
+/// How an operation ended, from best to worst.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Ending {
+    Completed(Outcome),
+    Canceled,
+}
+
+/// One operation's events, collected.
+struct Collected {
+    success: bool,
+    ending: Ending,
+    result: Value,
+    rows: Vec<Value>,
+    /// The packages a deploy after an install left out, which the result lists
+    /// rather than a row.
+    left_out: Vec<Value>,
+}
+
+async fn collect(stream: EventStream) -> Collected {
     let mut final_result = None;
     let mut operation = None;
     let mut canceled = None;
-    let mut data_events: Vec<Value> = Vec::new();
+    let mut rows: Vec<Value> = Vec::new();
+    let mut left_out = Vec::new();
     // The package whose dotfiles an install is deploying.
     let mut package = None;
 
@@ -447,35 +487,58 @@ pub async fn collect_events(stream: EventStream) -> EventCollectorResult {
             PackageEvent::DotfilesOfPackage { package_name, .. } => {
                 package = Some(package_name.clone());
             }
+            PackageEvent::DotfilesLeftOut { packages, .. } => {
+                left_out = packages.iter().map(left_out_json).collect();
+            }
             _ => {}
         }
 
-        data_events.extend(event_to_json(&event, package.as_deref()));
+        rows.extend(event_to_json(&event, package.as_deref()));
     }
 
-    let (success, result_data) = match &final_result {
-        Some(result) => completed_json(result, operation.as_ref()),
+    let (ending, (success, result)) = match &final_result {
+        Some(result) => (
+            Ending::Completed(result.outcome()),
+            completed_json(result, operation.as_ref()),
+        ),
         None => match canceled {
             Some(reason) => (
-                false,
-                serde_json::json!({ "status": "canceled", "reason": reason.to_string(), "outcome": "canceled" }),
+                Ending::Canceled,
+                (
+                    false,
+                    serde_json::json!({ "status": "canceled", "reason": reason.to_string(), "outcome": "canceled" }),
+                ),
             ),
             // An operation that reported nothing did not do what was asked.
             None => (
-                false,
-                serde_json::json!({
-                    "status": "unknown",
-                    "error": "No completion event received",
-                    "outcome": label(Outcome::Failed),
-                }),
+                Ending::Completed(Outcome::Failed),
+                (
+                    false,
+                    serde_json::json!({
+                        "status": "unknown",
+                        "error": "No completion event received",
+                        "outcome": label(Outcome::Failed),
+                    }),
+                ),
             ),
         },
     };
 
-    EventCollectorResult {
+    Collected {
         success,
-        data: serde_json::json!({ "result": result_data, "data": data_events }),
+        ending,
+        result,
+        rows,
+        left_out,
     }
+}
+
+fn left_out_json(left: &LeftOut) -> Value {
+    serde_json::json!({
+        "package": left.package_name,
+        "reason": label(left.reason),
+        "deploy_command": left.command.as_ref().map(ToString::to_string),
+    })
 }
 
 /// The `origin` value a dotfile row carries, derived from the package rather
@@ -903,11 +966,13 @@ fn event_to_json(event: &PackageEvent, package: Option<&str>) -> Vec<Value> {
             // The row carries the failure's own fields, `package` included when the
             // failure names one, and the recommend under a key of its own, since a
             // dependency of the recommend can be what failed. A command to run in
-            // a terminal installs the recommend, not its parent.
-            let recommend = OperationInfo {
+            // a terminal installs the recommend, not its parent, and leaves out the
+            // recommend's own recommends as the install did.
+            let mut recommend = OperationInfo {
                 package_name: recommend_name.clone(),
                 ..operation_info.clone()
             };
+            recommend.context.install.skip_recommends = true;
             let mut row = failure_json(error, Some(&recommend));
             if let Value::Object(map) = &mut row {
                 map.remove("status");
@@ -958,6 +1023,8 @@ fn event_to_json(event: &PackageEvent, package: Option<&str>) -> Vec<Value> {
                 "needs": needs,
             }),
         }),
+        // The result lists these, beside the results of the install and the deploy.
+        PackageEvent::DotfilesLeftOut { .. } => None,
         PackageEvent::DotfilesOfPackage { package_name, .. } => Some(serde_json::json!({
             "type": "dotfiles_of_package",
             "package": package_name,
@@ -1680,38 +1747,76 @@ mod tests {
         assert_eq!(row["relative_path"], "bat/config");
     }
 
-    // An install that deployed dotfiles scores as the worse of its halves, and
-    // each half keeps its own payload.
+    // An install and the deploy after it score as the worse of the two, and each
+    // keeps the payload it has by itself.
     #[tokio::test]
-    async fn an_install_that_deployed_scores_as_the_worse_half() {
-        let installed = || OperationResult::Success(test_common::plain_success());
-        let failed = || OperationResult::Failure(test_common::worded_failure("broke"));
-        let run = async |install, deploy| {
-            let events = vec![PackageEvent::Completed {
-                operation_info: test_op_info(),
-                result: OperationResult::InstallAndDeploy(Box::new(InstallAndDeploy {
-                    install,
-                    deploy,
-                    not_deployed: vec![],
-                })),
-            }];
-            collect_events(Box::pin(stream::iter(events))).await
+    async fn an_install_and_its_deploy_score_as_the_worse_of_the_two() {
+        use selfie::install_deploy::DeployStep;
+        use selfie::package::event::Cancellation;
+
+        let ended = |result| PackageEvent::Completed {
+            operation_info: test_op_info(),
+            result,
+        };
+        let clean = || ended(OperationResult::Success(test_common::plain_success()));
+        let failed = || {
+            ended(OperationResult::Failure(test_common::worded_failure(
+                "broke",
+            )))
+        };
+        let canceled = || PackageEvent::Canceled {
+            operation_info: test_op_info(),
+            reason: Cancellation::Deploy,
+        };
+        let stream = |event| -> EventStream { Box::pin(stream::iter([event])) };
+        let run = async |install, deploy: Option<PackageEvent>| {
+            collect_install_and_deploy(InstallThenDeploy {
+                install: stream(install),
+                deploy: DeployStep::new(move |_| deploy.map(stream)),
+            })
+            .await
         };
 
-        let clean = run(installed(), None).await;
-        assert!(clean.success);
-        assert_eq!(clean.data["result"]["status"], "success");
-        assert_eq!(clean.data["result"]["dotfiles"], Value::Null);
+        let alone = run(clean(), None).await;
+        assert!(alone.success);
+        assert_eq!(alone.data["result"]["status"], "success");
+        assert_eq!(alone.data["result"]["dotfiles"], Value::Null);
 
-        for (install, deploy) in [(installed(), failed()), (failed(), installed())] {
+        for (install, deploy, status) in [
+            (clean(), failed(), "failed"),
+            (failed(), clean(), "failed"),
+            (clean(), canceled(), "canceled"),
+            (failed(), canceled(), "canceled"),
+        ] {
+            let plain = [install.clone(), deploy.clone()]
+                .map(|event| async { collect_events(stream(event)).await.data["result"].clone() });
             let result = run(install, Some(deploy)).await;
+
             assert!(!result.success);
-            assert_eq!(result.data["result"]["status"], "failed");
-            assert_eq!(result.data["result"]["outcome"], "failed");
+            let fields = &result.data["result"];
+            assert_eq!(fields["status"], status, "{fields}");
+            assert_eq!(fields["outcome"], status, "{fields}");
+            let [install, deploy] = plain;
+            assert_eq!(fields["install"], install.await);
+            assert_eq!(fields["dotfiles"], deploy.await);
         }
-        let result = run(installed(), Some(failed())).await;
-        assert_eq!(result.data["result"]["install"]["outcome"], "clean");
-        assert_eq!(result.data["result"]["dotfiles"]["outcome"], "failed");
+    }
+
+    // A deploy that had no package to cover is not reported as one that succeeded.
+    #[tokio::test]
+    async fn a_deploy_of_no_package_has_a_status_of_its_own() {
+        let events = vec![PackageEvent::Completed {
+            operation_info: test_op_info(),
+            result: OperationResult::Success(OperationSuccess::NoPackageToDeploy {
+                dry_run: false,
+            }),
+        }];
+
+        let result = collect_events(Box::pin(stream::iter(events))).await;
+
+        assert!(result.success);
+        assert_eq!(result.data["result"]["status"], "nothing_deployed");
+        assert_eq!(result.data["result"]["outcome"], "clean");
     }
 
     // A path holding an escape sequence reaches the assistant as JSON, which
@@ -2988,6 +3093,39 @@ mod tests {
         assert!(payload["error"].as_str().unwrap().contains("Password:"));
     }
 
+    // The command asks for what the install was asked for, so it does not install a
+    // recommend the caller asked to skip. One for every package names none.
+    #[test]
+    fn the_command_to_run_repeats_what_the_install_was_asked_for() {
+        use selfie::package::event::InstallAsked;
+
+        for (package, skip_recommends, deploy_dotfiles, words) in [
+            ("app", true, false, "--no-recommends app"),
+            ("app", false, true, "--deploy-dotfiles app"),
+            (
+                "-app",
+                true,
+                true,
+                "--no-recommends --deploy-dotfiles -- -app",
+            ),
+            ("", false, true, "--deploy-dotfiles --all"),
+            ("", false, false, "--all"),
+        ] {
+            let mut install = operation(OperationType::PackageInstall, package);
+            install.context.install = InstallAsked {
+                skip_recommends,
+                deploy_dotfiles,
+            };
+
+            let payload = failure_json(&asked_for_input(), Some(&install));
+
+            assert_eq!(
+                payload["run_in_terminal"],
+                format!("selfie package install {words}")
+            );
+        }
+    }
+
     // The command repeats the operation that asked, so a check that asked is not
     // sent to an install, which changes the machine.
     #[test]
@@ -3957,14 +4095,15 @@ mod tests {
     }
 
     // A recommend whose install asked for input says so as a top-level failure
-    // does, with the command that installs the recommend, not its parent.
+    // does, with the command that installs the recommend, not its parent nor the
+    // recommend's own recommends.
     #[test]
     fn a_recommend_that_asked_for_input_says_what_to_run() {
         use selfie::package::event::CheckFailure;
 
         let rows = event_to_json(
             &PackageEvent::RecommendFailed {
-                operation_info: test_op_info(),
+                operation_info: operation(OperationType::PackageInstall, "app"),
                 recommend_name: "rec-b".to_string(),
                 error: Box::new(OperationFailure::Check(CheckFailure::InputRequired {
                     message: test_common::message("m"),
@@ -3978,8 +4117,10 @@ mod tests {
         assert_eq!(row["type"], "recommend_failed");
         assert_eq!(row["recommend"], "rec-b");
         assert_eq!(row["kind"], "input_required");
-        let run = row["run_in_terminal"].as_str().unwrap_or_default();
-        assert!(run.ends_with("rec-b"), "{row}");
+        assert_eq!(
+            row["run_in_terminal"],
+            "selfie package install --no-recommends rec-b"
+        );
         assert!(row.get("status").is_none(), "{row}");
     }
 

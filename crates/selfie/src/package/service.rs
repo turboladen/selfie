@@ -14,14 +14,16 @@
 mod check;
 mod create;
 mod deps;
+pub(crate) use deps::dependencies_first;
 mod info;
 mod install;
-pub(crate) use install::InstallRun;
 mod install_all;
 mod installed_by;
 mod list;
 mod remove;
+mod run_record;
 pub use remove::RemovalPlan;
+pub(crate) use run_record::{Coverage, RunRecord};
 mod spec_common;
 mod spec_list;
 mod spec_search;
@@ -49,8 +51,8 @@ use tracing::instrument;
 
 use super::{
     event::{
-        EventSender, EventStream, ListScope, OperationContext, OperationResult, PackageEvent,
-        StepId, StepKind, metadata::OperationType,
+        EventSender, EventStream, InstallAsked, ListScope, OperationContext, OperationResult,
+        PackageEvent, StepId, StepKind, metadata::OperationType,
     },
     git::GitStatusProvider,
     port::PackageRepository,
@@ -350,6 +352,32 @@ pub struct PackageServiceImpl<R, CR, G> {
     cancellation_token: CancellationToken,
 }
 
+/// What an install run installs.
+pub(crate) enum InstallRun {
+    /// One package, by name.
+    One(String, InstallOptions),
+    /// Every package that is not installed.
+    All { dry_run: bool },
+}
+
+impl InstallRun {
+    /// The package the operation names, empty for every package, and its context.
+    pub(crate) fn operation(&self, deploy_dotfiles: bool) -> (String, OperationContext) {
+        let (package_name, skip_recommends) = match self {
+            Self::One(name, options) => (name.clone(), options.skip_recommends),
+            Self::All { .. } => (String::new(), true),
+        };
+        let context = OperationContext {
+            install: InstallAsked {
+                skip_recommends,
+                deploy_dotfiles,
+            },
+            ..OperationContext::default()
+        };
+        (package_name, context)
+    }
+}
+
 impl<R, CR, G> PackageServiceImpl<R, CR, G>
 where
     R: PackageRepository + Clone + 'static,
@@ -390,54 +418,64 @@ where
         }
     }
 
-    /// The steps an install starts with: resolving dependencies. The install
-    /// sets its own total once it knows the packages.
-    pub(crate) const INSTALL_STEPS: usize = 1;
-
-    /// The steps an install of every package starts with: loading the packages
-    /// and checking each.
-    pub(crate) const INSTALL_ALL_STEPS: usize = 2;
-
-    /// Install a package, reporting to `sender`. The caller starts and completes
-    /// the operation.
-    pub(crate) async fn run_install(
+    /// Start installing `what`, calling `hand_over` with what the run learned of
+    /// each package just before its result is sent. A canceled install never calls
+    /// it.
+    ///
+    /// `deploy_dotfiles` says that a deploy follows, which only the operation's
+    /// context tells.
+    pub(crate) fn start_install(
         &self,
-        package_name: &str,
-        options: &InstallOptions,
-        sender: &EventSender,
-        progress: &mut ProgressTracker,
-    ) -> InstallRun {
-        install::handle_install(
-            package_name,
-            &self.package_repository,
-            &self.config,
-            &self.command_runner,
-            sender,
-            progress,
-            &self.cancellation_token,
-            options,
+        what: InstallRun,
+        deploy_dotfiles: bool,
+        hand_over: impl FnOnce(RunRecord) + Send + 'static,
+    ) -> EventStream {
+        let (package_name, context) = what.operation(deploy_dotfiles);
+        // An install of one package sets its own total once it knows the packages.
+        let steps = match what {
+            InstallRun::One(..) => 1,    // Resolve dependencies
+            InstallRun::All { .. } => 2, // Load packages + check status
+        };
+        self.execute_operation_then(
+            OperationType::PackageInstall,
+            &package_name,
+            context,
+            steps,
+            move |repo, runner, config, sender, mut progress, token| async move {
+                let mut record = RunRecord::default();
+                let result = match &what {
+                    InstallRun::One(name, options) => {
+                        install::handle_install(
+                            name,
+                            &repo,
+                            &config,
+                            &runner,
+                            &sender,
+                            &mut progress,
+                            &token,
+                            options,
+                            &mut record,
+                        )
+                        .await
+                    }
+                    InstallRun::All { dry_run } => {
+                        install_all::handle_install_all(
+                            &repo,
+                            &config,
+                            &runner,
+                            &sender,
+                            &mut progress,
+                            *dry_run,
+                            &token,
+                            &mut record,
+                        )
+                        .await
+                    }
+                };
+                (result, record)
+            },
+            hand_over,
         )
-        .await
-    }
-
-    /// Install every package that is not installed, or with `dry_run` plan it,
-    /// reporting to `sender`. The caller starts and completes the operation.
-    pub(crate) async fn run_install_all(
-        &self,
-        dry_run: bool,
-        sender: &EventSender,
-        progress: &mut ProgressTracker,
-    ) -> InstallRun {
-        install_all::handle_install_all(
-            &self.package_repository,
-            &self.config,
-            &self.command_runner,
-            sender,
-            progress,
-            dry_run,
-            &self.cancellation_token,
-        )
-        .await
     }
 
     /// The configuration this service runs under.
@@ -484,6 +522,40 @@ where
             + 'static,
         Fut: std::future::Future<Output = OperationResult> + Send,
     {
+        self.execute_operation_then(
+            operation_type,
+            package_name,
+            context,
+            total_steps,
+            |repo, runner, config, sender, progress, token| async move {
+                (
+                    handler(repo, runner, config, sender, progress, token).await,
+                    (),
+                )
+            },
+            drop,
+        )
+    }
+
+    /// Run `handler` as [`execute_operation_with_deps`](Self::execute_operation_with_deps)
+    /// does, and pass what it returns beside its result to `before_completed`, which
+    /// runs just before the result is sent. A canceled operation never calls it.
+    fn execute_operation_then<F, Fut, T>(
+        &self,
+        operation_type: OperationType,
+        package_name: &str,
+        context: OperationContext,
+        total_steps: usize,
+        handler: F,
+        before_completed: impl FnOnce(T) + Send + 'static,
+    ) -> EventStream
+    where
+        F: FnOnce(R, CR, SelfieConfig, EventSender, ProgressTracker, CancellationToken) -> Fut
+            + Send
+            + 'static,
+        Fut: std::future::Future<Output = (OperationResult, T)> + Send,
+        T: Send,
+    {
         let repo = self.package_repository.clone();
         let command_runner = self.command_runner.clone();
         let config = self.config.clone();
@@ -513,7 +585,7 @@ where
                 .await;
 
             let progress = ProgressTracker::new(total_steps);
-            let result = handler(
+            let (result, beside) = handler(
                 repo,
                 command_runner,
                 config,
@@ -529,6 +601,7 @@ where
                     .send_canceled(crate::package::event::Cancellation::Operation)
                     .await;
             } else {
+                before_completed(beside);
                 sender.send_completed(result).await;
             }
         })
@@ -582,7 +655,7 @@ where
     async fn validate(&self, package_name: &str, package_path: Option<PathBuf>) -> EventStream {
         let context = OperationContext {
             package_path,
-            target_environment: None,
+            ..OperationContext::default()
         };
 
         let package_name_owned = package_name.to_string();
@@ -839,37 +912,13 @@ where
 
     #[instrument]
     async fn install(&self, package_name: &str, options: InstallOptions) -> EventStream {
-        let package_name_owned = package_name.to_string();
-        let service = self.clone();
-        self.execute_operation_with_deps(
-            OperationType::PackageInstall,
-            package_name,
-            OperationContext::default(),
-            Self::INSTALL_STEPS,
-            move |_, _, _, sender, mut progress, _| async move {
-                service
-                    .run_install(&package_name_owned, &options, &sender, &mut progress)
-                    .await
-                    .result
-            },
-        )
+        let what = InstallRun::One(package_name.to_string(), options);
+        self.start_install(what, false, drop)
     }
 
     #[instrument]
     async fn install_all(&self, dry_run: bool) -> EventStream {
-        let service = self.clone();
-        self.execute_operation_with_deps(
-            OperationType::PackageInstall,
-            "",
-            OperationContext::default(),
-            Self::INSTALL_ALL_STEPS,
-            move |_, _, _, sender, mut progress, _| async move {
-                service
-                    .run_install_all(dry_run, &sender, &mut progress)
-                    .await
-                    .result
-            },
-        )
+        self.start_install(InstallRun::All { dry_run }, false, drop)
     }
 
     async fn list(&self, scope: ListScope) -> EventStream {

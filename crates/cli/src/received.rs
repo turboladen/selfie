@@ -1376,7 +1376,10 @@ mod tests {
         commands.extend(SuggestedCommand::track_upstream("origin", "a b"));
         commands.extend(SuggestedCommand::fetch_branch("origin", "a b"));
         commands.extend(SuggestedCommand::remove_tracking_ref("origin/a b"));
-        assert_eq!(commands.len(), 15);
+        let mut install = test_common::create_test_operation_info("package_install", "-x", "test");
+        install.context.install.skip_recommends = true;
+        commands.extend(SuggestedCommand::for_operation(&install));
+        assert_eq!(commands.len(), 16);
         for command in &commands {
             assert_eq!(suggested(command).to_string(), command.to_string());
         }

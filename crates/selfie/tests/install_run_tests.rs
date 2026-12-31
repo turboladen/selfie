@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use selfie::package::{
-    event::{OperationResult, Outcome, PackageEvent, Settled},
+    event::{InstallAsked, OperationResult, OperationSuccess, Outcome, PackageEvent, Settled},
     service::{InstallOptions, PackageService},
 };
 use tempfile::TempDir;
@@ -23,6 +23,42 @@ fn write_spec(dir: &Path, name: &str, fields: &str) {
         format!("name: {name}\nenvironments:\n  test:\n    install: \"install-{name}\"\n{fields}"),
     )
     .unwrap();
+}
+
+// An install's events say what it was asked for, so an adapter can offer a command
+// that asks for the same.
+#[tokio::test]
+async fn an_install_s_events_carry_what_it_was_asked_for() {
+    for skip_recommends in [false, true] {
+        let temp = TempDir::new().unwrap();
+        write_spec(temp.path(), "pkg", "    recommends: [rec]\n");
+        write_spec(temp.path(), "rec", "");
+        let runner = installing(&["pkg", "rec"]);
+
+        let events = collect_events(
+            service(&temp, runner.clone())
+                .install("pkg", InstallOptions { skip_recommends })
+                .await,
+        )
+        .await;
+
+        assert_eq!(runs(&runner, "install-rec") == 0, skip_recommends);
+        let asked: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                PackageEvent::Started { operation_info }
+                | PackageEvent::Completed { operation_info, .. } => {
+                    Some(operation_info.context.install)
+                }
+                _ => None,
+            })
+            .collect();
+        let expected = InstallAsked {
+            skip_recommends,
+            deploy_dotfiles: false,
+        };
+        assert_eq!(asked, [expected, expected]);
+    }
 }
 
 // Installs `pkg` from the specs in `temp`.
@@ -452,4 +488,62 @@ async fn a_refused_recommend_reports_no_reuse() {
         .collect();
     assert_eq!(failed, ["rec"], "{events:#?}");
     assert_eq!(settled_earlier(&events), []);
+}
+
+// Lookup ignores case, so each spelling below names the one package `lib`. It is
+// checked and installed once, a recommend reuses it, and every report names it as
+// its file does.
+#[tokio::test]
+async fn a_package_spelled_in_another_case_installs_once_under_its_file_s_name() {
+    let temp = TempDir::new().unwrap();
+    write_spec(
+        temp.path(),
+        "pkg",
+        "    dependencies:\n      - mid\n      - LIB\n    recommends:\n      - Rec\n",
+    );
+    write_spec(temp.path(), "mid", "    dependencies:\n      - Lib\n");
+    write_spec(temp.path(), "lib", "    check: check-lib\n");
+    write_spec(temp.path(), "rec", "    dependencies:\n      - lIb\n");
+    let runner = installing(&["pkg", "mid", "lib", "rec"]).succeeding("check-lib", b"");
+
+    let events = collect_events(
+        service(&temp, runner.clone())
+            .install("PKG", InstallOptions::default())
+            .await,
+    )
+    .await;
+
+    assert_eq!(runs(&runner, "check-lib"), 1, "{:?}", runner.calls());
+    assert_eq!(
+        settled_earlier(&events),
+        [settled("lib", "rec", Settled::AlreadyInstalled)]
+    );
+    assert!(recommend_succeeded(&events, "rec"));
+    match get_operation_result(&events) {
+        Some(OperationResult::Success(OperationSuccess::PackageInstalled {
+            package_name, ..
+        })) => assert_eq!(package_name, "pkg"),
+        other => panic!("the install must succeed: {other:?}"),
+    }
+}
+
+// Each member of a cycle is named as its file is, and the cycle closes on the
+// name it opened with.
+#[tokio::test]
+async fn a_cycle_through_another_spelling_is_named_by_file() {
+    for edge in ["dependencies", "recommends"] {
+        let temp = TempDir::new().unwrap();
+        write_spec(temp.path(), "pkg", &format!("    {edge}:\n      - LIB\n"));
+        write_spec(temp.path(), "lib", "    dependencies:\n      - Pkg\n");
+
+        let events = install(&temp, FakeCommandRunner::new()).await;
+
+        match get_operation_result(&events) {
+            Some(OperationResult::Failure(failure)) => {
+                let failure = failure.to_string();
+                assert!(failure.contains("pkg -> lib -> pkg"), "{edge}: {failure}");
+            }
+            other => panic!("{edge}: the cycle must fail the install: {other:?}"),
+        }
+    }
 }
