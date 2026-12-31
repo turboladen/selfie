@@ -5,7 +5,7 @@
 //!
 //! - [`SpecService`] — file/definition operations (create, validate, update, remove, spec_info)
 //!   that work with package YAML files but never execute commands.
-//! - [`PackageService`] — runtime operations (check, installed-by, install, list, status) that may
+//! - [`PackageService`] — runtime operations (check, install, list, status) that may
 //!   execute system commands via [`CommandRunner`].
 //!
 //! Both traits are implemented by [`PackageServiceImpl`], which coordinates between the package
@@ -18,7 +18,6 @@ pub(crate) use deps::dependencies_first;
 mod info;
 mod install;
 mod install_all;
-mod installed_by;
 mod list;
 mod remove;
 mod run_record;
@@ -294,18 +293,12 @@ pub trait SpecService: Send + Sync {
 /// Port for runtime package operations (Hexagonal Architecture)
 ///
 /// This trait defines the interface for operations that interact with the system
-/// at runtime: checking installation status, installing packages, reporting what installed them, and
-/// listing. These operations may execute commands.
+/// at runtime: checking installation status, installing packages, and listing them
+/// with what installed them. These operations may execute commands.
 #[cfg_attr(any(test, feature = "with_mocks"), mockall::automock)]
 pub trait PackageService: Send + Sync {
     /// Check if a package is already installed
     fn check(&self, package_name: &str) -> impl Future<Output = EventStream> + Send;
-
-    /// Report where a package was installed from and flag conflicting installers
-    fn installed_by(&self, package_name: &str) -> impl Future<Output = EventStream> + Send;
-
-    /// Report where every package was installed from and flag conflicting installers
-    fn installed_by_all(&self) -> impl Future<Output = EventStream> + Send;
 
     /// Install a package using its configured installation method
     fn install(
@@ -854,50 +847,6 @@ where
             move |repo, command_runner, config, sender, mut progress, token| async move {
                 check::handle_check(
                     &package_name_owned,
-                    &repo,
-                    &config,
-                    &command_runner,
-                    &sender,
-                    &mut progress,
-                    &token,
-                )
-                .await
-            },
-        )
-    }
-
-    #[instrument]
-    async fn installed_by(&self, package_name: &str) -> EventStream {
-        let package_name_owned = package_name.to_string();
-        self.execute_operation_with_deps(
-            OperationType::PackageInstalledBy,
-            package_name,
-            OperationContext::default(),
-            3, // Load package + check environment + run installed-by command
-            move |repo, command_runner, config, sender, mut progress, token| async move {
-                installed_by::handle_installed_by(
-                    &package_name_owned,
-                    &repo,
-                    &config,
-                    &command_runner,
-                    &sender,
-                    &mut progress,
-                    &token,
-                )
-                .await
-            },
-        )
-    }
-
-    #[instrument]
-    async fn installed_by_all(&self) -> EventStream {
-        self.execute_operation_with_deps(
-            OperationType::PackageInstalledBy,
-            "",
-            OperationContext::default(),
-            1,
-            move |repo, command_runner, config, sender, mut progress, token| async move {
-                installed_by::handle_installed_by_all(
                     &repo,
                     &config,
                     &command_runner,

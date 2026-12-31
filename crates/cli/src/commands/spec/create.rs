@@ -430,7 +430,6 @@ pub(super) fn create_basic_package(
     let env_config = EnvironmentConfig::new(
         format!("# TODO: Add install command for {package_name}"),
         Some(format!("# TODO: Add check command for {package_name}")),
-        None,
         Vec::new(),
         Vec::new(),
     );
@@ -584,8 +583,7 @@ fn prompt_environments(
         let check_cmd = prompt_check_command(package_name, &env_name, display)?;
         let dependencies = prompt_dependencies(config, display)?;
 
-        let env_config =
-            EnvironmentConfig::new(install_cmd, check_cmd, None, dependencies, Vec::new());
+        let env_config = EnvironmentConfig::new(install_cmd, check_cmd, dependencies, Vec::new());
         environments.insert(env_name, env_config);
 
         if !prompt_add_another_environment(display)? {
@@ -1560,7 +1558,7 @@ mod tests {
     #[test]
     fn the_environment_default_skips_a_taken_name() {
         let config = CliConfig::wrap_for_test(test_config_with_dir_and_env("/p", "production"));
-        let env = || EnvironmentConfig::new("true".to_string(), None, None, Vec::new(), Vec::new());
+        let env = || EnvironmentConfig::new("true".to_string(), None, Vec::new(), Vec::new());
         let mut existing = Environments::new();
 
         assert_eq!(
@@ -1630,7 +1628,6 @@ mod tests {
         let env_config = EnvironmentConfig::new(
             "brew install test".to_string(),
             Some("command -v test".to_string()),
-            None,
             vec!["dependency1".to_string(), "dependency2".to_string()],
             Vec::new(),
         );

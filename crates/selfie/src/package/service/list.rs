@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use futures::FutureExt as _;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
@@ -17,10 +18,11 @@ use crate::{
             OperationFailure, OperationResult, OperationSuccess, PackageListData, PackageListItem,
             RefusedSpec, StepEnding, UnknownStatus,
         },
+        installer::{InstalledBy, Located},
         port::{PackageParseError, PackageRepository},
         service::ProgressTracker,
     },
-    parts::Parts,
+    parts::{Composed as _, Message, Parts},
 };
 
 /// Why a check's task gave no result.
@@ -54,6 +56,8 @@ pub(super) struct Scan {
     pub refused: Vec<RefusedSpec>,
     /// How many readable packages declare each environment.
     pub environment_stats: HashMap<String, usize>,
+    /// Why no package's programs could be looked for, when that is so.
+    pub lookup_failure: Option<CheckFailure>,
 }
 
 /// A package a [`Scan`] read, and what its check said.
@@ -88,6 +92,8 @@ where
     CR: CommandRunner + Clone + 'static,
 {
     let show_all = reported == Some(ListScope::AllEnvironments);
+    // An install run reports no package, so it has no use for an installer.
+    let locates = reported.is_some();
 
     // Step 1: Load, process, sort, filter packages and emit ready event
     progress.next(sender, "Loading packages").await;
@@ -156,6 +162,13 @@ where
         sender.send_package_list_ready(ready_names).await;
     }
 
+    // The programs to look for, in one lookup that answers for every package.
+    let programs: Vec<String> = packages_to_process
+        .iter()
+        .filter(|package| locates && package.environments().contains_key(config.environment()))
+        .flat_map(|package| package.programs())
+        .collect();
+
     // Step 2: Check package status in parallel. Waiting when some package's
     // check command will run.
     let with_checks = packages_to_process
@@ -179,9 +192,24 @@ where
             )
             .await;
         Some(step)
+    } else if !programs.is_empty() {
+        // Reading the login shell's `PATH` runs a command even with no check to
+        // run.
+        let label = "Looking for installed programs";
+        Some(progress.next_waiting(sender, label).await)
     } else {
         progress.next(sender, "Checking package status").await;
         None
+    };
+
+    // Shared, so that the first package whose check has answered starts the
+    // lookup, and every other one takes its result.
+    let located = {
+        let command_runner = command_runner.clone();
+        let token = token.clone();
+        async move { Located::find(&command_runner, &programs, &token).await }
+            .boxed()
+            .shared()
     };
 
     // Limit concurrent subprocess spawns to avoid exhausting file descriptors.
@@ -203,6 +231,9 @@ where
             let env_config = package.environments().get(config.environment());
             let check_command = env_config.and_then(|ec| ec.check()).map(str::to_string);
             let supports_current_env = env_config.is_some();
+            let install_command = env_config.and_then(|ec| ec.install()).map(str::to_string);
+            let programs = package.programs();
+            let located = located.clone();
 
             let command_runner = command_runner.clone();
             let package_dir = Arc::clone(&package_dir);
@@ -243,8 +274,15 @@ where
                     EnvironmentStatus::Unknown(UnknownStatus::NotInEnvironment)
                 };
 
+                let installed_by = if supports_current_env {
+                    located.await.judge(&programs, install_command.as_deref())
+                } else {
+                    InstalledBy::NothingFound
+                };
+
                 // Create the package list item
                 let package_item = PackageListItem {
+                    installed_by,
                     check_command,
                     name: package_name,
                     environments: package_environments,
@@ -253,7 +291,7 @@ where
 
                 // Stream the individual result immediately. One the scope leaves
                 // out is not sent, since the final listing holds every item sent.
-                if reported.is_some_and(|scope| scope.shows(&package_item.status)) {
+                if reported.is_some_and(|scope| scope.shows(&package_item)) {
                     sender.send_package_list_item(package_item.clone()).await;
                 }
 
@@ -270,15 +308,16 @@ where
         match handle.await {
             Ok((index, item)) => results.push((index, ScannedPackage { spec_name, item })),
             Err(join_error) => {
+                let failure = CheckFailure::Internal(fault_of(&join_error));
                 // Named from the metadata that travels with the handle, so the CLI
-                // resolves the right spinner.
+                // resolves the right spinner. The installer is unknown too, so a
+                // listing of conflicts keeps the package.
                 let package_item = PackageListItem {
+                    installed_by: InstalledBy::Unknown(failure.clone()),
                     check_command: metadata.check_command,
                     name: metadata.name,
                     environments: metadata.environments,
-                    status: EnvironmentStatus::Unknown(UnknownStatus::CheckFailed(
-                        CheckFailure::Internal(fault_of(&join_error)),
-                    )),
+                    status: EnvironmentStatus::Unknown(UnknownStatus::CheckFailed(failure)),
                 };
                 if reported.is_some() {
                     sender.send_package_list_item(package_item.clone()).await;
@@ -312,6 +351,8 @@ where
         invalid,
         refused,
         environment_stats,
+        // Read without waiting: with no package that asked, nothing was looked for.
+        lookup_failure: located.peek().and_then(Located::failure).cloned(),
     })
 }
 
@@ -347,6 +388,7 @@ where
         invalid,
         refused,
         environment_stats,
+        lookup_failure,
     } = scan;
     let mut valid_package_items: Vec<PackageListItem> =
         packages.into_iter().map(|package| package.item).collect();
@@ -354,16 +396,57 @@ where
     // Counted before the scope leaves any package out, so a summary can say how
     // many were checked.
     let counts = ListCounts::of(&valid_package_items);
-    valid_package_items.retain(|item| scope.shows(&item.status));
+    valid_package_items.retain(|item| scope.shows(item));
 
     // Every row the listing prints is covered, and each one selfie did not
     // answer for is a gap, classified by the one rule every command uses.
-    let gaps = listing_gaps(
+    let mut gaps = listing_gaps(
         &valid_package_items,
         &invalid,
         &refused,
         config.package_directory(),
     );
+    // Asked for conflicts, a package whose installer selfie could not look up
+    // has no answer, whatever its check said.
+    if scope == ListScope::Conflicts {
+        gaps =
+            Gap::one_per_package(
+                gaps.into_iter()
+                    .chain(valid_package_items.iter().filter_map(
+                        |item| match &item.installed_by {
+                            InstalledBy::Unknown(failure) => Gap::new(
+                                &item.name,
+                                UnknownStatus::InstallerUnknown(failure.clone()),
+                            ),
+                            InstalledBy::NothingFound | InstalledBy::Found(_) => None,
+                        },
+                    )),
+            );
+    }
+    if !token.is_cancelled() {
+        // One lookup serves every package, so when it fails one warning does too.
+        // Any other reason is one package's own.
+        if let Some(failure) = lookup_failure {
+            let warning = Parts::new()
+                .text("Could not look up what installed the packages: ")
+                .append(failure.parts());
+            sender.send_warning(Message::from(warning)).await;
+        } else {
+            for item in &valid_package_items {
+                // A crashed check is a gap already.
+                if let InstalledBy::Unknown(failure) = &item.installed_by
+                    && !matches!(failure, CheckFailure::Internal(_))
+                {
+                    let warning = Parts::new()
+                        .text("Could not look up what installed '")
+                        .name(&item.name)
+                        .text("': ")
+                        .append(failure.parts());
+                    sender.send_warning(Message::from(warning)).await;
+                }
+            }
+        }
+    }
 
     // Counted before the vector moves
     let refused_count = refused.len();
@@ -464,6 +547,17 @@ mod tests {
     }
 
     impl CommandRunner for ConcurrencyTrackingRunner {
+        async fn locate_programs(
+            &self,
+            _programs: &[String],
+            _token: &tokio_util::sync::CancellationToken,
+        ) -> Result<
+            std::collections::HashMap<String, Vec<crate::commands::ProgramCopy>>,
+            CommandError,
+        > {
+            Ok(std::collections::HashMap::new())
+        }
+
         async fn is_command_available(&self, _command: &str) -> bool {
             true
         }
@@ -815,9 +909,17 @@ mod tests {
                 true,
             ),
         ] {
-            assert_eq!(ListScope::NotInstalled.shows(&status), shown, "{status:?}");
-            assert!(ListScope::CurrentEnvironment.shows(&status), "{status:?}");
-            assert!(ListScope::AllEnvironments.shows(&status), "{status:?}");
+            let item = PackageListItem {
+                name: "p".to_string(),
+                environments: Vec::new(),
+                check_command: None,
+                status,
+                installed_by: InstalledBy::NothingFound,
+            };
+            let status = &item.status;
+            assert_eq!(ListScope::NotInstalled.shows(&item), shown, "{status:?}");
+            assert!(ListScope::CurrentEnvironment.shows(&item), "{status:?}");
+            assert!(ListScope::AllEnvironments.shows(&item), "{status:?}");
         }
     }
 

@@ -33,7 +33,7 @@ use crate::source_paths;
 /// | code | meaning |
 /// | ---- | ------- |
 /// | 0    | clean |
-/// | 1    | failed, or refused part of its work; for `package check` and `package installed-by`, also a command that timed out or could not be started |
+/// | 1    | failed, or refused part of its work; for `package check`, also a command that timed out or could not be started |
 /// | 2    | usage error: a bad command line, or a prompt with no terminal |
 /// | 3    | finished with something to report: a finding, or a package it could not answer for |
 /// | 130  | canceled (128 + SIGINT) |
@@ -742,7 +742,6 @@ impl EventProcessor {
             | PackageEvent::PackageListReady { .. }
             | PackageEvent::PackageListLoaded { .. }
             | PackageEvent::CheckResultCompleted { .. }
-            | PackageEvent::InstalledByResultCompleted { .. }
             | PackageEvent::ValidationResultCompleted { .. }
             | PackageEvent::PackageListItemCompleted { .. }
             | PackageEvent::RemovalDependencyInfo { .. }
@@ -892,11 +891,11 @@ impl EventProcessor {
                         self.display
                             .print_suggestion(received::message(refusal.suggestion()));
                     }
-                    // A parse failure reaches only this arm. The three
+                    // A parse failure reaches only this arm. The two
                     // commands that render a failure themselves --
-                    // commands/package/check.rs, installed_by.rs and install.rs --
+                    // commands/package/check.rs and install.rs --
                     // gate on `failure.is_environment_error()`, which a
-                    // `ParseError` does not satisfy, so none of them sees one.
+                    // `ParseError` does not satisfy, so neither of them sees one.
                     OperationFailure::Package(PackageError::ParseError {
                         name,
                         failed_file,

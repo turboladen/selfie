@@ -86,66 +86,6 @@ async fn a_check_step_with_no_check_command_does_not_wait() {
 }
 
 #[tokio::test]
-async fn an_installed_by_check_waits_on_its_installed_by_command_and_names_the_package() {
-    let dir = TempDir::new().unwrap();
-    write_spec(
-        &dir,
-        "bat",
-        "    install: \"true\"\n    installed_by: \"echo brew\"\n",
-    );
-    let service = create_service_test_service(&dir);
-
-    let events = collect_events(service.installed_by("bat").await).await;
-
-    let waits = waiting(&events);
-    assert_eq!(waits.len(), 1, "{events:#?}");
-    assert!(
-        waits[0].contains("installed-by command for bat"),
-        "{waits:?}"
-    );
-}
-
-// Control: with no installed-by command nothing runs, so nothing waits.
-#[tokio::test]
-async fn an_installed_by_check_with_no_installed_by_command_does_not_wait() {
-    let dir = TempDir::new().unwrap();
-    write_spec(&dir, "bat", "    install: \"true\"\n");
-    let service = create_service_test_service(&dir);
-
-    let events = collect_events(service.installed_by("bat").await).await;
-
-    assert!(waiting(&events).is_empty(), "{events:#?}");
-}
-
-// One waiting line per package, each naming its own, so N lines are not N copies
-// of one.
-#[tokio::test]
-async fn an_installed_by_check_of_every_package_names_each_one() {
-    let dir = TempDir::new().unwrap();
-    write_spec(
-        &dir,
-        "bat",
-        "    install: \"true\"\n    installed_by: \"echo brew\"\n",
-    );
-    write_spec(
-        &dir,
-        "fd",
-        "    install: \"true\"\n    installed_by: \"echo brew\"\n",
-    );
-    let service = create_service_test_service(&dir);
-
-    let events = collect_events(service.installed_by_all().await).await;
-
-    let mut waits = waiting(&events);
-    waits.sort();
-    assert_eq!(waits.len(), 2, "{events:#?}");
-    assert!(
-        waits[0].contains("for bat") && waits[1].contains("for fd"),
-        "{waits:?}"
-    );
-}
-
-#[tokio::test]
 async fn an_install_waits_on_its_install_command_and_names_the_package() {
     let dir = TempDir::new().unwrap();
     write_spec(&dir, "bat", "    install: \"true\"\n");
@@ -174,22 +114,25 @@ async fn a_status_waits_on_the_check_commands_it_runs() {
     assert!(waits[0].contains("bat"), "{waits:?}");
 }
 
-// Control: no check command, and nothing it depends on, so nothing runs.
+// With no check command, the status still waits on the login shell for its
+// `PATH`.
 #[tokio::test]
-async fn a_status_with_nothing_to_check_does_not_wait() {
+async fn a_status_with_nothing_to_check_waits_on_the_program_lookup() {
     let dir = TempDir::new().unwrap();
     write_spec(&dir, "bat", "    install: \"true\"\n");
     let service = create_service_test_service(&dir);
 
     let events = collect_events(service.status("bat").await).await;
 
-    assert!(waiting(&events).is_empty(), "{events:#?}");
+    assert_eq!(
+        waiting(&events),
+        ["Looking for installed programs".to_string()]
+    );
 }
 
-// Control: dependencies and recommends, none with a check command, so nothing
-// runs however much the package depends on.
+// Dependencies and recommends with no check command add nothing to wait on.
 #[tokio::test]
-async fn a_status_whose_dependencies_have_no_check_does_not_wait() {
+async fn a_status_whose_dependencies_have_no_check_waits_on_the_program_lookup() {
     let dir = TempDir::new().unwrap();
     write_spec(
         &dir,
@@ -202,7 +145,10 @@ async fn a_status_whose_dependencies_have_no_check_does_not_wait() {
 
     let events = collect_events(service.status("top").await).await;
 
-    assert!(waiting(&events).is_empty(), "{events:#?}");
+    assert_eq!(
+        waiting(&events),
+        ["Looking for installed programs".to_string()]
+    );
 }
 
 // The step names exactly the packages whose check runs, and the statuses keep
@@ -284,9 +230,10 @@ async fn a_listing_waits_on_its_check_commands_and_counts_them() {
     assert_eq!(waiting(&events), vec!["Checking 1 package".to_string()]);
 }
 
-// Control: no package has a check command, so the listing runs none.
+// With no check command to run, the listing still waits on the login shell for
+// its `PATH`.
 #[tokio::test]
-async fn a_listing_with_no_check_commands_does_not_wait() {
+async fn a_listing_with_no_check_commands_waits_on_the_program_lookup() {
     let dir = TempDir::new().unwrap();
     write_spec(&dir, "fd", "    install: \"true\"\n");
     let service = create_service_test_service(&dir);
@@ -294,6 +241,30 @@ async fn a_listing_with_no_check_commands_does_not_wait() {
     let events = collect_events(
         service
             .list(selfie::package::ListScope::CurrentEnvironment)
+            .await,
+    )
+    .await;
+
+    assert_eq!(
+        waiting(&events),
+        ["Looking for installed programs".to_string()]
+    );
+}
+
+// Control: no package is for this environment, so the listing runs nothing.
+#[tokio::test]
+async fn a_listing_of_other_environments_does_not_wait() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("fd.yml"),
+        "name: fd\nenvironments:\n  other:\n    install: \"true\"\n",
+    )
+    .unwrap();
+    let service = create_service_test_service(&dir);
+
+    let events = collect_events(
+        service
+            .list(selfie::package::ListScope::AllEnvironments)
             .await,
     )
     .await;
@@ -365,8 +336,7 @@ async fn a_step_names_its_package_as_a_name() {
     write_spec(
         &dir,
         "bat",
-        "    install: \"true\"\n    check: \"test -e there || { touch there; false; }\"\n    \
-         installed_by: \"echo brew\"\n",
+        "    install: \"true\"\n    check: \"test -e there || { touch there; false; }\"\n",
     );
     // With a blank install command, a package's check runs before any install.
     write_spec(&dir, "fd", "    install: \"\"\n    check: \"true\"\n");
@@ -412,14 +382,6 @@ async fn a_step_names_its_package_as_a_name() {
     assert_eq!(
         named(&events),
         [step("Running the check command for bat", &["bat"])]
-    );
-    let events = collect_events(service.installed_by("bat").await).await;
-    assert_eq!(
-        named(&events),
-        [
-            step("Fetching package: bat", &["bat"]),
-            step("Running the installed-by command for bat", &["bat"]),
-        ]
     );
     let events = collect_events(service.install("rg", InstallOptions::default()).await).await;
     assert_eq!(

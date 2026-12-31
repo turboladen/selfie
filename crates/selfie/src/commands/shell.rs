@@ -5,6 +5,7 @@
 //! and streaming execution modes with configurable timeouts.
 
 use std::{
+    collections::HashMap,
     ffi::OsString,
     future::Future,
     path::{Path, PathBuf},
@@ -27,6 +28,7 @@ use tokio_util::{
 };
 
 use super::{
+    programs::{self, ProgramCopy},
     runner::{
         BoundedOutput, CommandError, CommandOutput, CommandRunner, ContentOutput, OutputChunk,
         OutputStream, StreamedExit, TailWindows, TimeLimit,
@@ -570,6 +572,98 @@ impl CommandRunner for ShellCommandRunner {
                 working_directory: working_dir.to_path_buf(),
             }),
         }
+    }
+
+    async fn locate_programs(
+        &self,
+        programs: &[String],
+        token: &CancellationToken,
+    ) -> Result<HashMap<String, Vec<ProgramCopy>>, CommandError> {
+        // selfie's own `PATH` can differ from the login shell's, as it does in a
+        // server a GUI app started. What the profile prints must not join it, so
+        // it is read as content is. A shell that cannot run content commands, such
+        // as nu, reads it as it runs an install, where the last line that
+        // starts a path is the answer: another shell has a `PATH` of its own.
+        let anywhere = Path::new("/");
+        let failed = |cause: std::io::Error| CommandError::IoError {
+            command: programs::PRINT_PATH.to_string(),
+            working_directory: anywhere.to_path_buf(),
+            cause: Arc::new(cause),
+        };
+        let timeout = self.default_timeout;
+        let (success, printed) = if self.shell == self.content_shell {
+            let output = self
+                .execute_for_content(programs::PRINT_PATH, anywhere, timeout, token)
+                .await?;
+            (output.is_success(), output.into_stdout())
+        } else {
+            let output = self
+                .execute_in_dir(programs::PRINT_PATH, anywhere, timeout, token)
+                .await?;
+            let mut lines = output.stdout().rsplit(|byte| *byte == b'\n');
+            let last = lines.find(|line| line.starts_with(b"/"));
+            (
+                output.is_success() && last.is_some(),
+                last.unwrap_or_default().to_vec(),
+            )
+        };
+        if !success {
+            return Err(failed(std::io::Error::other(
+                "the login shell has no PATH to read",
+            )));
+        }
+        let path = String::from_utf8_lossy(&printed).into_owned();
+        let home = etcetera::home_dir().ok();
+        let folders = programs::folders(path.trim_end_matches('\n'), home.as_deref());
+        let names = programs.to_vec();
+        // Thousands of file lookups, so off the async threads.
+        let search = move || {
+            let unlinked: Vec<PathBuf> = programs::HOMEBREW
+                .into_iter()
+                .flat_map(|prefix| programs::unlinked_folders(Path::new(prefix)))
+                .collect();
+            names
+                .into_iter()
+                .filter_map(|name| {
+                    let copies = programs::copies(&name, &folders, &unlinked);
+                    (!copies.is_empty()).then_some((name, copies))
+                })
+                .collect()
+        };
+        tokio::select! {
+            () = token.cancelled() => Err(CommandError::Canceled {
+                command: programs::PRINT_PATH.to_string(),
+                working_directory: anywhere.to_path_buf(),
+            }),
+            found = finished_within(timeout, search) => found.map_err(failed),
+        }
+    }
+}
+
+/// What `search` returns, or an error once `limit` has passed.
+// A folder on a network that does not answer can hold a search up, and nothing
+// can stop it. It gets a thread of its own because a runtime waits for its
+// blocking tasks as it shuts down, so one of those would keep the MCP server
+// from ending.
+async fn finished_within<T: Send + 'static>(
+    limit: Duration,
+    search: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<T> {
+    let (sender, found) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("program-search".to_string())
+        .spawn(move || {
+            // Nobody is waiting any more once the limit has passed.
+            let _ = sender.send(search());
+        })?;
+    match tokio::time::timeout(limit, found).await {
+        Ok(Ok(found)) => Ok(found),
+        Ok(Err(_)) => Err(std::io::Error::other(
+            "the search of the program folders did not finish",
+        )),
+        Err(_) => Err(std::io::Error::other(
+            "the search of the program folders took longer than `command_timeout`",
+        )),
     }
 }
 
@@ -3143,6 +3237,114 @@ mod content_tests {
         assert!(captured.contains(SECRET), "{captured}");
     }
 
+    // The profile's own output joins neither end of the `PATH` it sets, so the
+    // first and the last folder are still searched.
+    #[tokio::test]
+    async fn programs_are_found_through_a_noisy_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, last] = ["first", "last"].map(|folder| dir.path().join(folder));
+        for (folder, program) in [(&first, "one-tool"), (&last, "other-tool")] {
+            std::fs::create_dir(folder).unwrap();
+            test_common::write_executable(&folder.join(program), "");
+        }
+        let shell = dir.path().join("shell");
+        test_common::write_executable(
+            &shell,
+            &format!(
+                "#!/bin/sh\nPATH={}:/usr/bin:/bin:{}; export PATH\n\
+                 printf LEADBANNER\ntrap 'printf TRAILCHATTER' EXIT\n\
+                 shift $(($# - 1)); eval \"$1\"\n",
+                first.display(),
+                last.display()
+            ),
+        );
+        let runner = ShellCommandRunner::new(shell.to_str().unwrap(), TIMEOUT);
+        let programs = ["one-tool", "other-tool", "no-such-tool"].map(str::to_string);
+
+        let found = runner.locate_programs(&programs, &token()).await.unwrap();
+
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found["one-tool"][0].links, [first.join("one-tool")]);
+        assert_eq!(found["other-tool"][0].links, [last.join("other-tool")]);
+    }
+
+    // nu cannot run a content command, so `/bin/sh` does. Its `PATH` is not the
+    // one the user's commands run with, and no dotfile is involved to warn about.
+    #[tokio::test]
+    async fn programs_are_found_through_the_users_shell_and_not_its_substitute() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("only-in-nu");
+        std::fs::create_dir(&folder).unwrap();
+        test_common::write_executable(&folder.join("one-tool"), "");
+        let shell = dir.path().join("nu");
+        test_common::write_executable(
+            &shell,
+            &format!(
+                "#!/bin/sh\necho BANNER\nPATH={}:/usr/bin:/bin; export PATH\n\
+                 shift $(($# - 1)); eval \"$1\"; echo LATE\n",
+                folder.display()
+            ),
+        );
+        let runner = ShellCommandRunner {
+            content_shell: "/bin/sh".into(),
+            ..ShellCommandRunner::new(shell.to_str().unwrap(), TIMEOUT)
+        };
+
+        let found = runner
+            .locate_programs(&["one-tool".to_string()], &token())
+            .await
+            .unwrap();
+
+        assert_eq!(found["one-tool"][0].links, [folder.join("one-tool")]);
+    }
+
+    // A shell that cannot say what its `PATH` is leaves nothing to search, so
+    // no program is reported as absent.
+    #[tokio::test]
+    async fn programs_are_not_looked_for_without_a_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = dir.path().join("shell");
+        test_common::write_executable(
+            &shell,
+            "#!/bin/sh\nunset PATH\nshift $(($# - 1)); eval \"$1\"\n",
+        );
+        let runner = ShellCommandRunner::new(shell.to_str().unwrap(), TIMEOUT);
+
+        let found = runner.locate_programs(&["sh".to_string()], &token()).await;
+
+        assert!(found.is_err(), "{found:?}");
+    }
+
+    // `held` keeps the search from ending until the test drops it. The runtime
+    // that waited for it still shuts down.
+    #[test]
+    fn a_search_that_does_not_end_is_given_up_on() {
+        let (held, wait) = std::sync::mpsc::channel::<()>();
+        let (ended, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let limit = Duration::from_millis(20);
+            let found = runtime.block_on(finished_within(limit, move || wait.recv().is_ok()));
+            drop(runtime);
+            ended.send(found).unwrap();
+        });
+
+        let found = outcome.recv_timeout(TIMEOUT);
+        drop(held);
+
+        let error = found
+            .expect("the wait and the runtime both end")
+            .unwrap_err();
+        assert!(error.to_string().contains("command_timeout"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_search_that_panics_is_an_error() {
+        let found = finished_within::<()>(TIMEOUT, || panic!("a bug")).await;
+        let error = found.unwrap_err();
+        assert!(error.to_string().contains("did not finish"), "{error}");
+    }
+
     #[tokio::test]
     async fn content_capture_returns_only_what_the_command_wrote() {
         let dir = tempfile::tempdir().unwrap();
@@ -3212,8 +3414,7 @@ mod content_tests {
 
     #[tokio::test]
     async fn execute_in_dir_is_left_unfenced() {
-        // Install, check and installed-by parse a command's output and show it. They
-        // must not start finding selfie's markers in it because a later refactor
+        // Install and check parse a command's output and show it. They must not start finding selfie's markers in it because a later refactor
         // routed them through the content path.
         let dir = tempfile::tempdir().unwrap();
         let runner = noisy_runner(dir.path());

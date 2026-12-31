@@ -1,6 +1,7 @@
 mod builder;
 pub(crate) mod collect;
 pub mod event;
+pub mod installer;
 pub mod port;
 pub(crate) mod refusal;
 pub mod repository;
@@ -1125,6 +1126,7 @@ pub(crate) enum PackageField {
     Name,
     Homepage,
     Description,
+    Executables,
     Dotfiles,
     PostInstallNote,
     Environments,
@@ -1150,7 +1152,6 @@ pub(crate) enum PackageField {
 pub(crate) enum EnvironmentField {
     Install,
     Check,
-    InstalledBy,
     Dependencies,
     Recommends,
     Dotfiles,
@@ -1614,6 +1615,12 @@ pub struct Package {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) description: Option<Spanned<String>>,
 
+    /// The programs the package installs, for finding where it was installed
+    /// from. Without it, that is the package's own name; an empty list says that
+    /// it installs none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) executables: Option<Vec<Spanned<String>>>,
+
     /// Dotfile mappings (source → target); applies regardless of environment
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) dotfiles: Vec<DotfileEntry>,
@@ -1696,6 +1703,8 @@ impl PartialEq for Package {
             && self.description.as_ref().map(|s| &s.value)
                 == other.description.as_ref().map(|s| &s.value)
             && self.dotfiles == other.dotfiles
+            && self.executables().eq(other.executables())
+            && self.executables.is_some() == other.executables.is_some()
             && self.post_install_note.as_ref().map(|s| &s.value)
                 == other.post_install_note.as_ref().map(|s| &s.value)
             && self.environments.value == other.environments.value
@@ -1715,10 +1724,6 @@ pub struct EnvironmentConfig {
     /// Optional command to check if the package is already installed
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) check: Option<String>,
-
-    /// Optional command that prints where the package was installed from
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) installed_by: Option<String>,
 
     /// Dependencies that must be installed before this package
     #[serde(default)]
@@ -1747,11 +1752,22 @@ pub struct EnvironmentConfig {
     pub(crate) unknown_keys: Vec<UnknownKey>,
 }
 
+/// Whether `name` is a file's name alone, with no folder before it.
+pub(crate) fn is_file_name(name: &str) -> bool {
+    !name.contains('/') && !matches!(name, "" | "." | "..")
+}
+
+/// Whether `name` can name a program in a folder: a file name with no space at
+/// either end.
+pub(crate) fn is_program_name(name: &str) -> bool {
+    is_file_name(name) && name.trim() == name
+}
+
 /// Whether `command` counts as no command: nothing in it shows once whitespace
 /// and comments are set aside, such as `""`, `"  "`, `"# TODO"` or a lone
 /// zero-width space.
 ///
-/// install, check and installed-by treat a blank command as no command at all.
+/// install and check treat a blank command as no command at all.
 #[must_use]
 pub fn is_blank_command(command: &str) -> bool {
     // Every shell selfie runs commands through treats `#` as a comment, so a
@@ -1792,7 +1808,6 @@ impl<'de> Deserialize<'de> for EnvironmentConfig {
             {
                 let mut install = None;
                 let mut check = None;
-                let mut installed_by = None;
                 let mut dependencies = None;
                 let mut recommends = None;
                 let mut dotfiles = None;
@@ -1814,7 +1829,6 @@ impl<'de> Deserialize<'de> for EnvironmentConfig {
                     match key.parse::<EnvironmentField>() {
                         Ok(EnvironmentField::Install) => once!(install, "install"),
                         Ok(EnvironmentField::Check) => once!(check, "check"),
-                        Ok(EnvironmentField::InstalledBy) => once!(installed_by, "installed_by"),
                         Ok(EnvironmentField::Dependencies) => once!(dependencies, "dependencies"),
                         Ok(EnvironmentField::Recommends) => once!(recommends, "recommends"),
                         Ok(EnvironmentField::Dotfiles) => once!(dotfiles, "dotfiles"),
@@ -1830,7 +1844,6 @@ impl<'de> Deserialize<'de> for EnvironmentConfig {
                 Ok(EnvironmentConfig {
                     install: install.ok_or_else(|| M::Error::missing_field("install"))?,
                     check: check.flatten(),
-                    installed_by: installed_by.flatten(),
                     dependencies: dependencies.unwrap_or_default(),
                     recommends: recommends.unwrap_or_default(),
                     dotfiles: dotfiles.unwrap_or_default(),
@@ -1849,14 +1862,12 @@ impl EnvironmentConfig {
     pub fn new(
         install: String,
         check: Option<String>,
-        installed_by: Option<String>,
         dependencies: Vec<String>,
         recommends: Vec<String>,
     ) -> Self {
         Self {
             install,
             check,
-            installed_by,
             dependencies,
             recommends,
             dotfiles: Vec::new(),
@@ -1887,13 +1898,6 @@ impl EnvironmentConfig {
     #[must_use]
     pub fn check(&self) -> Option<&str> {
         self.check.as_deref().and_then(runnable)
-    }
-
-    /// The installed-by command for this environment, or `None` when there is none or
-    /// it is blank, as [`install`](Self::install) defines blank.
-    #[must_use]
-    pub fn installed_by(&self) -> Option<&str> {
-        self.installed_by.as_deref().and_then(runnable)
     }
 
     /// Get the list of dependencies for this environment
@@ -1932,6 +1936,7 @@ impl Package {
             name: unspanned(name),
             homepage: homepage.map(unspanned),
             description: description.map(unspanned),
+            executables: None,
             dotfiles,
             post_install_note: post_install_note.map(unspanned),
             environments: unspanned(environments),
@@ -1952,7 +1957,6 @@ impl Package {
             EnvironmentConfig {
                 install: format!("# TODO: Add install command for {name}"),
                 check: Some(format!("# TODO: Add check command for {name}")),
-                installed_by: None,
                 dependencies: Vec::new(),
                 recommends: Vec::new(),
                 dotfiles: Vec::new(),
@@ -1964,6 +1968,7 @@ impl Package {
             name: unspanned(name.to_string()),
             homepage: None,
             description: None,
+            executables: None,
             dotfiles: Vec::new(),
             post_install_note: None,
             environments: unspanned(environments),
@@ -2326,6 +2331,25 @@ impl Package {
         self.dotfiles.push(entry);
     }
 
+    /// The programs the spec lists, in its order. Empty when it has no list, as
+    /// when the list is empty.
+    pub fn executables(&self) -> impl Iterator<Item = &str> {
+        self.executables
+            .iter()
+            .flatten()
+            .map(|name| name.value.as_str())
+    }
+
+    /// The programs to look for to tell where the package was installed from:
+    /// those the spec lists, or the package's own name when it has no list. A spec
+    /// can list a name that [`is_program_name`] refuses.
+    pub(crate) fn programs(&self) -> Vec<String> {
+        if self.executables.is_none() {
+            return vec![self.name().to_string()];
+        }
+        self.executables().map(str::to_string).collect()
+    }
+
     /// Get the optional post-install note for this package
     #[must_use]
     pub fn post_install_note(&self) -> Option<&str> {
@@ -2436,14 +2460,12 @@ mod package_tests {
             let env = EnvironmentConfig::new(
                 command.to_string(),
                 Some(command.to_string()),
-                Some(command.to_string()),
                 Vec::new(),
                 Vec::new(),
             );
             let expected = runs.then_some(command);
             assert_eq!(env.install(), expected, "install {command:?}");
             assert_eq!(env.check(), expected, "check {command:?}");
-            assert_eq!(env.installed_by(), expected, "installed_by {command:?}");
         }
     }
 
@@ -2487,7 +2509,7 @@ mod package_tests {
     // A programmatically built environment has no text to misspell.
     #[test]
     fn a_built_environment_records_no_unknown_keys() {
-        let env = EnvironmentConfig::new("echo i".to_string(), None, None, vec![], vec![]);
+        let env = EnvironmentConfig::new("echo i".to_string(), None, vec![], vec![]);
         assert!(env.unknown_keys().is_empty());
     }
 

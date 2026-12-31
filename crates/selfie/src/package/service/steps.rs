@@ -340,8 +340,7 @@ async fn report_relay_end(
 
 /// How a waiting step that ran a command ended, given what the command
 /// returned and whether `succeeded` says its output is a zero exit.
-/// `on_nonzero` is the ending for a non-zero exit: a failure for an install
-/// or an installed-by check.
+/// `on_nonzero` is the ending for a non-zero exit: a failure for an install.
 pub(crate) fn ending_of<T>(
     result: &Result<T, CommandError>,
     succeeded: impl Fn(&T) -> bool,

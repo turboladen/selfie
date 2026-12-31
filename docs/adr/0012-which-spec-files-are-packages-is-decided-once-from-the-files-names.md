@@ -29,15 +29,14 @@ The rulings exist, but each reader of a spec directory applies them itself:
 
 - The dotfile collection behind apply, drift and `spec validate --all` refuses an ambiguous name and
   sets aside a shadowed dotfiles spec.
-- The named lookup behind install, status, check, installed-by, info, update, remove and track into
-  a package refuses an ambiguous name with an error of its own.
-- The listings see every file: `package list`, `spec list`, `spec search`, `installed-by --all`, the
-  dependents lookup before a removal, the interactive pickers that offer package names, and
-  `dotfiles list`.
+- The named lookup behind install, status, check, info, update, remove and track into a package
+  refuses an ambiguous name with an error of its own.
+- The listings see every file: `package list`, `spec list`, `spec search`, the dependents lookup
+  before a removal, the interactive pickers that offer package names, and `dotfiles list`.
 - Sync push reads the working tree itself and re-implements the claims and the shadowing.
 
-So one directory gets several answers: `package list` shows `bat` twice and runs both checks,
-`install bat` refuses it, and `installed-by --all` reports two installed-by errors.
+So one directory gets several answers: `package list` shows `bat` twice and runs both checks, and
+`install bat` refuses it.
 
 selfie never makes such a pair itself: creating, editing and tracking a spec, from the CLI or the
 MCP server, refuse a name a spec file already claims. A pair arrives only when a file is added by
@@ -85,7 +84,6 @@ What a command does with each answer is its own verdict, decided from the one cl
 | `apply <name>` and every named command     | fails as ambiguous, naming the files                                                                                             | the package spec is the one used        | Failed                                                |
 | `spec validate --all`                      | an error                                                                                                                         | warned about, not validated             | Failed                                                |
 | `package list`, `spec list`, `spec search` | each file that parses is a refused row of kind `ambiguous_name`, naming every file; one that does not parse stays an invalid row | not a package; not shown                | `package list` Found, exit 3 (0010); the others Clean |
-| `package installed-by --all`               | refused once, counted as refused; no installed-by command runs                                                                   | not a package; not shown                | Failed, as a spec left out is (0006)                  |
 | the dependents lookup                      | its files are reported among the specs selfie could not rely on, and still checked                                               | not a package                           | unchanged                                             |
 | the interactive pickers                    | not offered                                                                                                                      | not offered                             | not applicable                                        |
 | `dotfiles list`                            | each file a refused row, as in `package list`                                                                                    | not listed; apply's warning is printed  | Found, exit 3 (0006)                                  |
@@ -166,9 +164,6 @@ rows. Nothing branches on it, and the sentence already reaches an assistant thro
   file that parses appears among the refused rows instead, with kind `ambiguous_name`, so the MCP
   row shape is unchanged. A `package list` over such a directory exits 3 until the user removes a
   file.
-- `package installed-by --all` reports an ambiguous name once, as a refusal, instead of an error per
-  file, and checks every package by its spec name, so a spec whose `name:` differs from its file
-  name is checked rather than reported as an error.
 - The interactive pickers stop offering a name no command can use.
 - `dotfiles list` lists what apply would use and prints apply's warnings, instead of every file.
 - Sync push reads each spec directory once per run, and agrees with apply about which files it

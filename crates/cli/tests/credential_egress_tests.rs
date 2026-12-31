@@ -8,7 +8,7 @@ use common::{CLEAN, FAILED, FOUND, SELFIE_ENV, run_sandboxed, setup_default_test
 use tempfile::TempDir;
 use test_common::{FIXTURE_TOKEN, LEAKY_TEXT_REDACTED, assert_secret_free, leaky_text};
 
-// A sandbox whose package `p` runs `command` as its install, check, installed-by and
+// A sandbox whose package `p` runs `command` as its install, check and
 // dotfile provider. The leaky text is in a file, so no command names the token.
 fn sandbox(command: &str) -> TempDir {
     let temp = setup_default_test_config();
@@ -19,7 +19,7 @@ fn sandbox(command: &str) -> TempDir {
         packages.join("p.yaml"),
         format!(
             "name: p\nenvironments:\n  {SELFIE_ENV}:\n    install: \"{command}\"\n    \
-             check: \"{command}\"\n    installed_by: \"{command}\"\ndotfiles:\n  \
+             check: \"{command}\"\ndotfiles:\n  \
              - command: \"{command}\"\n    target: \"~/deployed\"\n"
         ),
     )
@@ -41,7 +41,6 @@ fn a_failing_command_reports_its_stderr_with_no_url_credential() {
     let temp = sandbox("cat leaky.txt >&2; exit 3");
     for (args, exit) in [
         (["package", "check", "p"].as_slice(), FOUND),
-        (["package", "installed-by", "p"].as_slice(), FAILED),
         (["dotfiles", "deploy", "--yes"].as_slice(), FAILED),
     ] {
         let output = run_sandboxed(&temp, args);
@@ -72,23 +71,6 @@ fn an_install_shows_its_output_with_no_url_credential() {
         let shown = format!("{}{}", output.stdout, output.stderr);
         assert_eq!(output.code, Some(FAILED), "{command}: {shown}");
         assert_redacted(&shown, command);
-    }
-}
-
-// A successful installed-by check's stdout is its installers, which selfie prints.
-#[test]
-fn a_successful_installed_by_check_shows_its_installers_with_no_url_credential() {
-    let temp = sandbox("cat leaky.txt");
-
-    for args in [
-        ["package", "installed-by", "p"].as_slice(),
-        &["package", "installed-by", "--all"],
-    ] {
-        let output = run_sandboxed(&temp, args);
-
-        let shown = format!("{}{}", output.stdout, output.stderr);
-        assert_eq!(output.code, Some(FOUND), "{args:?}: {shown}");
-        assert_redacted(&shown, &format!("{args:?}"));
     }
 }
 

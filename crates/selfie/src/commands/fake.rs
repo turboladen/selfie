@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
+use super::programs::ProgramCopy;
 use super::runner::{
     BoundedOutput, CommandError, CommandOutput, CommandRunner, ContentOutput, OutputChunk,
     OutputStream, StreamedExit,
@@ -29,6 +30,8 @@ enum Response {
     Error(CommandError),
     /// The command's stdout pipe died part-way through being read.
     StdoutReadFailed,
+    /// Running the command panics, as a bug in selfie would.
+    Panic,
 }
 
 /// How `execute_for_content` separates a command's output from the shell's.
@@ -70,6 +73,7 @@ impl std::fmt::Debug for Response {
                 .finish(),
             Self::Error(error) => f.debug_tuple("Error").field(error).finish(),
             Self::StdoutReadFailed => f.write_str("StdoutReadFailed"),
+            Self::Panic => f.write_str("Panic"),
         }
     }
 }
@@ -94,6 +98,8 @@ pub struct FakeCommandRunner {
     calls: Arc<Mutex<Vec<(String, PathBuf)>>>,
     cancels: HashMap<String, CancellationToken>,
     yields: bool,
+    programs: HashMap<String, Vec<ProgramCopy>>,
+    locating_fails: Option<CommandError>,
 }
 
 impl FakeCommandRunner {
@@ -101,6 +107,34 @@ impl FakeCommandRunner {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Put a copy of `program` at `file`, after any already there.
+    #[must_use]
+    pub fn with_program(mut self, program: &str, file: &str) -> Self {
+        self.programs
+            .entry(program.to_string())
+            .or_default()
+            .push(ProgramCopy {
+                file: file.into(),
+                links: vec![file.into()],
+                unlinked: false,
+            });
+        self
+    }
+
+    /// Panic when asked to run `command`.
+    #[must_use]
+    pub fn panicking(mut self, command: &str) -> Self {
+        self.responses.insert(command.to_string(), Response::Panic);
+        self
+    }
+
+    /// Answer `error` when asked to locate programs.
+    #[must_use]
+    pub fn failing_to_locate(mut self, error: CommandError) -> Self {
+        self.locating_fails = Some(error);
+        self
     }
 
     /// Script a command that succeeds with `stdout`.
@@ -354,6 +388,7 @@ impl FakeCommandRunner {
                 stream: OutputStream::Stdout,
                 cause: Arc::new(std::io::Error::other("pipe died mid-read")),
             }),
+            Some(Response::Panic) => panic!("`{command}` is scripted to panic"),
             // An error, never a default success, so that a test cannot pass by
             // exercising a command it did not script.
             None => Err(CommandError::IoError {
@@ -468,6 +503,22 @@ impl CommandRunner for FakeCommandRunner {
             discarded_before,
             tail_verified,
         ))
+    }
+
+    async fn locate_programs(
+        &self,
+        programs: &[String],
+        _token: &CancellationToken,
+    ) -> Result<HashMap<String, Vec<ProgramCopy>>, CommandError> {
+        if let Some(error) = &self.locating_fails {
+            return Err(error.clone());
+        }
+        Ok(self
+            .programs
+            .iter()
+            .filter(|(name, _)| programs.contains(name))
+            .map(|(name, copies)| (name.clone(), copies.clone()))
+            .collect())
     }
 }
 

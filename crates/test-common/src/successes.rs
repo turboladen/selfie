@@ -5,17 +5,17 @@ use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
 use selfie::package::event::{
-    DriftCheck, EnvironmentStatus, InstalledByResult, ListCounts, ListScope, OperationFailure,
-    OperationSuccess, RefusalKind, UnknownStatus,
+    DriftCheck, EnvironmentStatus, ListCounts, ListScope, OperationFailure, OperationSuccess,
+    RefusalKind, UnknownStatus,
 };
 use selfie::package::port::PackageRepoError;
 
 /// One success of every [`OperationSuccess`] variant, each naming
 /// `environment`, `package` and `path` wherever its variant names one, with
 /// gaps for the variants that carry them. `PackageInstalled` appears twice:
-/// once already installed at `path`, once installed with gaps. So does
-/// `PackageListGenerated`: once for the current environment, once for the
-/// packages not installed.
+/// once already installed at `path`, once installed with gaps.
+/// `PackageListGenerated` appears three times: for the current environment, for
+/// the packages not installed, and for those with conflicting installers.
 ///
 /// # Panics
 ///
@@ -53,23 +53,6 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
             verdict: CheckVerdict::Installed,
             steps_completed: steps(),
         },
-        OperationSuccess::PackageInstalledByChecked {
-            package_name: package.to_string(),
-            environment: environment.to_string(),
-            installed_by_result: InstalledByResult::Clean {
-                installed_by: Vec::new(),
-            },
-            steps_completed: steps(),
-        },
-        OperationSuccess::AllPackageInstalledByChecked {
-            checked_count: 3,
-            conflict_count: 1,
-            not_installed_count: 1,
-            error_count: 0,
-            refused_count: 1,
-            environment: environment.to_string(),
-            steps_completed: steps(),
-        },
         OperationSuccess::PackageInstalled {
             package_name: package.to_string(),
             environment: environment.to_string(),
@@ -92,6 +75,7 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
                 listed: 9,
                 not_installed: 3,
                 no_check: 1,
+                ..ListCounts::default()
             },
             installed: vec![package.to_string()],
             dependencies: vec![package.to_string()],
@@ -139,6 +123,20 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
                 listed: 5,
                 not_installed: 2,
                 no_check: 1,
+                ..ListCounts::default()
+            },
+            invalid_count: 1,
+            refused_specs: 1,
+            gaps: gaps(),
+            environment: environment.to_string(),
+            steps_completed: steps(),
+        },
+        OperationSuccess::PackageListGenerated {
+            scope: ListScope::Conflicts,
+            counts: ListCounts {
+                listed: 5,
+                conflicts: 2,
+                ..ListCounts::default()
             },
             invalid_count: 1,
             refused_specs: 1,
@@ -248,7 +246,7 @@ pub fn every_success(environment: &str, package: &str, path: &str) -> Vec<Operat
 }
 
 // The number of `OperationSuccess` variants, one for each arm of `variant`.
-const VARIANTS: usize = 24;
+const VARIANTS: usize = 22;
 
 // Which variant `success` is, as a number below `VARIANTS`. No arm is a
 // wildcard, so a variant the library adds fails to compile here until it is
@@ -256,29 +254,27 @@ const VARIANTS: usize = 24;
 fn variant(success: &OperationSuccess) -> usize {
     match success {
         OperationSuccess::PackageChecked { .. } => 0,
-        OperationSuccess::PackageInstalledByChecked { .. } => 1,
-        OperationSuccess::AllPackageInstalledByChecked { .. } => 2,
-        OperationSuccess::PackageInstalled { .. } => 3,
-        OperationSuccess::PackageValidated { .. } => 4,
-        OperationSuccess::SpecInfoRetrieved { .. } => 5,
-        OperationSuccess::PackageStatusChecked { .. } => 6,
-        OperationSuccess::PackageListGenerated { .. } => 7,
-        OperationSuccess::DotfilesListed { .. } => 8,
-        OperationSuccess::PackageCreated { .. } => 9,
-        OperationSuccess::PackageUpdated { .. } => 10,
-        OperationSuccess::PackageRemoved { .. } => 11,
-        OperationSuccess::SpecListGenerated { .. } => 12,
-        OperationSuccess::SpecsValidated { .. } => 13,
-        OperationSuccess::DotfilesDeployed { .. } => 14,
-        OperationSuccess::DotfileDriftChecked { .. } => 15,
-        OperationSuccess::DotfileTracked { .. } => 16,
-        OperationSuccess::SyncPushComplete { .. } => 17,
-        OperationSuccess::SyncPullComplete { .. } => 18,
-        OperationSuccess::SyncPullUpToDate { .. } => 19,
-        OperationSuccess::SyncNothingToPush { .. } => 20,
-        OperationSuccess::SyncStatusReported { .. } => 21,
-        OperationSuccess::AllPackagesInstalled { .. } => 22,
-        OperationSuccess::NoPackageToDeploy { .. } => 23,
+        OperationSuccess::PackageInstalled { .. } => 1,
+        OperationSuccess::PackageValidated { .. } => 2,
+        OperationSuccess::SpecInfoRetrieved { .. } => 3,
+        OperationSuccess::PackageStatusChecked { .. } => 4,
+        OperationSuccess::PackageListGenerated { .. } => 5,
+        OperationSuccess::DotfilesListed { .. } => 6,
+        OperationSuccess::PackageCreated { .. } => 7,
+        OperationSuccess::PackageUpdated { .. } => 8,
+        OperationSuccess::PackageRemoved { .. } => 9,
+        OperationSuccess::SpecListGenerated { .. } => 10,
+        OperationSuccess::SpecsValidated { .. } => 11,
+        OperationSuccess::DotfilesDeployed { .. } => 12,
+        OperationSuccess::DotfileDriftChecked { .. } => 13,
+        OperationSuccess::DotfileTracked { .. } => 14,
+        OperationSuccess::SyncPushComplete { .. } => 15,
+        OperationSuccess::SyncPullComplete { .. } => 16,
+        OperationSuccess::SyncPullUpToDate { .. } => 17,
+        OperationSuccess::SyncNothingToPush { .. } => 18,
+        OperationSuccess::SyncStatusReported { .. } => 19,
+        OperationSuccess::AllPackagesInstalled { .. } => 20,
+        OperationSuccess::NoPackageToDeploy { .. } => 21,
     }
 }
 

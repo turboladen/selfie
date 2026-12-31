@@ -27,26 +27,20 @@ fn an_unsupported_environment_is_explained_on_stderr_alone() {
     write_spec(
         &temp_dir,
         "elsewhere",
-        "name: elsewhere\nenvironments:\n  other-env:\n    install: \"true\"\n    check: \"true\"\n    installed_by: \"echo brew\"\n",
+        "name: elsewhere\nenvironments:\n  other-env:\n    install: \"true\"\n    check: \"true\"\n",
     );
 
-    for command in ["check", "installed-by"] {
-        let out = run_sandboxed(&temp_dir, &["package", command, "elsewhere"]);
+    let out = run_sandboxed(&temp_dir, &["package", "check", "elsewhere"]);
 
-        assert_eq!(out.code, Some(FAILED), "{command}: {}", out.stderr);
-        assert_eq!(out.stdout, "", "{command}");
-        for needle in [
-            "doesn't support environment 'test-env'",
-            "Available environments",
-            "other-env",
-            "Suggestion",
-        ] {
-            assert!(
-                out.stderr.contains(needle),
-                "{command}: {needle}\n{}",
-                out.stderr
-            );
-        }
+    assert_eq!(out.code, Some(FAILED), "{}", out.stderr);
+    assert_eq!(out.stdout, "");
+    for needle in [
+        "doesn't support environment 'test-env'",
+        "Available environments",
+        "other-env",
+        "Suggestion",
+    ] {
+        assert!(out.stderr.contains(needle), "{needle}\n{}", out.stderr);
     }
 }
 

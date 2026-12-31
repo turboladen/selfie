@@ -6,6 +6,7 @@
 
 use std::{
     borrow::Cow,
+    collections::HashMap,
     future::Future,
     path::{Path, PathBuf},
     process::Output,
@@ -16,6 +17,7 @@ use std::{
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use super::programs::ProgramCopy;
 use super::redact::{Redactor, Sink, redact, redact_diff_line};
 use crate::dotfile_service::diff::diff_lines;
 
@@ -171,6 +173,20 @@ pub trait CommandRunner: Send + Sync {
         timeout: Duration,
         token: &CancellationToken,
     ) -> impl Future<Output = Result<ContentOutput, CommandError>> + Send;
+
+    /// Find every copy of each of `programs` on this machine, in the folders
+    /// the user's commands would find them in and the usual install folders.
+    /// A program with no copy is left out of the answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandError`] when the folders to search could not be read, so
+    /// that nothing can be said about any program.
+    fn locate_programs(
+        &self,
+        programs: &[String],
+        token: &CancellationToken,
+    ) -> impl Future<Output = Result<HashMap<String, Vec<ProgramCopy>>, CommandError>> + Send;
 }
 
 /// Result of executing a command
@@ -1654,7 +1670,7 @@ fn is_blank(text: &[u8]) -> bool {
 /// pipe's decoded text.
 ///
 /// Only the streaming install step builds one, so a value of this type cannot
-/// hold a check's, an installed-by check's or a finder's output.
+/// hold a check's or a finder's output.
 // The counterpart of `StreamedOutput` for a command that has no exit status to
 // report. `OperationFailure::install_timed_out` takes nothing else.
 #[derive(Debug, Clone)]

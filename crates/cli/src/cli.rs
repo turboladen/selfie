@@ -148,7 +148,7 @@ pub(crate) enum ClapCommands {
     /// on the YAML files that describe packages, without running any commands.
     Spec(SpecCommands),
 
-    /// Package (runtime) operations — install, check, installed-by, list, status
+    /// Package (runtime) operations — install, check, list, status
     ///
     /// Commands for installing, checking, listing, and querying runtime status
     /// of packages. These execute configured commands on the system.
@@ -415,24 +415,6 @@ pub(crate) enum PackageSubcommands {
         package_name: String,
     },
 
-    /// Report where a package was installed from and flag conflicting installers
-    ///
-    /// Runs the package's configured installed-by command to detect how it's installed
-    /// and whether there are conflicting installations via multiple package managers.
-    ///
-    /// Example: `selfie package installed-by prettier`
-    /// Example: `selfie package installed-by --all`
-    InstalledBy {
-        /// Name of the package to check (required unless --all is used)
-        #[arg(conflicts_with = "all", required_unless_present = "all", add = ArgValueCompleter::new(complete_package_names))]
-        package_name: Option<String>,
-
-        /// Check every package for the current environment, in place of one
-        /// named
-        #[arg(long)]
-        all: bool,
-    },
-
     /// List packages relevant to the current environment
     ///
     /// By default, displays only packages that support the current environment,
@@ -456,6 +438,15 @@ pub(crate) enum PackageSubcommands {
         /// summary counts it.
         #[arg(long, conflicts_with = "all_environments")]
         not_installed: bool,
+
+        /// List only the packages with conflicting installers
+        ///
+        /// A package conflicts when a program it installs has copies from two
+        /// installers, or came from an installer its install command does not
+        /// name. Also lists each package whose installer selfie could not look
+        /// up.
+        #[arg(long, conflicts_with_all = ["all_environments", "not_installed"])]
+        conflicts: bool,
     },
 
     /// Show runtime status for a package in the current environment

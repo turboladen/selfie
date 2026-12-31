@@ -9,7 +9,6 @@ pub enum OperationType {
     DotfileList,
     DotfileTrack,
     ConfigValidate,
-    PackageInstalledBy,
     PackageCheck,
     PackageCreate,
     PackageInstall,

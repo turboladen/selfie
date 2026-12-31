@@ -3942,20 +3942,20 @@ mod tests {
     #[test]
     fn overlapping_steps_end_one_at_a_time() {
         let dm = DisplayManager::new(false).drawing_as_a_terminal();
-        dm.start_waiting(ONE, Name::new("Running the installed-by command for bat"));
-        dm.start_waiting(TWO, Name::new("Running the installed-by command for fd"));
+        dm.start_waiting(ONE, Name::new("Running the check command for bat"));
+        dm.start_waiting(TWO, Name::new("Running the check command for fd"));
 
         dm.end_waiting(ONE, StepEnding::Succeeded);
 
         assert_eq!(
             dm.waiting_messages(),
-            vec!["Running the installed-by command for fd"]
+            vec!["Running the check command for fd"]
         );
         assert_eq!(
             dm.printed(),
             vec![(
                 Channel::Stderr,
-                "✓ Running the installed-by command for bat (0s)".to_string()
+                "✓ Running the check command for bat (0s)".to_string()
             )]
         );
     }

@@ -124,9 +124,6 @@ pub struct CreateParam {
     /// Optional check command
     #[serde(default)]
     pub check: Option<String>,
-    /// Optional installed-by command
-    #[serde(default)]
-    pub installed_by: Option<String>,
     /// Optional dependencies
     #[serde(default)]
     pub dependencies: Vec<String>,
@@ -158,9 +155,6 @@ pub struct UpdateParam {
     /// Update check command (requires environment). Set to empty string to remove.
     #[serde(default)]
     pub check: Option<String>,
-    /// Update installed-by command (requires environment). Set to empty string to remove.
-    #[serde(default)]
-    pub installed_by: Option<String>,
     /// Update dependencies (requires environment)
     #[serde(default)]
     pub dependencies: Option<Vec<String>>,
@@ -185,9 +179,6 @@ pub struct AddEnvironmentParam {
     /// Optional check command
     #[serde(default)]
     pub check: Option<String>,
-    /// Optional installed-by command
-    #[serde(default)]
-    pub installed_by: Option<String>,
     /// Optional dependencies
     #[serde(default)]
     pub dependencies: Vec<String>,
@@ -219,6 +210,9 @@ pub struct ListParam {
     /// List only the packages that are not installed in the current environment, and those selfie could not answer for. A package with no check command is left out and counted in `no_check_count`. Cannot be combined with `all_environments`
     #[serde(default)]
     pub not_installed: bool,
+    /// List only the packages in the current environment with conflicting installers, and those whose installer selfie could not look up. Cannot be combined with `all_environments` or `not_installed`
+    #[serde(default)]
+    pub conflicts: bool,
 }
 
 impl ListParam {
@@ -226,18 +220,19 @@ impl ListParam {
     ///
     /// # Errors
     ///
-    /// `invalid_params` when both are set, as the CLI refuses the two flags
+    /// `invalid_params` when more than one is set, as the CLI refuses the flags
     /// together: checks run only for the current environment.
     fn scope(&self) -> Result<ListScope, McpError> {
-        match (self.all_environments, self.not_installed) {
-            (true, true) => Err(McpError::invalid_params(
-                "`not_installed` cannot be combined with `all_environments`: checks run only for \
-                 the current environment",
+        match (self.all_environments, self.not_installed, self.conflicts) {
+            (false, false, false) => Ok(ListScope::CurrentEnvironment),
+            (true, false, false) => Ok(ListScope::AllEnvironments),
+            (false, true, false) => Ok(ListScope::NotInstalled),
+            (false, false, true) => Ok(ListScope::Conflicts),
+            _ => Err(McpError::invalid_params(
+                "`all_environments`, `not_installed` and `conflicts` cannot be combined: checks \
+                 run only for the current environment, and each names which packages to list",
                 None,
             )),
-            (true, false) => Ok(ListScope::AllEnvironments),
-            (false, true) => Ok(ListScope::NotInstalled),
-            (false, false) => Ok(ListScope::CurrentEnvironment),
         }
     }
 }
@@ -401,7 +396,6 @@ impl<S: ServiceSet> SelfieServer<S> {
             EnvironmentConfig::new(
                 params.install,
                 params.check,
-                params.installed_by,
                 params.dependencies,
                 Vec::new(),
             ),
@@ -432,18 +426,15 @@ impl<S: ServiceSet> SelfieServer<S> {
 
     #[tool(
         name = "selfie_spec_update",
-        description = "Update fields of an existing spec. Environment-scoped fields (install, check, installed_by, dependencies) require the environment parameter. A blank install command (empty, or only whitespace, invisible characters or a comment), set or in add_environment, is refused and nothing is saved. The whole updated spec is validated as selfie_spec_validate validates it, against the other specs too. Two specs that deploy one target are an error; one the update brings in, such as by giving a spec with no environment its first or by removing the environment an unknown key had a deploy refuse it in, writes nothing as below, and one the spec already had is reported and does not stop the update. When the spec has a dotfile entry, each place the check could not read is a warning row in `data`, as selfie_spec_validate reports it, and a dotfiles spec of the same name that does not load is reported as a `spec_skipped` row with `level` \"warning\", which describes that file, not the call: the package spec claims the name, so selfie would not use the file anyway. An error on a field the update wrote, or one the save would refuse whatever the update wrote (an unknown key in the file), writes nothing: the call fails, and the result carries every issue under `issues`, each with `level`, `category`, `field`, `message`, `suggestion`, `line` and `column`, as selfie_spec_create's does; `line` and `column` are null for an issue on a field the update changed, which has no place in the file yet. An error on any other field was already in the spec and does not stop the update. Every other issue the updated spec has, warnings, notices, and such an error on a field the update did not write, is reported as a validation_result entry in `data`, sent before the spec is saved, so it is there even when the save fails. The call's own `result.outcome` says how the update went; the entry's `outcome` is the spec's own, as selfie_spec_validate scores it: \"clean\" for notices alone, \"found\" for warnings, or \"failed\" for an error the update left in place. A save the repository refused carries `kind`: \"changed_since_load\" means the file changed after selfie read it and nothing was written, so the same call can be made again."
+        description = "Update fields of an existing spec. Environment-scoped fields (install, check, dependencies) require the environment parameter. A blank install command (empty, or only whitespace, invisible characters or a comment), set or in add_environment, is refused and nothing is saved. The whole updated spec is validated as selfie_spec_validate validates it, against the other specs too. Two specs that deploy one target are an error; one the update brings in, such as by giving a spec with no environment its first or by removing the environment an unknown key had a deploy refuse it in, writes nothing as below, and one the spec already had is reported and does not stop the update. When the spec has a dotfile entry, each place the check could not read is a warning row in `data`, as selfie_spec_validate reports it, and a dotfiles spec of the same name that does not load is reported as a `spec_skipped` row with `level` \"warning\", which describes that file, not the call: the package spec claims the name, so selfie would not use the file anyway. An error on a field the update wrote, or one the save would refuse whatever the update wrote (an unknown key in the file), writes nothing: the call fails, and the result carries every issue under `issues`, each with `level`, `category`, `field`, `message`, `suggestion`, `line` and `column`, as selfie_spec_create's does; `line` and `column` are null for an issue on a field the update changed, which has no place in the file yet. An error on any other field was already in the spec and does not stop the update. Every other issue the updated spec has, warnings, notices, and such an error on a field the update did not write, is reported as a validation_result entry in `data`, sent before the spec is saved, so it is there even when the save fails. The call's own `result.outcome` says how the update went; the entry's `outcome` is the spec's own, as selfie_spec_validate scores it: \"clean\" for notices alone, \"found\" for warnings, or \"failed\" for an error the update left in place. A save the repository refused carries `kind`: \"changed_since_load\" means the file changed after selfie read it and nothing was written, so the same call can be made again."
     )]
     async fn spec_update(
         &self,
         Parameters(params): Parameters<UpdateParam>,
     ) -> Result<CallToolResult, McpError> {
-        // Map check/installed_by: empty string means "remove", non-empty means "set"
+        // Map check: empty string means "remove", non-empty means "set"
         let check = params
             .check
-            .map(|v| if v.is_empty() { None } else { Some(v) });
-        let installed_by = params
-            .installed_by
             .map(|v| if v.is_empty() { None } else { Some(v) });
 
         let add_environment =
@@ -453,7 +444,6 @@ impl<S: ServiceSet> SelfieServer<S> {
                     name: ae.name,
                     install: ae.install,
                     check: ae.check,
-                    installed_by: ae.installed_by,
                     dependencies: ae.dependencies,
                     recommends: ae.recommends,
                 });
@@ -463,7 +453,6 @@ impl<S: ServiceSet> SelfieServer<S> {
             homepage: params.homepage,
             install: params.install,
             check,
-            installed_by,
             dependencies: params.dependencies,
             recommends: params.recommends,
             environment: params.environment,
@@ -491,9 +480,6 @@ impl<S: ServiceSet> SelfieServer<S> {
             let check = update
                 .check
                 .map(|v| if v.is_empty() { None } else { Some(v) });
-            let installed_by = update
-                .installed_by
-                .map(|v| if v.is_empty() { None } else { Some(v) });
             let add_environment =
                 update
                     .add_environment
@@ -501,7 +487,6 @@ impl<S: ServiceSet> SelfieServer<S> {
                         name: ae.name,
                         install: ae.install,
                         check: ae.check,
-                        installed_by: ae.installed_by,
                         dependencies: ae.dependencies,
                         recommends: ae.recommends,
                     });
@@ -511,7 +496,6 @@ impl<S: ServiceSet> SelfieServer<S> {
                 homepage: update.homepage,
                 install: update.install,
                 check,
-                installed_by,
                 dependencies: update.dependencies,
                 recommends: update.recommends,
                 environment: update.environment,
@@ -637,32 +621,6 @@ impl<S: ServiceSet> SelfieServer<S> {
     }
 
     #[tool(
-        name = "selfie_package_installed_by",
-        description = "Report where a package was installed from and flag conflicting installers (e.g., installed via both npm and homebrew). A conflict, or a package nothing provides, is a successful call with status 'found'. An installed-by command that fails, or a package with no installed-by command, comes back as an ERROR result with status 'failed'; a blank installed-by command (empty, or only whitespace, invisible characters or a comment) counts as none. An `installed_by_result` row for an installed-by check whose command could not run keeps `status` \"with errors\" and adds why: `kind` is \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\" or \"result_unreadable\"; `reason` says it in prose, and `working_directory` names the directory for \"working_directory_unusable\". For a timeout, `timeout_seconds` and `limit` say how long the command ran and which limit stopped it, which here is always \"total\". Each is null otherwise, including a row for a spec selfie could not load or an environment the spec does not configure, whose `details.error` says why; branch on `kind`. Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call."
-    )]
-    async fn package_installed_by(
-        &self,
-        Parameters(params): Parameters<PackageNameParam>,
-    ) -> Result<CallToolResult, McpError> {
-        let stream = self.service.installed_by(&params.package).await;
-        let result = event_collector::collect_events(stream).await;
-        Ok(tool_result(result))
-    }
-
-    #[tool(
-        name = "selfie_package_installed_by_all",
-        description = "Report where every package for the current environment was installed from, and flag conflicting installers. Returns per-package installed-by results. A package with no installed-by command is skipped. An `installed_by_result` row for an installed-by check whose command could not run keeps `status` \"with errors\" and adds why: `kind` is \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\" or \"result_unreadable\"; `reason` says it in prose, and `working_directory` names the directory for \"working_directory_unusable\". For a timeout, `timeout_seconds` and `limit` say how long the command ran and which limit stopped it, which here is always \"total\". Each is null otherwise, including a row for a spec selfie could not load or an environment the spec does not configure, whose `details.error` says why; branch on `kind`. A conflict, or a package nothing provides, anywhere in the run is a successful call with status 'found'. An installed-by check that could not run comes back as an ERROR result with status 'failed', and a spec left out (one that could not be loaded, or that selfie will not read) as an ERROR result with status 'refused' and a `refused` count. A spec selfie will not read is reported, before any installed-by command runs, as a `package_refused` row per package, with `package`, `paths` (its spec file, or every loaded file claiming the name), `kind` (\"unknown_top_level_keys\", \"unknown_environment_keys\", \"unchecked_top_level\", \"no_environments\" or \"ambiguous_name\", for a name several spec files claim where one of them declares this environment, is refused whole or failed to parse; branch on it, knowing that a spec refused for several reasons carries the first one's kind, and its `reason` names them all) and `reason` (prose, shared by every package refused for it). Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call. A spec that could not be loaded is reported as a `spec_skipped` row with `level` \"error\", `path`, `kind` (\"yaml\", \"io\", \"unreadable\", \"irregular_file\", \"refused\" or \"invalid_name\"), `reason`, and `line`/`column` where the kind has a location. Branch on `kind`; `reason` is prose for display, not for matching."
-    )]
-    async fn package_installed_by_all(
-        &self,
-        _: Parameters<NoParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let stream = self.service.installed_by_all().await;
-        let result = event_collector::collect_events(stream).await;
-        Ok(tool_result(result))
-    }
-
-    #[tool(
         name = "selfie_package_install_all",
         description = "Install every package in the current environment whose check command says it is not installed, each with its dependencies first, one at a time. Call it with dry_run=true first and show the user what it would install: a dry run runs the check commands and no install command, and gives an `install_planned` row per package in install order, with `required_by` naming the package that needs it when it is there only as a dependency. A real run can take many minutes and returns nothing until it ends. It goes on past a failure, and tries each package once: a package that needs one that failed is not tried. Recommended packages are not followed; one that is not installed is installed as a package of its own. A real run gives a row per package: `install_settled` with `settled` \"installed\", \"already_installed\" (an earlier install in the run provided it) or \"unconfirmed\" (its install command succeeded and its check gave no answer); `install_failed` with `error` and the fields a failed selfie_package_install result carries, such as `kind`, `stderr` and `run_in_terminal`; and `install_not_tried` with `needs`, the package that failed. A dry run gives an `install_failed` row for a package that cannot be installed here. The result lists package names in `installed` (in a dry run, what would be), `dependencies` (others installed because one of those needs them), `failed`, `not_tried` and `no_check` (left out because they have no check command), and carries `dry_run` and `not_installed_count`, how many the checks said were missing. `unanswered` lists `{package, kind, reason}` for a package left out because its check gave no answer or its spec could not be used, and for one that installed and whose check then gave no answer; any such row makes `status` \"found\". Any package failed or not tried makes the call an ERROR result with status 'failed'; the others are still installed, and calling it again tries only what is still missing. Every result carries `outcome`: \"clean\", \"found\" or \"failed\", or \"canceled\" for a canceled call. With deploy_dotfiles=true it goes on to deploy the dotfiles of every package its check says is installed and every one this call installed, also when some failed; with dry_run=true as well, it previews both. The rows are then those of the install followed by those of selfie_dotfiles_deploy, with a `dotfiles_of_package` row, `{package}`, ahead of each package's. No conflict is overwritten: each is skipped and reported in a `dotfile_conflict` row, and the user settles it with selfie_dotfiles_deploy, given that package as `name`, or by running `selfie dotfiles deploy <package>` in a terminal. Without a name either one deploys every spec, those outside this install included. The result then has other fields: `install` and `dotfiles` are what selfie_package_install_all and selfie_dotfiles_deploy would have returned as their `result` (`dotfiles` is null when no deploy began, because the call was refused under sudo or the install read no spec; its `status` is \"nothing_deployed\" when no package ended the call installed, so nothing was deployed; its `outcome` is \"failed\" when the package directory could not be read after the install, and `dotfiles_not_deployed` is then empty because selfie cannot tell which packages have dotfiles), `dotfiles_not_deployed` lists `{package, reason, deploy_command}` for each package left out that has dotfiles in this environment, with `reason` \"not_installed\", \"no_check_command\" or \"no_check_answer\" and `deploy_command` the command the user runs to deploy it: for \"not_installed\" the same install again, which installs it and deploys its dotfiles, and otherwise `selfie dotfiles deploy <package>` (null only when no shell command can carry the name), and `status` (\"success\", \"found\" or \"failed\") and `outcome` are the worse of the two. A skipped conflict does not fail the call; a refused or failed entry does."
     )]
@@ -709,8 +667,9 @@ impl<S: ServiceSet> SelfieServer<S> {
 
     #[tool(
         name = "selfie_package_list",
-        description = "List packages with installation status. Set all_environments=true to list packages for all environments, not only the current one. Set not_installed=true to list only the packages that are not installed, with those selfie could not answer for; it cannot be combined with all_environments. It leaves out each package with no check command, whose installation state is unknown: when `no_check_count` is not 0, list without not_installed to see which they are. \
-The summary's `total_packages`, `not_installed_count` and `no_check_count` (packages with no check command) cover every package listed, including rows not_installed=true leaves out. \
+        description = "List packages with installation status. Set all_environments=true to list packages for all environments, not only the current one. Set not_installed=true to list only the packages that are not installed, with those selfie could not answer for; it cannot be combined with all_environments. It leaves out each package with no check command, whose installation state is unknown: when `no_check_count` is not 0, list without not_installed to see which they are. Set conflicts=true to list only the packages with conflicting installers, with those whose installer selfie could not look up, which it also lists in `unanswered`; it cannot be combined with either. \
+The summary's `total_packages`, `not_installed_count`, `no_check_count` (packages with no check command) and `conflicts_count` cover every package listed, including rows not_installed=true or conflicts=true leaves out. \
+`installed_by` says where the package's programs (its spec's `executables`, or the package's own name) were installed from. It is null when none was found, as for an app or a font. Otherwise its `state` is \"clean\", \"conflict\" (a program has copies from two installers, one came from an installer the install command does not name, or the programs came from different ones) or \"unknown\" (selfie could not read the login shell's PATH; `kind` and `reason` say why). When known, `programs` lists each program's `name` and `from`, empty when it was not found; each entry of `from` has an `installer`, or a null `installer` and the `folder` selfie does not recognize. `expected` lists the installers the install command names. \
 Each `package_list_item` row's `status` is \"installed\", \"not installed\", \"no check command defined\", \"error\" or \"timed out\". For \"not installed\", `exit_code` is the check's exit code (null when it ended on a signal, and on every other status); 127 and 126 are the shell's codes for a command in the check it could not find or execute, which is also the expected answer for a check such as `~/.local/bin/jq --version` before the tool is installed. For \"error\" and \"timed out\", `kind` says why the check gave no answer: \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\", \"result_unreadable\" or \"internal\" (a fault in selfie, not in the check command); `reason` says it in prose, and `working_directory` names the directory for \"working_directory_unusable\". For a timeout, `timeout_seconds` and `limit` say how long the check ran and which limit stopped it, which here is always \"total\". Each is null otherwise. A package with no entry in this environment, listed under all_environments=true, has a null `status`, `kind` and `reason`. A row's `command` is its check command, null when it has none. \
 `unanswered` and `errors` list `{package, kind, reason}`. `unanswered` holds each package selfie could not answer for (a check with no answer, a spec that does not parse or is refused) and makes `status` \"found\"; `errors` holds selfie's own failures (`kind` \"internal\") and fails the call. \
 A spec that could not be loaded is reported in the summary's invalid_packages, with its kind, reason and location. \
@@ -730,7 +689,7 @@ Rows are in package-name order, as `selfie package list` prints them."
 
     #[tool(
         name = "selfie_package_status",
-        description = "Check runtime installation status for a specific package in the current environment. Fails, naming the reason, when selfie will not read the package's spec. The package's own row and each `dependency_statuses` and `recommend_statuses` row carry `status` (\"installed\", \"not installed\" or \"unknown\"), `exit_code` (the check's exit code for \"not installed\", where 127 and 126 are the shell's codes for a command it could not find or execute; null when the check ended on a signal, and on every other status), and for an unknown one `kind`, `reason` and the fields its kind adds; branch on `kind`; `reason` is prose. `kind` is \"not_found\" (no spec has the name), \"unloadable\" (a spec has it and could not be loaded; `failure` carries the parse failure's `kind`, `reason` and `line`/`column`), \"ambiguous_name\" (several files claim the name; `conflicting_paths` lists them), \"package_directory_unreadable\", \"refused\" (`refusal` is `{kind, reason}`: the refusal's kind, labeled as a `package_refused` row labels it, and its reason), \"not_in_environment\", \"no_check_command\", or why the check gave no answer: \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\" or \"result_unreadable\". An unknown row whose lookup returned an error no lookup is expected to return has a null `kind`, and its `reason` is that error's sentence. For \"working_directory_unusable\", `working_directory` names the directory, and for a timeout `timeout_seconds` and `limit` say how long the check ran and which limit stopped it. Each field that does not apply is null. `unanswered` and `errors` (each `{package, kind, reason}`) cover the package and its dependencies, not its recommends. Every unknown row except \"no_check_command\" and \"not_in_environment\" goes in `unanswered` and makes `status` \"found\"; an unexpected lookup error (`kind` null) goes in `errors` and fails the call."
+        description = "Check runtime installation status for a specific package in the current environment. Fails, naming the reason, when selfie will not read the package's spec. The package's own row and each `dependency_statuses` and `recommend_statuses` row carry `status` (\"installed\", \"not installed\" or \"unknown\"), `exit_code` (the check's exit code for \"not installed\", where 127 and 126 are the shell's codes for a command it could not find or execute; null when the check ended on a signal, and on every other status), and for an unknown one `kind`, `reason` and the fields its kind adds; branch on `kind`; `reason` is prose. `kind` is \"not_found\" (no spec has the name), \"unloadable\" (a spec has it and could not be loaded; `failure` carries the parse failure's `kind`, `reason` and `line`/`column`), \"ambiguous_name\" (several files claim the name; `conflicting_paths` lists them), \"package_directory_unreadable\", \"refused\" (`refusal` is `{kind, reason}`: the refusal's kind, labeled as a `package_refused` row labels it, and its reason), \"not_in_environment\", \"no_check_command\", or why the check gave no answer: \"canceled\", \"could_not_start\", \"working_directory_unusable\", \"timed_out\", \"input_required\" or \"result_unreadable\". An unknown row whose lookup returned an error no lookup is expected to return has a null `kind`, and its `reason` is that error's sentence. For \"working_directory_unusable\", `working_directory` names the directory, and for a timeout `timeout_seconds` and `limit` say how long the check ran and which limit stopped it. Each field that does not apply is null. `installed_by` says where the package's programs (its spec's `executables`, or the package's own name) were installed from. It is null when none was found, as for an app or a font. Otherwise its `state` is \"clean\", \"conflict\" (a program has copies from two installers, one came from an installer the install command does not name, or the programs came from different ones) or \"unknown\" (selfie could not read the login shell's PATH; `kind` and `reason` say why). When known, `programs` lists each program's `name` and `from`, empty when it was not found; each entry of `from` has an `installer`, or a null `installer` and the `folder` selfie does not recognize. `expected` lists the installers the install command names. `unanswered` and `errors` (each `{package, kind, reason}`) cover the package and its dependencies, not its recommends. Every unknown row except \"no_check_command\" and \"not_in_environment\" goes in `unanswered` and makes `status` \"found\"; an unexpected lookup error (`kind` null) goes in `errors` and fails the call."
     )]
     async fn package_status(
         &self,
@@ -1400,6 +1359,7 @@ mod tests {
             // below, or have none.
             UnknownStatus::LookupFailed(_)
             | UnknownStatus::CheckFailed(_)
+            | UnknownStatus::InstallerUnknown(_)
             | UnknownStatus::Error(_) => None,
         })
         .collect();
@@ -1534,36 +1494,6 @@ mod tests {
         );
     }
 
-    // Both installed-by descriptions list exactly the labels an installed-by check that gave
-    // no answer can take: every check failure's but `internal`, which only a check
-    // task in `package list` can produce.
-    #[test]
-    fn the_installed_by_descriptions_list_every_failure_label() {
-        use selfie::package::event::CheckFailure;
-        use strum::VariantNames;
-
-        let internal =
-            CheckFailure::Internal(selfie::package::event::CheckFault::TaskPanicked).kind();
-        let expected: Vec<&str> = CheckFailure::VARIANTS
-            .iter()
-            .copied()
-            .filter(|label| *label != internal)
-            .collect();
-        for tool in [
-            LiveServer::package_installed_by_tool_attr(),
-            LiveServer::package_installed_by_all_tool_attr(),
-        ] {
-            let description = tool.description.unwrap_or_default();
-            let mut listed = labels_after(&description, "`kind` is \"canceled\"");
-            // The sentence names `working_directory_unusable` twice.
-            listed.sort_unstable();
-            listed.dedup();
-            let mut expected = expected.clone();
-            expected.sort_unstable();
-            assert_eq!(listed, expected, "{}", tool.name);
-        }
-    }
-
     // Both install descriptions list every reason a package's dotfiles can be
     // left out for.
     #[test]
@@ -1622,15 +1552,7 @@ mod tests {
             assert!(subject.contains(", not the "), "{}: {subject}", tool.name);
         }
 
-        // An installed-by check leaves out what it could not load and is refused for it, and
-        // a sync status refers to drift's description.
-        let installed_by = LiveServer::package_installed_by_all_tool_attr()
-            .description
-            .unwrap();
-        assert!(
-            installed_by.contains("`spec_skipped` row with `level` \"error\""),
-            "{installed_by}"
-        );
+        // A sync status refers to drift's description.
         let status = LiveServer::selfie_sync_status_tool_attr()
             .description
             .unwrap();
@@ -1668,11 +1590,6 @@ mod tests {
             (
                 LiveServer::selfie_dotfiles_list_tool_attr(),
                 "`refused` array",
-                &every,
-            ),
-            (
-                LiveServer::package_installed_by_all_tool_attr(),
-                "`package_refused` row per package",
                 &every,
             ),
         ] {
@@ -2564,6 +2481,22 @@ mod tests {
             refused.message.contains("`all_environments`"),
             "{refused:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn package_list_refuses_conflicts_with_either_other_scope() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let server = server_over(temp.path(), None);
+        for other in ["not_installed", "all_environments"] {
+            let params: ListParam =
+                serde_json::from_value(serde_json::json!({ "conflicts": true, other: true }))
+                    .unwrap();
+
+            let refused = server.package_list(Parameters(params)).await.unwrap_err();
+
+            assert_eq!(refused.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert!(refused.message.contains("`conflicts`"), "{refused:?}");
+        }
     }
 
     // A warning does not stop the create: the spec is written and the warning is
@@ -3748,29 +3681,6 @@ mod tests {
             "got: {json}"
         );
         assert_eq!(warnings(&json), [UNCHECKED_LINE], "got: {json}");
-    }
-
-    // An installed-by check of every package that leaves out a name two files claim is refused,
-    // as the CLI's exit code says.
-    #[tokio::test]
-    async fn checking_installed_by_all_over_an_ambiguous_name_is_refused() {
-        let temp = tempfile::tempdir().unwrap();
-        for file in ["tool.yml", "tool.yaml"] {
-            std::fs::write(
-                temp.path().join(file),
-                "name: tool\nenvironments:\n  test:\n    install: \"true\"\n    installed_by: echo tool\n",
-            )
-            .unwrap();
-        }
-        let server = server_with(temp.path(), None, None);
-
-        let result = server.package_installed_by_all(no_params()).await.unwrap();
-
-        assert_eq!(result.is_error, Some(true));
-        let json = tool_json(&result);
-        assert_eq!(json["result"]["status"], "refused", "got: {json}");
-        assert_eq!(json["result"]["outcome"], "failed", "got: {json}");
-        assert_eq!(json["result"]["refused"], 1, "got: {json}");
     }
 
     // An install of every package names each one under what became of it, a dry

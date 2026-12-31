@@ -7,6 +7,7 @@
 
 pub mod metadata;
 
+use crate::package::installer::InstalledBy;
 use std::num::NonZeroUsize;
 
 pub use self::metadata::OperationType;
@@ -839,19 +840,6 @@ impl EventSender {
         .await;
     }
 
-    /// Send a package's installed-by result
-    pub(crate) async fn send_installed_by_result(
-        &self,
-        installed_by_result: InstalledByResultData,
-    ) {
-        let operation_info = self.touch_operation_info();
-        self.send(PackageEvent::InstalledByResultCompleted {
-            operation_info,
-            installed_by_result,
-        })
-        .await;
-    }
-
     /// Send validation result data
     pub(crate) async fn send_validation_result(&self, validation_result: ValidationResultData) {
         let operation_info = self.touch_operation_info();
@@ -1399,8 +1387,7 @@ pub enum Outcome {
     /// Did everything it was asked, and found nothing to report.
     Clean,
     /// Finished with something to report: something it was asked to look for,
-    /// such as drift or an installed-by conflict, or a package it could not answer
-    /// for.
+    /// such as drift, or a package it could not answer for.
     Found,
     /// Did not do everything it was asked: it failed, or refused part of the
     /// work.
@@ -1425,30 +1412,6 @@ pub enum OperationSuccess {
         package_name: String,
         environment: String,
         verdict: CheckVerdict,
-        steps_completed: StepCount,
-    },
-    /// Package installed-by operation completed
-    PackageInstalledByChecked {
-        package_name: String,
-        environment: String,
-        installed_by_result: InstalledByResult,
-        steps_completed: StepCount,
-    },
-    /// Every package with an entry for this environment had its installers checked,
-    /// and what the checks found.
-    AllPackageInstalledByChecked {
-        /// Packages checked, including those with no installed-by command.
-        checked_count: usize,
-        /// Packages installed from a source they do not expect.
-        conflict_count: usize,
-        /// Packages nothing provides.
-        not_installed_count: usize,
-        /// Packages whose installed-by check could not run.
-        error_count: usize,
-        /// Spec files left out because they could not be loaded or selfie will
-        /// not read them.
-        refused_count: usize,
-        environment: String,
         steps_completed: StepCount,
     },
     /// Package installation operation completed
@@ -1902,7 +1865,7 @@ impl Composed for SpecUpdateRefusal {
             } => (environment, package, "' already exists in package '"),
             Self::EnvironmentNotNamed => {
                 return Parts::new().text(
-                    "Environment-scoped fields (install, check, installed_by, dependencies, \
+                    "Environment-scoped fields (install, check, dependencies, \
                      recommends) require an environment target",
                 );
             }
@@ -2573,49 +2536,6 @@ impl Composed for OperationSuccess {
                 .text(" check completed ")
                 .append(verdict.parts())
                 .append(in_environment(environment)),
-            OperationSuccess::AllPackageInstalledByChecked {
-                checked_count,
-                conflict_count,
-                not_installed_count,
-                error_count,
-                refused_count,
-                environment,
-                ..
-            } => Parts::new()
-                .text("Installed-by check completed for ")
-                .word(checked_count)
-                .text(" package(s)")
-                .append(in_environment(environment))
-                .text(": ")
-                .word(conflict_count)
-                .text(" with conflicts, ")
-                .word(not_installed_count)
-                .text(" not installed, ")
-                .word(error_count)
-                .text(" could not be checked, ")
-                .word(refused_count)
-                .text(" spec(s) left out"),
-            OperationSuccess::PackageInstalledByChecked {
-                package_name,
-                environment,
-                installed_by_result,
-                ..
-            } => package_named(package_name)
-                .append(match installed_by_result {
-                    InstalledByResult::NotInstalled => Parts::new()
-                        .text(" installed-by check completed and found it not installed"),
-                    InstalledByResult::NoInstalledByCommand => {
-                        Parts::new().text(" has no installed-by command defined")
-                    }
-                    InstalledByResult::Clean { .. }
-                    | InstalledByResult::Conflicts { .. }
-                    | InstalledByResult::Error(_)
-                    | InstalledByResult::CouldNotRun(_)
-                    | InstalledByResult::Unconfigured(_) => Parts::new()
-                        .text(" installed-by check completed ")
-                        .text(installed_by_result.label()),
-                })
-                .append(in_environment(environment)),
             OperationSuccess::PackageInstalled {
                 package_name,
                 environment,
@@ -2742,6 +2662,23 @@ impl Composed for OperationSuccess {
             } => not_installed_counts(*counts)
                 .append(in_environment(environment))
                 .append(no_check_clause(counts.no_check))
+                .append(gap_clauses(gaps)),
+            OperationSuccess::PackageListGenerated {
+                scope: ListScope::Conflicts,
+                counts,
+                gaps,
+                environment,
+                ..
+            } => Parts::new()
+                .word(counts.conflicts)
+                .text(" of ")
+                .word(counts.listed)
+                .text(" ")
+                .text(crate::pluralize(counts.listed, "package", "packages"))
+                .text(" ")
+                .text(crate::pluralize(counts.conflicts, "has", "have"))
+                .text(" conflicting installers")
+                .append(in_environment(environment))
                 .append(gap_clauses(gaps)),
             OperationSuccess::PackageListGenerated {
                 scope: ListScope::CurrentEnvironment | ListScope::AllEnvironments,
@@ -3099,22 +3036,6 @@ impl OperationSuccess {
         }
     }
 
-    /// Creates a package installed-by success result
-    #[must_use]
-    pub fn package_installed_by_checked(
-        package_name: String,
-        environment: String,
-        installed_by_result: InstalledByResult,
-        steps_completed: StepCount,
-    ) -> Self {
-        OperationSuccess::PackageInstalledByChecked {
-            package_name,
-            environment,
-            installed_by_result,
-            steps_completed,
-        }
-    }
-
     /// Create a `PackageInstalled` success variant
     #[must_use]
     pub fn package_installed(
@@ -3302,12 +3223,6 @@ impl OperationSuccess {
         matches!(self, OperationSuccess::PackageChecked { .. })
     }
 
-    /// Checks if this is a package installed-by success
-    #[must_use]
-    pub fn is_package_installed_by(&self) -> bool {
-        matches!(self, OperationSuccess::PackageInstalledByChecked { .. })
-    }
-
     /// Checks if this is a package installation success
     #[must_use]
     pub fn is_package_install(&self) -> bool {
@@ -3337,7 +3252,6 @@ impl OperationSuccess {
     pub fn package_name(&self) -> Option<&str> {
         match self {
             OperationSuccess::PackageChecked { package_name, .. }
-            | OperationSuccess::PackageInstalledByChecked { package_name, .. }
             | OperationSuccess::PackageInstalled { package_name, .. }
             | OperationSuccess::PackageValidated { package_name, .. }
             | OperationSuccess::SpecInfoRetrieved { package_name, .. }
@@ -3346,8 +3260,7 @@ impl OperationSuccess {
             | OperationSuccess::PackageUpdated { package_name, .. }
             | OperationSuccess::PackageRemoved { package_name, .. } => Some(package_name),
             OperationSuccess::DotfileTracked { name, .. } => Some(name),
-            OperationSuccess::AllPackageInstalledByChecked { .. }
-            | OperationSuccess::AllPackagesInstalled { .. }
+            OperationSuccess::AllPackagesInstalled { .. }
             | OperationSuccess::PackageListGenerated { .. }
             | OperationSuccess::DotfilesListed { .. }
             | OperationSuccess::SpecListGenerated { .. }
@@ -3404,9 +3317,7 @@ impl OperationSuccess {
                 failed, not_tried, ..
             } => Some(failed.len() + not_tried.len()),
             OperationSuccess::DotfileDriftChecked { .. }
-            | OperationSuccess::AllPackageInstalledByChecked { .. }
             | OperationSuccess::PackageChecked { .. }
-            | OperationSuccess::PackageInstalledByChecked { .. }
             | OperationSuccess::PackageInstalled { .. }
             | OperationSuccess::PackageValidated { .. }
             | OperationSuccess::PackageRemoved { .. }
@@ -3430,10 +3341,9 @@ impl OperationSuccess {
 
     /// How many refusals this success carries, for operations that count them.
     ///
-    /// `None` where the question does not apply. Four variants answer it:
+    /// `None` where the question does not apply. Three variants answer it:
     /// [`DotfilesDeployed`](Self::DotfilesDeployed),
-    /// [`DotfileDriftChecked`](Self::DotfileDriftChecked),
-    /// [`AllPackageInstalledByChecked`](Self::AllPackageInstalledByChecked) and
+    /// [`DotfileDriftChecked`](Self::DotfileDriftChecked) and
     /// [`SyncStatusReported`](Self::SyncStatusReported). `Some(0)` is distinct from
     /// `None`, being a run that could have refused something and did not.
     ///
@@ -3448,17 +3358,13 @@ impl OperationSuccess {
         // that counts refusals would otherwise reach an adapter reporting none.
         match self {
             OperationSuccess::DotfilesDeployed { refused_count, .. }
-            | OperationSuccess::DotfileDriftChecked { refused_count, .. }
-            | OperationSuccess::AllPackageInstalledByChecked { refused_count, .. } => {
-                Some(*refused_count)
-            }
+            | OperationSuccess::DotfileDriftChecked { refused_count, .. } => Some(*refused_count),
             OperationSuccess::SyncStatusReported { drift_check } => Some(match drift_check {
                 DriftCheck::Refused(refused) => refused.get(),
                 DriftCheck::Complete | DriftCheck::Failed => 0,
             }),
             OperationSuccess::PackageChecked { .. }
             | OperationSuccess::AllPackagesInstalled { .. }
-            | OperationSuccess::PackageInstalledByChecked { .. }
             | OperationSuccess::PackageInstalled { .. }
             | OperationSuccess::PackageValidated { .. }
             | OperationSuccess::PackageRemoved { .. }
@@ -3495,8 +3401,6 @@ impl OperationSuccess {
             // `None`.
             OperationSuccess::DotfilesDeployed { .. }
             | OperationSuccess::PackageChecked { .. }
-            | OperationSuccess::PackageInstalledByChecked { .. }
-            | OperationSuccess::AllPackageInstalledByChecked { .. }
             | OperationSuccess::AllPackagesInstalled { .. }
             | OperationSuccess::PackageInstalled { .. }
             | OperationSuccess::PackageValidated { .. }
@@ -3529,8 +3433,6 @@ impl OperationSuccess {
             | OperationSuccess::DotfileDriftChecked { orphan_count, .. } => Some(*orphan_count),
             // Every variant listed, as in `refused_count`.
             OperationSuccess::PackageChecked { .. }
-            | OperationSuccess::PackageInstalledByChecked { .. }
-            | OperationSuccess::AllPackageInstalledByChecked { .. }
             | OperationSuccess::AllPackagesInstalled { .. }
             | OperationSuccess::PackageInstalled { .. }
             | OperationSuccess::PackageValidated { .. }
@@ -3560,8 +3462,6 @@ impl OperationSuccess {
         // Every variant listed, as in `refused_count`.
         match self {
             OperationSuccess::PackageChecked { .. }
-            | OperationSuccess::PackageInstalledByChecked { .. }
-            | OperationSuccess::AllPackageInstalledByChecked { .. }
             | OperationSuccess::PackageValidated { .. }
             | OperationSuccess::PackageRemoved { .. }
             | OperationSuccess::PackageCreated { .. }
@@ -3635,40 +3535,6 @@ impl OperationSuccess {
             // the user and an orphan are reported, and the README promises neither
             // makes the exit code non-zero.
             OperationSuccess::DotfilesDeployed { .. } => Outcome::Clean,
-            OperationSuccess::PackageInstalledByChecked {
-                installed_by_result,
-                ..
-            } => {
-                match installed_by_result {
-                    InstalledByResult::Clean { .. } => Outcome::Clean,
-                    InstalledByResult::Conflicts { .. } | InstalledByResult::NotInstalled => {
-                        Outcome::Found
-                    }
-                    // None of these answers the question: an installed-by check that exited
-                    // non-zero reported an error, one that could not run gave nothing, and a
-                    // package with no installed-by command has nothing to run.
-                    InstalledByResult::Error(_)
-                    | InstalledByResult::CouldNotRun(_)
-                    | InstalledByResult::Unconfigured(_)
-                    | InstalledByResult::NoInstalledByCommand => Outcome::Failed,
-                }
-            }
-            // A package with no installed-by command is left out of every count: across
-            // many packages, not having one is ordinary.
-            OperationSuccess::AllPackageInstalledByChecked {
-                conflict_count,
-                not_installed_count,
-                error_count,
-                ..
-            } => {
-                if *error_count > 0 {
-                    Outcome::Failed
-                } else if *conflict_count > 0 || *not_installed_count > 0 {
-                    Outcome::Found
-                } else {
-                    Outcome::Clean
-                }
-            }
             OperationSuccess::PackageChecked { verdict, .. } => match verdict {
                 CheckVerdict::Installed => Outcome::Clean,
                 CheckVerdict::NotInstalled { .. } => Outcome::Found,
@@ -3721,8 +3587,6 @@ impl OperationSuccess {
     pub fn environment(&self) -> Option<&str> {
         match self {
             OperationSuccess::PackageChecked { environment, .. }
-            | OperationSuccess::PackageInstalledByChecked { environment, .. }
-            | OperationSuccess::AllPackageInstalledByChecked { environment, .. }
             | OperationSuccess::AllPackagesInstalled { environment, .. }
             | OperationSuccess::PackageInstalled { environment, .. }
             | OperationSuccess::PackageValidated { environment, .. }
@@ -3752,12 +3616,6 @@ impl OperationSuccess {
     pub fn steps_completed(&self) -> Option<StepCount> {
         match self {
             OperationSuccess::PackageChecked {
-                steps_completed, ..
-            }
-            | OperationSuccess::PackageInstalledByChecked {
-                steps_completed, ..
-            }
-            | OperationSuccess::AllPackageInstalledByChecked {
                 steps_completed, ..
             }
             | OperationSuccess::AllPackagesInstalled {
@@ -3907,9 +3765,8 @@ impl OperationFailure {
     /// The failure of `command`, which ran and exited non-zero with `output`.
     ///
     /// Both pipes arrive bounded, as the runner kept them. The output must be a
-    /// [`StreamedOutput`](crate::commands::StreamedOutput), so a check's, an
-    /// installed-by check's, a finder's or a provider's output cannot reach a failure this
-    /// way: see [`CommandFailure::ExecutionFailed`].
+    /// [`StreamedOutput`](crate::commands::StreamedOutput), so a check's, a
+    /// finder's or a provider's output cannot reach a failure this way: see [`CommandFailure::ExecutionFailed`].
     #[must_use]
     pub fn command_failed(command: String, output: &crate::commands::StreamedOutput) -> Self {
         OperationFailure::CommandError(CommandFailure::ExecutionFailed {
@@ -3924,8 +3781,8 @@ impl OperationFailure {
     /// what it had printed by then.
     ///
     /// The output must be a [`StreamedTail`](crate::commands::StreamedTail), so
-    /// a check's, an installed-by check's, a finder's or a provider's output cannot reach a
-    /// failure this way: see [`CommandFailure::InstallTimedOut`].
+    /// a check's, a finder's or a provider's output cannot reach a failure
+    /// this way: see [`CommandFailure::InstallTimedOut`].
     #[must_use]
     pub fn install_timed_out(timed_out: TimedOut, tail: crate::commands::StreamedTail) -> Self {
         let (stdout, stderr) = tail.into_parts();
@@ -4356,12 +4213,6 @@ pub enum PackageEvent {
     CheckResultCompleted {
         operation_info: OperationInfo,
         check_result: CheckResultData,
-    },
-
-    /// A package's installed-by result
-    InstalledByResultCompleted {
-        operation_info: OperationInfo,
-        installed_by_result: InstalledByResultData,
     },
 
     /// Validation result completed
@@ -4817,6 +4668,8 @@ pub struct EnvironmentStatusData {
     pub recommends: Vec<String>,
     pub recommend_statuses: Vec<DependencyStatus>,
     pub status: EnvironmentStatus,
+    /// Where the package's programs were installed from.
+    pub installed_by: InstalledBy,
 }
 
 /// Status of a package in an environment
@@ -5049,6 +4902,8 @@ pub enum UnknownStatus {
     NoCheckCommand,
     /// The check command gave no answer.
     CheckFailed(CheckFailure),
+    /// A listing of conflicts could not tell what installed the package.
+    InstallerUnknown(CheckFailure),
     /// The lookup returned an error no lookup is expected to return. It is
     /// reported as itself, with no label.
     Error(crate::package::port::PackageRepoError),
@@ -5061,7 +4916,7 @@ impl UnknownStatus {
     pub fn kind(&self) -> Option<&'static str> {
         Some(match self {
             Self::LookupFailed(failure) => failure.kind(),
-            Self::CheckFailed(failure) => failure.kind(),
+            Self::CheckFailed(failure) | Self::InstallerUnknown(failure) => failure.kind(),
             Self::Refused { .. } => "refused",
             Self::NotInEnvironment => "not_in_environment",
             Self::NoCheckCommand => "no_check_command",
@@ -5106,6 +4961,7 @@ impl UnknownStatus {
             }
             Self::CheckFailed(CheckFailure::Canceled { .. }) => "canceled",
             Self::CheckFailed(CheckFailure::Internal(_)) => "selfie failed running its check",
+            Self::InstallerUnknown(_) => "what installed it is unknown",
             Self::Error(_) => "an unexpected lookup error",
         }
     }
@@ -5122,7 +4978,7 @@ impl UnknownStatus {
             Self::LookupFailed(_) => Coverage::Unanswered,
             Self::Refused { .. } => Coverage::Unanswered,
             Self::Error(_) => Coverage::Error,
-            Self::CheckFailed(failure) => match failure {
+            Self::CheckFailed(failure) | Self::InstallerUnknown(failure) => match failure {
                 CheckFailure::TimedOut(_) => Coverage::Unanswered,
                 CheckFailure::InputRequired { .. } => Coverage::Unanswered,
                 CheckFailure::CouldNotStart { .. } => Coverage::Unanswered,
@@ -5148,7 +5004,7 @@ impl Composed for UnknownStatus {
             }
             Self::NotInEnvironment => Parts::new().text("not in current environment"),
             Self::NoCheckCommand => Parts::new().text("no check command"),
-            Self::CheckFailed(failure) => failure.parts(),
+            Self::CheckFailed(failure) | Self::InstallerUnknown(failure) => failure.parts(),
             Self::Error(error) => error.parts(),
         }
     }
@@ -5172,11 +5028,16 @@ pub enum ListScope {
     /// The current environment's packages that are not installed, with those
     /// selfie could not answer for. A package with no check command is left out.
     NotInstalled,
+    /// The current environment's packages with a program that something other
+    /// than the one expected installer put there, with those whose installer
+    /// selfie could not look up.
+    Conflicts,
 }
 
 impl ListScope {
-    /// Whether a listing of this scope shows a package with `status`.
-    pub(crate) fn shows(self, status: &EnvironmentStatus) -> bool {
+    /// Whether a listing of this scope shows `item`.
+    pub(crate) fn shows(self, item: &PackageListItem) -> bool {
+        let status = &item.status;
         match self {
             ListScope::CurrentEnvironment | ListScope::AllEnvironments => true,
             // A package selfie could not answer for may be missing, and it
@@ -5185,6 +5046,10 @@ impl ListScope {
                 matches!(status, EnvironmentStatus::NotInstalled { .. })
                     || matches!(status, EnvironmentStatus::Unknown(reason)
                         if reason.coverage() != Coverage::Answered)
+            }
+            ListScope::Conflicts => {
+                item.installed_by.is_conflict()
+                    || matches!(item.installed_by, InstalledBy::Unknown(_))
             }
         }
     }
@@ -5200,18 +5065,24 @@ pub struct ListCounts {
     pub not_installed: usize,
     /// Packages with no check command.
     pub no_check: usize,
+    /// Packages with conflicting installers.
+    pub conflicts: usize,
 }
 
 impl ListCounts {
     /// Count `items`, which must be every package listed.
     #[must_use]
     pub fn of<'a>(items: impl IntoIterator<Item = &'a PackageListItem>) -> Self {
-        let statuses: Vec<_> = items.into_iter().map(|item| &item.status).collect();
+        let items: Vec<_> = items.into_iter().collect();
         let count = |wanted: fn(&EnvironmentStatus) -> bool| {
-            statuses.iter().filter(|status| wanted(status)).count()
+            items.iter().filter(|item| wanted(&item.status)).count()
         };
         Self {
-            listed: statuses.len(),
+            listed: items.len(),
+            conflicts: items
+                .iter()
+                .filter(|item| item.installed_by.is_conflict())
+                .count(),
             not_installed: count(|status| matches!(status, EnvironmentStatus::NotInstalled { .. })),
             no_check: count(|status| {
                 matches!(
@@ -5252,6 +5123,8 @@ pub struct PackageListItem {
     /// The check command run for this item, when there is one.
     pub check_command: Option<String>,
     pub status: EnvironmentStatus,
+    /// Where the package's programs were installed from.
+    pub installed_by: InstalledBy,
 }
 
 /// Information about a spec (definition only, no runtime status)
@@ -5985,7 +5858,7 @@ pub enum CheckResult {
     CouldNotRun(CheckFailure),
 }
 
-/// Why a check or installed-by command gave no answer.
+/// Why a check command gave no answer.
 ///
 /// [`Display`](fmt::Display) words it for a person. [`kind`](Self::kind) is
 /// its label, the variant's name in snake_case.
@@ -6166,107 +6039,6 @@ impl Composed for CheckVerdict {
     }
 }
 
-/// Structured data for installed-by results
-#[derive(Debug, Clone)]
-pub struct InstalledByResultData {
-    pub package_name: String,
-    pub environment: String,
-    pub installed_by_command: Option<String>,
-    pub result: InstalledByResult,
-}
-
-/// What a package's installed-by command found
-#[derive(Debug, Clone)]
-pub enum InstalledByResult {
-    /// Every installer the installed-by command printed is expected.
-    /// `installed_by` holds its lines.
-    Clean {
-        installed_by: Vec<crate::commands::RedactedText>,
-    },
-    Conflicts {
-        installed_by: Vec<crate::commands::RedactedText>,
-        expected: Vec<String>,
-    },
-    NotInstalled,
-    NoInstalledByCommand,
-    /// The check failed, for the reason carried.
-    Error(InstalledByError),
-    /// The installed-by command gave no answer, for a reason selfie names.
-    CouldNotRun(CheckFailure),
-    /// The spec configures nothing for the current environment, so there was
-    /// no installed-by command to run. The message names the environment and the
-    /// package.
-    Unconfigured(Message),
-}
-
-impl InstalledByResult {
-    /// What the check found, in the words its summary uses, such as "clean" or
-    /// "with conflicts". It names none of the values the result holds.
-    #[must_use]
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Clean { .. } => "clean",
-            Self::Conflicts { .. } => "with conflicts",
-            Self::NotInstalled => "not installed",
-            Self::NoInstalledByCommand => "no installed-by command defined",
-            Self::Error(_) | Self::CouldNotRun(_) | Self::Unconfigured(_) => "with errors",
-        }
-    }
-
-    /// Whether `installer` is one of `expected`, ignoring ASCII case: an
-    /// installed-by check finding any other installer has a conflict.
-    #[must_use]
-    pub fn is_expected_installer(installer: &str, expected: &[String]) -> bool {
-        expected
-            .iter()
-            .any(|expected| installer.eq_ignore_ascii_case(expected))
-    }
-}
-
-/// Why an installed-by check failed.
-///
-/// [`Display`](fmt::Display) words it for a person.
-// No variant holds a `String`: what a command printed is a `BoundedText`, so it
-// is redacted and then bounded before it can reach an event.
-#[derive(Debug, Clone)]
-pub enum InstalledByError {
-    /// The installed-by command ended with a failure status.
-    CommandFailed {
-        /// `None` when a signal ended the command.
-        exit_code: Option<i32>,
-        /// What the command wrote to its stderr.
-        stderr: crate::commands::BoundedText,
-    },
-    /// The package's spec could not be loaded, so no installed-by command ran.
-    PackageNotLoaded,
-}
-
-crate::parts::display_from_parts!(InstalledByError);
-
-impl Composed for InstalledByError {
-    fn parts(&self) -> Parts<'_> {
-        match self {
-            Self::CommandFailed { exit_code, stderr } => {
-                let failed = Parts::new().text("Installed-by command failed");
-                let failed = match exit_code {
-                    Some(code) => failed.text(" (exit code ").word(code).text(")"),
-                    None => failed,
-                };
-                // A colon with nothing after it would end the line in a blank. A
-                // stderr past the bound counts as output even when both ends it
-                // keeps are blank: what was cut from between them is not known to
-                // be blank, and the marker is what says it is missing.
-                if selfie_escape::shows_nothing(stderr.as_str()) {
-                    failed
-                } else {
-                    failed.text(": ").output(stderr)
-                }
-            }
-            Self::PackageNotLoaded => Parts::new().text("Failed to load package"),
-        }
-    }
-}
-
 /// Whether selfie uses a validated spec file for the name it claims.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpecUse {
@@ -6356,9 +6128,6 @@ pub struct PackageUpdateFields {
     /// Environment-scoped: update check command (requires environment).
     /// `Option<Option<String>>`: None=unchanged, Some(None)=remove, Some(Some(val))=set.
     pub check: Option<Option<String>>,
-    /// Environment-scoped: update installed-by command (requires environment).
-    /// `Option<Option<String>>`: None=unchanged, Some(None)=remove, Some(Some(val))=set.
-    pub installed_by: Option<Option<String>>,
     /// Environment-scoped: update dependencies (requires environment)
     pub dependencies: Option<Vec<String>>,
     /// Environment-scoped: update recommends (requires environment)
@@ -6377,7 +6146,6 @@ pub struct AddEnvironment {
     pub name: String,
     pub install: String,
     pub check: Option<String>,
-    pub installed_by: Option<String>,
     pub dependencies: Vec<String>,
     pub recommends: Vec<String>,
 }
@@ -6629,6 +6397,12 @@ mod tests {
                     std::io::Error::other("e"),
                 ))),
                 Coverage::Error,
+            ),
+            (
+                UnknownStatus::InstallerUnknown(CheckFailure::ResultUnreadable {
+                    message: Parts::new().text("r").into(),
+                }),
+                Coverage::Unanswered,
             ),
         ];
         // In `every_check_failure`'s order.
@@ -7000,7 +6774,7 @@ mod tests {
             (OperationFailure::Canceled, "Operation canceled"),
             (
                 OperationFailure::SpecUpdate(SpecUpdateRefusal::EnvironmentNotNamed),
-                "Environment-scoped fields (install, check, installed_by, dependencies, recommends) \
+                "Environment-scoped fields (install, check, dependencies, recommends) \
                  require an environment target",
             ),
         ];
@@ -7773,27 +7547,6 @@ mod tests {
                 true,
             ),
             (
-                OperationSuccess::AllPackageInstalledByChecked {
-                    checked_count: 1,
-                    conflict_count: 2,
-                    not_installed_count: 3,
-                    error_count: 4,
-                    refused_count: 5,
-                    environment: env(),
-                    steps_completed: steps,
-                },
-                true,
-            ),
-            (
-                OperationSuccess::PackageInstalledByChecked {
-                    package_name: name(),
-                    environment: env(),
-                    installed_by_result: InstalledByResult::NoInstalledByCommand,
-                    steps_completed: steps,
-                },
-                true,
-            ),
-            (
                 OperationSuccess::PackageInstalled {
                     package_name: name(),
                     environment: env(),
@@ -8070,15 +7823,6 @@ mod tests {
         }
     }
 
-    fn installed_by_checked(result: InstalledByResult) -> OperationSuccess {
-        OperationSuccess::PackageInstalledByChecked {
-            package_name: "p".to_string(),
-            environment: "test".to_string(),
-            installed_by_result: result,
-            steps_completed: StepCount::new(1, 1),
-        }
-    }
-
     fn validated(outcome: Outcome) -> OperationSuccess {
         OperationSuccess::PackageValidated {
             package_name: "p".to_string(),
@@ -8159,23 +7903,6 @@ mod tests {
         );
     }
 
-    fn all_installed_by_checked(
-        conflicts: usize,
-        not_installed: usize,
-        errors: usize,
-        refused: usize,
-    ) -> OperationSuccess {
-        OperationSuccess::AllPackageInstalledByChecked {
-            checked_count: 4,
-            conflict_count: conflicts,
-            not_installed_count: not_installed,
-            error_count: errors,
-            refused_count: refused,
-            environment: "test".to_string(),
-            steps_completed: StepCount::new(1, 1),
-        }
-    }
-
     fn sync_status(drift_outcome: Outcome, refused_count: usize) -> OperationSuccess {
         OperationSuccess::SyncStatusReported {
             drift_check: DriftCheck::new(drift_outcome, refused_count),
@@ -8254,47 +7981,6 @@ mod tests {
                 deployed(1, 1, 1),
                 Outcome::Failed,
             ),
-            (
-                "installed-by clean",
-                installed_by_checked(InstalledByResult::Clean {
-                    installed_by: vec![crate::commands::RedactedText::new("brew")],
-                }),
-                Outcome::Clean,
-            ),
-            (
-                "installed-by conflict",
-                installed_by_checked(InstalledByResult::Conflicts {
-                    installed_by: vec![crate::commands::RedactedText::new("npm")],
-                    expected: vec!["brew".to_string()],
-                }),
-                Outcome::Found,
-            ),
-            (
-                "installed-by not installed",
-                installed_by_checked(InstalledByResult::NotInstalled),
-                Outcome::Found,
-            ),
-            (
-                "installed-by error",
-                installed_by_checked(InstalledByResult::Error(InstalledByError::PackageNotLoaded)),
-                Outcome::Failed,
-            ),
-            (
-                "installed-by that could not run",
-                installed_by_checked(InstalledByResult::CouldNotRun(CheckFailure::TimedOut(
-                    TimedOut::new(
-                        "c",
-                        std::time::Duration::from_secs(1),
-                        crate::commands::runner::TimeLimit::Total,
-                    ),
-                ))),
-                Outcome::Failed,
-            ),
-            (
-                "installed-by no command",
-                installed_by_checked(InstalledByResult::NoInstalledByCommand),
-                Outcome::Failed,
-            ),
             ("validated", validated(Outcome::Clean), Outcome::Clean),
             (
                 "validated with warnings",
@@ -8369,36 +8055,6 @@ mod tests {
             (
                 "all validated with errors",
                 specs_validated(1, 2),
-                Outcome::Failed,
-            ),
-            (
-                "installed-by all clean",
-                all_installed_by_checked(0, 0, 0, 0),
-                Outcome::Clean,
-            ),
-            (
-                "installed-by all conflict",
-                all_installed_by_checked(1, 0, 0, 0),
-                Outcome::Found,
-            ),
-            (
-                "installed-by all not installed",
-                all_installed_by_checked(0, 1, 0, 0),
-                Outcome::Found,
-            ),
-            (
-                "installed-by all error",
-                all_installed_by_checked(0, 0, 1, 0),
-                Outcome::Failed,
-            ),
-            (
-                "installed-by all refused",
-                all_installed_by_checked(0, 0, 0, 1),
-                Outcome::Failed,
-            ),
-            (
-                "installed-by all refused and conflicted",
-                all_installed_by_checked(1, 1, 0, 1),
                 Outcome::Failed,
             ),
             (
