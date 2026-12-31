@@ -36,7 +36,7 @@ use selfie::{
         repository::YamlPackageRepository,
         service::{PackageService, PackageServiceImpl},
     },
-    parts::SuggestedCommand,
+    parts::{GlobalOptions, SuggestedCommand},
     privilege::{Elevation, Privilege, SudoPolicy},
 };
 use tempfile::TempDir;
@@ -1314,7 +1314,11 @@ async fn a_run_of_every_package_says_it_skips_recommends() {
         .unwrap();
     let mut one = info.clone();
     one.package_name = "app".to_string();
-    let command = |info| SuggestedCommand::for_operation(info).unwrap().to_string();
+    let command = |info| {
+        SuggestedCommand::for_operation(&GlobalOptions::default(), info)
+            .unwrap()
+            .to_string()
+    };
     assert_eq!(
         command(&one),
         "selfie package install --no-recommends --deploy-dotfiles app"

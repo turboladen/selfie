@@ -6205,6 +6205,7 @@ pub(crate) fn every_check_failure() -> [CheckFailure; 6] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parts::{GlobalOptions, SuggestedCommand};
 
     // Only the two codes the shell reserves for a command it could not run
     // name a diagnosis. Their neighbors, a signal's 128 and up, and a check
@@ -8318,9 +8319,10 @@ mod tests {
             ),
             (
                 OperationFailure::UnusableDotfilesDirectory(
-                    crate::package::collect::directory::TrackDirectoryRefusal::SharedWithPackages(
-                        "/p\u{200B}k".into(),
-                    ),
+                    crate::package::collect::directory::TrackDirectoryRefusal::SharedWithPackages {
+                        path: "/p\u{200B}k".into(),
+                        track: SuggestedCommand::track_some_file(&GlobalOptions::default()),
+                    },
                 ),
                 &["/p\u{200B}k"],
             ),
@@ -8347,7 +8349,7 @@ mod tests {
                         conflicting_paths: vec!["/p\u{200B}k/w.yml".into()],
                     },
                     track: Some(crate::dotfile_service::track::UnrecordedTrack {
-                        name: "a\u{200B}b".to_string(),
+                        record: SuggestedCommand::deploy(&GlobalOptions::default(), "a"),
                         copy: "/p\u{200B}k/copy".into(),
                     }),
                 },

@@ -1,4 +1,4 @@
-use crate::terminal_text::{DisplayPath, Name, Shown, lit, shown, then_command};
+use crate::terminal_text::{DisplayPath, Name, Shown, Word, all_noted, lit, shown, then_command};
 use selfie::{
     namespace::{self, NamespaceValidationError},
     package::{
@@ -11,7 +11,7 @@ use selfie::{
 use std::path::PathBuf;
 use tracing::info;
 
-use crate::formatters::selfie_command;
+use crate::formatters::{selfie_command, with_quoted_command};
 
 use crate::{
     config::CliConfig,
@@ -102,10 +102,11 @@ pub(crate) async fn handle_create(
             Err(exit) => return exit,
         };
 
+    let options = display.global_options();
     if !interactive {
-        display.print_info(lit!(
-            "Package created. Use 'selfie spec edit' to customize it."
-        ));
+        display.print_info(with_quoted_command(options, lit!("spec edit"), |command| {
+            shown!("Package created. Use {} to customize it.", command)
+        }));
         return created_exit;
     }
 
@@ -116,8 +117,8 @@ pub(crate) async fn handle_create(
 
     let edit_later = || {
         display.print_info(then_command(
-            lit!("Package created. You can edit it later with `selfie spec edit`.").into(),
-            selfie_command(&[lit!("spec"), lit!("edit")], &created_name).as_ref(),
+            lit!("Package created. You can edit it later with:").into(),
+            selfie_command(options, lit!("spec edit"), [Word::Operand(&created_name)]).as_ref(),
         ));
     };
     match edit_now {
@@ -136,9 +137,9 @@ pub(crate) async fn handle_create(
             ))
         }
         Ok(false) => {
-            display.print_info(lit!(
-                "Package created. You can edit it later with 'selfie spec edit'."
-            ));
+            display.print_info(with_quoted_command(options, lit!("spec edit"), |command| {
+                shown!("Package created. You can edit it later with {}.", command)
+            }));
             created_exit
         }
         // The spec is already written, so only Ctrl+C changes how the run ends: a
@@ -281,7 +282,12 @@ fn refuse_interactive(display: &DisplayManager, failure: &PromptFailure) -> Exit
     display.refuse_prompt(
         failure,
         lit!("spec create --interactive"),
-        lit!("Leave off --interactive to write a template, then edit it with 'selfie spec edit'."),
+        with_quoted_command(display.global_options(), lit!("spec edit"), |command| {
+            shown!(
+                "Leave off --interactive to write a template, then edit it with {}.",
+                command
+            )
+        }),
     )
 }
 
@@ -352,18 +358,31 @@ fn get_valid_package_name(
                         }
                         Ok(Existing::Cancel) => return Ok(PackageNameResult::Canceled),
                         Err(failure) => {
+                            let create =
+                                selfie_command(display.global_options(), lit!("spec create"), [])
+                                    .expect("selfie's words hold no NUL");
+                            let edit = selfie_command(
+                                display.global_options(),
+                                lit!("spec edit"),
+                                [Word::Operand(&current_name)],
+                            );
+                            let advice = shown!(
+                                "Run `{}` with a different name, or edit the existing package \
+                                 with:",
+                                create
+                            );
+                            let advice = match &edit {
+                                Some(edit) => shown!("{}\n{}", advice, edit),
+                                None => advice,
+                            };
+                            let commands: Vec<_> = [Some(&create), edit.as_ref()]
+                                .into_iter()
+                                .flatten()
+                                .collect();
                             return Err(display.refuse_prompt(
                                 &failure,
                                 lit!("Choosing what to do about an existing package"),
-                                then_command(
-                                    lit!(
-                                        "Edit it with `selfie spec edit`, or run `selfie spec \
-                                         create` with a different name."
-                                    )
-                                    .into(),
-                                    selfie_command(&[lit!("spec"), lit!("edit")], &current_name)
-                                        .as_ref(),
-                                ),
+                                all_noted(advice, &commands),
                             ));
                         }
                     }
@@ -396,7 +415,13 @@ fn get_valid_package_name(
                             return Err(display.refuse_prompt(
                                 &failure,
                                 lit!("Choosing a different name"),
-                                lit!("Run 'selfie spec create' again with a different name."),
+                                with_quoted_command(
+                                    display.global_options(),
+                                    lit!("spec create"),
+                                    |command| {
+                                        shown!("Run {} again with a different name.", command)
+                                    },
+                                ),
                             ));
                         }
                     };
@@ -751,6 +776,7 @@ fn prompt_add_another_environment(display: &DisplayManager) -> Result<bool, Exit
 #[cfg(test)]
 mod tests {
     use selfie::package::port::PackageListError;
+    use selfie::parts::GlobalOptions;
 
     use super::*;
     use futures::StreamExt;
@@ -1262,9 +1288,7 @@ mod tests {
         assert!(packages.join("fresh.yml").exists());
         assert_eq!(
             display.printed().last().map(|(_, line)| line.as_str()),
-            Some(
-                "Package created. You can edit it later with `selfie spec edit`.\n  selfie spec edit fresh"
-            )
+            Some("Package created. You can edit it later with:\n  selfie spec edit fresh")
         );
         assert_eq!(lines_containing(&display, "needs a terminal"), 0);
     }
@@ -1284,9 +1308,7 @@ mod tests {
         assert!(packages.join("fresh.yml").exists());
         assert_eq!(
             display.printed().last().map(|(_, line)| line.as_str()),
-            Some(
-                "Package created. You can edit it later with `selfie spec edit`.\n  selfie spec edit fresh"
-            )
+            Some("Package created. You can edit it later with:\n  selfie spec edit fresh")
         );
     }
 
@@ -1314,9 +1336,7 @@ mod tests {
         );
         assert_eq!(
             display.printed().last().map(|(_, line)| line.as_str()),
-            Some(
-                "Package created. You can edit it later with `selfie spec edit`.\n  selfie spec edit fresh"
-            )
+            Some("Package created. You can edit it later with:\n  selfie spec edit fresh")
         );
     }
 
@@ -1489,6 +1509,108 @@ mod tests {
             1,
             "{:?}",
             display.printed()
+        );
+    }
+
+    // Each command a create offers at a prompt it could not finish repeats the
+    // options the run was given.
+    #[tokio::test]
+    async fn the_commands_a_create_offers_repeat_the_global_options() {
+        use crate::display_manager::answer;
+
+        let options = GlobalOptions::repeating(&selfie::config::Overrides {
+            environment: Some(test_common::TEST_ENV.to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        let selfie = format!("selfie --environment {}", test_common::TEST_ENV);
+        let mut declined = answers_through_the_last_environment();
+        declined.push(answer(false));
+        for (existing, name, answers, interactive, advice) in [
+            (
+                &["tool"][..],
+                "tool",
+                vec![],
+                false,
+                vec![
+                    format!("Run `{selfie} spec create` with a different name, or"),
+                    format!("  {selfie} spec edit tool"),
+                ],
+            ),
+            (
+                &["tool"],
+                "tool",
+                vec![answer(1_usize)],
+                false,
+                vec![format!(
+                    "Run `{selfie} spec create` again with a different name."
+                )],
+            ),
+            (
+                &[],
+                "arg",
+                answers_through_the_last_environment(),
+                true,
+                vec![format!("  {selfie} spec edit fresh")],
+            ),
+            (
+                &[],
+                "arg",
+                declined,
+                true,
+                vec![format!("You can edit it later with `{selfie} spec edit`.")],
+            ),
+        ] {
+            let (_temp, _packages, config, service) = packages_holding(existing);
+            let display = DisplayManager::new(false)
+                .with_global_options(options.clone())
+                .answering(answers);
+
+            let exit = handle_create(&service, name, &config, &display, interactive).await;
+
+            for advice in advice {
+                assert_eq!(
+                    lines_containing(&display, &advice),
+                    1,
+                    "{advice}\n{exit:?}: {:?}",
+                    display.printed()
+                );
+            }
+        }
+    }
+
+    // Both commands offered for a taken name get their note when an option they
+    // repeat shows escaped.
+    #[tokio::test]
+    async fn each_command_offered_for_a_taken_name_has_its_note() {
+        let options = GlobalOptions::repeating(&selfie::config::Overrides {
+            package_directory: Some("a\u{A0}b".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let (_temp, _packages, config, service) = packages_holding(&["tool"]);
+        let display = DisplayManager::new(false)
+            .with_global_options(options)
+            .answering(vec![]);
+
+        let exit = handle_create(&service, "tool", &config, &display, false).await;
+
+        assert_eq!(exit, Exit::Usage);
+        let printed = display.printed();
+        let notes: Vec<&str> = printed
+            .iter()
+            .flat_map(|(_, text)| text.lines())
+            .filter_map(|line| line.split_once("Escaped: "))
+            .map(|(_, note)| note)
+            .collect();
+        let selfie = r"selfie --package-directory 'a\u{a0}b'";
+        assert_eq!(
+            notes,
+            [
+                format!("{selfie} spec create"),
+                format!("{selfie} spec edit tool")
+            ],
+            "{printed:?}"
         );
     }
 

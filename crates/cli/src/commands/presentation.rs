@@ -1,7 +1,10 @@
 //! How commands lay out what they print: tables, field styling, and the
 //! report for a package that does not support the current environment.
 
-use crate::terminal_text::{Literal, Name, Paint, Shown, lit, shown};
+use selfie::parts::GlobalOptions;
+
+use crate::formatters::selfie_command;
+use crate::terminal_text::{Literal, Name, Paint, Shown, Word, lit, noted, shown};
 
 use crate::display_manager::{DisplayManager, INDENT};
 use crate::tables::SafeTable;
@@ -112,13 +115,10 @@ pub(crate) fn display_environment_summary(
 
         display.print_note(shown!("{}", table));
 
-        display.print_suggestion(shown!(
-            "{} with one of the environments above",
-            shown!(
-                "selfie package {} --environment <env> <package>",
-                command.word()
-            )
-            .painted(|s| s.yellow())
+        display.print_suggestion(in_another_environment(
+            command,
+            display.global_options(),
+            |command| shown!("{} with one of the environments above", command),
         ));
     }
 }
@@ -160,26 +160,92 @@ pub(crate) fn display_generic_environment_suggestion(
         Name::new(current_environment)
     ));
     display.print_note(shown!("{}Try one of these options:", INDENT));
-    display.print_note(shown!(
-        "{}• {} to {} with a different environment",
-        INDENT,
-        shown!(
-            "selfie package {} --environment <env> <package>",
-            command.word()
-        )
-        .painted(|s| s.yellow()),
-        command.word()
+    display.print_note(in_another_environment(
+        command,
+        display.global_options(),
+        |line| {
+            shown!(
+                "{}• {} to {} with a different environment",
+                INDENT,
+                line,
+                command.word()
+            )
+        },
     ));
-    display.print_note(shown!(
-        "{}• {} to see which environments this package supports",
-        INDENT,
-        Shown::from(lit!("selfie spec info <package>")).painted(|s| s.yellow())
+    display.print_note(with_placeholders(
+        display.global_options(),
+        lit!("spec info"),
+        [lit!("<package>")],
+        |line| {
+            shown!(
+                "{}• {} to see which environments this package supports",
+                INDENT,
+                line
+            )
+        },
     ));
+}
+
+// `sentence` of `command` with a placeholder for its environment and its package.
+// The options it repeats leave the environment out, since naming another is the
+// advice.
+fn in_another_environment(
+    command: PackageCommand,
+    options: &GlobalOptions,
+    sentence: impl FnOnce(Shown) -> Shown,
+) -> Shown {
+    with_placeholders(
+        &options.without_environment(),
+        lit!("package"),
+        [command.word(), lit!("--environment <env> <package>")],
+        sentence,
+    )
+}
+
+// `sentence` of the selfie command of `subcommand` and `words`, which are its flags
+// and its placeholders, in the color of a command to try, then the command's note.
+fn with_placeholders<const N: usize>(
+    options: &GlobalOptions,
+    subcommand: Literal,
+    words: [Literal; N],
+    sentence: impl FnOnce(Shown) -> Shown,
+) -> Shown {
+    let command = selfie_command(options, subcommand, words.map(Word::Literal))
+        .expect("selfie's words hold no NUL");
+    let painted = shown!("{}", command).painted(|s| s.yellow());
+    noted(sentence(painted), &command)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The note on a repeated option that shows escaped goes under the finished
+    // sentence, so no word of the sentence reads as part of the command.
+    #[test]
+    fn a_suggestion_ends_before_the_note_on_its_command() {
+        let options = GlobalOptions::repeating(&selfie::config::Overrides {
+            package_directory: Some("/x/a\u{A0}b".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let display = DisplayManager::new(false).with_global_options(options);
+
+        for others in [&["other".to_string()][..], &[]] {
+            display_environment_summary("app", "prod", others, &display, PackageCommand::Check);
+        }
+
+        let printed = display.printed();
+        let notes: Vec<&str> = printed
+            .iter()
+            .flat_map(|(_, text)| text.lines())
+            .filter(|line| line.contains("Escaped: "))
+            .collect();
+        assert_eq!(notes.len(), 3, "{printed:?}");
+        for note in notes {
+            assert!(note.ends_with("<package>"), "{note}");
+        }
+    }
 
     // Each word a report names is a `selfie package` subcommand, so the enum
     // cannot drift from the CLI. The match fails to compile when a variant is

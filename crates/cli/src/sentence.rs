@@ -5,11 +5,11 @@
 use std::fmt::Display;
 
 use selfie::package::event::{OperationType, SpecStatus};
-use selfie::parts::{Composed, Part, Parts, Program, Subcommand, SuggestedCommand};
+use selfie::parts::{Composed, GlobalOptions, Part, Parts, Program, Subcommand, SuggestedCommand};
 use selfie::yaml::ParseFailure;
 
 use crate::terminal_text::{
-    Command, DisplayPath, Literal, Name, Output, Prose, Shown, lit, noted, shown,
+    Command, DisplayPath, Literal, Name, Output, Prose, Shown, all_noted, lit, shown,
 };
 
 /// A library value whose `Display` is a sentence the CLI shows as [`Prose`].
@@ -145,61 +145,63 @@ pub(crate) fn rendered(parts: &Parts) -> Shown {
 // `line` joined, followed by the note of each of `commands`, which it holds,
 // in order. Empties `commands`.
 fn noted_line(line: Vec<Shown>, commands: &mut Vec<Command>) -> Shown {
-    commands
-        .drain(..)
-        .fold(Shown::join(line, lit!("")), |text, command| {
-            noted(text, &command)
-        })
+    let noted = all_noted(
+        Shown::join(line, lit!("")),
+        &commands.iter().collect::<Vec<_>>(),
+    );
+    commands.clear();
+    noted
 }
 
-/// The command that deploys the dotfiles of the spec `name` alone, or `None` when
-/// no shell word can carry the name.
-pub(crate) fn deploy_command(name: &str) -> Option<Command> {
-    SuggestedCommand::deploy(name).as_ref().map(suggested)
+/// The command that deploys the dotfiles of the spec `name` alone, repeating
+/// `options`, or `None` when no shell word can carry the name.
+pub(crate) fn deploy_command(options: &GlobalOptions, name: &str) -> Option<Command> {
+    SuggestedCommand::deploy(options, name)
+        .as_ref()
+        .map(suggested)
 }
 
 /// `command`, a command the library suggests, as the CLI shows it: its
-/// program's words, then the words of its operand or operands.
+/// program's words, a selfie command's global options after the first, then the
+/// words of its operands.
 pub(crate) fn suggested(command: &SuggestedCommand) -> Command {
     // The library quoted the operand or operands when it built the command, so
     // the words are shown as they are and never quoted again.
     // No catch-all, so a program the library adds fails to compile here until
     // the CLI says how to show it.
     match command.program() {
-        Program::Selfie(subcommand) => Command::with_quoted(selfie_words(subcommand), command),
+        Program::Selfie(subcommand) => {
+            Command::with_quoted(lit!("selfie"), selfie_words(subcommand), command)
+        }
         Program::MakeDirectory => {
-            Command::with_quoted(&[lit!("mkdir"), lit!("-p"), lit!("--")], command)
+            Command::with_quoted(lit!("mkdir"), &[lit!("-p"), lit!("--")], command)
         }
         Program::GitPushUpstream => {
-            Command::with_quoted(&[lit!("git"), lit!("push"), lit!("-u")], command)
+            Command::with_quoted(lit!("git"), &[lit!("push"), lit!("-u")], command)
         }
         Program::GitTrackUpstream => {
-            Command::with_quoted(&[lit!("git"), lit!("branch"), lit!("-u")], command)
+            Command::with_quoted(lit!("git"), &[lit!("branch"), lit!("-u")], command)
         }
         Program::GitRemoveTrackingRef => {
-            Command::with_quoted(&[lit!("git"), lit!("branch"), lit!("-dr")], command)
+            Command::with_quoted(lit!("git"), &[lit!("branch"), lit!("-dr")], command)
         }
         Program::GitFetchBranch => Command::with_quoted(
-            &[
-                lit!("git"),
-                lit!("remote"),
-                lit!("set-branches"),
-                lit!("--add"),
-            ],
+            lit!("git"),
+            &[lit!("remote"), lit!("set-branches"), lit!("--add")],
             command,
         ),
     }
 }
 
-// The words that run `subcommand` on a command line, `selfie` first.
+// The words after `selfie` that run `subcommand` on a command line.
 fn selfie_words(subcommand: Subcommand) -> &'static [Literal] {
     // `lit!` takes a literal token, so these words cannot be read from the
     // library's spelling; the parity test that every suggested command reads as
     // its Display is what keeps the two in step.
-    const DEPLOY: &[Literal] = &[lit!("selfie"), lit!("dotfiles"), lit!("deploy")];
-    const CHECK: &[Literal] = &[lit!("selfie"), lit!("package"), lit!("check")];
-    const INSTALL: &[Literal] = &[lit!("selfie"), lit!("package"), lit!("install")];
-    const TRACK: &[Literal] = &[lit!("selfie"), lit!("dotfiles"), lit!("track")];
+    const DEPLOY: &[Literal] = &[lit!("dotfiles"), lit!("deploy")];
+    const CHECK: &[Literal] = &[lit!("package"), lit!("check")];
+    const INSTALL: &[Literal] = &[lit!("package"), lit!("install")];
+    const TRACK: &[Literal] = &[lit!("dotfiles"), lit!("track")];
     // No catch-all, so a subcommand the library adds fails to compile here
     // until the CLI says how to show it.
     match subcommand {

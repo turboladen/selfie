@@ -67,7 +67,7 @@ pub(crate) async fn handle_drift(
             false
         })
         .await;
-    for advice in deploy_advice(found, name) {
+    for advice in deploy_advice(found, name, display.global_options()) {
         display.print_suggestion(advice);
     }
 

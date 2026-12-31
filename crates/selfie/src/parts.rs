@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 
 /// One piece of a library sentence: selfie's words, or a value they name.
 ///
@@ -179,15 +180,123 @@ impl fmt::Display for Program {
     }
 }
 
-/// A command a sentence suggests the user run: a [`Program`] and its one or
-/// two operands, such as a spec name or a path, held as the shell words that
-/// pass them.
+/// The global options a run was given on its command line that decide which
+/// repository, state and environment it acts on, held as the shell words that
+/// give them again.
+///
+/// Every `selfie` command a run suggests repeats them, so that the command acts
+/// on what the run acted on. The default is a run that was given none.
+// Shared, since every suggested command holds a copy and an event's result can
+// hold a command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GlobalOptions(Arc<GivenOptions>);
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct GivenOptions {
+    directories: String,
+    environment: String,
+    // The flags whose value is not text, so no command can repeat them.
+    unwritable: Vec<&'static str>,
+}
+
+impl GlobalOptions {
+    /// The options that give `given` again, each value quoted as one shell word.
+    /// A blank value counts as not given. `None` when a value holds NUL, which no
+    /// shell word can carry. An option whose value is not valid UTF-8 is left out,
+    /// and [`unwritable`](Self::unwritable) names it.
+    ///
+    /// Pass each value as the user typed it, and none from a configuration file,
+    /// which the suggested command reads for itself.
+    #[must_use]
+    pub fn repeating(given: &crate::config::Overrides) -> Option<Self> {
+        // Named field by field, so an override added to the type does not compile
+        // until it is repeated here.
+        let crate::config::Overrides {
+            environment,
+            package_directory,
+            dotfiles_directory,
+            state_directory,
+        } = given;
+        let mut unwritable = Vec::new();
+        let mut option = |flag: &'static str, value: Option<&std::ffi::OsStr>| match value {
+            Some(value) if !crate::config::is_blank(value) => {
+                // Its lossy text would name another path, and a command naming
+                // another state directory acts as if nothing were deployed.
+                let Some(text) = value.to_str() else {
+                    unwritable.push(flag);
+                    return Some(String::new());
+                };
+                crate::fs::shell_option(flag, text)
+            }
+            _ => Some(String::new()),
+        };
+        let directories = [
+            ("--package-directory", package_directory),
+            ("--dotfiles-directory", dotfiles_directory),
+            ("--state-directory", state_directory),
+        ]
+        .into_iter()
+        .map(|(flag, path)| option(flag, path.as_ref().map(|path| path.as_os_str())))
+        .collect::<Option<Vec<_>>>()?;
+        let environment = option("--environment", environment.as_ref().map(AsRef::as_ref))?;
+        Some(Self(Arc::new(GivenOptions {
+            directories: spaced(directories.iter().map(String::as_str)),
+            environment,
+            unwritable,
+        })))
+    }
+
+    /// These options less `--environment`, for a command that names an environment
+    /// of its own.
+    #[must_use]
+    pub fn without_environment(&self) -> Self {
+        Self(Arc::new(GivenOptions {
+            directories: self.0.directories.clone(),
+            environment: String::new(),
+            unwritable: self.0.unwritable.clone(),
+        }))
+    }
+
+    /// The flags the run was given that are left out here, because their value is
+    /// not valid UTF-8. Tell the user to repeat each by hand beside any command
+    /// that holds these options, which otherwise acts on the configured directory.
+    #[must_use]
+    pub fn unwritable(&self) -> &[&'static str] {
+        &self.0.unwritable
+    }
+
+    /// Whether these options add nothing to a command.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.directories.is_empty() && self.0.environment.is_empty()
+    }
+}
+
+impl fmt::Display for GlobalOptions {
+    /// Writes the options as a command line takes them, or nothing when there are
+    /// none.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&spaced([&*self.0.directories, &*self.0.environment]))
+    }
+}
+
+// `words` joined by spaces, less the empty ones.
+fn spaced<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    let words: Vec<&str> = words.into_iter().filter(|word| !word.is_empty()).collect();
+    words.join(" ")
+}
+
+/// A command a sentence suggests the user run: a [`Program`] and its operands,
+/// such as a spec name or a path, held as the shell words that pass them. A
+/// `selfie` command also holds the [`GlobalOptions`] of the run suggesting it.
 ///
 /// Its operands always have those words, so the command can always be written
 /// out to run as shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuggestedCommand {
     program: Program,
+    // Empty for a program other than selfie.
+    options: GlobalOptions,
     word: String,
 }
 
@@ -196,11 +305,32 @@ impl SuggestedCommand {
     /// after `--` when it starts with a dash, or `None` when `operand` holds
     /// NUL, which no shell word can carry.
     #[must_use]
-    pub fn deploy(operand: &str) -> Option<Self> {
-        crate::fs::shell_operand(operand).map(|word| Self {
-            program: Program::Selfie(Subcommand::DotfilesDeploy),
+    pub fn deploy(options: &GlobalOptions, operand: &str) -> Option<Self> {
+        crate::fs::shell_operand(operand)
+            .map(|word| Self::selfie(options, Subcommand::DotfilesDeploy, word))
+    }
+
+    /// The command running `selfie dotfiles deploy` on every spec.
+    #[must_use]
+    pub fn deploy_all(options: &GlobalOptions) -> Self {
+        Self::selfie(options, Subcommand::DotfilesDeploy, String::new())
+    }
+
+    fn selfie(options: &GlobalOptions, subcommand: Subcommand, word: String) -> Self {
+        Self {
+            program: Program::Selfie(subcommand),
+            options: options.clone(),
             word,
-        })
+        }
+    }
+
+    // A command of a program other than selfie, which takes none of its options.
+    fn other(program: Program, word: String) -> Self {
+        Self {
+            program,
+            options: GlobalOptions::default(),
+            word,
+        }
     }
 
     /// The command that runs `operation` again, for an install, with what it was
@@ -211,25 +341,30 @@ impl SuggestedCommand {
     ///
     /// The command of a dry run is the one without `--dry-run`.
     #[must_use]
-    pub fn for_operation(operation: &crate::package::event::OperationInfo) -> Option<Self> {
+    pub fn for_operation(
+        options: &GlobalOptions,
+        operation: &crate::package::event::OperationInfo,
+    ) -> Option<Self> {
         use crate::package::event::OperationType;
 
         let name = operation.package_name.as_str();
         match operation.operation_type {
-            OperationType::PackageInstall => Self::install(name, operation.context.install),
-            OperationType::PackageCheck if !name.is_empty() => {
-                crate::fs::shell_operand(name).map(|word| Self {
-                    program: Program::Selfie(Subcommand::PackageCheck),
-                    word,
-                })
+            OperationType::PackageInstall => {
+                Self::install(options, name, operation.context.install)
             }
+            OperationType::PackageCheck if !name.is_empty() => crate::fs::shell_operand(name)
+                .map(|word| Self::selfie(options, Subcommand::PackageCheck, word)),
             _ => None,
         }
     }
 
     /// The command that installs the package `name` as `asked`, or every package
     /// when `name` is empty. `None` when `name` holds NUL.
-    pub(crate) fn install(name: &str, asked: crate::package::event::InstallAsked) -> Option<Self> {
+    pub(crate) fn install(
+        options: &GlobalOptions,
+        name: &str,
+        asked: crate::package::event::InstallAsked,
+    ) -> Option<Self> {
         // Flags stand first, since everything after a `--` is read as an operand.
         // `--all` installs no recommends and refuses the flag that says so.
         let mut words: Vec<String> = [
@@ -244,47 +379,55 @@ impl SuggestedCommand {
         if !name.is_empty() {
             words.push(crate::fs::shell_operand(name)?);
         }
-        Some(Self {
-            program: Program::Selfie(Subcommand::PackageInstall),
-            word: words.join(" "),
-        })
+        Some(Self::selfie(
+            options,
+            Subcommand::PackageInstall,
+            words.join(" "),
+        ))
     }
 
     /// The command tracking `target` into the package `spec`, each quoted as one
     /// shell word, or `None` when either holds NUL. Neither is read as an option
     /// when it starts with a dash.
     #[must_use]
-    pub fn track_for_package(spec: &str, target: &str) -> Option<Self> {
+    pub fn track_for_package(options: &GlobalOptions, spec: &str, target: &str) -> Option<Self> {
         let package = crate::fs::shell_option("--package", spec)?;
         let target = crate::fs::shell_operand(target)?;
-        Some(Self {
-            program: Program::Selfie(Subcommand::DotfilesTrack),
-            word: format!("{package} {target}"),
-        })
+        Some(Self::selfie(
+            options,
+            Subcommand::DotfilesTrack,
+            format!("{package} {target}"),
+        ))
+    }
+
+    /// The command tracking a file into a package, with a placeholder for each,
+    /// for a sentence that knows neither.
+    #[must_use]
+    pub fn track_some_file(options: &GlobalOptions) -> Self {
+        Self::selfie(
+            options,
+            Subcommand::DotfilesTrack,
+            "<file> --package <name>".to_string(),
+        )
     }
 
     /// The command creating the directory at `path`, quoted as shell words
     /// that expand to it with a leading `~/` left outside the quotes, or `None`
-    /// when `path` holds NUL.
+    /// when `path` holds NUL or is not valid UTF-8.
     #[must_use]
     pub fn make_directory(path: &Path) -> Option<Self> {
         // `--` ends mkdir's option list. Without it a directory named `-p` or
         // `-foo` is read as options, so the command fails or creates something
         // the user did not ask for.
-        crate::fs::shell_quote(path).map(|word| Self {
-            program: Program::MakeDirectory,
-            word,
-        })
+        crate::fs::shell_quote(path).map(|word| Self::other(Program::MakeDirectory, word))
     }
 
     /// The command pushing `branch` to `remote` and making that its upstream, or
     /// `None` when either holds NUL.
     #[must_use]
     pub fn push_upstream(remote: &str, branch: &str) -> Option<Self> {
-        crate::fs::shell_operands(&[remote, branch]).map(|word| Self {
-            program: Program::GitPushUpstream,
-            word,
-        })
+        crate::fs::shell_operands(&[remote, branch])
+            .map(|word| Self::other(Program::GitPushUpstream, word))
     }
 
     /// The command making the branch of the same name on `remote` the upstream
@@ -292,30 +435,23 @@ impl SuggestedCommand {
     /// NUL.
     #[must_use]
     pub fn track_upstream(remote: &str, branch: &str) -> Option<Self> {
-        crate::fs::shell_operand(&format!("{remote}/{branch}")).map(|word| Self {
-            program: Program::GitTrackUpstream,
-            word,
-        })
+        crate::fs::shell_operand(&format!("{remote}/{branch}"))
+            .map(|word| Self::other(Program::GitTrackUpstream, word))
     }
 
     /// The command adding `branch` to those `git fetch` keeps a copy of from
     /// `remote`, or `None` when either holds NUL.
     #[must_use]
     pub fn fetch_branch(remote: &str, branch: &str) -> Option<Self> {
-        crate::fs::shell_operands(&[remote, branch]).map(|word| Self {
-            program: Program::GitFetchBranch,
-            word,
-        })
+        crate::fs::shell_operands(&[remote, branch])
+            .map(|word| Self::other(Program::GitFetchBranch, word))
     }
 
     /// The command removing the remote-tracking branch `name`, such as
     /// `origin/main`, or `None` when it holds NUL.
     #[must_use]
     pub fn remove_tracking_ref(name: &str) -> Option<Self> {
-        crate::fs::shell_operand(name).map(|word| Self {
-            program: Program::GitRemoveTrackingRef,
-            word,
-        })
+        crate::fs::shell_operand(name).map(|word| Self::other(Program::GitRemoveTrackingRef, word))
     }
 
     /// What it runs.
@@ -324,7 +460,14 @@ impl SuggestedCommand {
         self.program
     }
 
+    /// The global options that follow `selfie`. None for another program.
+    #[must_use]
+    pub fn options(&self) -> &GlobalOptions {
+        &self.options
+    }
+
     /// The shell words that pass the operands, as a command line shows them.
+    /// Empty when the command has none.
     #[must_use]
     pub fn word(&self) -> &str {
         &self.word
@@ -332,9 +475,17 @@ impl SuggestedCommand {
 }
 
 impl fmt::Display for SuggestedCommand {
-    /// Writes the program's words, then the words of its operand or operands.
+    /// Writes the program's words, with a `selfie` command's global options after
+    /// `selfie`, then the words of its operands.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.program, self.word)
+        let options = self.options.to_string();
+        let line = match self.program {
+            Program::Selfie(subcommand) => {
+                spaced(["selfie", &options, subcommand.word(), &self.word])
+            }
+            program => spaced([&*program.to_string(), &self.word]),
+        };
+        f.write_str(&line)
     }
 }
 
@@ -922,7 +1073,10 @@ mod tests {
         let mkdir = |path: &str| {
             SuggestedCommand::make_directory(Path::new(path)).map(|command| command.to_string())
         };
-        let deploy = |name: &str| SuggestedCommand::deploy(name).map(|command| command.to_string());
+        let deploy = |name: &str| {
+            SuggestedCommand::deploy(&GlobalOptions::default(), name)
+                .map(|command| command.to_string())
+        };
         let some = |text: &str| Some(text.to_string());
 
         assert_eq!(
@@ -947,7 +1101,8 @@ mod tests {
     #[test]
     fn a_track_command_quotes_its_package_and_file_once() {
         let track = |spec: &str, target: &str| {
-            SuggestedCommand::track_for_package(spec, target).map(|command| command.to_string())
+            SuggestedCommand::track_for_package(&GlobalOptions::default(), spec, target)
+                .map(|command| command.to_string())
         };
         let some = |text: &str| Some(text.to_string());
 
@@ -969,6 +1124,116 @@ mod tests {
         );
         assert_eq!(track("b\0at", "/x"), None);
         assert_eq!(track("bat", "/x\0"), None);
+    }
+
+    // Every selfie command repeats the options the run was given, right after
+    // `selfie`, each value as typed and quoted as one word. Another program's
+    // command never takes them.
+    #[test]
+    fn a_selfie_command_repeats_the_global_options() {
+        use crate::package::event::InstallAsked;
+
+        let options = GlobalOptions::repeating(&crate::config::Overrides {
+            environment: Some("-prod".to_string()),
+            package_directory: Some("../my specs".into()),
+            dotfiles_directory: Some("~/dots".into()),
+            state_directory: Some("/s".into()),
+        })
+        .expect("no NUL");
+        let given = "--package-directory '../my specs' --dotfiles-directory '~/dots' \
+                     --state-directory /s --environment=-prod";
+        let asked = InstallAsked {
+            skip_recommends: false,
+            deploy_dotfiles: true,
+        };
+
+        for (command, rest) in [
+            (
+                SuggestedCommand::deploy(&options, "bat").unwrap(),
+                "dotfiles deploy bat",
+            ),
+            (SuggestedCommand::deploy_all(&options), "dotfiles deploy"),
+            (
+                SuggestedCommand::track_for_package(&options, "bat", "/x").unwrap(),
+                "dotfiles track --package bat /x",
+            ),
+            (
+                SuggestedCommand::track_some_file(&options),
+                "dotfiles track <file> --package <name>",
+            ),
+            (
+                SuggestedCommand::install(&options, "", asked).unwrap(),
+                "package install --deploy-dotfiles --all",
+            ),
+        ] {
+            assert_eq!(command.to_string(), format!("selfie {given} {rest}"));
+        }
+        let mkdir = SuggestedCommand::make_directory(Path::new("/a")).unwrap();
+        assert_eq!(mkdir.to_string(), "mkdir -p -- /a");
+    }
+
+    // An option the run was not given, or was given blank, is not repeated, and
+    // none at all leaves no space behind. A command naming an environment of its
+    // own keeps the directories alone.
+    #[test]
+    fn only_the_options_given_are_repeated() {
+        use crate::config::Overrides;
+
+        let deploy = |given: &Overrides| {
+            SuggestedCommand::deploy_all(&GlobalOptions::repeating(given).unwrap()).to_string()
+        };
+        let both = Overrides {
+            environment: Some("prod".to_string()),
+            state_directory: Some("/s".into()),
+            ..Overrides::default()
+        };
+        let blank = Overrides {
+            environment: Some(" ".to_string()),
+            package_directory: Some("".into()),
+            ..Overrides::default()
+        };
+        let nul = Overrides {
+            environment: Some("a\0b".to_string()),
+            ..Overrides::default()
+        };
+
+        assert_eq!(
+            deploy(&both),
+            "selfie --state-directory /s --environment prod dotfiles deploy"
+        );
+        assert_eq!(deploy(&blank), "selfie dotfiles deploy");
+        assert!(GlobalOptions::repeating(&blank).unwrap().is_empty());
+        assert_eq!(GlobalOptions::repeating(&nul), None);
+        let options = GlobalOptions::repeating(&both).unwrap();
+        assert!(!options.is_empty());
+        assert_eq!(
+            options.without_environment().to_string(),
+            "--state-directory /s"
+        );
+    }
+
+    // A path that is not UTF-8 has no text that names it, so no command shows it:
+    // an option is left out and named, and a directory's own command is not offered.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_text_is_never_written_into_a_command() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/s\xff"));
+        let options = GlobalOptions::repeating(&crate::config::Overrides {
+            environment: Some("prod".to_string()),
+            state_directory: Some(path.to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(options.to_string(), "--environment prod");
+        assert_eq!(options.unwritable(), ["--state-directory"]);
+        assert_eq!(
+            options.without_environment().unwritable(),
+            ["--state-directory"]
+        );
+        assert_eq!(SuggestedCommand::make_directory(path), None);
     }
 
     // An empty text adds no part, so an absent clause leaves no trace.

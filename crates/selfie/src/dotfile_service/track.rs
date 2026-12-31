@@ -25,7 +25,7 @@ use crate::{
         event::{EventSender, OperationFailure, OperationResult, OperationSuccess, StepCount},
         port::{Created, PackageRepoError, PackageRepository},
     },
-    parts::{Composed, Message, Parts, SuggestedCommand},
+    parts::{Composed, GlobalOptions, Message, Parts, SuggestedCommand},
     paths::{is_within, normalize_path},
 };
 
@@ -124,7 +124,11 @@ pub fn trackers_of<H: HomeDir + ?Sized>(
 }
 
 // The refusal of a track whose file another spec already deploys.
-fn tracked_elsewhere_refusal(target: &str, trackers: &[Tracker]) -> Message {
+fn tracked_elsewhere_refusal(
+    target: &str,
+    trackers: &[Tracker],
+    options: &GlobalOptions,
+) -> Message {
     let named = Parts::joined(trackers, " and ", |tracker| {
         tracker
             .label()
@@ -141,7 +145,9 @@ fn tracked_elsewhere_refusal(target: &str, trackers: &[Tracker]) -> Message {
                 origin: SpecOrigin::PackageDirectory,
                 ..
             },
-        ] if let Some(command) = SuggestedCommand::track_for_package(spec_name, target) => {
+        ] if let Some(command) =
+            SuggestedCommand::track_for_package(options, spec_name, target) =>
+        {
             Parts::new()
                 .text("Remove that entry first, or track it there with: ")
                 .command(command)
@@ -483,8 +489,9 @@ fn kept_copy_parts(copy: &Path) -> Parts<'_> {
 /// the copy stays, and the deployment is not recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnrecordedTrack {
-    /// The name the spec was tracked under, as typed.
-    pub name: String,
+    /// The deploy that records it once one file claims the name, or `None` when no
+    /// shell word can carry the name.
+    pub record: Option<SuggestedCommand>,
     /// The copy the track made.
     pub copy: PathBuf,
 }
@@ -497,7 +504,7 @@ impl Composed for UnrecordedTrack {
             .text(" ")
             .append(unrecorded_parts(
                 None,
-                &self.name,
+                self.record.as_ref(),
                 "one file claims the name",
             ))
     }
@@ -810,7 +817,11 @@ where
         config.environment(),
     );
     if !trackers.is_empty() {
-        return track_failed(tracked_elsewhere_refusal(target_path, &trackers));
+        return track_failed(tracked_elsewhere_refusal(
+            target_path,
+            &trackers,
+            config.global_options(),
+        ));
     }
 
     // Ahead of the read and every write, so a link or a fifo gets its own sentence
@@ -1105,7 +1116,7 @@ where
         return OperationResult::Failure(OperationFailure::NameShared {
             shared,
             track: Some(UnrecordedTrack {
-                name: spec.name,
+                record: SuggestedCommand::deploy(config.global_options(), &spec.name),
                 copy: source_path,
             }),
         });
@@ -1142,7 +1153,7 @@ where
         return OperationResult::Failure(OperationFailure::DeployState(
             DeployStateFailure::TrackUnrecorded {
                 error,
-                name: spec.name.clone(),
+                record: SuggestedCommand::deploy(config.global_options(), &spec.name),
                 target: recorded_target.clone(),
                 spec_path: spec.spec_path.clone(),
                 copy: source_path.clone(),
@@ -1234,8 +1245,8 @@ mod tests {
     }
 
     // A standalone track of a file `cfg` as `fresh` over `repo`, with files written
-    // for real. Returns the temporary directory, the dotfiles directory in it, and
-    // what the failure says.
+    // for real, in a run given `--environment test`. Returns the temporary
+    // directory, the dotfiles directory in it, and what the failure says.
     async fn failed_track(mut repo: MockPackageRepository) -> (tempfile::TempDir, PathBuf, String) {
         use crate::package::event::{OperationContext, metadata::OperationType};
 
@@ -1248,7 +1259,14 @@ mod tests {
             .package_directory(temp.path().join("packages"))
             .dotfiles_directory(dotfiles.clone())
             .state_directory(temp.path().join("state"))
-            .build();
+            .build()
+            .with_global_options(
+                GlobalOptions::repeating(&crate::config::Overrides {
+                    environment: Some("test".to_string()),
+                    ..Default::default()
+                })
+                .unwrap(),
+            );
         repo.expect_find_package_files().returning(|_| Ok(vec![]));
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let sender = EventSender::new_with_context(
@@ -1327,7 +1345,35 @@ mod tests {
         assert!(
             failure.ends_with(
                 "The deployment was not recorded. Once one file claims the name, record the \
-                 deployment with: selfie dotfiles deploy fresh"
+                 deployment with: selfie --environment test dotfiles deploy fresh"
+            ),
+            "{failure}"
+        );
+    }
+
+    // A state file that cannot be replaced once the copy and the spec are written
+    // leaves the deployment unrecorded, and the deploy that records it is offered.
+    // A directory at the state file's path refuses the rename over it.
+    #[tokio::test]
+    async fn a_state_that_stops_accepting_writes_offers_the_deploy_that_records() {
+        let mut repo = MockPackageRepository::new();
+        repo.expect_path_is_occupied().return_const(false);
+        repo.expect_create_package().returning(|_, spec_path| {
+            let state = spec_path.ancestors().nth(2).unwrap().join("state");
+            let file = state.join("deploy-state.yml");
+            // The check before the first write writes the file, so it is there by now.
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+            Ok(Created::Alone)
+        });
+
+        let (_temp, dotfiles, failure) = failed_track(repo).await;
+
+        assert!(dotfiles.join("fresh/cfg").exists(), "{failure}");
+        assert!(
+            failure.ends_with(
+                "Once the state file can be written, record the deployment with: selfie \
+                 --environment test dotfiles deploy fresh"
             ),
             "{failure}"
         );
@@ -1777,6 +1823,7 @@ mod tests {
                     tracker("b\u{200B}at", SpecOrigin::PackageDirectory),
                     tracker("g\u{200B}em", SpecOrigin::DotfilesDirectory),
                 ],
+                &GlobalOptions::default(),
             )),
             [
                 "~/t\u{200B}",
@@ -1849,6 +1896,7 @@ mod tests {
                 mode: None,
                 origin: SpecOrigin::PackageDirectory,
             }],
+            &GlobalOptions::default(),
         );
 
         let commands: Vec<String> = message

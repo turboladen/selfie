@@ -19,6 +19,7 @@ use selfie::{
         NotAbsoluteDirectory, Overrides, RequiredSetting, SelfieConfig,
     },
     fs::FileSystem,
+    parts::GlobalOptions,
 };
 use serde::{Deserialize, de::IgnoredAny};
 
@@ -461,6 +462,22 @@ impl ClapCli {
         }
     }
 
+    /// The options of this command line that a suggested command repeats, each
+    /// value as it was typed.
+    fn global_options(&self) -> GlobalOptions {
+        // Not `overrides`, which makes a relative path absolute: a command reads
+        // back as the user's own. Of the flags left out, `--verbose` and
+        // `--no-color` change only what is printed, and `--allow-sudo` accepts a
+        // risk for one run, so no advice may offer it.
+        GlobalOptions::repeating(&Overrides {
+            environment: self.environment.clone(),
+            package_directory: self.package_directory.clone(),
+            dotfiles_directory: self.dotfiles_directory.clone(),
+            state_directory: self.state_directory.clone(),
+        })
+        .expect("a command-line argument holds no NUL")
+    }
+
     /// Resolve the configuration `file` read from `source` under this command
     /// line's flags.
     ///
@@ -477,7 +494,7 @@ impl ClapCli {
         source: SettingsSource,
     ) -> anyhow::Result<SelfieConfig> {
         let overrides = self.overrides();
-        file.resolve(fs, &overrides).map_err(|error| match error {
+        let resolved = file.resolve(fs, &overrides).map_err(|error| match error {
             ConfigResolveError::Missing(missing) => MissingRequiredSettings {
                 source,
                 missing: missing.missing().to_vec(),
@@ -496,7 +513,8 @@ impl ClapCli {
                 };
                 NotAbsoluteSetting { origin, error }.into()
             }
-        })
+        });
+        resolved.map(|config: SelfieConfig| config.with_global_options(self.global_options()))
     }
 
     /// Apply the CLI's own flags to build a `CliConfig`.

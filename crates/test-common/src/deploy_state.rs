@@ -10,7 +10,7 @@ use selfie::dotfile_service::{
 };
 use selfie::fs::target::StatePathError;
 use selfie::fs::{AbsentReason, FileSystemError, IoFailure};
-use selfie::parts::Composed;
+use selfie::parts::{Composed, GlobalOptions, SuggestedCommand};
 
 /// An IO error that says permission was denied, as the deploy state's
 /// fixtures carry it.
@@ -382,7 +382,7 @@ pub fn every_state_value(root: &str) -> Vec<StateValue> {
             DeployStateFailure::NothingTracked(not_writable("state", true)),
             DeployStateFailure::TrackUnrecorded {
                 error: write(failed_write()),
-                name: "tool".to_string(),
+                record: SuggestedCommand::deploy(&GlobalOptions::default(), "tool"),
                 target: format!("{root}/target"),
                 spec_path: at("tool.yml"),
                 copy: at("copy"),

@@ -472,6 +472,7 @@ mod tests {
     use crate::terminal_text::{DisplayPath, shown};
     use selfie::package::event::{LinkAtTarget, RefusalKind, UnknownStatus};
     use selfie::package::port::{PackageError, PackageRepoError};
+    use selfie::parts::{GlobalOptions, SuggestedCommand};
     use selfie::validation::IssueMessage;
 
     // A name that shows as written is pre-filled; one the prompt can only show
@@ -1138,7 +1139,7 @@ mod tests {
             .into_iter()
             .map(|name| DeployStateFailure::TrackUnrecorded {
                 error: StateSaveError::Serialize(selfie::yaml::SerializeFailure::Value),
-                name: name.to_string(),
+                record: SuggestedCommand::deploy(&GlobalOptions::default(), name),
                 target: "~/.apprc".to_string(),
                 spec_path: "/p/app.yml".into(),
                 copy: "/d/apprc".into(),
@@ -1240,7 +1241,7 @@ mod tests {
                 composed(&DeployStateWarning::Untidied(write())),
                 composed(&DeployStateFailure::TrackUnrecorded {
                     error: write(),
-                    name: "tool".to_string(),
+                    record: SuggestedCommand::deploy(&GlobalOptions::default(), "tool"),
                     target: "~/.toolrc".to_string(),
                     spec_path: dir.join("tool.yml"),
                     copy: dir.join("copy"),
@@ -1262,7 +1263,7 @@ mod tests {
     fn a_track_that_could_not_record_quotes_the_name_it_names() {
         let failure = |name: &str| DeployStateFailure::TrackUnrecorded {
             error: StateSaveError::Serialize(selfie::yaml::SerializeFailure::Value),
-            name: name.to_string(),
+            record: SuggestedCommand::deploy(&GlobalOptions::default(), name),
             target: "~/.apprc".to_string(),
             spec_path: "/p/my app.yml".into(),
             copy: "/d/apprc".into(),
@@ -1290,9 +1291,14 @@ mod tests {
     // the command to show.
     #[test]
     fn a_suggested_command_reads_as_the_library_writes_it() {
-        use selfie::parts::SuggestedCommand;
         use std::path::Path;
 
+        let options = GlobalOptions::repeating(&selfie::config::Overrides {
+            package_directory: Some("/my specs".into()),
+            environment: Some("prod".to_string()),
+            ..Default::default()
+        })
+        .expect("no NUL");
         let mut commands: Vec<SuggestedCommand> = ["/a", "/a b", "~/x y", "-foo"]
             .into_iter()
             .filter_map(|path| SuggestedCommand::make_directory(Path::new(path)))
@@ -1300,12 +1306,14 @@ mod tests {
         commands.extend(
             ["tool", "my app", "-x", "~t"]
                 .into_iter()
-                .filter_map(SuggestedCommand::deploy),
+                .filter_map(|name| SuggestedCommand::deploy(&options, name)),
         );
         commands.extend(
             [("bat", "~/.batrc"), ("my app", "/a b"), ("-x", "/y")]
                 .into_iter()
-                .filter_map(|(spec, target)| SuggestedCommand::track_for_package(spec, target)),
+                .filter_map(|(spec, target)| {
+                    SuggestedCommand::track_for_package(&options, spec, target)
+                }),
         );
         commands.extend(SuggestedCommand::push_upstream("origin", "a b"));
         commands.extend(SuggestedCommand::track_upstream("origin", "a b"));
@@ -1313,8 +1321,11 @@ mod tests {
         commands.extend(SuggestedCommand::remove_tracking_ref("origin/a b"));
         let mut install = test_common::create_test_operation_info("package_install", "-x", "test");
         install.context.install.skip_recommends = true;
-        commands.extend(SuggestedCommand::for_operation(&install));
-        assert_eq!(commands.len(), 16);
+        commands.extend(SuggestedCommand::for_operation(&options, &install));
+        commands.push(SuggestedCommand::deploy_all(&options));
+        commands.push(SuggestedCommand::track_some_file(&options));
+        commands.push(SuggestedCommand::deploy_all(&GlobalOptions::default()));
+        assert_eq!(commands.len(), 19);
         for command in &commands {
             assert_eq!(suggested(command).to_string(), command.to_string());
         }
@@ -1331,9 +1342,10 @@ mod tests {
     // follows.
     #[test]
     fn a_command_note_goes_under_the_line_that_holds_it() {
-        use selfie::parts::{Part, Parts, SuggestedCommand};
+        use selfie::parts::{Part, Parts};
 
-        let deploy = SuggestedCommand::deploy("a\u{200B}b").expect("no NUL");
+        let deploy =
+            SuggestedCommand::deploy(&GlobalOptions::default(), "a\u{200B}b").expect("no NUL");
         let note = r"Escaped: selfie dotfiles deploy 'a\u{200b}b'";
         let broken: Parts = [
             Part::Text("Run `".into()),
@@ -1371,8 +1383,6 @@ mod tests {
     // so. A plain operand takes no note.
     #[test]
     fn a_command_showing_a_control_character_escaped_is_noted() {
-        use selfie::parts::SuggestedCommand;
-
         let shown = |path: &str| {
             let mkdir =
                 SuggestedCommand::make_directory(std::path::Path::new(path)).expect("no NUL");
@@ -1553,9 +1563,10 @@ mod tests {
             .iter()
             .cloned()
             .map(TrackDirectoryRefusal::Unreadable)
-            .chain([TrackDirectoryRefusal::SharedWithPackages(
-                format!("{root}/dots").into(),
-            )])
+            .chain([TrackDirectoryRefusal::SharedWithPackages {
+                path: format!("{root}/dots").into(),
+                track: SuggestedCommand::track_some_file(&GlobalOptions::default()),
+            }])
             .collect();
         let issues = errors
             .iter()
@@ -1666,7 +1677,7 @@ mod tests {
     fn a_composed_command_carries_its_escaped_note() {
         let failure = |name: &str| DeployStateFailure::TrackUnrecorded {
             error: StateSaveError::Serialize(selfie::yaml::SerializeFailure::Value),
-            name: name.to_string(),
+            record: SuggestedCommand::deploy(&GlobalOptions::default(), name),
             target: "~/.apprc".to_string(),
             spec_path: "/p/app.yml".into(),
             copy: "/d/apprc".into(),

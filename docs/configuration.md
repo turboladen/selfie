@@ -515,6 +515,13 @@ These flags are global, so they work on either side of the subcommand:
 `selfie -p /path/to/packages package list` and `selfie package list -p /path/to/packages` are the
 same run.
 
+When selfie suggests a command of its own, the command repeats `--environment`,
+`--package-directory`, `--dotfiles-directory` and `--state-directory` as you gave them, so it acts
+on the same repository and environment as the run that suggested it. A setting that came from the
+configuration file is not repeated. Advice to try another environment leaves `--environment` out,
+since you name a new one. A directory whose path is not valid UTF-8 cannot be written in a command,
+so selfie leaves that option out and names it for you to repeat by hand.
+
 Six things this order does not mean:
 
 **A configuration file is optional, but two settings are not.** With no config file anywhere selfie

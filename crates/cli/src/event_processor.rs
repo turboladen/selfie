@@ -7,7 +7,7 @@
 
 use crate::received;
 use crate::terminal_text::{
-    Command, DisplayPath, Literal, Name, Output, Prose, Shown, lit, noted, shown,
+    Command, DisplayPath, Literal, Name, Output, Prose, Shown, Word, lit, noted, shown,
 };
 use futures::StreamExt;
 use selfie::commands::{LONGEST_WORD, LineCut};
@@ -20,7 +20,7 @@ use selfie::package::{
     },
     port::{PackageError, PackageParseKind},
 };
-use selfie::parts::{Composed, Message, SuggestedCommand};
+use selfie::parts::{Composed, GlobalOptions, Message, SuggestedCommand};
 use std::sync::{Arc, Mutex};
 
 use crate::display_manager::Channel;
@@ -161,7 +161,10 @@ impl PrivateDiffs {
                     print_hidden(report, display);
                     // Only ever a command for this one package: without a name it
                     // would print the private diffs of every spec.
-                    if let Some(command) = package.name().and_then(|name| show_diffs_of(&name)) {
+                    if let Some(command) = package
+                        .name()
+                        .and_then(|name| show_diffs_of(&name, display.global_options()))
+                    {
                         display
                             .println(noted(shown!("  show the diff with: {}", command), &command));
                     }
@@ -183,15 +186,14 @@ fn print_hidden(report: &ConflictReport, display: &DisplayManager) {
 // The command that shows the private diffs of the package `name` alone, or `None`
 // when no shell word can carry the name. It is a dry run, since a user who only
 // looks at a diff has not asked for anything to be written.
-fn show_diffs_of(name: &str) -> Option<Command> {
+fn show_diffs_of(name: &str, options: &GlobalOptions) -> Option<Command> {
     crate::formatters::selfie_command(
-        &[
-            lit!("dotfiles"),
-            lit!("deploy"),
-            lit!("--dry-run"),
-            lit!("--show-private-diffs"),
+        options,
+        lit!("dotfiles deploy"),
+        [
+            Word::Literal(lit!("--dry-run --show-private-diffs")),
+            Word::Operand(name),
         ],
-        name,
     )
 }
 
@@ -1394,7 +1396,7 @@ mod tests {
             let mut install =
                 test_common::create_test_operation_info("package_install", "app", "test");
             install.context.install.deploy_dotfiles = true;
-            SuggestedCommand::for_operation(&install)
+            SuggestedCommand::for_operation(&GlobalOptions::default(), &install)
         };
         let left = [
             ("a", NotDeployedReason::NotInstalled, again.clone()),
@@ -1402,7 +1404,7 @@ mod tests {
             (
                 "b",
                 NotDeployedReason::NoCheckCommand,
-                SuggestedCommand::deploy("b"),
+                SuggestedCommand::deploy(&GlobalOptions::default(), "b"),
             ),
             ("c", NotDeployedReason::NoCheckAnswer, None),
         ]
