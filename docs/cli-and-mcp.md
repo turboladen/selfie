@@ -63,7 +63,10 @@ These do the same thing under different names:
 These flags have no parameter:
 
 - `--environment`, `--package-directory`, `--dotfiles-directory` and `--state-directory`. The MCP
-  server takes all four from the configuration file.
+  server takes all four from the configuration file. A command the CLI suggests repeats the ones you
+  gave, and a command the MCP server returns holds none of them. The server reads its configuration
+  when it starts, so a command it returns acts on the same settings only if the file has not changed
+  since; restart the server after changing it.
 - `dotfiles deploy --show-private-diffs`. No parameter returns the diff of a private entry.
 - `--allow-sudo`. The MCP server always refuses to write under sudo.
 - `--verbose` and `--no-color`, and the `cli:` section of the configuration file

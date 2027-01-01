@@ -69,4 +69,6 @@ Options considered and rejected:
   does not receive the install's result.
 - The deploy reads the specs again after the install, so it sees what the install commands changed.
   A spec that an install command removed is reported and fails the deploy.
-- A command that selfie offers does not repeat global options, such as `--package-directory`.
+- A command that selfie offers repeats the global options the run was given, such as
+  `--package-directory`, by
+  [0014](0014-a-displayed-texts-kind-is-decided-where-the-cli-receives-it.md) §9.5.

@@ -5,9 +5,10 @@
 //! existing package or should become a new standalone dotfile, then delegates
 //! to the appropriate tracking handler.
 
-use crate::terminal_text::{DisplayPath, Name, Shown, lit, shown};
+use crate::formatters::selfie_command;
+use crate::terminal_text::{DisplayPath, Literal, Name, Shown, Word, all_noted, lit, shown};
 use selfie::dotfile_service::{port::TrackMode, track::Tracker};
-use selfie::parts::SuggestedCommand;
+use selfie::parts::{GlobalOptions, SuggestedCommand};
 use std::collections::HashSet;
 
 use selfie::{
@@ -118,7 +119,7 @@ pub(crate) async fn handle_track(
             return display.refuse_prompt(
                 &failure,
                 lit!("Choosing where to track a file"),
-                name_the_destination(mode),
+                name_the_destination(mode, display.global_options()),
             );
         }
     };
@@ -142,19 +143,29 @@ pub(crate) async fn handle_track(
 
 /// The suggestion that names the two flags which leave nothing to ask, each with the
 /// flag that asked for `mode`.
-fn name_the_destination(mode: TrackMode) -> Shown {
-    let flag = match mode {
-        TrackMode::Detect => Shown::default(),
-        TrackMode::Set(mode) => shown!(" --mode {}", Name::new(&mode.to_string())),
-        TrackMode::Omit => lit!(" --no-mode").into(),
+fn name_the_destination(mode: TrackMode, options: &GlobalOptions) -> Shown {
+    let asked = match mode {
+        TrackMode::Set(mode) => mode.to_string(),
+        TrackMode::Detect | TrackMode::Omit => String::new(),
     };
-    shown!(
-        "Name the destination instead: `selfie dotfiles track <file> --package <package>{}` \
-         to add it to an existing package, or `selfie dotfiles track <file> --name <name>{}` to \
-         make it a standalone dotfile.",
-        flag.clone(),
-        flag
-    )
+    let track = |destination: Literal| {
+        let flag = match mode {
+            TrackMode::Detect => None,
+            TrackMode::Set(_) => Some(Word::Option(lit!("--mode"), &asked)),
+            TrackMode::Omit => Some(Word::Literal(lit!("--no-mode"))),
+        };
+        let words = [Word::Literal(destination)].into_iter().chain(flag);
+        selfie_command(options, lit!("dotfiles track"), words).expect("a mode holds no NUL")
+    };
+    let package = track(lit!("<file> --package <package>"));
+    let standalone = track(lit!("<file> --name <name>"));
+    let sentence = shown!(
+        "Name the destination instead: `{}` to add it to an existing package, or `{}` to make it \
+         a standalone dotfile.",
+        package,
+        standalone
+    );
+    all_noted(sentence, &[&package, &standalone])
 }
 
 /// Report every spec that already tracks a file, and the [`Exit`] for them: the

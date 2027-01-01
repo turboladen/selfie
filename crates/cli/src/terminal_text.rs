@@ -22,7 +22,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use selfie::commands::{BoundedText, Elision, Ends, RedactedText, open_word_start};
-use selfie::parts::SuggestedCommand;
+use selfie::parts::{GlobalOptions, SuggestedCommand};
 use selfie_escape::{Sgr, escape_with, in_base_set, in_guard_set, in_strict_set, shows_nothing};
 
 // One variant per distinct escape. `Name` and `DisplayPath` share `Strict`.
@@ -521,6 +521,8 @@ pub(crate) struct Command {
     // escaped text alone cannot tell, since a command may hold the characters
     // `\u{1b}` or `\n` itself.
     altered: bool,
+    // The flags the run was given that the command had to leave out.
+    unwritable: Vec<&'static str>,
 }
 
 impl fmt::Display for Command {
@@ -656,6 +658,8 @@ pub(crate) enum Word<'a> {
     /// quoted whole as one shell word and joined to the flag when it starts with
     /// a dash.
     Option(Literal, &'a str),
+    /// Holds the global options a run was given, which are shell words already.
+    Given(&'a GlobalOptions),
 }
 
 impl Word<'_> {
@@ -666,6 +670,7 @@ impl Word<'_> {
             Self::Literal(word) => Some(word.as_str().to_string()),
             Self::Operand(name) => selfie::fs::shell_operand(name),
             Self::Option(flag, name) => selfie::fs::shell_option(flag.as_str(), name),
+            Self::Given(options) => Some(options.to_string()),
         }
     }
 }
@@ -677,6 +682,7 @@ impl Command {
         Self {
             altered: matches!(shown, Cow::Owned(_)),
             shown: shown.into_owned(),
+            unwritable: Vec::new(),
         }
     }
 
@@ -686,18 +692,43 @@ impl Command {
     /// argument holds NUL, which no shell word can carry, so no command is the
     /// remedy.
     pub(crate) fn composed<'a>(words: impl IntoIterator<Item = Word<'a>>) -> Option<Self> {
-        let words: Vec<String> = words.into_iter().map(Word::quoted).collect::<Option<_>>()?;
-        Some(Self::escaped(&words.join(" "), Policy::CommandLine))
+        let mut unwritable = Vec::new();
+        let mut words: Vec<String> = words
+            .into_iter()
+            .inspect(|word| {
+                if let Word::Given(options) = word {
+                    unwritable.extend(options.unwritable());
+                }
+            })
+            .map(Word::quoted)
+            .collect::<Option<_>>()?;
+        // Global options that were not given are no word. An empty operand is
+        // quoted by now, so it is kept.
+        words.retain(|word| !word.is_empty());
+        Some(Self {
+            unwritable,
+            ..Self::escaped(&words.join(" "), Policy::CommandLine)
+        })
     }
 
-    /// Builds a command from selfie's own `words` followed by the operands of
-    /// `command`, which the library quoted when it built `command`, joined by
-    /// spaces on one line. A line break or a tab in an operand shows as an
-    /// escape.
-    pub(crate) fn with_quoted(words: &[Literal], command: &SuggestedCommand) -> Self {
-        let mut line: Vec<&str> = words.iter().map(|literal| literal.as_str()).collect();
+    /// Builds a command from `program`, the options of `command`, selfie's own
+    /// `words` and the operands of `command`, joined by spaces on one line. The
+    /// library quoted the options and the operands when it built `command`. A line
+    /// break or a tab in one shows as an escape.
+    pub(crate) fn with_quoted(
+        program: Literal,
+        words: &[Literal],
+        command: &SuggestedCommand,
+    ) -> Self {
+        let options = command.options().to_string();
+        let mut line = vec![program.as_str(), &options];
+        line.extend(words.iter().map(|literal| literal.as_str()));
         line.push(command.word());
-        Self::escaped(&line.join(" "), Policy::CommandLine)
+        line.retain(|word| !word.is_empty());
+        Self {
+            unwritable: command.options().unwritable().to_vec(),
+            ..Self::escaped(&line.join(" "), Policy::CommandLine)
+        }
     }
 
     /// Shows a command a spec's author wrote as written, keeping its line
@@ -787,12 +818,38 @@ pub(crate) fn then_command(text: Shown, command: Option<&Command>) -> Shown {
 }
 
 /// Returns `text`, followed by `command`'s note on a line of its own after
-/// `Escaped: `, or `text` alone when the command has no note.
+/// `Escaped: `, and by a line naming the options to repeat by hand when the
+/// command left one out. Returns `text` alone when neither applies.
 pub(crate) fn noted(text: Shown, command: &Command) -> Shown {
-    match command.note() {
-        Some(note) => shown!("{}\n{}: {}", text, ESCAPED, note),
-        None => text,
-    }
+    all_noted(text, &[command])
+}
+
+/// Returns `text`, which names each of `commands`, followed by what [`noted`]
+/// adds for each. The options to repeat by hand are named once.
+pub(crate) fn all_noted(text: Shown, commands: &[&Command]) -> Shown {
+    let text = commands
+        .iter()
+        .filter_map(|command| command.note())
+        .fold(text, |text, note| shown!("{}\n{}: {}", text, ESCAPED, note));
+    // The commands of one run left out the same options.
+    let Some(flags) = commands
+        .iter()
+        .map(|command| &command.unwritable)
+        .find(|flags| !flags.is_empty())
+    else {
+        return text;
+    };
+    let values = if flags.len() == 1 {
+        lit!("its value")
+    } else {
+        lit!("their values")
+    };
+    shown!(
+        "{}\nRepeat {} by hand: {} cannot be written as text.",
+        text,
+        Shown::join(flags.iter().map(|flag| Name::new(flag)), lit!(", ")),
+        values
+    )
 }
 
 #[cfg(test)]
@@ -1159,6 +1216,46 @@ mod tests {
         assert_eq!(
             noted(text(), &Command::written("a\u{200B}")),
             "Run it.\nEscaped: a\\u{200b}"
+        );
+    }
+
+    // An option whose value is not text is named under the sentence, once however
+    // many commands left it out, after the note of each command.
+    #[cfg(unix)]
+    #[test]
+    fn an_option_left_out_is_named_once_for_repeating_by_hand() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let not_text = || Some(std::ffi::OsStr::from_bytes(b"/s\xff").into());
+        let given = |package_directory| {
+            GlobalOptions::repeating(&selfie::config::Overrides {
+                package_directory,
+                state_directory: not_text(),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let one = given(Some("a\u{A0}b".into()));
+        let built = Command::composed([Word::Literal(lit!("selfie")), Word::Given(&one)]).unwrap();
+        let both = given(not_text());
+        let quoted = SuggestedCommand::deploy_all(&both);
+        let quoted = Command::with_quoted(lit!("selfie"), &[lit!("x")], &quoted);
+        let text = || Shown::from(lit!("Run it."));
+
+        let note = "Escaped: selfie --package-directory 'a\\u{a0}b'";
+        assert_eq!(
+            all_noted(text(), &[&built, &built]),
+            format!(
+                "Run it.\n{note}\n{note}\nRepeat --state-directory by hand: its value cannot be \
+                 written as text."
+            )
+            .as_str()
+        );
+        assert_eq!(quoted.to_string(), "selfie x");
+        assert_eq!(
+            noted(text(), &quoted),
+            "Run it.\nRepeat --package-directory, --state-directory by hand: their values cannot \
+             be written as text."
         );
     }
 

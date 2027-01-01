@@ -126,7 +126,8 @@ use instead of replacing them.
 - One file, `~/.config/selfie/config.yaml`, names the environment and the package directory. Every
   other setting has a default.
 - Global flags override the environment and the directories for a single run, and can replace the
-  file entirely.
+  file entirely. A command that selfie suggests repeats the ones you gave, so it acts on the same
+  repository and environment. Advice to try another environment leaves `--environment` out.
 - `selfie config validate` checks the file and reports settings selfie does not recognize.
 - Exit codes are the same for every command: `0` clean, `1` failed, `2` usage, `3` something to
   report, and `130` canceled.

@@ -32,6 +32,9 @@ Amended 2026-12-26: §5.5 defines the note under a command as marking one that w
 run as shown, or that holds an invisible character, and names three limits. §4.4 gives the note its
 own indent in a list.
 
+Amended 2026-12-31: §9.5 has a suggested `selfie` command repeat the global options of the run that
+suggests it.
+
 ## Context
 
 `selfie-cli` prints text from outside selfie: spec, package and environment names, paths, spec
@@ -344,6 +347,9 @@ when it is pasted.
      writers write to a stream, and only `display_manager.rs` uses indicatif, whose bars also write
      (§8).
 
+   A test over all three crates refuses a literal that writes out a `selfie` command, outside a
+   listed function that only names one or that puts one together (§9.5).
+
    An exemption names its file and enclosing function, and must match, so a stale one fails.
 5. `to_string_lossy` is not gated. It also converts file names for completion and for name
    suggestions, which no syntax tells apart from display, and its result is a `String`, which no
@@ -435,7 +441,7 @@ writer escapes every escape sequence (§1.8).
    no catch-all, so a new part fails to compile until the CLI says how to show it. A `Composed` type
    is not a `Sentence` (§2.2), so `sentence()` refuses it at compile time, and a source rule (§7.4)
    keeps every `Composed` type off the list of `Sentence`s.
-5. A `Command` part is a `SuggestedCommand`, built only by its three constructors.
+5. A `Command` part is a `SuggestedCommand`, built only by its constructors.
    `SuggestedCommand::deploy` quotes a name as one shell word, after `--` when it starts with a
    dash, through `selfie::fs::shell_operand`; `make_directory` quotes a path through
    `selfie::fs::shell_quote`, which keeps a leading `~/` outside the quotes; `track_for_package`
@@ -446,6 +452,25 @@ writer escapes every escape sequence (§1.8).
    `Display` and the CLI quote each once, the same way. A sentence that offers a command leaves out
    the clause offering it when the constructor refuses. The program is a closed enum, and the CLI's
    match over it has no catch-all.
+
+   A `selfie` command repeats the `GlobalOptions` of the run that suggests it, right after `selfie`:
+   `--package-directory`, `--dotfiles-directory`, `--state-directory` and `--environment`, each only
+   when the command line gave it, with its value as it was typed. Without them the command would act
+   on the configured repository and environment instead of the run's. A value from the configuration
+   file is not repeated, since the command reads that file itself. An option whose value is not
+   valid UTF-8 is left out, since its text would name another path, and a line under the sentence
+   names it for the user to repeat by hand. A `mkdir` for such a path is not offered. `--verbose`
+   and `--no-color` do not change what a command acts on, and `--allow-sudo` accepts a risk for one
+   run, so none of the three is repeated. A command that names an environment to try instead leaves
+   `--environment` out. Every constructor of a `selfie` command takes the options, and so does the
+   CLI's own `formatters::selfie_command`, so a command cannot be built without deciding them. A
+   source rule (§7.4) refuses a `selfie` command written out in a literal, outside the functions it
+   lists. The MCP server takes no global options, so its commands repeat none.
+
+   Two limits follow from showing a value inside a command. A value that holds a control character,
+   such as a tab, is shown escaped with the note of §5.5, and is not rewritten into a form that
+   would run. A value that holds a backtick is quoted correctly for a shell, but in a command set
+   between backticks inside a sentence it reads as the closing one.
 6. The MCP server writes each value's `Display`, which is its parts written raw. It therefore shows
    the same words as the CLI, without the CLI's escapes.
 7. These types are `Composed`: `OperationSuccess`; the deploy state's `StateLoadFailure`,

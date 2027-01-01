@@ -21,7 +21,7 @@ use crate::{
         port::PackageRepository,
         service::{Coverage, InstallRun, PackageServiceImpl, RunRecord},
     },
-    parts::SuggestedCommand,
+    parts::{GlobalOptions, SuggestedCommand},
     privilege::{Privilege, SudoRefusal},
 };
 
@@ -79,6 +79,7 @@ where
             let _ = hand_over.send(record);
         });
         let environment = self.packages.config().environment().to_string();
+        let global_options = self.packages.config().global_options().clone();
         let token = self.packages.cancellation_token().clone();
         let deploy = DeployStep::new(move |conflict_resolver| {
             let record = handed_over.try_recv().ok()?;
@@ -96,6 +97,7 @@ where
                 record,
                 operation,
                 environment,
+                global_options,
                 token,
             };
             Some(create_settling_event_stream(|tx, settle| {
@@ -141,6 +143,7 @@ struct DeployRun<R, F, CR> {
     /// The install's package and what it was asked for.
     operation: (String, OperationContext),
     environment: String,
+    global_options: GlobalOptions,
     token: CancellationToken,
 }
 
@@ -152,7 +155,8 @@ where
 {
     async fn deploy(self, tx: mpsc::Sender<PackageEvent>, settle: Settle) {
         let (package_name, context) = self.operation;
-        let install_again = SuggestedCommand::install(&package_name, context.install);
+        let install_again =
+            SuggestedCommand::install(&self.global_options, &package_name, context.install);
         let sender = EventSender::new_with_context(
             tx,
             OperationType::DotfileDeploy,
@@ -193,7 +197,7 @@ where
                 command: match reason {
                     NotDeployedReason::NotInstalled => install_again.clone(),
                     NotDeployedReason::NoCheckCommand | NotDeployedReason::NoCheckAnswer => {
-                        SuggestedCommand::deploy(&package_name)
+                        SuggestedCommand::deploy(&self.global_options, &package_name)
                     }
                 },
                 package_name,

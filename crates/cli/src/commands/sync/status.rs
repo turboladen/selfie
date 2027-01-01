@@ -19,7 +19,7 @@ use crate::{
     display_manager::{DisplayManager, INDENT, shorten_path},
     entry_rows::{COLUMN_CAP, EntryOutcome},
     event_processor::{EventProcessor, Exit},
-    formatters::plural,
+    formatters::{plural, with_quoted_command},
 };
 
 pub(crate) async fn handle_status(
@@ -189,8 +189,11 @@ fn handle_status_event(
                 display.println(shown!("{}{}", INDENT, row));
             }
             // Advice about the answer, so on stderr.
-            let details =
-                (counts.drifted > 0).then_some(lit!("Run 'selfie dotfiles drift' for details."));
+            let drift = |sentence: fn(Shown) -> Shown| {
+                with_quoted_command(display.global_options(), lit!("dotfiles drift"), sentence)
+            };
+            let details = (counts.drifted > 0)
+                .then(|| drift(|command| shown!("Run {} for details.", command)));
             let deploy = if deploy_stopped {
                 ForDeploy::default()
             } else {
@@ -200,19 +203,19 @@ fn handle_status_event(
                     matches_not_recorded: counts.matches_not_recorded,
                 }
             };
-            for advice in details
-                .map(Shown::from)
-                .into_iter()
-                .chain(deploy_advice(deploy, None))
+            for advice in
+                details
+                    .into_iter()
+                    .chain(deploy_advice(deploy, None, display.global_options()))
             {
                 display.print_note(shown!("{}{}", INDENT, advice));
             }
             // Their own line: an orphan is neither drift nor a gap in the check.
             if *orphan_count > 0 {
                 display.print_warning(shown!(
-                    "{} orphaned target(s): no entry deploys to them now -- run \
-                     'selfie dotfiles drift' for details",
-                    orphan_count
+                    "{} orphaned target(s): no entry deploys to them now -- {}",
+                    orphan_count,
+                    drift(|command| shown!("run {} for details", command))
                 ));
             }
             if *unjudged_count > 0 {
@@ -681,6 +684,34 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    // Each command the summary names repeats the options the run was given.
+    #[test]
+    fn the_commands_named_repeat_the_global_options() {
+        let options = selfie::parts::GlobalOptions::repeating(&selfie::config::Overrides {
+            environment: Some("prod".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        let display = DisplayManager::new(false).with_global_options(options);
+        let mut event = drift_summary(&[], vec![drifted("/etc/b", Some(DriftType::NotTracked))]);
+        if let PackageEvent::SyncDriftSummary { orphan_count, .. } = &mut event {
+            *orphan_count = 1;
+        }
+
+        assert!(handle_status_event(&event, &display, false));
+
+        let printed = display.printed();
+        for advice in [
+            "   Run `selfie --environment prod dotfiles drift` for details.",
+            "   Run `selfie --environment prod dotfiles deploy` to redeploy; it asks before it \
+             overwrites a file you changed.",
+            "1 orphaned target(s): no entry deploys to them now -- run \
+             `selfie --environment prod dotfiles drift` for details",
+        ] {
+            assert!(printed.contains(&err(advice)), "{advice}\n{printed:?}");
+        }
     }
 
     // A target that matches with no record is counted on a clean line, out of what is

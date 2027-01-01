@@ -18,7 +18,7 @@ use std::{
 
 use serde::Deserialize;
 
-use crate::fs::FileSystem;
+use crate::{fs::FileSystem, parts::GlobalOptions};
 
 // Off, so a deploy reports every failure in one run rather than the first. Read
 // by both the resolver and the builder, so the two cannot disagree.
@@ -43,6 +43,9 @@ pub struct SelfieConfig {
     pub(crate) command_timeout: NonZeroU64,
     pub(crate) stop_on_error: bool,
     pub(crate) max_concurrency: NonZeroUsize,
+
+    // What the run's own command line gave, which its suggested commands repeat.
+    global_options: GlobalOptions,
 }
 
 /// Returns the default command timeout of 60 seconds.
@@ -150,6 +153,25 @@ impl SelfieConfig {
     #[must_use]
     pub fn stop_on_error(&self) -> bool {
         self.stop_on_error
+    }
+
+    /// The global options every `selfie` command suggested under this
+    /// configuration repeats. None unless
+    /// [`with_global_options`](Self::with_global_options) set them.
+    #[must_use]
+    pub fn global_options(&self) -> &GlobalOptions {
+        &self.global_options
+    }
+
+    /// Set the global options that suggested commands repeat, which are the ones
+    /// the run's command line gave. It changes no other setting: the values
+    /// themselves are the [`Overrides`] given to [`ConfigFile::resolve`].
+    #[must_use]
+    pub fn with_global_options(self, global_options: GlobalOptions) -> Self {
+        Self {
+            global_options,
+            ..self
+        }
     }
 }
 
@@ -466,6 +488,7 @@ impl ConfigFile {
             command_timeout: self.command_timeout.unwrap_or_else(default_command_timeout),
             stop_on_error: self.stop_on_error(),
             max_concurrency: self.max_concurrency(),
+            global_options: GlobalOptions::default(),
         })
     }
 }
@@ -580,6 +603,7 @@ impl SelfieConfigBuilder {
                 .max_concurrency_opt
                 .unwrap_or(default_max_concurrency()),
             stop_on_error: self.stop_on_error.unwrap_or(STOP_ON_ERROR_DEFAULT),
+            global_options: GlobalOptions::default(),
         }
     }
 }

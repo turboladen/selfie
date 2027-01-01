@@ -161,7 +161,11 @@ pub enum TrackDirectoryRefusal {
     Unreadable(PackageListError),
     /// The dotfiles directory at this path is the package directory, where a
     /// spec declaring no environment is refused.
-    SharedWithPackages(PathBuf),
+    SharedWithPackages {
+        path: PathBuf,
+        /// The command that tracks a file into a package instead.
+        track: SuggestedCommand,
+    },
 }
 
 crate::parts::display_from_parts!(TrackDirectoryRefusal);
@@ -171,13 +175,16 @@ impl Composed for TrackDirectoryRefusal {
         let parts = Parts::new().text("Cannot track a standalone dotfile: the dotfiles directory ");
         let error = match self {
             Self::Unreadable(error) => error,
-            Self::SharedWithPackages(path) => {
-                return parts.path(path).text(
-                    " is the package directory, so selfie reads a spec there as a package spec, \
-                     and `selfie dotfiles deploy` refuses one that declares no environment. Track the file \
-                     into a package with `selfie dotfiles track <file> --package <name>`, or set \
-                     `dotfiles_directory` to a directory of its own.",
-                );
+            Self::SharedWithPackages { path, track } => {
+                return parts
+                    .path(path)
+                    .text(
+                        " is the package directory, so selfie reads a spec there as a package \
+                         spec, and `selfie dotfiles deploy` refuses one that declares no \
+                         environment. Track the file into a package with `",
+                    )
+                    .command(track.clone())
+                    .text("`, or set `dotfiles_directory` to a directory of its own.");
             }
         };
         // The listing's own sentence starts with the path, so each arm that
@@ -653,7 +660,11 @@ mod tests {
             assert_eq!(shown, expected);
         }
         assert_eq!(
-            TrackDirectoryRefusal::SharedWithPackages("/d/dots".into()).to_string(),
+            TrackDirectoryRefusal::SharedWithPackages {
+                path: "/d/dots".into(),
+                track: SuggestedCommand::track_some_file(&crate::parts::GlobalOptions::default()),
+            }
+            .to_string(),
             "Cannot track a standalone dotfile: the dotfiles directory /d/dots is the package \
              directory, so selfie reads a spec there as a package spec, and `selfie dotfiles deploy` \
              refuses one that declares no environment. Track the file into a package with \

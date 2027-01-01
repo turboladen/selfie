@@ -295,6 +295,7 @@ async fn main() -> anyhow::Result<()> {
     let cancellation_token = CancellationToken::new();
     let display = DisplayManager::new(config.use_colors())
         .with_verbosity(Verbosity::from(config.verbose()))
+        .with_global_options(config.selfie_config().global_options().clone())
         .with_cancellation(cancellation_token.clone());
 
     // After `display` exists, so the warnings honor `--no-color`, and before

@@ -1,16 +1,44 @@
 //! Shared text formatting utilities for consistent styling
 
-use crate::terminal_text::{Command, Literal, Shown, Word, lit};
+use selfie::parts::GlobalOptions;
 
-/// Returns the selfie command naming a spec: `selfie` and `words`, then `name`
-/// quoted as one shell word, after `--` when it starts with a dash. Returns
-/// `None` when `name` holds NUL, which no shell word can carry.
-pub(crate) fn selfie_command(words: &[Literal], name: &str) -> Option<Command> {
+use crate::terminal_text::{Command, Literal, Shown, Word, lit, noted, shown};
+
+/// Returns the selfie command of `subcommand` and `words`, repeating `options`, the
+/// global options the run was given. Returns `None` when a word holds NUL, which no
+/// shell word can carry.
+pub(crate) fn selfie_command<'a>(
+    options: &'a GlobalOptions,
+    subcommand: Literal,
+    words: impl IntoIterator<Item = Word<'a>>,
+) -> Option<Command> {
     Command::composed(
-        std::iter::once(Word::Literal(lit!("selfie")))
-            .chain(words.iter().copied().map(Word::Literal))
-            .chain([Word::Operand(name)]),
+        [
+            Word::Literal(lit!("selfie")),
+            Word::Given(options),
+            Word::Literal(subcommand),
+        ]
+        .into_iter()
+        .chain(words),
     )
+}
+
+/// Returns `sentence` of the selfie command of `subcommand` alone, which repeats
+/// `options`, followed by the command's note if it has one. `sentence` gets the
+/// command between single quotes, or between backticks when it repeats an option.
+// An option's value can hold single quotes of its own once it is quoted for a shell.
+pub(crate) fn with_quoted_command(
+    options: &GlobalOptions,
+    subcommand: Literal,
+    sentence: impl FnOnce(Shown) -> Shown,
+) -> Shown {
+    let command = selfie_command(options, subcommand, []).expect("selfie's words hold no NUL");
+    let quoted = if options.is_empty() {
+        shown!("'{}'", command)
+    } else {
+        shown!("`{}`", command)
+    };
+    noted(sentence(quoted), &command)
 }
 
 /// `items`, each shown as it is, joined by commas.
@@ -44,13 +72,17 @@ mod tests {
     #[test]
     fn a_selfie_command_runs_as_shown() {
         let edit = |name| {
-            selfie_command(&[lit!("spec"), lit!("edit")], name)
-                .expect("no NUL")
-                .to_string()
+            selfie_command(
+                &GlobalOptions::default(),
+                lit!("spec edit"),
+                [Word::Operand(name)],
+            )
+            .map(|command| command.to_string())
         };
-        assert_eq!(edit("tool"), "selfie spec edit tool");
-        assert_eq!(edit("café"), "selfie spec edit 'café'");
-        assert_eq!(edit("-tool"), "selfie spec edit -- -tool");
-        assert!(selfie_command(&[lit!("spec"), lit!("edit")], "a\0b").is_none());
+        let some = |text: &str| Some(text.to_string());
+        assert_eq!(edit("tool"), some("selfie spec edit tool"));
+        assert_eq!(edit("café"), some("selfie spec edit 'café'"));
+        assert_eq!(edit("-tool"), some("selfie spec edit -- -tool"));
+        assert_eq!(edit("a\0b"), None);
     }
 }

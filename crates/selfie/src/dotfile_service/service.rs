@@ -779,9 +779,12 @@ where
                 Some(refusal) => OperationResult::Failure(OperationFailure::Privilege(refusal)),
                 None if shared_directory => {
                     OperationResult::Failure(OperationFailure::UnusableDotfilesDirectory(
-                        crate::package::event::TrackDirectoryRefusal::SharedWithPackages(
-                            config.dotfiles_directory().to_path_buf(),
-                        ),
+                        crate::package::event::TrackDirectoryRefusal::SharedWithPackages {
+                            path: config.dotfiles_directory(),
+                            track: crate::parts::SuggestedCommand::track_some_file(
+                                config.global_options(),
+                            ),
+                        },
                     ))
                 }
                 None => {

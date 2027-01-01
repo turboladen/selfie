@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use futures::StreamExt;
 use selfie::git::{PushTarget, Upstream, Waiting};
 use selfie::install_deploy::InstallThenDeploy;
@@ -10,7 +12,7 @@ use selfie::package::event::{
     PackageEvent, RefusalKind, SkipReason,
 };
 use selfie::package::installer::{InstalledBy, InstalledFrom};
-use selfie::parts::SuggestedCommand;
+use selfie::parts::{GlobalOptions, SuggestedCommand};
 use selfie::validation::{ValidationErrorCategory, ValidationLevel};
 use serde_json::Value;
 
@@ -18,6 +20,10 @@ pub struct EventCollectorResult {
     pub success: bool,
     pub data: Value,
 }
+
+// The server is configured by the file alone, which a command the user runs in a
+// terminal reads too, so there is no option for one to repeat.
+static NO_OPTIONS: LazyLock<GlobalOptions> = LazyLock::new(GlobalOptions::default);
 
 /// What a conflict row carries instead of a diff: how many lines each side
 /// holds, `reason`, a label for why no content is shown, and `message`, which says
@@ -30,8 +36,8 @@ fn hidden_content(
     package: Option<&str>,
 ) -> Value {
     let command = match package {
-        None => Some("selfie dotfiles deploy".to_string()),
-        Some(name) => SuggestedCommand::deploy(name).map(|command| command.to_string()),
+        None => Some(SuggestedCommand::deploy_all(&NO_OPTIONS)),
+        Some(name) => SuggestedCommand::deploy(&NO_OPTIONS, name),
     };
     // A name no shell word can carry has no command. One without the name would
     // deploy packages the run never covered.
@@ -55,7 +61,9 @@ fn failure_json(failure: &OperationFailure, operation: Option<&OperationInfo>) -
     // here, so the assistant is told what the user runs where they can type.
     if let OperationFailure::Check(check @ CheckFailure::InputRequired { .. }) = failure {
         payload["kind"] = check.kind().into();
-        if let Some(command) = operation.and_then(SuggestedCommand::for_operation) {
+        if let Some(command) =
+            operation.and_then(|operation| SuggestedCommand::for_operation(&NO_OPTIONS, operation))
+        {
             payload["run_in_terminal"] = command.to_string().into();
         }
     }
@@ -3026,7 +3034,7 @@ mod tests {
     #[test]
     fn a_saved_spec_that_shares_its_name_carries_its_path_and_every_claimant() {
         let tracked = selfie::dotfile_service::track::UnrecordedTrack {
-            name: "x".to_string(),
+            record: SuggestedCommand::deploy(&NO_OPTIONS, "x"),
             copy: "/d/x/rc".into(),
         };
         for track in [None, Some(tracked)] {

@@ -158,7 +158,8 @@ impl AbsentReason {
 }
 
 /// Quotes `path` as shell words that expand to it, for a command the user will
-/// paste, or returns `None` when it holds a NUL byte, which no shell word can carry.
+/// paste, or returns `None` when it holds a NUL byte, which no shell word can carry,
+/// or is not valid UTF-8, since the text shown for it names another path.
 ///
 /// A leading `~/` is left outside the quotes, so the shell still expands it. Pair it
 /// with a `--` before the path, which this does not add: a leading dash is not a
@@ -166,7 +167,7 @@ impl AbsentReason {
 /// with [`shell_word`] instead, so a name starting with `~` is quoted whole.
 #[must_use]
 pub fn shell_quote(path: &Path) -> Option<String> {
-    let rendered = path.display().to_string();
+    let rendered = path.to_str()?;
     // A tilde arrives here only when the config loader could not expand it, which
     // needs a home directory selfie cannot determine. Quoting it whole offers a
     // command that creates a directory named `~` in the working directory. Only a
@@ -174,11 +175,11 @@ pub fn shell_quote(path: &Path) -> Option<String> {
     // expands; `~user` stays quoted, since a command reaching further than selfie
     // does would name a directory selfie will not then use.
     if rendered == "~" {
-        return Some(rendered);
+        return Some(rendered.to_string());
     }
     match rendered.strip_prefix("~/") {
         Some(rest) => shell_word(rest).map(|rest| format!("~/{rest}")),
-        None => shell_word(&rendered).map(Cow::into_owned),
+        None => shell_word(rendered).map(Cow::into_owned),
     }
 }
 

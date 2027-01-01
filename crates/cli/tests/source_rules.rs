@@ -133,6 +133,60 @@ const LEAK: Rule = Rule {
     allowed_in: &[],
 };
 
+// A command written into a sentence leaves out the global options the run was given,
+// so following it acts on another repository or environment. `RULES` leaves this
+// out, since it covers every crate and `MENTIONS` lists what it allows.
+const COMMAND: Rule = Rule {
+    name: "a selfie command a message offers is built, never written out",
+    remedy: "build it with SuggestedCommand, formatters::selfie_command or with_quoted_command; \
+             a sentence that only names a command goes in MENTIONS",
+    allowed_in: &[],
+};
+
+// Each entry is a function whose literals name a selfie command nobody is told to run
+// as written, as (file, context, how many literals do). Any other number fails.
+const MENTIONS: &[(&str, &str, usize)] = &[
+    // These put the command together, options included.
+    ("selfie/src/parts.rs", "Program::fmt", 1),
+    ("selfie/src/parts.rs", "SuggestedCommand::fmt", 1),
+    ("cli/src/formatters.rs", "selfie_command", 1),
+    ("cli/src/sentence.rs", "suggested", 1),
+    // These name a directory called `selfie`.
+    ("selfie/src/fs/real.rs", "RealFileSystem::config_dir", 1),
+    ("selfie/src/fs/target.rs", "state_directory", 1),
+    // These say what a deploy does or refuses.
+    (
+        "selfie/src/sync_service/service.rs",
+        "deploy_refusal_issue",
+        1,
+    ),
+    (
+        "selfie/src/package/collect/directory.rs",
+        "TrackDirectoryRefusal::parts",
+        1,
+    ),
+    ("selfie/src/package/validate.rs", "unknown_dotfile_issue", 1),
+    ("selfie/src/package/validate.rs", "unreadable_mode_issue", 1),
+    (
+        "selfie/src/package/validate.rs",
+        "Package::report_deploy_time_commands",
+        1,
+    ),
+    ("cli/src/commands/spec/info.rs", "handle_info", 1),
+    (
+        "cli/src/commands/spec/info.rs",
+        "create_package_info_table",
+        1,
+    ),
+    ("cli/src/commands/spec/info.rs", "print_dotfiles", 1),
+    // This shows where the option that changes the package directory goes.
+    (
+        "cli/src/event_processor.rs",
+        "EventProcessor::print_completed",
+        1,
+    ),
+];
+
 // Each entry is a function that builds an `io::Error` whose message is not a
 // literal, as (file, context, how many it builds). Any other number fails, so an
 // entry excuses no constructor added beside the ones it was written for.
@@ -1741,6 +1795,104 @@ fn no_shipped_code_leaks_a_string() {
         .map(|f| f.line)
         .collect();
     assert_eq!(lines, [1, 2]);
+}
+
+// The literals of `source` that hold a selfie command, outside attributes, which
+// hold the docs, the CLI's help and the MCP tools' descriptions.
+fn written_commands(source: &Source) -> Vec<Finding> {
+    fn literals(tokens: TokenStream, found: &mut impl FnMut(&str, usize)) {
+        let mut after_hash = false;
+        for tree in tokens {
+            match &tree {
+                TokenTree::Group(group)
+                    if !(after_hash && group.delimiter() == Delimiter::Bracket) =>
+                {
+                    literals(group.stream(), found);
+                }
+                TokenTree::Literal(literal) => {
+                    // The value, in which a line continuation is gone.
+                    if let Ok(text) = syn::parse_str::<syn::LitStr>(&literal.to_string()) {
+                        found(&text.value(), literal.span().start().line);
+                    }
+                }
+                _ => {}
+            }
+            after_hash = punct_is(Some(&tree), '#') || (after_hash && punct_is(Some(&tree), '!'));
+        }
+    }
+
+    let mut found = Vec::new();
+    for unit in units(&source.shipped) {
+        literals(unit.tokens, &mut |text, line| {
+            if names_a_command(text) {
+                found.push(Finding::at(&COMMAND, source, line, &unit.context));
+            }
+        });
+    }
+    found
+}
+
+// Whether `text` holds `selfie` followed by a subcommand, a flag or a slot for one,
+// or is the word alone, which a command is put together from.
+fn names_a_command(text: &str) -> bool {
+    let subcommands = [
+        "dotfiles",
+        "package",
+        "spec",
+        "sync",
+        "config",
+        "completion",
+    ];
+    text == "selfie"
+        || text.split("selfie ").skip(1).any(|rest| {
+            let word: String = rest.chars().take_while(char::is_ascii_alphabetic).collect();
+            rest.starts_with(['-', '{']) || subcommands.contains(&word.as_str())
+        })
+}
+
+#[test]
+fn a_command_a_message_offers_is_built() {
+    let found: Vec<Finding> = ["selfie", "cli", "mcp-server"]
+        .into_iter()
+        .flat_map(crate_sources)
+        .flat_map(|source| written_commands(&source))
+        .collect();
+    let (found, miscounted) = beyond_io_errors(found, MENTIONS);
+    let found: Vec<String> = found
+        .iter()
+        .map(|f| format!("  {}:{} in {}", f.file, f.line, f.context))
+        .collect();
+    assert!(
+        found.is_empty(),
+        "{}; {}:\n{}",
+        COMMAND.name,
+        COMMAND.remedy,
+        found.join("\n")
+    );
+    assert!(miscounted.is_empty(), "{}: {miscounted:?}", COMMAND.name);
+}
+
+// A command is seen in any macro and across a line continuation, and not in an
+// attribute, a comment, a test or a sentence about selfie itself.
+#[test]
+fn the_command_rule_sees_a_written_command() {
+    let text = r#"
+fn a() { lit!("Run 'selfie dotfiles deploy' now.") }
+fn b() -> P { P::new().text("run `selfie \
+    spec edit`") }
+fn c() { format!("selfie {sub} x") }
+fn d() { [lit!("selfie"), lit!("dotfiles")] }
+/// Runs `selfie dotfiles deploy`.
+#[tool(description = "as 'selfie dotfiles deploy' does")]
+fn e() { "selfie will not read it"; "the selfie packages"; } // selfie spec edit
+#[cfg(test)]
+fn f() { "selfie spec edit x"; }
+"#;
+    let lines: Vec<usize> = written_commands(&Source::parse("x.rs", text))
+        .iter()
+        .map(|f| f.line)
+        .collect();
+    assert_eq!(lines, [2, 3, 5, 6]);
 }
 
 // Another name for `io::Error` or for `io` is a finding where it is given, since

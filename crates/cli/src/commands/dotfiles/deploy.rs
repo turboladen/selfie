@@ -117,18 +117,20 @@ impl Unasked {
                 crate::formatters::plural(count, lit!("conflict was"), lit!("conflicts were")),
                 crate::formatters::plural(count, lit!("it is"), lit!("they are"))
             );
-            display.print_suggestion(match crate::received::deploy_command(package) {
-                Some(command) => noted(
-                    shown!(
-                        "{} Settle {} in a terminal with: {}",
-                        line,
-                        crate::formatters::plural(count, lit!("it"), lit!("them")),
-                        command
+            display.print_suggestion(
+                match crate::received::deploy_command(display.global_options(), package) {
+                    Some(command) => noted(
+                        shown!(
+                            "{} Settle {} in a terminal with: {}",
+                            line,
+                            crate::formatters::plural(count, lit!("it"), lit!("them")),
+                            command
+                        ),
+                        &command,
                     ),
-                    &command,
-                ),
-                None => line,
-            });
+                    None => line,
+                },
+            );
         }
     }
 

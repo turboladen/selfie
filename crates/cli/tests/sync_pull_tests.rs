@@ -6,7 +6,7 @@ pub mod common;
 
 use std::fs;
 
-use common::{CLEAN, FAILED, git, pushed_repo, run_sandboxed, shown, valid_spec};
+use common::{CLEAN, FAILED, SELFIE_ENV, git, pushed_repo, run_sandboxed, shown, valid_spec};
 use tempfile::TempDir;
 use test_common::push_from_another_machine;
 
@@ -139,6 +139,19 @@ fn pull_brings_the_first_commits_to_a_clone_of_an_empty_remote() {
         "{}",
         shown(&out)
     );
+}
+
+// The deploy offered after a pull that changed a dotfile source repeats the option
+// the pull was given.
+#[test]
+fn the_deploy_a_pull_offers_repeats_the_environment_given() {
+    let temp_dir = pushed_repo();
+    push_from_another_machine(&temp_dir, "bat/rc", "x\n");
+
+    let out = run_sandboxed(&temp_dir, &["--environment", SELFIE_ENV, "sync", "pull"]);
+
+    let advice = format!("run `selfie --environment {SELFIE_ENV} dotfiles deploy` to deploy");
+    assert!(out.stderr.contains(&advice), "{}", shown(&out));
 }
 
 // The lines under "Pulled" that name the packages a pull changed.

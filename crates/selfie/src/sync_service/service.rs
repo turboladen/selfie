@@ -26,7 +26,7 @@ use crate::{
             StepEnding, StepKind, metadata::OperationType,
         },
     },
-    parts::{Composed, Message, Parts},
+    parts::{Composed, GlobalOptions, Message, Parts, SuggestedCommand},
     privilege::{Privilege, SudoPolicy, WriteScope},
 };
 
@@ -867,9 +867,7 @@ where
 
                     if has_dotfile_changes(&changed_files, &owners, &packages_removed) {
                         sender
-                            .send_warning(
-                                "Dotfile sources changed — run 'selfie dotfiles deploy' to deploy updates",
-                            )
+                            .send_warning(sources_changed(config.global_options()))
                             .await;
                     }
 
@@ -1284,6 +1282,20 @@ fn private_warnings<F: crate::fs::FileSystem>(
         .map(|(because, files)| PushWarning::Private { files, because })
         .chain(unread.map(PushWarning::UnreadSpecs))
         .collect()
+}
+
+// The warning that a pull changed dotfile sources, naming the deploy to run.
+fn sources_changed(options: &GlobalOptions) -> Message {
+    // An option's value can hold single quotes of its own once it is quoted for a
+    // shell, so a command repeating one stands between backticks.
+    let mark = if options.is_empty() { "'" } else { "`" };
+    Parts::new()
+        .text("Dotfile sources changed — run ")
+        .text(mark)
+        .command(SuggestedCommand::deploy_all(options))
+        .text(mark)
+        .text(" to deploy updates")
+        .into()
 }
 
 /// Whether a pull changed a dotfile source of a package that is still there, so that
@@ -2070,6 +2082,27 @@ fn gate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The deploy a pull offers repeats the options the run was given, between marks
+    // that no quoted value ends.
+    #[test]
+    fn the_deploy_a_pull_offers_repeats_the_global_options() {
+        let given = GlobalOptions::repeating(&crate::config::Overrides {
+            package_directory: Some("my specs".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(
+            sources_changed(&GlobalOptions::default()).to_string(),
+            "Dotfile sources changed — run 'selfie dotfiles deploy' to deploy updates"
+        );
+        assert_eq!(
+            sources_changed(&given).to_string(),
+            "Dotfile sources changed — run `selfie --package-directory 'my specs' dotfiles \
+             deploy` to deploy updates"
+        );
+    }
 
     // Who owns what in a repository whose root, `dir`, is the package directory, with
     // no dotfiles directory beside it.

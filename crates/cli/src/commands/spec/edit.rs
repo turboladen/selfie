@@ -1,4 +1,4 @@
-use crate::terminal_text::{DisplayPath, Name, Shown, lit, shown, then_command};
+use crate::terminal_text::{DisplayPath, Name, Shown, Word, lit, shown, then_command};
 use selfie::{
     namespace,
     package::{
@@ -235,8 +235,13 @@ fn confirm_new_package(package_name: &str, display: &DisplayManager) -> Result<(
             &failure,
             lit!("Confirming a new package"),
             then_command(
-                lit!("Create it with `selfie spec create`, then edit it.").into(),
-                selfie_command(&[lit!("spec"), lit!("create")], package_name).as_ref(),
+                lit!("Before editing it, create it with:").into(),
+                selfie_command(
+                    display.global_options(),
+                    lit!("spec create"),
+                    [Word::Operand(package_name)],
+                )
+                .as_ref(),
             ),
         )),
     }

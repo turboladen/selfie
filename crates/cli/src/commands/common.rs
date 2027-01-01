@@ -4,6 +4,7 @@
 //! in [`presentation`](super::presentation).
 
 use crate::terminal_text::{self, DisplayPath, Name, Shown, Word, lit, shown};
+use selfie::parts::GlobalOptions;
 use selfie::{
     commands::{FallbackNotice, PromptHandler, ShellCommandRunner, TerminalAnswer},
     dotfile_service::{
@@ -265,10 +266,11 @@ pub(crate) fn refuse_under_sudo(config: &CliConfig, display: &DisplayManager) ->
 }
 
 /// The message for a name the namespace check refused, for a command tracking a
-/// dotfile under that name.
+/// dotfile under that name. A command it offers repeats `options`.
 pub(crate) fn name_check_message(
     name: &str,
     error: &selfie::namespace::NamespaceValidationError,
+    options: &GlobalOptions,
 ) -> Shown {
     use selfie::namespace::{NamespaceValidationError as Invalid, Remedy};
 
@@ -289,17 +291,17 @@ pub(crate) fn name_check_message(
             ),
             Remedy::UseThePackage => terminal_text::then_command(
                 shown!(
-                    "{} To track a file for that package, use `selfie dotfiles track --package`, or \
-                     choose a different name.",
+                    "{} Choose a different name, or track a file for that package with:",
                     crate::received::composed(conflict)
                 ),
-                terminal_text::Command::composed([
-                    Word::Literal(lit!("selfie")),
-                    Word::Literal(lit!("dotfiles")),
-                    Word::Literal(lit!("track")),
-                    Word::Option(lit!("--package"), name),
-                    Word::Literal(lit!("<file>")),
-                ])
+                crate::formatters::selfie_command(
+                    options,
+                    lit!("dotfiles track"),
+                    [
+                        Word::Option(lit!("--package"), name),
+                        Word::Literal(lit!("<file>")),
+                    ],
+                )
                 .as_ref(),
             ),
         },
@@ -334,7 +336,7 @@ pub(crate) async fn handle_track_standalone(
     let event_stream = match service.track_standalone(name, file, mode).await {
         Ok(event_stream) => event_stream,
         Err(e) => {
-            display.print_error(name_check_message(name, &e));
+            display.print_error(name_check_message(name, &e, display.global_options()));
             return Exit::Failed;
         }
     };
@@ -615,7 +617,7 @@ mod tests {
                 || selfie::namespace::ClaimantKind::Spec,
             )
             .expect("a claimant");
-            name_check_message(name, &conflict.into()).into_string()
+            name_check_message(name, &conflict.into(), &GlobalOptions::default()).into_string()
         };
 
         for (name, command) in [
@@ -627,7 +629,10 @@ mod tests {
             let shown = message(name);
             let lines: Vec<&str> = shown.lines().collect();
             assert_eq!(lines.len(), 2, "{shown}");
-            assert!(lines[0].ends_with("or choose a different name."), "{shown}");
+            assert!(
+                lines[0].ends_with("track a file for that package with:"),
+                "{shown}"
+            );
             assert_eq!(lines[1], command, "{shown}");
         }
     }
@@ -643,7 +648,7 @@ mod tests {
             let paths = paths.iter().map(std::path::PathBuf::from).collect();
             let conflict =
                 NamespaceConflict::new("dup", found_in, paths, || kind).expect("a claimant");
-            name_check_message("dup", &conflict.into()).into_string()
+            name_check_message("dup", &conflict.into(), &GlobalOptions::default()).into_string()
         };
 
         for found_in in [NameLocation::Packages, NameLocation::Dotfiles] {

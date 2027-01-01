@@ -12,6 +12,7 @@ use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use selfie::commands::{BoundedText, Ends};
 use selfie::dotfile_service::diff::{DiffLine, diff_lines};
 use selfie::package::event::{BaseKind, PlannedEntry, StepEnding, StepId};
+use selfie::parts::GlobalOptions;
 use tokio_util::sync::CancellationToken;
 
 use crate::entry_rows::{EntryColumns, EntryRow, entry_line};
@@ -897,6 +898,8 @@ pub struct DisplayManager {
     // Both streams are terminals.
     is_tty: bool,
     verbosity: Verbosity,
+    // What the run's command line gave, for the commands it suggests to repeat.
+    global_options: GlobalOptions,
     errors: Arc<Mutex<ErrorCollector>>,
     // Steps overlap when a service runs them concurrently, so each is kept by
     // its own id; a `BTreeMap` keeps them in the order they started.
@@ -1085,6 +1088,7 @@ impl DisplayManager {
             draws_spinner,
             is_tty,
             verbosity: Verbosity::Normal,
+            global_options: GlobalOptions::default(),
             errors: Arc::new(Mutex::new(ErrorCollector::default())),
             waiting: Arc::new(Mutex::new(BTreeMap::new())),
             failed: Arc::new(Mutex::new(None)),
@@ -1115,6 +1119,19 @@ impl DisplayManager {
     pub(crate) fn with_verbosity(mut self, verbosity: Verbosity) -> Self {
         self.verbosity = verbosity;
         self
+    }
+
+    /// Set the global options that every selfie command shown on this display
+    /// repeats. The default is none.
+    #[must_use]
+    pub(crate) fn with_global_options(mut self, global_options: GlobalOptions) -> Self {
+        self.global_options = global_options;
+        self
+    }
+
+    /// The global options that a selfie command shown on this display repeats.
+    pub(crate) fn global_options(&self) -> &GlobalOptions {
+        &self.global_options
     }
 
     /// Tie prompts to the run's `token`: a signal that cancels the run ends a

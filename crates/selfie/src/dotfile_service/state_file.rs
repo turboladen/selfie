@@ -609,10 +609,12 @@ pub enum DeployStateFailure {
     /// nothing was tracked.
     NothingTracked(StateLoadFailure),
     /// A track wrote the copy at `copy` and the entry in `spec_path`, and could
-    /// not record the deployment of `target`. `selfie dotfiles deploy <name>` records it.
+    /// not record the deployment of `target`.
     TrackUnrecorded {
         error: StateSaveError,
-        name: String,
+        /// The deploy that records it, or `None` when no shell word can carry the
+        /// spec's name.
+        record: Option<SuggestedCommand>,
         /// The target as the spec spells it, such as `~/.bashrc`: the spelling
         /// as written, not a resolved path.
         target: String,
@@ -643,7 +645,7 @@ impl Composed for DeployStateFailure {
             }
             Self::TrackUnrecorded {
                 error,
-                name,
+                record,
                 target,
                 spec_path,
                 copy,
@@ -657,7 +659,7 @@ impl Composed for DeployStateFailure {
                 .text("' are written. ")
                 .append(unrecorded_parts(
                     Some(error.parts()),
-                    name,
+                    record.as_ref(),
                     "the state file can be written",
                 )),
         }
@@ -665,11 +667,12 @@ impl Composed for DeployStateFailure {
 }
 
 // What a track that wrote its copy and its spec says of the deployment it did not
-// record: why, when the sentences ahead do not say, and the deploy that records it
-// once `when` holds. The command ends the text, since its name can hold any delimiter.
+// record: why, when the sentences ahead do not say, and `record`, the deploy that
+// records it once `when` holds. The command ends the text, since its name can hold
+// any delimiter.
 pub(crate) fn unrecorded_parts<'a>(
     why: Option<Parts<'a>>,
-    name: &'a str,
+    record: Option<&SuggestedCommand>,
     when: &'static str,
 ) -> Parts<'a> {
     let said = Parts::new().text("The deployment was not recorded");
@@ -679,12 +682,12 @@ pub(crate) fn unrecorded_parts<'a>(
     }
     .text(".");
     // A name holding NUL has no shell word, so no command is offered.
-    match SuggestedCommand::deploy(name) {
+    match record {
         Some(command) => said
             .text(" Once ")
             .text(when)
             .text(", record the deployment with: ")
-            .command(command),
+            .command(command.clone()),
         None => said,
     }
 }
@@ -1015,7 +1018,7 @@ mod tests {
         let remedy = |name: &str| {
             DeployStateFailure::TrackUnrecorded {
                 error: StateSaveError::Serialize(crate::yaml::SerializeFailure::Value),
-                name: name.to_string(),
+                record: SuggestedCommand::deploy(&crate::parts::GlobalOptions::default(), name),
                 target: "~/.apprc".to_string(),
                 spec_path: "/p/app.yml".into(),
                 copy: "/d/apprc".into(),
